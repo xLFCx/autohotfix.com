@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from autohotfix.config.model import Apt, Host, Windows
 from autohotfix.target.runner import FakeRunner, Result, SshRunner, TargetUnreachable
 
+TW = ["timeout", "-k", "5", "120"]
 PATHV = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -28,6 +30,7 @@ def make_host(ssh_user="root", sudo=False, addr="192.0.2.10") -> Host:
 def keys(tmp_path):
     k, kh = tmp_path / "id", tmp_path / "known_hosts"
     k.write_text("k")
+    k.chmod(0o600)
     kh.write_text("h")
     return k, kh
 
@@ -54,9 +57,12 @@ def patch(monkeypatch, **kw) -> Capture:
 def prefix(keys, user="root", addr="192.0.2.10"):
     k, kh = keys
     return [
-        "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-        "-o", f"UserKnownHostsFile={kh}", "-i", str(k), "-o", "ConnectTimeout=10",
-        "-l", user, "--", addr,
+        "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        "-o", f"UserKnownHostsFile={kh}", "-o", "GlobalKnownHostsFile=/dev/null",
+        "-i", str(k), "-o", "IdentitiesOnly=yes", "-o", "ConnectTimeout=10",
+        "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ProxyCommand=none",
+        "-o", "ProxyJump=none", "-o", "PermitLocalCommand=no", "-o", "ClearAllForwardings=yes",
+        "-o", "RequestTTY=no", "-l", user, "--", addr,
     ]  # fmt: skip
 
 
@@ -64,7 +70,7 @@ def test_root_as_user_exact_argv(monkeypatch, keys):
     cap = patch(monkeypatch)
     r = SshRunner(make_host(), *keys).run(["pip", "list"], as_user="appowner")
     args, kw = cap.calls[0]
-    remote = shlex.join(["env", "-i", PATHV, "LANG=C.UTF-8",
+    remote = shlex.join(["env", "-i", PATHV, "LANG=C.UTF-8", *TW,
                          "runuser", "-u", "appowner", "--", "pip", "list"])  # fmt: skip
     assert args == [*prefix(keys), remote]
     assert kw["capture_output"] is True
@@ -75,7 +81,7 @@ def test_root_as_user_exact_argv(monkeypatch, keys):
 def test_nonroot_sudo_as_user(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host("deploy", True), *keys).run(["id"], as_user="appowner")
-    remote = shlex.join(["env", "-i", PATHV, "LANG=C.UTF-8",
+    remote = shlex.join(["env", "-i", PATHV, "LANG=C.UTF-8", *TW,
                          "sudo", "-n", "-H", "-u", "appowner", "--", "id"])  # fmt: skip
     assert cap.calls[0][0] == [*prefix(keys, "deploy"), remote]
 
@@ -83,21 +89,23 @@ def test_nonroot_sudo_as_user(monkeypatch, keys):
 def test_as_user_none_root(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host(), *keys).run(["uname", "-r"])
-    assert cap.calls[0][0][-1] == shlex.join(["env", "-i", PATHV, "LANG=C.UTF-8", "uname", "-r"])
+    assert cap.calls[0][0][-1] == shlex.join(
+        ["env", "-i", PATHV, "LANG=C.UTF-8", *TW, "uname", "-r"]
+    )
 
 
 def test_nonroot_sudo_no_as_user(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host("deploy", True), *keys).run(["apt-get", "-s", "upgrade"])
     assert cap.calls[0][0][-1] == shlex.join(
-        ["env", "-i", PATHV, "LANG=C.UTF-8", "sudo", "-n", "--", "apt-get", "-s", "upgrade"]
+        ["env", "-i", PATHV, "LANG=C.UTF-8", *TW, "sudo", "-n", "--", "apt-get", "-s", "upgrade"]
     )
 
 
 def test_nonroot_no_sudo_no_as_user_runs_plain(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host("deploy", False), *keys).run(["id"])
-    assert cap.calls[0][0][-1] == shlex.join(["env", "-i", PATHV, "LANG=C.UTF-8", "id"])
+    assert cap.calls[0][0][-1] == shlex.join(["env", "-i", PATHV, "LANG=C.UTF-8", *TW, "id"])
 
 
 def test_nonroot_no_sudo_as_user_refused(monkeypatch, keys):
@@ -107,13 +115,79 @@ def test_nonroot_no_sudo_as_user_refused(monkeypatch, keys):
     assert cap.calls == []
 
 
-def test_home_added_to_env(monkeypatch, keys):
+def test_home_set_after_user_switch(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host(), *keys).run(["pip", "-V"], as_user="appowner", home="/srv/appowner")
     assert cap.calls[0][0][-1] == shlex.join(
-        ["env", "-i", PATHV, "LANG=C.UTF-8", "HOME=/srv/appowner",
-         "runuser", "-u", "appowner", "--", "pip", "-V"]
+        ["env", "-i", PATHV, "LANG=C.UTF-8", *TW, "runuser", "-u", "appowner", "--",
+         "env", "HOME=/srv/appowner", "pip", "-V"]
     )  # fmt: skip
+
+
+def test_home_must_be_absolute(monkeypatch, keys):
+    cap = patch(monkeypatch)
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), *keys).run(["id"], home="rel/path")
+    assert cap.calls == []
+
+
+def test_stdin_devnull_when_no_input(monkeypatch, keys):
+    cap = patch(monkeypatch)
+    SshRunner(make_host(), *keys).run(["id"])
+    assert cap.calls[0][1]["stdin"] == subprocess.DEVNULL
+    assert "input" not in cap.calls[0][1]
+
+
+def test_local_timeout_has_margin_and_remote_timeout_exit(monkeypatch, keys):
+    cap = patch(monkeypatch)
+    SshRunner(make_host(), *keys).run(["id"], timeout=30)
+    assert cap.calls[0][1]["timeout"] == 45
+    assert shlex.split(cap.calls[0][0][-1])[4:8] == ["timeout", "-k", "5", "30"]
+    for rc in (124, 137):
+        patch(monkeypatch, result=subprocess.CompletedProcess([], rc, b"p", b""))
+        r = SshRunner(make_host(), *keys).run(["id"])
+        assert r.timed_out and r.rc == -1 and r.stdout == b"p"
+
+
+@pytest.mark.parametrize("bad", ["Root", "a b", "1x", "a;b", "", "x" * 33, "a$(id)"])
+def test_as_user_shape(monkeypatch, keys, bad):
+    cap = patch(monkeypatch)
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), *keys).run(["id"], as_user=bad)
+    assert cap.calls == []
+
+
+@pytest.mark.parametrize("name", ["with space", "pct%x", 'q"uote'])
+def test_bad_path_chars(tmp_path, name):
+    d = tmp_path / name
+    d.mkdir()
+    k, kh = d / "id", d / "kh"
+    k.write_text("k")
+    k.chmod(0o600)
+    kh.write_text("h")
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), k, kh)
+
+
+def test_tilde_path_rejected(keys):
+    k, kh = keys
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), k, Path("~kh"))
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), Path("~id"), kh)
+
+
+def test_key_mode_must_be_600(tmp_path, keys):
+    k, kh = keys
+    k.chmod(0o644)
+    with pytest.raises(ValueError, match="644"):
+        SshRunner(make_host(), k, kh)
+
+
+def test_key_must_be_regular_file(tmp_path, keys):
+    _, kh = keys
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), tmp_path, kh)
 
 
 HOSTILE = ["; rm -rf /", "$(id)", "a b", "'", "line1\nline2", "`id`", "a'b\"c"]
@@ -126,16 +200,16 @@ def test_hostile_args_roundtrip(monkeypatch, keys):
     remote = cap.calls[0][0][-1]
     wrapped = shlex.split(remote)
     assert wrapped[-len(argv) :] == argv
-    assert wrapped == ["env", "-i", PATHV, "LANG=C.UTF-8",
+    assert wrapped == ["env", "-i", PATHV, "LANG=C.UTF-8", *TW,
                        "runuser", "-u", "appowner", "--", *argv]  # fmt: skip
     assert "'; rm -rf /'" in remote
 
 
-def test_hostile_as_user_and_home_roundtrip(monkeypatch, keys):
+def test_hostile_home_roundtrip(monkeypatch, keys):
     cap = patch(monkeypatch)
-    SshRunner(make_host(), *keys).run(["id"], as_user="x; y", home="/srv/h $(z)")
+    SshRunner(make_host(), *keys).run(["id"], as_user="appowner", home="/srv/h $(z)")
     w = shlex.split(cap.calls[0][0][-1])
-    assert "x; y" in w and "HOME=/srv/h $(z)" in w
+    assert "HOME=/srv/h $(z)" in w
 
 
 def test_dash_addr_still_after_double_dash(monkeypatch, keys):
@@ -168,7 +242,7 @@ def test_timeout_result(monkeypatch, keys):
 def test_timeout_and_input_passed(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host(), *keys).run(["cat"], input=b"data", timeout=7.5)
-    assert cap.calls[0][1]["timeout"] == 7.5 and cap.calls[0][1]["input"] == b"data"
+    assert cap.calls[0][1]["timeout"] == 22.5 and cap.calls[0][1]["input"] == b"data"
 
 
 def test_local_env_is_path_only(monkeypatch, keys):

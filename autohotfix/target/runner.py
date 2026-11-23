@@ -11,7 +11,9 @@ environment.
 from __future__ import annotations
 
 import os
+import re
 import shlex
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +21,11 @@ from typing import Protocol
 
 from autohotfix.config.model import Host
 
+# Same shape as the config loader's ssh_user rule (autohotfix.config._validate._USER_RE).
+_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+_BAD_PATH_CHARS = re.compile(r'[\s%"\0]')
+# coreutils timeout: 124 = timed out, 137 = killed by -k after the grace period.
+_REMOTE_TIMEOUT_RCS = (124, 137)
 REMOTE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -28,6 +35,8 @@ class Result:
     stdout: bytes
     stderr: bytes
     timed_out: bool = False
+    # timed_out=True means the command MAY HAVE PARTLY RUN: never treat it as
+    # "did not happen".
 
 
 class TargetUnreachable(Exception):
@@ -56,6 +65,10 @@ class Runner(Protocol):
 
 
 def _check(argv: object, as_user: str | None, home: str | None) -> list[str]:
+    if as_user is not None and not _USER_RE.fullmatch(as_user):
+        raise ValueError(f"as_user is not a POSIX username: {as_user!r}")
+    if home is not None and not home.startswith("/"):
+        raise ValueError(f"home must be an absolute path: {home!r}")
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise ValueError("argv must be a non-empty list of str")
     for s in (*argv, as_user or "", home or ""):
@@ -69,14 +82,29 @@ class SshRunner:
 
     The remote string is ``shlex.join`` of ``env -i ... [runuser|sudo ...] argv``.
     ``env -i`` precedes the user switch so the owner's process starts clean too.
+    The command runs under coreutils ``timeout`` on the target, so a timeout also
+    stops the remote process; ``Result.timed_out`` still means it may have partly run.
+    ``home`` is applied AFTER the user switch (runuser and ``sudo -H`` reset HOME).
+
+    The target user's login shell must be POSIX-compatible (sh/bash/dash/zsh):
+    OpenSSH hands the remote string to it. A remote command that exits 255 is
+    indistinguishable from an ssh failure and raises TargetUnreachable.
     """
 
     def __init__(
         self, host: Host, key_path: Path, known_hosts: Path, connect_timeout: int = 10
     ) -> None:
         for p in (key_path, known_hosts):
+            if str(p).startswith("~") or _BAD_PATH_CHARS.search(str(p)):
+                raise ValueError(f"unsafe character in path: {str(p)!r}")
+        for p in (key_path, known_hosts):
             if not Path(p).exists():
                 raise FileNotFoundError(p)
+        st = Path(key_path).stat()
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"key is not a regular file: {key_path}")
+        if stat.S_IMODE(st.st_mode) != 0o600:
+            raise ValueError(f"key mode must be 600, is {stat.S_IMODE(st.st_mode):o}")
         self.host = host
         self.key_path = Path(key_path)
         self.known_hosts = Path(known_hosts)
@@ -105,29 +133,38 @@ class SshRunner:
         home: str | None = None,
     ) -> Result:
         _check(argv, as_user, home)
-        envs = [f"PATH={REMOTE_PATH}", "LANG=C.UTF-8"]
-        if home is not None:
-            envs.append("HOME=" + home)
-        wrapped = ["env", "-i", *envs, *self._user_wrap(as_user), *argv]
+        tmo = ["timeout", "-k", "5", str(max(1, int(timeout)))]
+        home_wrap = ["env", "HOME=" + home] if home is not None else []
+        wrapped = [
+            "env", "-i", f"PATH={REMOTE_PATH}", "LANG=C.UTF-8",
+            *tmo, *self._user_wrap(as_user), *home_wrap, *argv,
+        ]  # fmt: skip
         remote = shlex.join(wrapped)
         cmd = [
-            "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", f"UserKnownHostsFile={self.known_hosts}", "-i", str(self.key_path),
+            "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", f"UserKnownHostsFile={self.known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-i", str(self.key_path), "-o", "IdentitiesOnly=yes",
             "-o", f"ConnectTimeout={self.connect_timeout}",
+            "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ProxyCommand=none",
+            "-o", "ProxyJump=none", "-o", "PermitLocalCommand=no",
+            "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
             "-l", self.host.ssh_user, "--", self.host.addr, remote,
         ]  # fmt: skip
+        kw: dict = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
         try:
             cp = subprocess.run(
                 cmd,
                 check=False,
                 capture_output=True,
-                timeout=timeout,
-                input=input,
+                timeout=timeout + 15,
+                **kw,
                 env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
             )
         except subprocess.TimeoutExpired as e:
             out = e.stdout if isinstance(e.stdout, bytes) else b""
             return Result(-1, out, b"timeout", True)
+        if cp.returncode in _REMOTE_TIMEOUT_RCS:
+            return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
         if cp.returncode == 255:
             raise TargetUnreachable(self.host.id, cp.stderr.decode("utf-8", "replace"))
         return Result(cp.returncode, cp.stdout, cp.stderr, False)
