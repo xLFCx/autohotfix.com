@@ -10,13 +10,14 @@ dependencies = []
 dev = ["pytest", "ruff"]
 
 [tool.setuptools]
-packages = ["autohotfix", "autohotfix.config", "autohotfix.state", "autohotfix.versions"]
+packages = ["autohotfix", "autohotfix.config", "autohotfix.state", "autohotfix.versions", "autohotfix.registry"]
 
 [tool.setuptools.package-data]
 "autohotfix.state" = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["urllib: unit tests of UrllibFetcher that stub urlopen (the only tests allowed to touch it)"]
 
 [tool.ruff]
 line-length = 100
