@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
@@ -59,7 +60,7 @@ class Store:
         self._conn = sqlite3.connect(path, isolation_level=None, timeout=5.0)
         try:
             self._conn.execute("PRAGMA busy_timeout = 5000")
-            self._conn.execute("PRAGMA journal_mode = WAL")
+            self._enable_wal()
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._migrate()
             self._tighten_side_files()
@@ -71,6 +72,22 @@ class Store:
         self._conn.close()
 
     # -- internals -------------------------------------------------------
+
+    def _enable_wal(self) -> None:
+        # The rollback->WAL switch needs a lock busy_timeout does not reliably
+        # wait on, so concurrent first opens retry with back-off (~5 s total).
+        deadline = time.monotonic() + 5.0
+        delay = 0.005
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" not in msg and "busy" not in msg) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 0.1)
 
     def _tighten_side_files(self) -> None:
         # sqlite creates -wal/-shm with the main file's mode; enforce regardless.

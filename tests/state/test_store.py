@@ -33,7 +33,7 @@ def test_fresh_store_creates_tables_and_records_migration(tmp_path):
     c = sqlite3.connect(p)
     rows = c.execute("select version, applied_at from schema_migrations").fetchall()
     c.close()
-    assert [r[0] for r in rows] == ["0001"]
+    assert [r[0] for r in rows] == ["0001", "0002"]
     assert rows[0][1]
 
 
@@ -41,17 +41,19 @@ def test_reopen_does_not_reapply(tmp_path):
     p = tmp_path / "s.db"
     Store(p).close()
     c = sqlite3.connect(p)
-    before = c.execute("select applied_at from schema_migrations").fetchall()
+    before = c.execute("select applied_at from schema_migrations order by version").fetchall()
     c.close()
     s = Store(p)
     s.add_proposal("w", None, "a.b", 1, {})
     s.close()
     Store(p).close()
     c = sqlite3.connect(p)
-    after = c.execute("select version, applied_at from schema_migrations").fetchall()
+    after = c.execute(
+        "select version, applied_at from schema_migrations order by version"
+    ).fetchall()
     c.close()
     assert [a[1] for a in after] == [b[0] for b in before]
-    assert len(after) == 1
+    assert [a[0] for a in after] == ["0001", "0002"]
 
 
 def test_wal_and_foreign_keys(store):
@@ -249,3 +251,47 @@ def test_proposal_type_is_frozen_dataclass():
     p = Proposal(1, "t", "s", None, "p", 1, {}, "open")
     with pytest.raises(dataclasses.FrozenInstanceError):
         p.id = 2  # type: ignore[misc]
+
+
+def test_insert_or_replace_cannot_overwrite_ledger_row(store):
+    i = store.ledger_append("a", "h1", {"k": 1})
+    with pytest.raises(sqlite3.DatabaseError):
+        store._conn.execute(
+            "INSERT OR REPLACE INTO ledger (id, at, kind, host_id, payload) "
+            "VALUES (?, 'x', 'evil', NULL, '{}')",
+            (i,),
+        )
+    rows = store.ledger()
+    assert len(rows) == 1 and rows[0].kind == "a" and rows[0].payload == {"k": 1}
+
+
+def _open_worker(args):
+    path, barrier_at = args
+    import time
+
+    while time.time() < barrier_at:
+        time.sleep(0.001)
+    s = Store(path)
+    mode = s._conn.execute("pragma journal_mode").fetchone()[0]
+    s.close()
+    return mode
+
+
+def test_concurrent_fresh_open_all_succeed(tmp_path):
+    import multiprocessing
+    import time
+
+    p = tmp_path / "s.db"
+    ctx = multiprocessing.get_context("spawn")
+    at = time.time() + 2.0
+    with ctx.Pool(16) as pool:
+        modes = pool.map(_open_worker, [(p, at)] * 16, chunksize=1)
+    assert modes == ["wal"] * 16
+    c = sqlite3.connect(p)
+    try:
+        assert [r[0] for r in c.execute("select version from schema_migrations")] == [
+            "0001",
+            "0002",
+        ]
+    finally:
+        c.close()
