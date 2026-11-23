@@ -5,7 +5,8 @@
 Category rule (decision 0021): until a write is SENT, any failure is did_not_run. From the
 backup on, anything may have been written, so every failure is `failed` and never
 did_not_run. `all_checks_ran` is True only when every check the path needed produced a
-verdict. Package rollback is not done here: a failed run may leave the venv at new versions.
+verdict. Package rollback is not done here: a failed run may leave the venv at new versions;
+the caller runs `rollback_pip` (decision 0022, `_rollback`).
 
 An unexpected exception never escapes: did_not_run before the backup is sent, failed
 (all_checks_ran False, marker removal attempted) from then on.
@@ -25,12 +26,21 @@ from autohotfix.engine.decide import Change, Row, Waivers
 from autohotfix.lanes._snippets import FINGERPRINT_SNIPPET
 from autohotfix.lanes.pip._lane import _exc, _Lane, _Stop
 from autohotfix.lanes.pip._preview import _decide_phase, plan
+from autohotfix.lanes.pip._rollback import RollbackResult, rollback_pip
 from autohotfix.lanes.pip._write import write
 from autohotfix.lanes.result import LaneResult
 from autohotfix.registry import Fetcher
 from autohotfix.target.runner import Runner
 
-__all__ = ["FINGERPRINT_SNIPPET", "PlanFailed", "apply_pip", "plan_pip", "preview_pip"]
+__all__ = [
+    "FINGERPRINT_SNIPPET",
+    "PlanFailed",
+    "RollbackResult",
+    "apply_pip",
+    "plan_pip",
+    "preview_pip",
+    "rollback_pip",
+]
 
 _TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
 
