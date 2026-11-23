@@ -13,7 +13,8 @@ from autohotfix.versions.pep440 import Version, normalize_name
 
 
 class PinSyncRefused(Exception):
-    """A pin for a managed package cannot be edited safely (hashes or line continuation)."""
+    """A pin for a managed package cannot be edited safely (hashes, line continuation, or
+    the package pinned on more than one line)."""
 
 
 _PIN_RE = re.compile(
@@ -45,6 +46,14 @@ def _continues(content: str) -> bool:
     return content.endswith("\\") and not content.lstrip().startswith("#")
 
 
+def _same(a: str, b: str) -> bool:
+    """PEP 440 equality (1.0 == 1.0.0); an unparseable pin is never equal."""
+    try:
+        return Version.parse(a) == Version.parse(b)
+    except (ValueError, TypeError):
+        return False
+
+
 def sync_requirements(text: str, new_versions: Mapping[str, str]) -> tuple[str, list[str]]:
     """Return (new text, sorted normalised names whose pin actually changed)."""
     wanted: dict[str, str] = {}
@@ -57,6 +66,7 @@ def sync_requirements(text: str, new_versions: Mapping[str, str]) -> tuple[str, 
 
     out: list[str] = []
     changed: set[str] = set()
+    pinned_at: dict[str, int] = {}  # normalised name -> first physical line number
     lines = _LINES.findall(text)
     i = 0
     while i < len(lines):
@@ -73,6 +83,12 @@ def sync_requirements(text: str, new_versions: Mapping[str, str]) -> tuple[str, 
         loose = _NAMES_PIN_RE.match(body)
         if loose is not None and normalize_name(loose["name"]) in wanted:
             norm = normalize_name(loose["name"])
+            if norm in pinned_at:
+                # One pin per package: lines split by markers cannot all take one version.
+                raise PinSyncRefused(
+                    f"{norm}: pinned on more than one line ({pinned_at[norm]}, {i + 1})"
+                )
+            pinned_at[norm] = i + 1
             m = _PIN_RE.fullmatch(body)
             if (
                 continued
@@ -82,7 +98,7 @@ def sync_requirements(text: str, new_versions: Mapping[str, str]) -> tuple[str, 
                 or m["ver"].endswith("*")
             ):
                 raise PinSyncRefused(f"{norm}: cannot safely edit pin line {i + 1}: {content}")
-            if m["ver"] != wanted[norm]:
+            if not _same(m["ver"], wanted[norm]):
                 changed.add(norm)
                 eol = first[len(content) :]
                 first = bom + m["head"] + wanted[norm] + m["rest"] + eol

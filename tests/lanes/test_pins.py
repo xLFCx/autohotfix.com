@@ -81,11 +81,11 @@ CASES = [
     ("missing-pin-not-an-error", "other>=1\n", {"other": "2"}, "other>=1\n", []),
     ("same-version-not-changed", "other==3.1.4\n", NV, "other==3.1.4\n", []),
     (
-        "two-lines-same-package",
-        'other==1.0 ; python_version<"3.12"\nother==1.5 ; python_version>="3.12"\n',
-        NV,
-        'other==3.1.4 ; python_version<"3.12"\nother==3.1.4 ; python_version>="3.12"\n',
-        ["other"],
+        "equal-version-other-spelling-unchanged",
+        "other==1.0\n",
+        {"other": "1.0.0"},
+        "other==1.0\n",
+        [],
     ),
     (
         "hyphen-underscore-dot-match",
@@ -239,3 +239,20 @@ def test_conflicting_duplicate_keys_rejected():
 
 def test_empty():
     assert sync_requirements("", NV) == ("", [])
+
+
+def test_same_package_pinned_on_two_lines_is_refused():
+    """M4: a target pinned on several lines (e.g. split by markers) is refused, never all
+    rewritten."""
+    text = 'a==1\nother==1.0 ; python_version<"3.12"\nother==1.5 ; python_version>="3.12"\n'
+    with pytest.raises(PinSyncRefused) as e:
+        sync_requirements(text, NV)
+    assert str(e.value) == "other: pinned on more than one line (2, 3)"
+
+
+def test_equal_version_is_not_rewritten_cosmetically():
+    """M3: `==1.0` and 1.0.0 are the same version (PEP 440): text untouched, not changed."""
+    assert sync_requirements("x==1\nother==1.0  # c\n", {"other": "1.0.0"}) == (
+        "x==1\nother==1.0  # c\n",
+        [],
+    )
