@@ -10,9 +10,9 @@ cd "$TOP" || exit 2
 TMP=$(mktemp -d) || exit 2
 trap 'rm -rf "$TMP" "$TMP.names"' EXIT
 # Scan the index content, not the working tree. Explicit file paths are never skipped.
-git diff --cached -z --name-only --diff-filter=ACMR > "$TMP.names" || { echo "pre-commit: git diff --cached failed (leak gate DID NOT RUN)" >&2; exit 2; }
+hgit diff --cached --no-renames -z --name-only --diff-filter=ACM > "$TMP.names" || { echo "pre-commit: git diff --cached failed (leak gate DID NOT RUN)" >&2; exit 2; }
 [ -s "$TMP.names" ] || exit 0
-git checkout-index -z --stdin --prefix="$TMP/" < "$TMP.names" || exit 2
+hgit checkout-index -z --stdin --prefix="$TMP/" < "$TMP.names" || exit 2
 cd "$TMP" || exit 2
 gate_run --paths-from-nul "$TMP.names"
 rc=$?

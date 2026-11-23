@@ -9,7 +9,7 @@
 # It is required. Contributors without one set AUTOHOTFIX_LEAK_NO_DENYLIST=1 (generic rules only).
 gate_setup() {
   GATE_ROOT=$(cd "$HOOK_DIR/.." && pwd) || exit 2
-  TOP=$(git rev-parse --show-toplevel) || exit 2
+  TOP=$(hgit rev-parse --show-toplevel) || exit 2
   DL="${AUTOHOTFIX_DENYLIST:-$TOP/../autohotfix-private/denylist.txt}"
   DENYLIST_PATH=
   if [ "${AUTOHOTFIX_LEAK_NO_DENYLIST:-}" = 1 ]; then
@@ -28,4 +28,18 @@ gate_setup() {
 # gate_run <args...>: run the leak gate with the resolved denylist.
 gate_run() {
   PYTHONPATH="$GATE_ROOT" "$PY" -m tools.leak_gate ${DENYLIST_PATH:+--denylist "$DENYLIST_PATH"} "$@"
+}
+
+# hgit <git args...>: EVERY git command whose output a hook parses goes through here, so a
+# setting that could blind the scan is pinned in one place. Replace refs are ignored (a
+# `git replace` would otherwise show the hooks a clean commit while the real one is pushed).
+hgit() {
+  git --no-replace-objects -c core.quotePath=false -c log.showRoot=true "$@"
+}
+
+# hlog <git log args...>: `git log` with every output-changing setting pinned: color, external
+# diff, textconv, binary attributes, log.showRoot, i18n.logOutputEncoding and rename/copy
+# detection (diff.renames=copies would report a new path as a copy, not an addition).
+hlog() {
+  hgit log --no-color --no-ext-diff --no-textconv --text --root --encoding=UTF-8 --no-renames "$@"
 }

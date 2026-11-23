@@ -156,9 +156,22 @@ def _display_name(path: Path, roots: tuple[Path, ...]) -> str:
     return path.name
 
 
+def _lower(deny: list[str]) -> list[str]:
+    """The denylist as the rules match it: lowercased, empty entries dropped."""
+    return [d.lower() for d in deny if d]
+
+
+def name_hits(path: Path | str, deny: list[str], *, shown: str | None = None) -> list[Hit]:
+    """File-name hits (line 0, reason `file name: …`) for `path`, matching `shown` if given."""
+    return [
+        Hit(Path(path), 0, f"file name: {r}")
+        for r in _scan_line(str(path) if shown is None else shown, _lower(deny))
+    ]
+
+
 def scan_text(text: str, deny: list[str], label: Path | str) -> list[Hit]:
     """Hits in a text blob (a commit message, a patch stream); no file-name check."""
-    deny = [d.lower() for d in deny if d]
+    deny = _lower(deny)
     hits: list[Hit] = []
     for n, line in enumerate(text.splitlines(), 1):
         hits += [Hit(Path(label), n, r) for r in _scan_line(line, deny)]
@@ -176,15 +189,12 @@ def scan(
     """Hits in `paths`. Files holding NUL bytes are not scanned; they go to `skipped`.
 
     A hit with line 0 is a file-name hit (its reason starts `file name: `)."""
-    deny = [d.lower() for d in deny if d]
+    deny = _lower(deny)
     hits: list[Hit] = []
     for path in paths:
         path = Path(path)
         if names:
-            hits += [
-                Hit(path, 0, f"file name: {r}")
-                for r in _scan_line(_display_name(path, roots), deny)
-            ]
+            hits += name_hits(path, deny, shown=_display_name(path, roots))
         try:
             data = path.read_bytes()
         except OSError as exc:
@@ -263,9 +273,7 @@ def _main(argv: list[str] | None) -> int:
             except OSError as exc:
                 raise DidNotRun(f"cannot read name list: {exc}") from exc
             names = [x.decode("utf-8", "surrogateescape") for x in raw.split(b"\0") if x]
-            low = [d.lower() for d in deny]
-            hits = [Hit(Path(n), 0, f"file name: {r}") for n in names for r in _scan_line(n, low)]
-            return _report(hits)
+            return _report([h for n in names for h in name_hits(n, deny)])
         if args.stdin:
             hits = scan_text(sys.stdin.buffer.read().decode("utf-8", "replace"), deny, args.label)
             return _report(hits)

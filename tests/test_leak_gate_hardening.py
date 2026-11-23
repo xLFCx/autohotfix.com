@@ -467,3 +467,52 @@ def test_real_push_renamed_to_leaky_name_is_refused(repo, env, bare):
     git(repo, "mv", "ok.txt", "secret-host.txt", env=env)
     git(repo, "commit", "-q", "--no-verify", "-m", "rename", env=env)
     assert "file name" in _refused(push(repo, env, "main"))
+
+
+# -- fix round 4: copy detection, replace refs, label ---------------------------------------
+
+
+def test_real_push_copy_to_leaky_name_is_refused_with_copy_detection(repo, env, bare):
+    body = "some longer content so copy detection works\n" * 3
+    quick_commit(repo, env, "base.txt", body)
+    git(repo, "branch", "-M", "main", env=env)
+    git(repo, "push", "-q", "--no-verify", "origin", "main", env=env)
+    (repo / "secret-host.txt").write_text(body)
+    (repo / "base.txt").write_text(body + "changed\n")
+    git(repo, "add", "-A", env=env)
+    git(repo, "commit", "-q", "--no-verify", "-m", "copy", env=env)
+    shown = git(
+        repo, "-c", "diff.renames=copies", "log", "-1", "--name-status", "--format=", env=env
+    )
+    assert "\nC100\t" in "\n" + shown.stdout, shown.stdout  # the setting really reports a copy
+    r = git(repo, "-c", "diff.renames=copies", "push", "-q", "origin", "main", env=env, check=False)
+    assert "file name" in _refused(r)
+
+
+def test_real_push_replace_ref_does_not_hide_a_leaky_commit(repo, env, bare):
+    _base_pushed(repo, env)
+    leaky = quick_commit(repo, env, "a.txt", priv() + "\n", msg="leak")
+    git(repo, "reset", "-q", "--hard", "HEAD~1", env=env)
+    clean = quick_commit(repo, env, "a.txt", "fine\n", msg="clean")
+    git(repo, "reset", "-q", "--hard", leaky, env=env)
+    git(repo, "replace", leaky, clean, env=env)
+    r = push(repo, env, "main")
+    assert "private IPv4" in _refused(r)
+    remote = git(bare, "rev-parse", "main", env=env, check=False).stdout.strip()
+    assert remote != leaky
+
+
+def test_real_push_file_name_label_is_not_doubled(repo, env, bare):
+    _base_pushed(repo, env)
+    quick_commit(repo, env, "notes-secret-host.txt", "fine\n")
+    out = _refused(push(repo, env, "main"))
+    assert "file names of file names" not in out
+    assert "leak gate failed on file names " in out
+
+
+def test_names_from_nul_and_scan_share_file_name_hits(tmp_path, monkeypatch):
+    import tools.leak_gate as lg
+
+    assert hasattr(lg, "name_hits")
+    hits = lg.name_hits("notes-Secret-Host.txt", ["secret-host"])
+    assert hits and all(h.line == 0 and h.reason.startswith("file name: ") for h in hits)
