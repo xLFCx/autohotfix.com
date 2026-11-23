@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "version": 1,
+  "approved_by": "op",
+  "approved_at": "2026-11-23T00:00:00Z",
+  "hosts": [
+    {
+      "id": "web1",
+      "addr": "192.0.2.10",
+      "ssh_user": "autohotfix",
+      "os": "debian12",
+      "windows": {"tz": "America/Los_Angeles"}
+    }
+  ]
+}

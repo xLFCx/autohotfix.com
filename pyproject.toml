@@ -1,0 +1,23 @@
+[project]
+name = "autohotfix"
+version = "0.0.1"
+description = "Automatic, tested dependency patching for servers"
+requires-python = ">=3.12"
+license = "AGPL-3.0-only"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools]
+packages = ["autohotfix", "autohotfix.config", "autohotfix.state"]
+
+[tool.setuptools.package-data]
+"autohotfix.state" = ["migrations/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

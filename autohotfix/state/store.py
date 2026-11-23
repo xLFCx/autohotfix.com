@@ -1,0 +1,337 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""SQLite state store: config proposals and the append-only action ledger."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+from autohotfix._time import utc_now_iso
+from autohotfix.config import _path
+
+_DECISIONS = frozenset({"approved", "rejected", "superseded"})
+_MIGRATION_RE = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
+
+
+@dataclass(frozen=True)
+class Proposal:
+    id: int
+    created_at: str
+    source: str
+    host_id: str | None
+    path: str
+    value: Any
+    evidence: dict
+    status: str
+
+
+@dataclass(frozen=True)
+class LedgerRow:
+    id: int
+    at: str
+    kind: str
+    host_id: str | None
+    payload: dict
+
+
+def _now() -> str:
+    return utc_now_iso()
+
+
+def _dumps(obj: Any) -> str:
+    # allow_nan=False: NaN/Infinity are not JSON. Raises TypeError/ValueError.
+    return json.dumps(obj, allow_nan=False, sort_keys=True)
+
+
+def _check_host_id(host_id: str | None, path: str) -> None:
+    try:
+        segs = _path.parse(path)
+    except _path.PathError as e:
+        raise ValueError(f"unparseable proposal path {path!r}: {e}") from None
+    name, key = segs[0]
+    want = key if name == "hosts" and key is not None else None
+    if host_id != want:
+        raise ValueError(
+            f"host_id {host_id!r} does not match path {path!r} (expected host_id {want!r})"
+        )
+
+
+class Claim:
+    """Proposals held by Store.claim_proposals; ledger rows queued here commit with them."""
+
+    def __init__(self, proposals: list[Proposal]) -> None:
+        self.proposals = proposals
+        self._rows: list[tuple[str, str | None, str]] = []
+
+    def ledger(self, kind: str, host_id: str | None, payload: dict) -> None:
+        self._rows.append((kind, host_id, _dumps(payload)))  # serialise now: fail before commit
+
+
+class Store:
+    def __init__(self, path: Path) -> None:
+        path = Path(path)
+        # Create with 0600 before sqlite touches it, so it is never world-readable.
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        os.chmod(path, 0o600)
+        self._path = path
+        self._conn = sqlite3.connect(path, isolation_level=None, timeout=5.0)
+        try:
+            self._conn.execute("PRAGMA busy_timeout = 5000")
+            self._enable_wal()
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            self._migrate()
+            self._tighten_side_files()
+        except BaseException:
+            self._conn.close()
+            raise
+
+    def close(self) -> None:
+        self._conn.close()
+
+    # -- internals -------------------------------------------------------
+
+    def _enable_wal(self) -> None:
+        # The rollback->WAL switch needs a lock busy_timeout does not reliably
+        # wait on, so concurrent first opens retry with back-off (~5 s total).
+        deadline = time.monotonic() + 5.0
+        delay = 0.005
+        while True:
+            try:
+                self._conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if ("locked" not in msg and "busy" not in msg) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 0.1)
+
+    def _tighten_side_files(self) -> None:
+        # sqlite creates -wal/-shm with the main file's mode; enforce regardless.
+        for suffix in ("-wal", "-shm"):
+            side = self._path.with_name(self._path.name + suffix)
+            if side.exists():
+                os.chmod(side, 0o600)
+
+    def _migrations(self) -> list[tuple[str, str]]:
+        found = []
+        for entry in resources.files("autohotfix.state").joinpath("migrations").iterdir():
+            m = _MIGRATION_RE.match(entry.name)
+            if m:
+                found.append((m.group(1), entry.read_text(encoding="utf-8")))
+        return sorted(found)
+
+    def _migrate(self) -> None:
+        c = self._conn
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations "
+            "(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
+        )
+        for version, sql in self._migrations():
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                # re-check inside the write lock: another process may have applied it
+                if c.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = ?", (version,)
+                ).fetchone():
+                    c.execute("COMMIT")
+                    continue
+                # executescript would auto-commit; split on statements instead
+                self._run_script(sql)
+                c.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    (version, _now()),
+                )
+                c.execute("COMMIT")
+            except BaseException:
+                c.execute("ROLLBACK")
+                raise
+
+    def _run_script(self, sql: str) -> None:
+        # Statement-at-a-time so the surrounding transaction stays ours.
+        buf = ""
+        for line in sql.splitlines(keepends=True):
+            if line.lstrip().startswith("--"):
+                continue
+            buf += line
+            if sqlite3.complete_statement(buf):
+                self._conn.execute(buf)
+                buf = ""
+        if buf.strip():
+            raise ValueError("incomplete SQL statement in migration")
+
+    # -- proposals -------------------------------------------------------
+
+    def add_proposal(
+        self, source: str, host_id: str | None, path: str, value: Any, evidence: dict
+    ) -> int:
+        """Record an open proposal, superseding any open one with the same host_id and path.
+
+        `host_id` must agree with the path: a path starting `hosts[<id>]` needs host_id ==
+        <id> (exact), any other path needs host_id None. An unparseable path, or a mismatch,
+        raises ValueError and writes nothing.
+        """
+        _check_host_id(host_id, path)
+        value_json = _dumps(value)
+        evidence_json = _dumps(evidence)
+        c = self._conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            c.execute(
+                "UPDATE proposals SET status = 'superseded' "
+                "WHERE status = 'open' AND host_id IS ? AND path = ?",
+                (host_id, path),
+            )
+            cur = c.execute(
+                "INSERT INTO proposals (created_at, source, host_id, path, value, evidence) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (_now(), source, host_id, path, value_json, evidence_json),
+            )
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    _COLS = "id, created_at, source, host_id, path, value, evidence, status"
+
+    @staticmethod
+    def _row(r: tuple) -> Proposal:
+        return Proposal(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]), json.loads(r[6]), r[7])
+
+    def open_proposals(self, host_id: str | None = None) -> list[Proposal]:
+        sql = f"SELECT {self._COLS} FROM proposals WHERE status = 'open'"
+        args: tuple = ()
+        if host_id is not None:
+            sql += " AND host_id = ?"
+            args = (host_id,)
+        rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
+        return [self._row(r) for r in rows]
+
+    def get_proposal(self, proposal_id: int) -> Proposal:
+        """The proposal with this id, whatever its status. LookupError if unknown."""
+        r = self._conn.execute(
+            f"SELECT {self._COLS} FROM proposals WHERE id = ?", (proposal_id,)
+        ).fetchone()
+        if r is None:
+            raise LookupError(f"unknown proposal id {proposal_id}")
+        return self._row(r)
+
+    def _check_open(self, ids: list[int]) -> list[Proposal]:
+        # Caller holds the write transaction. Unknown -> LookupError, not open -> ValueError.
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate proposal ids")
+        props = [self.get_proposal(pid) for pid in ids]
+        for p in props:
+            if p.status != "open":
+                raise ValueError(f"proposal {p.id} is not open (status {p.status!r})")
+        return props
+
+    def _mark(self, ids: list[int], status: str, by: str) -> None:
+        # Caller holds the write transaction. Transitions only from 'open'.
+        marks = ",".join("?" * len(ids))
+        cur = self._conn.execute(
+            f"UPDATE proposals SET status = ?, decided_by = ?, decided_at = ? "
+            f"WHERE id IN ({marks}) AND status = 'open'",
+            (status, by, _now(), *ids),
+        )
+        if cur.rowcount != len(ids):
+            raise ValueError("a proposal is no longer open; nothing changed")
+
+    def set_proposal_status(self, ids: list[int], status: str, by: str) -> None:
+        """Decide open proposals. All-or-nothing, and only from 'open'.
+
+        LookupError for an unknown id, ValueError for a bad status, a duplicate id, or any
+        proposal that is not open (a decision is final; superseded rows stay superseded).
+        """
+        if status not in _DECISIONS:
+            raise ValueError(f"status must be one of {sorted(_DECISIONS)}, got {status!r}")
+        ids = list(ids)
+        if not ids:
+            raise ValueError("no proposals given")
+        c = self._conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            self._check_open(ids)
+            self._mark(ids, status, by)
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
+    @contextmanager
+    def claim_proposals(self, ids: list[int], status: str, by: str) -> Iterator[Claim]:
+        """Hold a write transaction while the caller acts on open proposals, then decide them.
+
+        On entry (inside BEGIN IMMEDIATE) every id must exist (LookupError) and be open
+        (ValueError). The body gets a Claim with the proposals in `ids` order and may queue
+        ledger rows. A clean exit marks them `status` and inserts the queued rows in the SAME
+        transaction, then commits. Any exception rolls everything back and propagates.
+
+        While the claim is held, every other writer (add_proposal, another decision) waits
+        (busy_timeout), so a claimed proposal cannot be superseded or decided underneath.
+        """
+        if status not in _DECISIONS:
+            raise ValueError(f"status must be one of {sorted(_DECISIONS)}, got {status!r}")
+        ids = list(ids)
+        if not ids:
+            raise ValueError("no proposals given")
+        c = self._conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            claim = Claim(self._check_open(ids))
+            yield claim
+            self._mark(ids, status, by)
+            for kind, host_id, payload_json in claim._rows:
+                c.execute(
+                    "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, ?, ?)",
+                    (_now(), kind, host_id, payload_json),
+                )
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
+    # -- ledger ----------------------------------------------------------
+
+    def ledger_append(self, kind: str, host_id: str | None, payload: dict) -> int:
+        payload_json = _dumps(payload)
+        c = self._conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            cur = c.execute(
+                "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, ?, ?)",
+                (_now(), kind, host_id, payload_json),
+            )
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
+    def ledger(self, host_id: str | None = None, since: datetime | None = None) -> list[LedgerRow]:
+        sql = "SELECT id, at, kind, host_id, payload FROM ledger WHERE 1=1"
+        args: list[Any] = []
+        if host_id is not None:
+            sql += " AND host_id = ?"
+            args.append(host_id)
+        if since is not None:
+            if since.tzinfo is None or since.utcoffset() is None:
+                raise ValueError("since must be timezone-aware")
+            sql += " AND at >= ?"
+            args.append(since.astimezone(UTC).isoformat(timespec="microseconds"))
+        rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
+        return [LedgerRow(r[0], r[1], r[2], r[3], json.loads(r[4])) for r in rows]
