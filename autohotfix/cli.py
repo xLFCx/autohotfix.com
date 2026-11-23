@@ -4,7 +4,12 @@
 
 Exit codes (decision 0021): 0 passed (or a successful --plan-only), 1 failed, 2 did_not_run.
 Any problem with arguments, config, host state or an unexpected exception is did_not_run
-(2) with the reason on stderr: a traceback exit 1 would read as "failed".
+(2) with the reason on stderr: a traceback exit 1 would read as "failed". An unexpected
+exception raised by apply_pip itself (it already contains write-phase errors and reports
+those as a failed result) is reported did_not_run.
+--plan-only runs preview_pip (preview + registry + decide, never writes): exit 0 when the
+preview ran and the verdict is apply/wait/refuse/hold (the verdict is in the JSON), 2 when
+the verdict or the preview is did_not_run, 1 when the preview itself changed the target.
 Stdout carries exactly one JSON object and nothing else.
 """
 
@@ -21,7 +26,7 @@ from autohotfix.config import ConfigError, load_live
 from autohotfix.config.access import is_paused
 from autohotfix.config.model import Host
 from autohotfix.engine.decide import Row, Waivers
-from autohotfix.lanes.pip import PlanFailed, apply_pip, plan_pip
+from autohotfix.lanes.pip import apply_pip, preview_pip
 from autohotfix.lanes.result import LaneResult
 from autohotfix.registry import Fetcher, UrllibFetcher
 from autohotfix.state.store import Store
@@ -79,7 +84,7 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _payload(res: LaneResult, changes: list[dict] | None = None) -> dict:
+def _payload(res: LaneResult) -> dict:
     d = res.decision
     return {
         "outcome": res.outcome,
@@ -91,9 +96,7 @@ def _payload(res: LaneResult, changes: list[dict] | None = None) -> dict:
             "reason": d.reason,
             "eligible_at": d.eligible_at.isoformat() if d.eligible_at else None,
         },
-        "changes": changes
-        if changes is not None
-        else [asdict(c) for c in (d.changes if d else ())],
+        "changes": [asdict(c) for c in (d.changes if d else ())],
         "steps": [asdict(s) for s in res.steps],
         "backups": list(res.backups),
         "root_drift": list(res.root_drift),
@@ -143,23 +146,23 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
     try:
         runner = _make_runner(host, a.key, a.known_hosts)
         if a.plan_only:
-            try:
-                changes = plan_pip(runner, tree, row)
-                payload = {
-                    **_refusal("-"),
-                    "outcome": "passed",
-                    "all_checks_ran": True,
-                    "steps": [],
-                    "changes": [asdict(c) for c in changes],
-                }
-            except PlanFailed as e:
-                payload = _payload(e.result)
+            res = preview_pip(
+                runner, tree, row, _make_fetcher(), now, cfg.global_.min_release_age_h, Waivers()
+            )
+            payload = _payload(res) | {"mode": "preview"}
+            d = res.decision
+            if d is not None and d.verdict != "did_not_run" and res.outcome != "failed":
+                code = 0  # the preview ran; wait/refuse/hold are verdicts, not failures
+            else:
+                code = _EXIT[res.outcome]
+            payload["_kind"] = kind
+            return code, payload, None
         else:
             res = apply_pip(
                 runner, tree, row, _make_fetcher(), now, cfg.global_.min_release_age_h,
                 Waivers(), tag,
             )  # fmt: skip
-            payload = _payload(res)
+            payload = _payload(res) | {"mode": "apply"}
     except Exception as e:  # noqa: BLE001 - never a traceback exit 1
         msg = f"{type(e).__name__}: {e}"
         return 2, _refusal(msg) | {"_kind": kind}, msg
@@ -180,6 +183,11 @@ def main(argv: list[str] | None = None) -> int:
         return code
     kind = payload.pop("_kind")
     try:
+        text = json.dumps(payload, sort_keys=True) + "\n"
+    except (TypeError, ValueError) as e:
+        sys.stderr.write(f"autohotfix: cannot serialise the result: {type(e).__name__}: {e}\n")
+        return 2
+    try:
         store = Store(a.state)
         try:
             store.ledger_append(kind, a.host, payload)
@@ -188,5 +196,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as e:  # noqa: BLE001
         sys.stderr.write(f"autohotfix: ledger write failed: {type(e).__name__}: {e}\n")
         code = 2 if code == 0 else code
-    sys.stdout.write(json.dumps(payload, sort_keys=True) + "\n")
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"autohotfix: cannot write the result: {type(e).__name__}: {e}\n")
+        return 2
     return code

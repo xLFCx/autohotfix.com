@@ -13,6 +13,7 @@ import pytest
 
 from autohotfix import cli
 from autohotfix.approve import bootstrap
+from autohotfix.registry import FetchError
 from autohotfix.state.store import Store
 from tests.lanes.test_pip_lane import (
     UNREACH,
@@ -21,8 +22,17 @@ from tests.lanes.test_pip_lane import (
     Script,
     good_fetcher,
     ok,
+    pypi_body,
+    url,
 )
 from tests.test_minors import _full
+
+_URL = url("examplepkg", "1.2.3")
+
+
+def _body(**kw):
+    return pypi_body("examplepkg", "1.2.3", **kw)
+
 
 NOW = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
 TREE = "/srv/exampleapp"
@@ -169,19 +179,66 @@ def test_young_release_is_a_refusal_did_not_run(env, capsys):
     assert doc["decision"]["eligible_at"] is not None
 
 
-def test_plan_only_installs_nothing_and_records_plan_row(env, capsys):
-    """decision 0015: a preview is proven to write nothing; plan-only never installs."""
-    env.use(Script().stop_after("fp_after_plan"))
+def _preview_script():
+    return Script().stop_after("fp_after_plan")
+
+
+def _no_writes(env):
+    bad = ("cp", "touch", "tee", "rm")
+    assert not any(c.argv[0] in bad or "--no-deps" in c.argv for c in env.runner.calls)
+
+
+def test_preview_apply_exits_0_writes_nothing_and_records_plan_row(env, capsys):
+    """decision 0015: a preview is proven to write nothing; it never backs up or installs."""
+    env.use(_preview_script())
     code, out, _ = _run(env, capsys, "--plan-only")
     assert code == 0
     doc = json.loads(out)
-    assert doc["outcome"] == "passed"
+    assert doc["mode"] == "preview" and doc["outcome"] == "passed"
+    assert doc["decision"]["verdict"] == "apply"
     assert doc["changes"] == [{"name": "examplepkg", "old": "1.2.0", "new": "1.2.3"}]
     env.runner.assert_done()
-    assert not any(c.argv[:1] == ["cp"] or "--no-deps" in c.argv for c in env.runner.calls)
-    assert env.fetcher.calls == []
+    _no_writes(env)
+    assert env.fetcher.calls != []
     (row,) = env.rows()
-    assert row.kind == "lane_pip_plan"
+    assert row.kind == "lane_pip_plan" and row.payload["mode"] == "preview"
+
+
+def test_preview_wait_for_young_release_exits_0_with_verdict(env, capsys):
+    """decision 0002: preview shows a young release as wait (exit 0), never as passed-to-apply."""
+    env.use(_preview_script())
+    env.fetcher = FakeFetcher({_URL: _body(uploaded="2026-11-23T11:00:00Z")})
+    code, out, _ = _run(env, capsys, "--plan-only")
+    doc = json.loads(out)
+    assert code == 0 and doc["decision"]["verdict"] == "wait"
+    assert doc["decision"]["eligible_at"] is not None and doc["outcome"] != "passed"
+    _no_writes(env)
+
+
+def test_preview_refuse_for_yanked_release_exits_0_with_verdict(env, capsys):
+    """decision 0003: a yanked release previews as refuse."""
+    env.use(_preview_script())
+    env.fetcher = FakeFetcher({_URL: _body(yanked=True)})
+    code, out, _ = _run(env, capsys, "--plan-only")
+    assert code == 0 and json.loads(out)["decision"]["verdict"] == "refuse"
+    _no_writes(env)
+
+
+def test_preview_lookup_failure_exits_2(env, capsys):
+    """decision 0004: a failed registry lookup is did_not_run (exit 2) in a preview too."""
+    env.use(_preview_script())
+    env.fetcher = FakeFetcher({_URL: FetchError(_URL, "boom")})
+    code, out, _ = _run(env, capsys, "--plan-only")
+    doc = json.loads(out)
+    assert code == 2 and doc["decision"]["verdict"] == "did_not_run"
+    _no_writes(env)
+
+
+def test_main_survives_unserialisable_payload(env, capsys, monkeypatch):
+    """decision 0020: a JSON error is exit 2 with a message, never a traceback exit 1."""
+    monkeypatch.setattr(cli, "_payload", lambda *a, **k: {"outcome": "passed", "x": object()})
+    code, out, err = _run(env, capsys)
+    assert code == 2 and out == "" and "Traceback" not in err and err.strip()
 
 
 def test_plan_failure_exits_2(env, capsys):

@@ -93,38 +93,53 @@ def test_pip_lane_plan_then_apply_then_restore(tmp_path):
     def installed() -> str:
         code = f"import importlib.metadata as m; print(m.version({name!r}))"
         res = r.run([py, "-I", "-c", code], as_user=owner)
-        assert res.rc == 0, res.stderr
+        assert res.rc == 0 and res.stdout.strip(), res.stderr
         return res.stdout.decode().strip()
 
-    orig_manifest = r.run(["cat", "--", manifest], as_user=owner).stdout
+    def read_manifest() -> bytes:
+        res = r.run(["cat", "--", manifest], as_user=owner)
+        assert res.rc == 0 and res.stdout, f"cannot read the manifest: {res.stderr!r}"
+        return res.stdout
+
+    # Every original read is checked BEFORE anything is changed: a failed read must never
+    # become the "original" that the restore writes back.
+    orig_manifest = read_manifest()
     orig_version = installed()
     tag = "labtest"
-    backup = None
+    want = os.environ["AHF_LAB_PKG"].partition("==")[2]
     try:
         cfg = _config(tmp_path)
         rc, plan = _cli(tmp_path, cfg, "--plan-only")
-        assert rc == 0 and plan["outcome"] == "passed"
+        assert rc == 0 and plan["mode"] == "preview", plan
+        assert plan["decision"]["verdict"] == "apply", plan["decision"]
         norm = name.lower().replace("_", "-")
         assert [c for c in plan["changes"] if c["name"] == norm], plan["changes"]
-        assert (
-            installed() == orig_version
-            and r.run(["cat", "--", manifest], as_user=owner).stdout == orig_manifest
-        )
+        assert installed() == orig_version and read_manifest() == orig_manifest
 
         rc, res = _cli(tmp_path, cfg, "--tag", tag)
-        backup = (res.get("backups") or [None])[0]
         assert rc == 0 and res["outcome"] == "passed", res
-        assert installed() == os.environ["AHF_LAB_PKG"].partition("==")[2]
+        assert installed() == want
     finally:
-        # Restore the lab: package, manifest, backup, marker.
-        r.run(
-            [py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:", "--no-input",
-             "--disable-pip-version-check", f"{name}=={orig_version}"],
-            as_user=owner, timeout=600,
-        )  # fmt: skip
-        r.run(["tee", "--", manifest], as_user=owner, input=orig_manifest)
-        if backup:
-            r.run(["rm", "-f", "--", backup], as_user=owner)
-        r.run(["rm", "-f", "--", f"{tree}/.autohotfix-marker-{tag}"], as_user=owner)
+        errors: list[str] = []
+
+        def restore(label: str, argv: list[str], **kw) -> None:
+            try:
+                res = r.run(argv, as_user=owner, **kw)
+                if res.rc != 0:
+                    errors.append(f"{label}: rc {res.rc} {res.stderr[-200:]!r}")
+            except Exception as e:  # noqa: BLE001 - keep restoring the rest
+                errors.append(f"{label}: {type(e).__name__}: {e}")
+
+        pipcmd = [py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:"]
+        pipcmd += ["--no-input", "--disable-pip-version-check", f"{name}=={orig_version}"]
+        restore("pip", pipcmd, timeout=600)
+        restore("manifest", ["tee", "--", manifest], input=orig_manifest)
+        restore("backup", ["sh", "-c", f'rm -f -- "$1".bak.*-{tag}', "sh", manifest])
+        restore("marker", ["rm", "-f", "--", f"{tree}/.autohotfix-marker-{tag}"])
+    assert not errors, errors
     assert installed() == orig_version
-    assert r.run(["cat", "--", manifest], as_user=owner).stdout == orig_manifest
+    assert read_manifest() == orig_manifest
+    left = r.run(
+        ["sh", "-c", f'ls -a "$1" | grep -E "bak.*{tag}|marker-{tag}" || true', "sh", tree]
+    )
+    assert left.stdout.strip() == b"", left.stdout

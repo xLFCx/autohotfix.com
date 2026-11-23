@@ -40,7 +40,7 @@ from autohotfix.registry import Fetcher, FetchError, LookupFailed, ReleaseInfo, 
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
 from autohotfix.versions import normalize_name
 
-__all__ = ["FINGERPRINT_SNIPPET", "PlanFailed", "apply_pip", "plan_pip"]
+__all__ = ["FINGERPRINT_SNIPPET", "PlanFailed", "apply_pip", "plan_pip", "preview_pip"]
 
 _TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
 _PIP_QUIET = ("--no-input", "--disable-pip-version-check")
@@ -434,18 +434,15 @@ def plan_pip(runner: Runner, tree: Tree, row: Row) -> tuple[Change, ...]:
         raise PlanFailed(lane.result("did_not_run", False, None)) from e
 
 
-def apply_pip(
-    runner: Runner,
-    tree: Tree,
+def _decide_phase(
+    lane: _Lane,
     row: Row,
     fetcher: Fetcher,
     now: datetime,
     min_age_h: int,
     waivers: Waivers,
-    tag: str,
-) -> LaneResult:
-    _check_args(tree, row, tag, now)
-    lane = _Lane(runner, tree)
+) -> tuple[_Plan, Decision] | LaneResult:
+    """Preview + registry + decide. Writes nothing. A LaneResult means stop with that result."""
     try:
         plan = lane.plan(row)
         facts = _facts(fetcher, plan.changes)
@@ -462,4 +459,44 @@ def apply_pip(
         # refuse/wait/hold: a complete verdict, nothing attempted (0024).
         return lane.result("did_not_run", decision.verdict != "did_not_run", decision)
     lane.step("decide", True, f"apply: {decision.reason}")
-    return lane.write(plan, decision, now, tag)
+    return plan, decision
+
+
+def preview_pip(
+    runner: Runner,
+    tree: Tree,
+    row: Row,
+    fetcher: Fetcher,
+    now: datetime,
+    min_age_h: int,
+    waivers: Waivers,
+) -> LaneResult:
+    """Everything apply_pip does before its first write, and nothing after: never writes.
+
+    Outcome "passed" means the preview ran and the verdict is `apply`; a wait/refuse/hold is
+    did_not_run with all_checks_ran True (as in apply_pip); the decision is always returned.
+    """
+    _check_args(tree, row, None, now)
+    lane = _Lane(runner, tree)
+    out = _decide_phase(lane, row, fetcher, now, min_age_h, waivers)
+    if isinstance(out, LaneResult):
+        return out
+    return lane.result("passed", not lane.incomplete, out[1])
+
+
+def apply_pip(
+    runner: Runner,
+    tree: Tree,
+    row: Row,
+    fetcher: Fetcher,
+    now: datetime,
+    min_age_h: int,
+    waivers: Waivers,
+    tag: str,
+) -> LaneResult:
+    _check_args(tree, row, tag, now)
+    lane = _Lane(runner, tree)
+    out = _decide_phase(lane, row, fetcher, now, min_age_h, waivers)
+    if isinstance(out, LaneResult):
+        return out
+    return lane.write(out[0], out[1], now, tag)
