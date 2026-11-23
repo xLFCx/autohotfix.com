@@ -74,6 +74,16 @@ def test_bootstrap_invalid_writes_nothing(tmp_path, store):
     assert not [p for p in d.iterdir() if p.name.startswith(".tmp")]
 
 
+def _raw_proposal(store, host_id, path, value):
+    """Insert an open proposal bypassing add_proposal's checks (defence-in-depth tests)."""
+    cur = store._conn.execute(
+        "INSERT INTO proposals (created_at, source, host_id, path, value, evidence) "
+        "VALUES ('2026-11-23T00:00:00.000000+00:00', 'raw', ?, ?, ?, '{}')",
+        (host_id, path, json.dumps(value)),
+    )
+    return cur.lastrowid
+
+
 def _pickup_prop(store, value="reload", path="hosts[web1].units[app-web.service].pickup"):
     return store.add_proposal("watcher", "web1", path, value, {})
 
@@ -153,7 +163,8 @@ def test_plain_dotted_path_global(cfg, store):
     ],
 )
 def test_bad_paths_raise_configerror_and_change_nothing(cfg, store, path):
-    pid = store.add_proposal("w", "web1", path, "x", {})
+    # raw row: add_proposal refuses unparseable paths, but approve must still defend itself
+    pid = _raw_proposal(store, None, path, "x")
     with pytest.raises(ConfigError) as ei:
         approve(store, cfg, [pid], "a", 1)
     assert ei.value.json_path == path
@@ -211,7 +222,8 @@ def test_multiprocess_race_exactly_one_wins(tmp_path):
         "global.reboot_parallel",
     ]
     vals = ["g", False, "g2", 3]
-    pids = [s.add_proposal("w", None, p, v, {}) for p, v in zip(paths, vals)]
+    hids = ["web1", "web1", "web2", None]
+    pids = [s.add_proposal("w", h, p, v, {}) for h, p, v in zip(hids, paths, vals)]
     s.close()
     barrier = ctx.Manager().Barrier(n)
     with ctx.Pool(n) as pool:
@@ -335,8 +347,9 @@ def test_bad_proposal_sets(cfg, store, case):
     a = _pickup_prop(store)
     b = store.add_proposal("w", "web1", "hosts[web1].reboot", "never", {})
     store.set_proposal_status([b], "rejected", "x")
-    c = store.add_proposal("w", "web2", "hosts[web1].sudo", False, {})
-    d = store.add_proposal("w2", "web3", "hosts[web1].sudo", True, {})  # other host_id: both open
+    c = store.add_proposal("w", "web1", "hosts[web1].sudo", False, {})
+    # add_proposal cannot produce two open rows on one path any more; approve still refuses
+    d = _raw_proposal(store, "web1", "hosts[web1].sudo", True)
     ids, exc = {
         "missing": ([a, 9999], LookupError),
         "notopen": ([a, b], ValueError),

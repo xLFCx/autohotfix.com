@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from autohotfix._time import utc_now_iso
+from autohotfix.config import _path
 
 _DECISIONS = frozenset({"approved", "rejected", "superseded"})
 _MIGRATION_RE = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
@@ -51,6 +52,19 @@ def _now() -> str:
 def _dumps(obj: Any) -> str:
     # allow_nan=False: NaN/Infinity are not JSON. Raises TypeError/ValueError.
     return json.dumps(obj, allow_nan=False, sort_keys=True)
+
+
+def _check_host_id(host_id: str | None, path: str) -> None:
+    try:
+        segs = _path.parse(path)
+    except _path.PathError as e:
+        raise ValueError(f"unparseable proposal path {path!r}: {e}") from None
+    name, key = segs[0]
+    want = key if name == "hosts" and key is not None else None
+    if host_id != want:
+        raise ValueError(
+            f"host_id {host_id!r} does not match path {path!r} (expected host_id {want!r})"
+        )
 
 
 class Claim:
@@ -162,6 +176,13 @@ class Store:
     def add_proposal(
         self, source: str, host_id: str | None, path: str, value: Any, evidence: dict
     ) -> int:
+        """Record an open proposal, superseding any open one with the same host_id and path.
+
+        `host_id` must agree with the path: a path starting `hosts[<id>]` needs host_id ==
+        <id> (exact), any other path needs host_id None. An unparseable path, or a mismatch,
+        raises ValueError and writes nothing.
+        """
+        _check_host_id(host_id, path)
         value_json = _dumps(value)
         evidence_json = _dumps(evidence)
         c = self._conn

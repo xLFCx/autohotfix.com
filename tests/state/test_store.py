@@ -81,17 +81,17 @@ def test_proposal_roundtrip_keeps_types(store):
 
 
 def test_open_proposals_filters_by_host(store):
-    store.add_proposal("s", "h1", "p", 1, {})
-    store.add_proposal("s", "h2", "p", 2, {})
+    store.add_proposal("s", "h1", "hosts[h1].p", 1, {})
+    store.add_proposal("s", "h2", "hosts[h2].p", 2, {})
     store.add_proposal("s", None, "p", 3, {})
     assert [p.value for p in store.open_proposals("h1")] == [1]
     assert len(store.open_proposals()) == 3
 
 
 def test_supersede_same_host_and_path(store):
-    a = store.add_proposal("s", "h1", "p", 1, {})
-    other = store.add_proposal("s", "h1", "q", 1, {})
-    b = store.add_proposal("s", "h1", "p", 2, {})
+    a = store.add_proposal("s", "h1", "hosts[h1].p", 1, {})
+    other = store.add_proposal("s", "h1", "hosts[h1].q", 1, {})
+    b = store.add_proposal("s", "h1", "hosts[h1].p", 2, {})
     open_ids = {p.id for p in store.open_proposals()}
     assert open_ids == {b, other}
     row = store._conn.execute("select status from proposals where id=?", (a,)).fetchone()
@@ -100,22 +100,22 @@ def test_supersede_same_host_and_path(store):
 
 def test_supersede_null_host_uses_is_semantics(store):
     a = store.add_proposal("s", None, "p", 1, {})
-    h = store.add_proposal("s", "h1", "p", 1, {})
+    h = store.add_proposal("s", "h1", "hosts[h1].p", 1, {})
     b = store.add_proposal("s", None, "p", 2, {})
     assert {p.id for p in store.open_proposals()} == {h, b}
     assert a not in {p.id for p in store.open_proposals()}
 
 
 def test_decided_proposal_not_superseded(store):
-    a = store.add_proposal("s", "h1", "p", 1, {})
+    a = store.add_proposal("s", "h1", "hosts[h1].p", 1, {})
     store.set_proposal_status([a], "approved", "op")
-    store.add_proposal("s", "h1", "p", 2, {})
+    store.add_proposal("s", "h1", "hosts[h1].p", 2, {})
     st = store._conn.execute("select status from proposals where id=?", (a,)).fetchone()[0]
     assert st == "approved"
 
 
 def test_set_status_records_who_and_when(store):
-    a = store.add_proposal("s", "h1", "p", 1, {})
+    a = store.add_proposal("s", "h1", "hosts[h1].p", 1, {})
     store.set_proposal_status([a], "rejected", "alice")
     r = store._conn.execute(
         "select status, decided_by, decided_at from proposals where id=?", (a,)
@@ -126,7 +126,7 @@ def test_set_status_records_who_and_when(store):
 
 
 def test_set_status_unknown_id_changes_nothing(store):
-    a = store.add_proposal("s", "h1", "p", 1, {})
+    a = store.add_proposal("s", "h1", "hosts[h1].p", 1, {})
     with pytest.raises(LookupError):
         store.set_proposal_status([a, 9999], "approved", "op")
     assert [p.id for p in store.open_proposals()] == [a]
@@ -136,7 +136,7 @@ def test_set_status_unknown_id_changes_nothing(store):
 
 @pytest.mark.parametrize("bad", ["open", "bogus", ""])
 def test_set_status_rejects_bad_status(store, bad):
-    a = store.add_proposal("s", "h1", "p", 1, {})
+    a = store.add_proposal("s", "h1", "hosts[h1].p", 1, {})
     with pytest.raises(ValueError):
         store.set_proposal_status([a], bad, "op")
     assert len(store.open_proposals()) == 1
@@ -144,14 +144,14 @@ def test_set_status_rejects_bad_status(store, bad):
 
 def test_add_proposal_non_json_raises_before_writing(store):
     with pytest.raises(TypeError):
-        store.add_proposal("s", "h1", "p", {1, 2}, {})
+        store.add_proposal("s", "h1", "hosts[h1].p", {1, 2}, {})
     with pytest.raises(TypeError):
-        store.add_proposal("s", "h1", "p", 1, {"x": object()})
+        store.add_proposal("s", "h1", "hosts[h1].p", 1, {"x": object()})
     with pytest.raises(ValueError):
-        store.add_proposal("s", "h1", "p", float("nan"), {})
-    prior = store.add_proposal("s", "h1", "p", 1, {})
+        store.add_proposal("s", "h1", "hosts[h1].p", float("nan"), {})
+    prior = store.add_proposal("s", "h1", "hosts[h1].p", 1, {})
     with pytest.raises(TypeError):
-        store.add_proposal("s", "h1", "p", {1}, {})
+        store.add_proposal("s", "h1", "hosts[h1].p", {1}, {})
     # failed add must not have superseded the earlier one
     assert [p.id for p in store.open_proposals()] == [prior]
     assert store._conn.execute("select count(*) from proposals").fetchone()[0] == 1
@@ -346,3 +346,37 @@ def test_duplicate_ids_in_status_change_refused(store):
     with pytest.raises(ValueError):
         store.set_proposal_status([a, a], "approved", "op")
     assert _status(store, a) == "open"
+
+
+# -- I6: host_id must agree with the path's hosts[<id>] selector -------------------
+
+
+def test_host_path_must_match_host_id(store):
+    store.add_proposal("s", "web1", "hosts[web1].reboot", "never", {})
+    with pytest.raises(ValueError):
+        store.add_proposal("s", "web2", "hosts[web1].reboot", "never", {})
+    with pytest.raises(ValueError):
+        store.add_proposal("s", None, "hosts[web1].reboot", "never", {})
+    with pytest.raises(ValueError):
+        store.add_proposal("s", "WEB1", "hosts[web1].reboot", "never", {})
+
+
+def test_non_host_path_needs_null_host_id(store):
+    store.add_proposal("s", None, "global.min_release_age_h", 48, {})
+    with pytest.raises(ValueError):
+        store.add_proposal("s", "web1", "global.min_release_age_h", 48, {})
+    with pytest.raises(ValueError):
+        store.add_proposal("s", "web1", "hosts", [], {})  # plain 'hosts', no selector
+
+
+@pytest.mark.parametrize("bad", ["", "hosts[web1.reboot", "a..b", "a]"])
+def test_unparseable_path_refused_at_add(store, bad):
+    with pytest.raises(ValueError):
+        store.add_proposal("s", None, bad, 1, {})
+
+
+def test_refused_add_changes_nothing(store):
+    a = store.add_proposal("s", "web1", "hosts[web1].reboot", "never", {})
+    with pytest.raises(ValueError):
+        store.add_proposal("s", "web2", "hosts[web1].reboot", "allowed", {})
+    assert [p.id for p in store.open_proposals()] == [a]
