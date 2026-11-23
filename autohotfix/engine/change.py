@@ -105,9 +105,16 @@ def _before_any_write(
     d = pre.decision
     if pre.outcome != "passed" or d is None or d.verdict != "apply":
         verdict = d.verdict if d is not None else "none"
+        if pre.outcome == "failed":
+            # decision 0015: the preview changed the target. A failure, not a refusal: the
+            # lane's steps say what happened (final review M1).
+            return ChangeResult(
+                "failed", pre.all_checks_ran, pre, (), "not_needed", (), None, False
+            )
         why = f"preview did not reach apply (verdict {verdict})"
-        outcome: Outcome = "failed" if pre.outcome == "failed" else "did_not_run"
-        return ChangeResult(outcome, pre.all_checks_ran, pre, (), "not_needed", (), why, False)
+        return ChangeResult(
+            "did_not_run", pre.all_checks_ran, pre, (), "not_needed", (), why, False
+        )
     changed = _changed(d)
     for u, st in zip(units, states, strict=True):
         try:

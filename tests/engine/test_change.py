@@ -564,3 +564,18 @@ def test_on_write_start_failure_is_did_not_run_and_writes_nothing():
     assert res.refused is not None and "database is locked" in res.refused
     assert "record the change start" in res.refused
     assert _writes(r) == [] and res.host_hold is False
+
+
+def test_preview_that_changed_the_target_is_failed_not_a_refusal():
+    """Final review M1 / decision 0015: a preview that wrote is `failed`, and a failure is
+    not a refusal: refused is None (the lane's steps say what happened)."""
+    from tests.lanes.test_pip_lane import fp as fp_
+
+    s = Script().result("fp_after_plan", fp_(mtime=1_700_000_000_000_000_001))
+    s.stop_after("fp_after_plan")
+    res, r = go([*preflight(), *probe(), *preview(s)])
+    assert res.outcome == "failed"
+    assert res.refused is None
+    assert res.lane is not None and res.lane.outcome == "failed"
+    assert res.rollback == "not_needed" and res.host_hold is False
+    assert _writes(r) == []
