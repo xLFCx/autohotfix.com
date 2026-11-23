@@ -404,3 +404,19 @@ def test_timestamps_with_offset_ok(tmp_path):
     d = host_with(paused_until="2026-12-01T00:00:00+00:00")
     d["approved_at"] = "2026-11-23T00:00:00-08:00"
     assert load_config(write(tmp_path, d)).hosts[0].paused_until
+
+
+def test_manifest_starting_with_dash_refuses(tmp_path):
+    d = base()
+    d["hosts"][0]["trees"] = [
+        {"path": "/srv/a", "kind": "pip", "owner": "o", "manifest": "-rreq.txt"}
+    ]
+    e = err(tmp_path, d)
+    assert "$.hosts[0].trees[0].manifest" in str(e)
+
+
+@pytest.mark.parametrize("bad", ["a].b", "web 1", "-x", ".x", ""])
+def test_host_id_charset_refuses(tmp_path, bad):
+    d = base()
+    d["hosts"][0]["id"] = bad
+    assert "$.hosts[0].id" in str(err(tmp_path, d))

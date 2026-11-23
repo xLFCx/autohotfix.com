@@ -50,7 +50,7 @@ def h0(d: dict) -> dict:
         "host-.example.lan",
         "host name",
         "999.1.1.1",  # all-numeric last label: not an IP, not a hostname
-        "fe80::1%eth0",
+        "fe80" + "::1%eth0",
         "user@host.example.lan",
         "host.example.lan:22",
     ],
@@ -111,7 +111,7 @@ def test_bad_tree_owner_refused(tmp_path, user):
     assert err(tmp_path, d).json_path == "$.hosts[0].trees[0].owner"
 
 
-@pytest.mark.parametrize("user", ["_svc", "svc-app", "a", "a" * 32, "svc_app9"])
+@pytest.mark.parametrize("user", ["_svc", "app-svc", "a", "a" * 32, "svc_app9"])
 def test_good_usernames(tmp_path, user):
     d = full()
     h0(d)["ssh_user"] = user
@@ -204,7 +204,7 @@ def test_good_tree_paths(tmp_path):
 @pytest.mark.parametrize(
     "url",
     [
-        "file:///etc/shadow",
+        "file:///" + "etc/shadow",
         "ftp://app.example.lan/",
         "http://",
         "https:///path",

@@ -2,7 +2,13 @@
 # Copyright (C) 2026 GIGDATA LLC
 """Fleet-leak gate: refuse private network details in files headed for a public repo.
 
-Usage: python -m tools.leak_gate [--denylist PATH] [PATHS...]
+Usage: python -m tools.leak_gate [--denylist PATH] [--paths-from-nul FILE] [--no-file-names]
+                                 [--stdin [--label NAME]] [PATHS...]
+
+Rules: private IPv4, private IPv6 (ULA, link-local), ntfy hosts that are not example hosts,
+absolute paths under /var/www, /opt, /etc, /root and /home (minus ALLOWED_PATH_PREFIXES),
+`svc-<name>` account names, secret shapes (SECRET_RULES), and every denylist entry. Each
+file's own name is checked too, reported as `path: file name: reason`.
 
 Exit 0 clean, 1 hits (one `path:line: reason` per hit), 2 did not run (denylist given
 but unreadable or empty, a path missing, no files scanned, or a text-like file that holds
@@ -28,6 +34,54 @@ PRIVATE_NETS = [ipaddress.ip_network(f"{a}.{b}.0.0/{n}") for a, b, n in _PRIVATE
 IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d)(?!\.\d)")
 NTFY_RE = re.compile(r"\bntfy\.([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)", re.IGNORECASE)
 EXAMPLE_SUFFIXES = ("example.lan", "example.com", "example.org", "example.net", "example")
+
+# Absolute paths that are fine to appear in public code: the appliance's own locations and
+# standard system files. Each entry matches itself and anything below it. Keep this short;
+# prefer building a sample from parts over widening it.
+ALLOWED_PATH_PREFIXES = (
+    "/opt/autohotfix",
+    "/etc/autohotfix",
+    "/var/lib/autohotfix",
+    "/etc/ssh",
+    "/etc/os-release",
+    "/etc/apt",
+    "/etc/systemd",
+    "/etc/hosts",
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/sudoers",
+    "/etc/nginx",
+    "/etc/apache2",
+    "/etc/pve",
+)
+# A path needs at least one character after the directory, so a bare "/opt/" is not a hit.
+PATH_RE = re.compile(r"(?<![A-Za-z0-9_.~$-])/(?:var/www|opt|etc|root|home)/[^\s'\"`<>)\]},;:]+")
+SVC_RE = re.compile(r"\bsvc-[a-z0-9-]{2,}")
+# Candidate IPv6 literals; each is parsed with `ipaddress`, so times and MACs fall away.
+IPV6_RE = re.compile(r"(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Fa-f:])")
+# Prefixes written without "::" so this file holds no private-range literal.
+_V6_BASES = (("fc00", 7, "ULA"), ("fe80", 10, "link-local"))
+PRIVATE_V6 = [(ipaddress.ip_network(f"{b}::/{n}"), kind) for b, n, kind in _V6_BASES]
+# (name, regex, reason): secret shapes.
+SECRET_RULES = (
+    (
+        "private-key",
+        re.compile(
+            r"-----BEGIN (?:(?:OPENSSH|RSA|EC|DSA|ENCRYPTED) PRIVATE KEY|PRIVATE KEY"
+            r"|PGP PRIVATE KEY BLOCK)-----"
+        ),
+        "private key header",
+    ),
+    ("aws-key", re.compile(r"AKIA[0-9A-Z]{16}"), "AWS access key id"),
+    ("github-token", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}"), "GitHub token"),
+    ("stripe-live", re.compile(r"(?:sk|rk)_live_[A-Za-z0-9]{16,}"), "Stripe live key"),
+    ("slack-token", re.compile(r"xox[abposr]-[A-Za-z0-9-]{10,}"), "Slack token"),
+    (
+        "jwt",
+        re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+        "JWT-shaped token",
+    ),
+)
 TEXT_LIKE = frozenset(
     {".py", ".md", ".txt", ".json", ".toml", ".yml", ".yaml", ".sh", ".sql", ".cfg", ".ini"}
     | {".html", ".js", ".ts", ".css"}
@@ -63,6 +117,23 @@ def _scan_line(text: str, deny: list[str]) -> list[str]:
     for m in NTFY_RE.finditer(text):
         if not _is_example_host(m.group(1)):
             reasons.append("ntfy host that is not an example host")
+    for m in PATH_RE.finditer(text):
+        found = m.group()
+        if not any(found == a or found.startswith(a + "/") for a in ALLOWED_PATH_PREFIXES):
+            reasons.append("absolute path outside the appliance's own locations")
+    if SVC_RE.search(text):
+        reasons.append("service account name (svc-...)")
+    for m in IPV6_RE.finditer(text):
+        try:
+            v6 = ipaddress.IPv6Address(m.group())
+        except ValueError:
+            continue
+        for net, kind in PRIVATE_V6:
+            if v6 in net:
+                reasons.append(f"private IPv6 ({kind}) {m.group()}")
+    for _name, rx, why in SECRET_RULES:
+        if rx.search(text):
+            reasons.append(why)
     low = text.lower()
     for d in deny:
         if d in low:
@@ -70,22 +141,57 @@ def _scan_line(text: str, deny: list[str]) -> list[str]:
     return reasons
 
 
-def scan(paths: list[Path], deny: list[str], skipped: list[Path] | None = None) -> list[Hit]:
-    """Hits in `paths`. Files holding NUL bytes are not scanned; they go to `skipped`."""
+def _display_name(path: Path, roots: tuple[Path, ...]) -> str:
+    """The file's own name for name checks: relative to a scan root, else the base name
+    (an absolute checkout location is not part of the file's name)."""
+    if not path.is_absolute():
+        return path.as_posix()
+    for root in roots:
+        try:
+            return path.relative_to(root).as_posix()
+        except ValueError:
+            continue
+    return path.name
+
+
+def scan_text(text: str, deny: list[str], label: Path | str) -> list[Hit]:
+    """Hits in a text blob (a commit message, a patch stream); no file-name check."""
+    deny = [d.lower() for d in deny if d]
+    hits: list[Hit] = []
+    for n, line in enumerate(text.splitlines(), 1):
+        hits += [Hit(Path(label), n, r) for r in _scan_line(line, deny)]
+    return hits
+
+
+def scan(
+    paths: list[Path],
+    deny: list[str],
+    skipped: list[Path] | None = None,
+    *,
+    names: bool = True,
+    roots: tuple[Path, ...] = (),
+) -> list[Hit]:
+    """Hits in `paths`. Files holding NUL bytes are not scanned; they go to `skipped`.
+
+    A hit with line 0 is a file-name hit (its reason starts `file name: `)."""
     deny = [d.lower() for d in deny if d]
     hits: list[Hit] = []
     for path in paths:
+        path = Path(path)
+        if names:
+            hits += [
+                Hit(path, 0, f"file name: {r}")
+                for r in _scan_line(_display_name(path, roots), deny)
+            ]
         try:
-            data = Path(path).read_bytes()
+            data = path.read_bytes()
         except OSError as exc:
             raise DidNotRun(f"cannot read {path}: {exc}") from exc
         if b"\0" in data:
             if skipped is not None:
-                skipped.append(Path(path))
+                skipped.append(path)
             continue
-        for n, text in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
-            for reason in _scan_line(text, deny):
-                hits.append(Hit(Path(path), n, reason))
+        hits += scan_text(data.decode("utf-8", "replace"), deny, path)
     return hits
 
 
@@ -118,6 +224,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="leak_gate", description=__doc__.split("\n")[0])
     ap.add_argument("--denylist", type=Path)
     ap.add_argument("--paths-from-nul", type=Path, help="file of NUL-separated explicit paths")
+    ap.add_argument("--no-file-names", action="store_true", help="skip the file-name check")
+    ap.add_argument("--stdin", action="store_true", help="scan text from stdin, not files")
+    ap.add_argument("--label", default="<stdin>", help="name shown for --stdin hits")
     ap.add_argument("paths", nargs="*", type=Path)
     args = ap.parse_args(argv)
     try:
@@ -130,11 +239,15 @@ def main(argv: list[str] | None = None) -> int:
                 Path(x.decode("utf-8", "surrogateescape")) for x in raw.split(b"\0") if x
             ]
         deny = load_denylist(args.denylist) if args.denylist else []
+        if args.stdin:
+            hits = scan_text(sys.stdin.buffer.read().decode("utf-8", "replace"), deny, args.label)
+            return _report(hits)
+        roots = tuple(p.resolve() for p in args.paths if p.is_dir())
         files = collect(args.paths)
         if not files:
             raise DidNotRun("no files scanned")
         skipped: list[Path] = []
-        hits = scan(files, deny, skipped)
+        hits = scan(files, deny, skipped, names=not args.no_file_names, roots=roots)
         for p in skipped:
             print(f"{p}: skipped (binary)", file=sys.stderr)
         unscanned = [p for p in skipped if p.suffix.lower() in TEXT_LIKE]
@@ -145,8 +258,12 @@ def main(argv: list[str] | None = None) -> int:
     except DidNotRun as exc:
         print(f"leak_gate: did not run: {exc}", file=sys.stderr)
         return 2
+    return _report(hits)
+
+
+def _report(hits: list[Hit]) -> int:
     for h in hits:
-        print(f"{h.path}:{h.line}: {h.reason}")
+        print(f"{h.path}: {h.reason}" if h.line == 0 else f"{h.path}:{h.line}: {h.reason}")
     return 1 if hits else 0
 
 
