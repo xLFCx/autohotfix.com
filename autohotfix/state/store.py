@@ -9,11 +9,15 @@ import os
 import re
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
 from typing import Any
+
+from autohotfix._time import utc_now_iso
 
 _DECISIONS = frozenset({"approved", "rejected", "superseded"})
 _MIGRATION_RE = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
@@ -41,13 +45,23 @@ class LedgerRow:
 
 
 def _now() -> str:
-    # Fixed-width (always microseconds) so string comparison orders instants.
-    return datetime.now(UTC).isoformat(timespec="microseconds")
+    return utc_now_iso()
 
 
 def _dumps(obj: Any) -> str:
     # allow_nan=False: NaN/Infinity are not JSON. Raises TypeError/ValueError.
     return json.dumps(obj, allow_nan=False, sort_keys=True)
+
+
+class Claim:
+    """Proposals held by Store.claim_proposals; ledger rows queued here commit with them."""
+
+    def __init__(self, proposals: list[Proposal]) -> None:
+        self.proposals = proposals
+        self._rows: list[tuple[str, str | None, str]] = []
+
+    def ledger(self, kind: str, host_id: str | None, payload: dict) -> None:
+        self._rows.append((kind, host_id, _dumps(payload)))  # serialise now: fail before commit
 
 
 class Store:
@@ -170,36 +184,99 @@ class Store:
         assert cur.lastrowid is not None
         return cur.lastrowid
 
+    _COLS = "id, created_at, source, host_id, path, value, evidence, status"
+
+    @staticmethod
+    def _row(r: tuple) -> Proposal:
+        return Proposal(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]), json.loads(r[6]), r[7])
+
     def open_proposals(self, host_id: str | None = None) -> list[Proposal]:
-        sql = (
-            "SELECT id, created_at, source, host_id, path, value, evidence, status "
-            "FROM proposals WHERE status = 'open'"
-        )
+        sql = f"SELECT {self._COLS} FROM proposals WHERE status = 'open'"
         args: tuple = ()
         if host_id is not None:
             sql += " AND host_id = ?"
             args = (host_id,)
         rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
-        return [
-            Proposal(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]), json.loads(r[6]), r[7])
-            for r in rows
-        ]
+        return [self._row(r) for r in rows]
+
+    def get_proposal(self, proposal_id: int) -> Proposal:
+        """The proposal with this id, whatever its status. LookupError if unknown."""
+        r = self._conn.execute(
+            f"SELECT {self._COLS} FROM proposals WHERE id = ?", (proposal_id,)
+        ).fetchone()
+        if r is None:
+            raise LookupError(f"unknown proposal id {proposal_id}")
+        return self._row(r)
+
+    def _check_open(self, ids: list[int]) -> list[Proposal]:
+        # Caller holds the write transaction. Unknown -> LookupError, not open -> ValueError.
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate proposal ids")
+        props = [self.get_proposal(pid) for pid in ids]
+        for p in props:
+            if p.status != "open":
+                raise ValueError(f"proposal {p.id} is not open (status {p.status!r})")
+        return props
+
+    def _mark(self, ids: list[int], status: str, by: str) -> None:
+        # Caller holds the write transaction. Transitions only from 'open'.
+        marks = ",".join("?" * len(ids))
+        cur = self._conn.execute(
+            f"UPDATE proposals SET status = ?, decided_by = ?, decided_at = ? "
+            f"WHERE id IN ({marks}) AND status = 'open'",
+            (status, by, _now(), *ids),
+        )
+        if cur.rowcount != len(ids):
+            raise ValueError("a proposal is no longer open; nothing changed")
 
     def set_proposal_status(self, ids: list[int], status: str, by: str) -> None:
+        """Decide open proposals. All-or-nothing, and only from 'open'.
+
+        LookupError for an unknown id, ValueError for a bad status, a duplicate id, or any
+        proposal that is not open (a decision is final; superseded rows stay superseded).
+        """
         if status not in _DECISIONS:
             raise ValueError(f"status must be one of {sorted(_DECISIONS)}, got {status!r}")
         ids = list(ids)
+        if not ids:
+            raise ValueError("no proposals given")
         c = self._conn
         c.execute("BEGIN IMMEDIATE")
         try:
-            for pid in ids:
-                if not c.execute("SELECT 1 FROM proposals WHERE id = ?", (pid,)).fetchone():
-                    raise LookupError(f"unknown proposal id {pid}")
-            now = _now()
-            for pid in ids:
+            self._check_open(ids)
+            self._mark(ids, status, by)
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
+    @contextmanager
+    def claim_proposals(self, ids: list[int], status: str, by: str) -> Iterator[Claim]:
+        """Hold a write transaction while the caller acts on open proposals, then decide them.
+
+        On entry (inside BEGIN IMMEDIATE) every id must exist (LookupError) and be open
+        (ValueError). The body gets a Claim with the proposals in `ids` order and may queue
+        ledger rows. A clean exit marks them `status` and inserts the queued rows in the SAME
+        transaction, then commits. Any exception rolls everything back and propagates.
+
+        While the claim is held, every other writer (add_proposal, another decision) waits
+        (busy_timeout), so a claimed proposal cannot be superseded or decided underneath.
+        """
+        if status not in _DECISIONS:
+            raise ValueError(f"status must be one of {sorted(_DECISIONS)}, got {status!r}")
+        ids = list(ids)
+        if not ids:
+            raise ValueError("no proposals given")
+        c = self._conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            claim = Claim(self._check_open(ids))
+            yield claim
+            self._mark(ids, status, by)
+            for kind, host_id, payload_json in claim._rows:
                 c.execute(
-                    "UPDATE proposals SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?",
-                    (status, by, now, pid),
+                    "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, ?, ?)",
+                    (_now(), kind, host_id, payload_json),
                 )
             c.execute("COMMIT")
         except BaseException:

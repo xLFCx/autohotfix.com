@@ -295,3 +295,54 @@ def test_concurrent_fresh_open_all_succeed(tmp_path):
         ]
     finally:
         c.close()
+
+
+# -- I1: status transitions only from 'open' ---------------------------------
+
+
+def _status(store, pid):
+    return store._conn.execute("select status from proposals where id=?", (pid,)).fetchone()[0]
+
+
+def test_get_proposal_returns_row_and_unknown_raises(store):
+    a = store.add_proposal("s", None, "p", {"k": 1}, {"e": 2})
+    p = store.get_proposal(a)
+    assert (p.id, p.value, p.evidence, p.status) == (a, {"k": 1}, {"e": 2}, "open")
+    store.set_proposal_status([a], "rejected", "x")
+    assert store.get_proposal(a).status == "rejected"
+    with pytest.raises(LookupError):
+        store.get_proposal(9999)
+
+
+def test_reject_after_approve_is_refused(store):
+    a = store.add_proposal("s", None, "p", 1, {})
+    store.set_proposal_status([a], "approved", "op")
+    with pytest.raises(ValueError):
+        store.set_proposal_status([a], "rejected", "op2")
+    assert _status(store, a) == "approved"
+
+
+def test_superseded_cannot_be_approved(store):
+    a = store.add_proposal("s", None, "p", 1, {})
+    store.add_proposal("s", None, "p", 2, {})
+    assert _status(store, a) == "superseded"
+    with pytest.raises(ValueError):
+        store.set_proposal_status([a], "approved", "op")
+    assert _status(store, a) == "superseded"
+
+
+def test_mixed_open_and_decided_changes_nothing(store):
+    a = store.add_proposal("s", None, "p", 1, {})
+    b = store.add_proposal("s", None, "q", 1, {})
+    store.set_proposal_status([b], "rejected", "x")
+    with pytest.raises(ValueError):
+        store.set_proposal_status([a, b], "approved", "op")
+    assert (_status(store, a), _status(store, b)) == ("open", "rejected")
+    store.set_proposal_status([a], "approved", "op")  # no dangling transaction
+
+
+def test_duplicate_ids_in_status_change_refused(store):
+    a = store.add_proposal("s", None, "p", 1, {})
+    with pytest.raises(ValueError):
+        store.set_proposal_status([a, a], "approved", "op")
+    assert _status(store, a) == "open"

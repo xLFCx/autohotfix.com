@@ -348,3 +348,74 @@ def test_bad_proposal_sets(cfg, store, case):
         approve(store, cfg, ids, "a", 1)
     assert config_dir_versions(cfg) == [1]
     assert a in [p.id for p in store.open_proposals()]
+
+
+# -- I1: approve claims proposals atomically with the link --------------------
+
+
+def test_approve_superseded_proposal_refused(cfg, store):
+    a = _pickup_prop(store)
+    b = _pickup_prop(store, value="restart")  # supersedes a
+    with pytest.raises(ValueError):
+        approve(store, cfg, [a], "x", 1)
+    assert config_dir_versions(cfg) == [1]
+    assert store.get_proposal(a).status == "superseded"
+    assert store.get_proposal(b).status == "open"
+
+
+def test_reject_after_approve_refused(cfg, store):
+    a = _pickup_prop(store)
+    approve(store, cfg, [a], "x", 1)
+    with pytest.raises(ValueError):
+        store.set_proposal_status([a], "rejected", "y")
+    assert store.get_proposal(a).status == "approved"
+
+
+def test_concurrent_add_during_approve_waits_for_claim(cfg, store, tmp_path, monkeypatch):
+    import threading
+    import time
+
+    import autohotfix.approve as ap
+
+    a = _pickup_prop(store)
+    real = ap.write_version
+    seen = {}
+
+    def adder():
+        s2 = Store(tmp_path / "state.db")
+        try:
+            seen["id"] = _pickup_prop(s2, value="restart")
+        finally:
+            s2.close()
+
+    def slow_write(d, doc):
+        t = threading.Thread(target=adder)
+        t.start()
+        time.sleep(0.3)
+        seen["blocked"] = t.is_alive()  # the add must wait for approve's claim
+        seen["thread"] = t
+        return real(d, doc)
+
+    monkeypatch.setattr(ap, "write_version", slow_write)
+    assert approve(store, cfg, [a], "x", 1) == 2
+    seen["thread"].join(10)
+    assert seen["blocked"] is True
+    assert store.get_proposal(a).status == "approved"
+    assert store.get_proposal(seen["id"]).status == "open"
+    assert len(_kinds(store, "config_approved")) == 1
+
+
+def test_link_failure_rolls_back_claim(cfg, store, monkeypatch):
+    import autohotfix.approve as ap
+
+    a = _pickup_prop(store)
+
+    def boom(d, doc):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ap, "write_version", boom)
+    with pytest.raises(OSError):
+        approve(store, cfg, [a], "x", 1)
+    assert store.get_proposal(a).status == "open"
+    assert _kinds(store, "config_approved") == []
+    store.add_proposal("w", "web1", "hosts[web1].reboot", "never", {})  # store still usable
