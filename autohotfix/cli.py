@@ -31,11 +31,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.access import is_paused, units_for
@@ -273,9 +275,32 @@ def _held(state: Path, host_id: str) -> str:
 
 def _check_state(state: Path) -> str:
     """'' when ``state`` is a bootstrapped state DB, else a one-line refusal. A mistyped
-    path must not become a fresh empty DB with no holds (it is never created here)."""
+    path must not become a fresh empty DB with no holds (it is never created here).
+
+    The file is first opened READ-ONLY (final review I2): opening a Store on someone else's
+    file would chmod it 600, create our tables and switch it to WAL before the refusal. Only
+    a file with a `ledger` table that holds a `config_bootstrap` row is then opened as a
+    Store. Any SQLite error on the read-only probe is a refusal."""
     if not state.is_file():
         return f"state DB {state} not found (wrong --state?)"
+    try:
+        con = sqlite3.connect(f"file:{quote(str(state.resolve()))}?mode=ro", uri=True)
+        try:
+            has_ledger = con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger'"
+            ).fetchone()
+            boot = has_ledger is not None and (
+                con.execute(
+                    "SELECT 1 FROM ledger WHERE kind = 'config_bootstrap' LIMIT 1"
+                ).fetchone()
+                is not None
+            )
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        return f"cannot read state DB {state}: {type(e).__name__}: {e}"
+    if not boot:
+        return f"state DB {state} has no config_bootstrap row (wrong --state?)"
     try:
         store = Store(state)
         try:

@@ -823,3 +823,40 @@ def test_state_db_without_bootstrap_is_refused(env, capsys, make):
         assert "config_bootstrap" in err or "state" in err
         assert env.runner.calls == []
     assert bad.exists() == (make == "empty")
+
+
+@pytest.mark.parametrize("make", ["foreign_sqlite", "not_sqlite"])
+def test_foreign_state_file_is_refused_untouched(env, capsys, make):
+    """Final review I2: a --state that is not ours (another app's SQLite DB, or not SQLite
+    at all) is probed read-only and refused, exit 2: its bytes, its mode and the absence
+    of -wal/-shm files are unchanged (no chmod, no tables, no WAL)."""
+    import os
+    import sqlite3
+
+    bad = env.tmp / "other.db"
+    if make == "foreign_sqlite":
+        con = sqlite3.connect(bad)
+        con.execute("CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT)")
+        con.execute("INSERT INTO things (name) VALUES ('x')")
+        con.commit()
+        con.close()
+    else:
+        bad.write_bytes(b"just some text, not a database\n")
+    bad.chmod(0o644)
+    before = (bad.read_bytes(), os.stat(bad).st_mode)
+    env.use([])
+    a = env.argv()
+    a[a.index("--state") + 1] = str(bad)
+    for argv in (
+        a,
+        [*a, "--plan-only"],
+        ["hold", "list", "--state", str(bad)],
+        ["hold", "release", "--state", str(bad), "--host", "web1", "--by", "op", "--reason", "x"],
+    ):
+        code = cli.main(argv)
+        _out, err = capsys.readouterr()
+        assert code == 2 and len(err.strip().splitlines()) == 1, (argv, err)
+        assert env.runner.calls == []
+        assert (bad.read_bytes(), os.stat(bad).st_mode) == before
+        for suffix in ("-wal", "-shm", "-journal"):
+            assert not (env.tmp / f"other.db{suffix}").exists(), suffix
