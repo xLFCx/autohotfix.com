@@ -630,3 +630,20 @@ def test_unit_not_running_before_is_planned_none(u, active):
     p = plan_pickup(u, st, frozenset({"exampleapp"}))
     assert p.action == "none" and p.cmd is None and p.precheck is None
     assert p.reason == "unit not running: nothing to pick up"
+
+
+def test_ports_unknown_at_settle_is_not_all_ran():
+    """Final review M3: the settle re-probe cannot tell the listener owners: a check that
+    could not run, never a pass (decision 0021)."""
+    script = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (RESTART, None, ok()),
+        *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=200, mono=2000, unknown=True),  # settle re-probe
+    ]
+    res, r, c = go(script, RPLAN)
+    r.assert_done()
+    assert not res.ok and res.acted and not res.all_checks_ran
+    assert res.steps[-1].name == "ports" and not res.steps[-1].ok
+    assert res.steps[-1].detail == "could not run: listener owners unknown"
+    assert c.sleeps == [5.0]
