@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "version": 7,
+  "approved_by": "op",
+  "approved_at": "2026-11-23T00:00:00Z",
+  "global": {
+    "min_release_age_h": 48,
+    "breaker": {"needs_human": 3, "per_h": 12},
+    "notify": [{"type": "ntfy", "url": "https://ntfy.example.lan/alerts"}],
+    "snapshot_retention_h": 36,
+    "reboot_parallel": 2
+  },
+  "hosts": [
+    {
+      "id": "web1",
+      "addr": "192.0.2.10",
+      "ssh_user": "autohotfix",
+      "sudo": true,
+      "os": "debian12",
+      "approved": true,
+      "paused_until": "2026-12-01T00:00:00Z",
+      "windows": {
+        "deploy": [["02:00", "06:00"], ["22:00", "01:00"]],
+        "reboot": [["03:00", "04:00"]],
+        "tz": "America/Los_Angeles"
+      },
+      "reboot": "allowed",
+      "reboot_group": "pair-a",
+      "hypervisor": {
+        "kind": "proxmox",
+        "cluster": "lab",
+        "vmid": 101,
+        "node": "node1.example.lan",
+        "guest_type": "lxc",
+        "pre_risky": "snapshot",
+        "backup_storage": "backups"
+      },
+      "apt": {"enabled": true, "exclude": ["linux-image-*"], "origins_off": ["backports"]},
+      "trees": [
+        {
+          "path": "/srv/app",
+          "kind": "pip",
+          "owner": "svc-app",
+          "units": ["app-web.service", "app-worker.service"],
+          "manifest": "requirements.txt",
+          "enabled": true
+        },
+        {
+          "path": "/srv/site",
+          "kind": "npm",
+          "owner": "svc-site",
+          "units": ["site.service"],
+          "manifest": "package.json",
+          "enabled": false
+        }
+      ],
+      "units": [
+        {
+          "name": "app-web.service",
+          "pickup": "graceful:apachectl graceful",
+          "precheck": "/srv/app/venv/bin/python -c 'import app'",
+          "health": [{"url": "https://app.example.lan/healthz", "expect": 204}]
+        },
+        {"name": "app-worker.service", "pickup": "drain:300"},
+        {"name": "site.service", "pickup": "reload"},
+        {"name": "legacy.service", "pickup": "restart"},
+        {"name": "db.service", "pickup": "never"}
+      ],
+      "web": [
+        {
+          "server": "apache",
+          "configtest": "apachectl configtest",
+          "reload": "systemctl reload apache2",
+          "vhosts": [
+            {"name": "app.example.lan", "health": "https://app.example.lan/healthz", "tree": "/srv/app"},
+            {"name": "site.example.lan", "health": "https://site.example.lan/"}
+          ]
+        }
+      ],
+      "low_risk_during_watch": false
+    },
+    {
+      "id": "web2",
+      "addr": "192.0.2.11",
+      "ssh_user": "autohotfix",
+      "os": "debian13",
+      "windows": {"tz": "UTC"}
+    }
+  ]
+}
