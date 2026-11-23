@@ -37,6 +37,8 @@ def env(tmp_path):
     dl.write_text("secret-host\n")
     e = {k: v for k, v in os.environ.items() if not k.startswith("AUTOHOTFIX_")}
     e["AUTOHOTFIX_DENYLIST"] = str(dl)
+    e["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    e["GIT_CONFIG_NOSYSTEM"] = "1"
     return e
 
 
@@ -94,3 +96,14 @@ def test_opt_out_warns_and_runs_generic_rules(repo, env):
     (repo / "b.txt").write_text(priv() + "\n")
     git(repo, "add", "b.txt")
     assert commit(repo, env).returncode != 0
+
+
+@pytest.mark.parametrize("sub", [".superpowers", "pkg/__pycache__", ".venv"])
+def test_force_added_leak_under_skipped_dir_is_refused(repo, env, sub):
+    d = repo / sub
+    d.mkdir(parents=True)
+    (d / "x.md").write_text(priv() + "\n")
+    git(repo, "add", "-f", f"{sub}/x.md")
+    r = commit(repo, env)
+    assert r.returncode != 0
+    assert "private IPv4" in r.stderr

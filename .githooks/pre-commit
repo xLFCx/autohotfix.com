@@ -20,11 +20,13 @@ fi
 PY=python3; [ -x "$GATE_ROOT/.venv/bin/python" ] && PY="$GATE_ROOT/.venv/bin/python"
 TMP=$(mktemp -d) || exit 2
 trap 'rm -rf "$TMP"' EXIT
-# Scan the index content, not the working tree.
-git diff --cached -z --name-only --diff-filter=ACMR | git checkout-index -z --stdin --prefix="$TMP/" || exit 2
-[ -n "$(ls -A "$TMP")" ] || exit 0
+# Scan the index content, not the working tree. Explicit file paths are never skipped.
+git diff --cached -z --name-only --diff-filter=ACMR > "$TMP.names" || { echo "pre-commit: git diff --cached failed (leak gate DID NOT RUN)" >&2; rm -f "$TMP.names"; exit 2; }
+trap 'rm -rf "$TMP" "$TMP.names"' EXIT
+[ -s "$TMP.names" ] || exit 0
+git checkout-index -z --stdin --prefix="$TMP/" < "$TMP.names" || exit 2
 cd "$TMP" || exit 2
-PYTHONPATH="$GATE_ROOT" "$PY" -m tools.leak_gate "$@" .
+PYTHONPATH="$GATE_ROOT" "$PY" -m tools.leak_gate "$@" --paths-from-nul "$TMP.names"
 rc=$?
 [ $rc -eq 0 ] || echo "pre-commit: leak gate failed (exit $rc)" >&2
 exit $rc

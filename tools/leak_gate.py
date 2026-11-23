@@ -106,9 +106,18 @@ def collect(paths: list[Path]) -> list[Path]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="leak_gate", description=__doc__.split("\n")[0])
     ap.add_argument("--denylist", type=Path)
+    ap.add_argument("--paths-from-nul", type=Path, help="file of NUL-separated explicit paths")
     ap.add_argument("paths", nargs="*", type=Path)
     args = ap.parse_args(argv)
     try:
+        if args.paths_from_nul:
+            try:
+                raw = args.paths_from_nul.read_bytes()
+            except OSError as exc:
+                raise DidNotRun(f"cannot read path list: {exc}") from exc
+            args.paths += [
+                Path(x.decode("utf-8", "surrogateescape")) for x in raw.split(b"\0") if x
+            ]
         deny = load_denylist(args.denylist) if args.denylist else []
         files = collect(args.paths)
         if not files:
