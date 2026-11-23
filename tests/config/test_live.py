@@ -98,4 +98,4 @@ def test_rollback_to_mismatched_target_refused(cfg, store):
     approve(store, cfg, [pid], "a", 1)
     _put(cfg / "v1.json", (cfg / "v2.json").read_text())  # v1 now claims version 2
     with pytest.raises(ConfigError):
-        rollback_to(cfg, 1, "b", store)
+        rollback_to(cfg, 1, "b", store, base_version=2)

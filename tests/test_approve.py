@@ -284,7 +284,7 @@ def test_current_version_does_not_write_ledger(cfg, store):
 
 def test_rollback_creates_new_version(cfg, store):
     approve(store, cfg, [_pickup_prop(store)], "a", 1)
-    assert rollback_to(cfg, 1, "bob", store) == 3
+    assert rollback_to(cfg, 1, "bob", store, base_version=2) == 3
     v1 = json.loads((cfg / "v1.json").read_text())
     v3 = json.loads((cfg / "v3.json").read_text())
     meta = ("version", "approved_by", "approved_at")
@@ -302,16 +302,16 @@ def test_rollback_creates_new_version(cfg, store):
 
 def test_rollback_unknown_or_corrupt_target(cfg, store):
     with pytest.raises(LookupError):
-        rollback_to(cfg, 9, "b", store)
+        rollback_to(cfg, 9, "b", store, base_version=1)
     (cfg / "v2.json").write_text("{trunc")
     with pytest.raises(ConfigError):
-        rollback_to(cfg, 2, "b", store)
+        rollback_to(cfg, 2, "b", store, base_version=1)
     assert config_dir_versions(cfg) == [1, 2]
 
 
 def test_files_are_0600(cfg, store):
     approve(store, cfg, [_pickup_prop(store)], "a", 1)
-    rollback_to(cfg, 1, "b", store)
+    rollback_to(cfg, 1, "b", store, base_version=2)
     for n in ("v1.json", "v2.json", "v3.json", ".approve.lock"):
         assert stat.S_IMODE(os.stat(cfg / n).st_mode) == 0o600, n
 
@@ -419,3 +419,17 @@ def test_link_failure_rolls_back_claim(cfg, store, monkeypatch):
     assert store.get_proposal(a).status == "open"
     assert _kinds(store, "config_approved") == []
     store.add_proposal("w", "web1", "hosts[web1].reboot", "never", {})  # store still usable
+
+
+def test_stale_rollback_conflicts(cfg, store):
+    approve(store, cfg, [_pickup_prop(store)], "a", 1)  # now at v2
+    with pytest.raises(VersionConflict) as ei:
+        rollback_to(cfg, 1, "b", store, base_version=1)  # board still showed v1
+    assert ei.value.current == 2
+    assert config_dir_versions(cfg) == [1, 2]
+    assert _kinds(store, "config_rollback") == []
+
+
+def test_rollback_base_version_is_required(cfg, store):
+    with pytest.raises(TypeError):
+        rollback_to(cfg, 1, "b", store)  # type: ignore[call-arg]

@@ -116,11 +116,18 @@ def approve(
         return number
 
 
-def rollback_to(cfg_dir: Path, version: int, by: str, store: Store) -> int:
-    """Write a NEW version with the content of `version`; return the new number."""
+def rollback_to(cfg_dir: Path, version: int, by: str, store: Store, base_version: int) -> int:
+    """Write a NEW version with the content of `version`; return the new number.
+
+    Raises VersionConflict(current) when `base_version` is not the highest loadable version
+    (a stale rollback must not silently discard a newer approval), LookupError when
+    `version` does not exist, ConfigError when it is corrupt or its version does not match.
+    """
     cfg_dir = Path(cfg_dir)
     with config_lock(cfg_dir):
         current = _locked_current(store, cfg_dir)
+        if base_version != current:
+            raise VersionConflict(current)
         target = cfg_dir / f"v{version}.json"
         if version not in config_dir_versions(cfg_dir):
             raise LookupError(f"no config version {version}")
