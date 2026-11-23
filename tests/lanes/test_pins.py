@@ -70,8 +70,6 @@ CASES = [
         [],
     ),
     ("arbitrary-equality-untouched", "other===1.0\n", NV, "other===1.0\n", []),
-    ("multi-spec-untouched", "other==1.0,!=1.0.1\n", NV, "other==1.0,!=1.0.1\n", []),
-    ("wildcard-untouched", "other==1.*\n", NV, "other==1.*\n", []),
     (
         "options-and-urls-untouched",
         UNTOUCHED,
@@ -152,6 +150,50 @@ def test_sync(text, nv, want_text, want_changed):
 def test_hash_or_continuation_refused(text):
     with pytest.raises(PinSyncRefused):
         sync_requirements(text, NV)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "other==1.0,!=1.0.1\n",
+        "other==1.*\n",
+        "other==1.0#x\n",
+        "other==1.0 --no-binary x\n",
+        "other ==\\\n 1.0\n",
+        "other\\\n==1.0\n",
+        "Other[a] \\\n  ==1.0\n",
+        "x==1\nother==1.0,<2",
+    ],
+)
+def test_unsafe_target_pin_refused_not_silently_skipped(text):
+    with pytest.raises(PinSyncRefused, match="other: cannot safely edit pin line"):
+        sync_requirements(text, NV)
+
+
+def test_refusal_names_line_number_and_line():
+    with pytest.raises(PinSyncRefused) as e:
+        sync_requirements("x==1\nother==1.*\n", NV)
+    assert "line 2" in str(e.value) and "other==1.*" in str(e.value)
+
+
+@pytest.mark.parametrize("text", ["other>=1.0\n", "other~=1.0\n", "other<2\n", "other===1.0\n"])
+def test_targeted_non_pin_forms_pass_through(text):
+    assert sync_requirements(text, NV) == (text, [])
+
+
+def test_non_target_multispec_passes_through():
+    text = "unrelated==1.0,!=1.0.1\nunrelated==1.*\nother==1.0\n"
+    assert sync_requirements(text, NV) == (text.replace("other==1.0", "other==3.1.4"), ["other"])
+
+
+def test_bom_first_line_pin_and_bom_with_refusal():
+    assert sync_requirements("\ufeffother==1.0", NV) == ("\ufeffother==3.1.4", ["other"])
+    with pytest.raises(PinSyncRefused):
+        sync_requirements("\ufeffother==1.*\n", NV)
+
+
+def test_no_trailing_newline_after_continuation_free_last_line():
+    assert sync_requirements("a==1\nother==1.0 # c", NV) == ("a==1\nother==3.1.4 # c", ["other"])
 
 
 def test_refusal_only_for_managed_package():

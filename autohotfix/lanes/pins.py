@@ -23,6 +23,11 @@ _PIN_RE = re.compile(
     r"(?P<rest>.*)",
     re.DOTALL,
 )
+# Loose pre-match: the line names a package followed by `==` (not `===`) or by a continuation.
+_NAMES_PIN_RE = re.compile(
+    r"\s*(?P<name>[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
+    r"(?:\s*\[[^\]]*\])?\s*(?:==(?!=)|\\\Z)"
+)
 # What may follow the version token: nothing, a marker, or a whitespace-led comment.
 _REST_OK = re.compile(r"\s*(;.*|)\Z|\s+#.*\Z", re.DOTALL)
 _LINES = re.compile(r"[^\n]*\n|[^\n]+")
@@ -64,13 +69,20 @@ def sync_requirements(text: str, new_versions: Mapping[str, str]) -> tuple[str, 
         continued = _continues(content)
         logical = "".join(lines[i : j + 1])
         bom = "﻿" if i == 0 and content.startswith("﻿") else ""
-        m = _PIN_RE.fullmatch(content[len(bom) :])
-        if m is not None and normalize_name(m["name"]) in wanted:
-            norm = normalize_name(m["name"])
-            if continued or "--hash" in logical:
-                raise PinSyncRefused(f"{norm}: pin has hashes or a line continuation")
-            editable = _REST_OK.fullmatch(m["rest"]) and not m["ver"].endswith("*")
-            if editable and m["ver"] != wanted[norm]:
+        body = content[len(bom) :]
+        loose = _NAMES_PIN_RE.match(body)
+        if loose is not None and normalize_name(loose["name"]) in wanted:
+            norm = normalize_name(loose["name"])
+            m = _PIN_RE.fullmatch(body)
+            if (
+                continued
+                or "--hash" in logical
+                or m is None
+                or not _REST_OK.fullmatch(m["rest"])
+                or m["ver"].endswith("*")
+            ):
+                raise PinSyncRefused(f"{norm}: cannot safely edit pin line {i + 1}: {content}")
+            if m["ver"] != wanted[norm]:
                 changed.add(norm)
                 eol = first[len(content) :]
                 first = bom + m["head"] + wanted[norm] + m["rest"] + eol
