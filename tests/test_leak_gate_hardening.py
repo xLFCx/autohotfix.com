@@ -554,3 +554,57 @@ def test_real_push_nested_tag_inner_message_is_scanned(repo, env, bare):
     _tag(repo, env, "inner", "main", "inner notes " + priv())
     _tag(repo, env, "outer", "inner", "outer notes, clean")
     assert "private IPv4" in _refused(push(repo, env, "refs/tags/outer"))
+
+
+# -- a ref that peels to a tree or blob would upload its content unscanned --------------------
+
+
+def _blob_sha(repo, env):
+    (repo / "blob.txt").write_text("blob content\n")
+    return git(repo, "hash-object", "-w", "blob.txt", env=env).stdout.strip()
+
+
+def _refused_not_commit(r, ref, typ):
+    out = _refused(r)
+    assert (
+        f"pre-push: {ref} points at a {typ}, not a commit (refused: its content would be pushed unscanned)"
+        in out
+    )
+    return out
+
+
+def test_real_push_lightweight_tag_on_blob_is_refused(repo, env, bare):
+    _base_pushed(repo, env)
+    git(repo, "update-ref", "refs/tags/b1", _blob_sha(repo, env), env=env)
+    _refused_not_commit(push(repo, env, "refs/tags/b1"), "refs/tags/b1", "blob")
+    assert git(bare, "tag", "-l", env=env).stdout.strip() == ""
+
+
+def test_real_push_annotated_tag_on_blob_is_refused(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "b2", _blob_sha(repo, env), "clean notes")
+    _refused_not_commit(push(repo, env, "refs/tags/b2"), "refs/tags/b2", "blob")
+    assert git(bare, "tag", "-l", env=env).stdout.strip() == ""
+
+
+def test_real_push_annotated_tag_on_tree_is_refused(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "t1", "main^{tree}", "clean notes")
+    _refused_not_commit(push(repo, env, "refs/tags/t1"), "refs/tags/t1", "tree")
+    assert git(bare, "tag", "-l", env=env).stdout.strip() == ""
+
+
+def test_real_push_branch_and_commit_tag_still_allowed(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "v2", "main", "clean notes")
+    r = push(repo, env, "refs/tags/v2")
+    assert r.returncode == 0, r.stderr
+    assert git(bare, "tag", "-l", env=env).stdout.strip() == "v2"
+
+
+def test_real_push_delete_of_ref_unaffected(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "v3", "main", "clean notes")
+    assert push(repo, env, "refs/tags/v3").returncode == 0
+    r = push(repo, env, ":refs/tags/v3")
+    assert r.returncode == 0, r.stderr
