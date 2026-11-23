@@ -755,7 +755,8 @@ def test_backup_date_is_utc_date_of_now():
     bak = c.bak.replace("20261123", "20261124")
     s.set("backup_check", (["test", "-e", bak], OWNER, ok(rc=0)))
     res, _ = run(s, now=now)
-    assert res.outcome == "failed"
+    assert res.outcome == "did_not_run"  # M1: an existing name stops before any write
+    assert step(res, "backup_check").detail == f"backup {bak} already exists"
 
 
 # ---------------------------------------------------------------------------- plan_pip
