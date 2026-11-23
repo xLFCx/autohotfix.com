@@ -1,0 +1,38 @@
+# autohotfix
+
+Automatic, tested dependency patching for servers: autohotfix finds the Python and
+Node.js environments on a host, applies security and maintenance updates, checks
+that the services still work, and rolls back when they don't.
+
+> Status: early. The code is being prepared for public release.
+
+## License
+
+Copyright (C) 2026 GIGDATA LLC (d/b/a Lake Forest Computer)
+
+autohotfix is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free Software
+Foundation, **version 3 only** (`AGPL-3.0-only`).
+
+autohotfix is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the [GNU Affero General Public License](LICENSE) for more
+details.
+
+If you run a modified version of autohotfix as a network service, the AGPL
+requires you to offer its source code to the users of that service.
+
+### Commercial license
+
+If the AGPL does not work for your organization, GIGDATA LLC offers autohotfix
+under a commercial license. Contact: licensing@autohotfix.com
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions require signing the
+[Contributor License Agreement](CLA.md).
+
+## Trademark
+
+"autohotfix" is a trademark of GIGDATA LLC. The license covers the code, not the
+name. See [TRADEMARKS.md](TRADEMARKS.md).

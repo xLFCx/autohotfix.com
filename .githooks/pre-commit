@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+# Refuse a commit whose staged files carry private network details.
+# Optional private denylist: AUTOHOTFIX_DENYLIST, else ../autohotfix-private/denylist.txt.
+cd "$(git rev-parse --show-toplevel)" || exit 2
+DL="${AUTOHOTFIX_DENYLIST:-../autohotfix-private/denylist.txt}"
+files=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -n "$files" ] || exit 0
+PY=python3; [ -x .venv/bin/python ] && PY=.venv/bin/python
+if [ -e "$DL" ]; then
+  # shellcheck disable=SC2086
+  $PY -m tools.leak_gate --denylist "$DL" $files
+else
+  # shellcheck disable=SC2086
+  $PY -m tools.leak_gate $files
+fi
+rc=$?
+[ $rc -eq 0 ] || echo "pre-commit: leak gate failed (exit $rc)" >&2
+exit $rc
