@@ -1,0 +1,7 @@
+{
+  "info": {"name": "examplepkg", "version": "1.2.3", "yanked": false},
+  "urls": [
+    {"filename": "examplepkg-1.2.3.tar.gz", "upload_time_iso_8601": "2026-11-20T10:00:00.500000Z", "yanked": false},
+    {"filename": "examplepkg-1.2.3-py3-none-any.whl", "upload_time_iso_8601": "2026-11-20T09:30:00.000000Z", "yanked": false}
+  ]
+}

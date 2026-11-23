@@ -1,0 +1,216 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Strict parsers and pure checks for what the pip lane reads back from a target. Anything
+off-shape raises Malformed (a ValueError): the caller decides whether that is did_not_run
+(before install) or failed."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+
+from autohotfix.engine.decide import Change, Row
+from autohotfix.versions import InvalidVersion, Version, normalize_name
+
+_SHA_RE = re.compile(r"[0-9a-f]{64}")
+_REQ_RE = re.compile(r"\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[[^\]]*\])?\s*(.*)")
+
+
+class Malformed(ValueError):
+    """Output from the target is not the expected shape."""
+
+
+@dataclass(frozen=True)
+class Fingerprint:
+    size: int
+    mtime_ns: int
+    sha256: str
+    installed: tuple[tuple[str, str], ...]  # sorted (normalised name, version)
+
+    def versions(self) -> dict[str, str]:
+        return dict(self.installed)
+
+
+def _int(v: object) -> int:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise Malformed(f"expected integer, got {v!r}")
+    return v
+
+
+def _json(stdout: bytes) -> object:
+    try:
+        return json.loads(stdout.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise Malformed(f"not JSON: {e}") from e
+
+
+def parse_fingerprint(stdout: bytes) -> Fingerprint:
+    if stdout.count(b"\n") != 1 or not stdout.endswith(b"\n"):
+        raise Malformed("fingerprint is not exactly one line")
+    body = _json(stdout)
+    if not isinstance(body, dict) or set(body) != {"manifest", "installed"}:
+        raise Malformed("fingerprint keys are not exactly manifest, installed")
+    m, inst = body["manifest"], body["installed"]
+    if not isinstance(m, list) or len(m) != 3:
+        raise Malformed("manifest is not [size, mtime_ns, sha256]")
+    size, mtime = _int(m[0]), _int(m[1])
+    if size < 0 or not isinstance(m[2], str) or not _SHA_RE.fullmatch(m[2]):
+        raise Malformed("manifest size or sha256 malformed")
+    if not isinstance(inst, list):
+        raise Malformed("installed is not a list")
+    pairs: list[tuple[str, str]] = []
+    for item in inst:
+        if (
+            not isinstance(item, list)
+            or len(item) != 2
+            or not all(isinstance(x, str) and x for x in item)
+        ):
+            raise Malformed(f"installed entry malformed: {item!r}")
+        if normalize_name(item[0]) != item[0]:
+            raise Malformed(f"installed name not normalised: {item[0]!r}")
+        pairs.append((item[0], item[1]))
+    names = [n for n, _ in pairs]
+    if names != sorted(set(names)):
+        raise Malformed("installed names not sorted and unique")
+    return Fingerprint(size, mtime, m[2], tuple(pairs))
+
+
+def parse_report(stdout: bytes) -> list[tuple[str, str]]:
+    """pip --report JSON -> [(name as reported, version)] from install[].metadata."""
+    body = _json(stdout)
+    if not isinstance(body, dict) or not isinstance(body.get("install"), list):
+        raise Malformed("report has no install list")
+    out: list[tuple[str, str]] = []
+    for item in body["install"]:
+        md = item.get("metadata") if isinstance(item, dict) else None
+        if not isinstance(md, dict):
+            raise Malformed("install entry has no metadata object")
+        name, version = md.get("name"), md.get("version")
+        if not isinstance(name, str) or not name or not isinstance(version, str) or not version:
+            raise Malformed("install entry metadata lacks name or version")
+        out.append((name, version))
+    return out
+
+
+def parse_artifacts(stdout: bytes) -> dict[str, str]:
+    """pip --report JSON -> {normalised name: install[].download_info.url}. Strict: only a
+    str url on a dict download_info is taken; anything else is omitted, never raised on.
+    Call after parse_report accepted the same bytes."""
+    out: dict[str, str] = {}
+    try:
+        body = _json(stdout)
+    except Malformed:
+        return out
+    install = body.get("install") if isinstance(body, dict) else None
+    for item in install if isinstance(install, list) else ():
+        md = item.get("metadata") if isinstance(item, dict) else None
+        info = item.get("download_info") if isinstance(item, dict) else None
+        name = md.get("name") if isinstance(md, dict) else None
+        if not isinstance(name, str) or not isinstance(info, dict):
+            continue
+        u = info.get("url")
+        if type(u) is str and u:
+            try:
+                out[normalize_name(name)] = u
+            except ValueError:
+                continue
+    return out
+
+
+def _logical_lines(text: str) -> list[str]:
+    out: list[str] = []
+    buf = ""
+    for line in text.splitlines():
+        if line.endswith("\\") and not line.lstrip().startswith("#"):
+            buf += line[:-1] + " "
+            continue
+        out.append(buf + line)
+        buf = ""
+    if buf:
+        out.append(buf)
+    return out
+
+
+def exact_pins(text: str, name: str) -> list[str]:
+    """Every `==` version (not `===`) the manifest pins for normalised `name`."""
+    found: list[str] = []
+    for line in _logical_lines(text):
+        body = re.split(r"(?:^|\s)#", line, maxsplit=1)[0].split(";", 1)[0]
+        if body.lstrip().startswith("-"):
+            continue
+        m = _REQ_RE.fullmatch(body)
+        if m is None or normalize_name(m[1]) != name or "@" in m[2]:
+            continue
+        for spec in m[2].split(","):
+            spec = spec.strip()
+            if spec.startswith("==") and not spec.startswith("==="):
+                found.append(spec[2:].split()[0] if spec[2:].strip() else "")
+    return found
+
+
+def same_version(a: str, b: str) -> bool:
+    try:
+        return Version.parse(a) == Version.parse(b)
+    except (InvalidVersion, ValueError, TypeError):
+        return False
+
+
+def verify_install(
+    before: Fingerprint, after: Fingerprint, changes: tuple[Change, ...]
+) -> list[str]:
+    """0020: every change at its target; nothing else changed; manifest untouched by pip."""
+    problems: list[str] = []
+    was, now = before.versions(), after.versions()
+    names = set()
+    for c in changes:
+        n = normalize_name(c.name)
+        names.add(n)
+        if n not in now or not same_version(now[n], c.new):
+            problems.append(f"{n}: installed {now.get(n)}, expected {c.new}")
+    others = sorted(n for n in set(was) | set(now) if n not in names and was.get(n) != now.get(n))
+    if others:
+        problems.append("unexpected changes: " + ", ".join(others))
+    if after.sha256 != before.sha256:
+        problems.append("manifest changed during install")
+    return problems
+
+
+def pin_check(text: str, changes: tuple[Change, ...]) -> tuple[bool, str]:
+    """0010: each change is `==`-pinned at its new version, or not `==`-pinned at all."""
+    notes: list[str] = []
+    bad: list[str] = []
+    for c in changes:
+        pins = exact_pins(text, normalize_name(c.name))
+        if not pins:
+            notes.append(f"{c.name}: not pinned in manifest")
+        elif not all(same_version(p, c.new) for p in pins):
+            bad.append(f"{c.name}: pinned at {', '.join(pins)}, installed {c.new}")
+        else:
+            notes.append(f"{c.name}: pinned at {c.new}")
+    return not bad, "; ".join(bad or notes)
+
+
+_NO_WHEEL_RE = re.compile(
+    rb"(?:No matching distribution found for|Could not find a version that satisfies the "
+    rb"requirement) ([A-Za-z0-9][A-Za-z0-9._-]*==[^\s()]+)"
+)
+
+
+def no_wheel(stderr: bytes, reqs: list[str]) -> str | None:
+    """With --only-binary=:all:, pip reports an sdist-only version as not found."""
+    m = _NO_WHEEL_RE.search(stderr)
+    if m is not None:
+        return m[1].decode("ascii", "replace")
+    if b"No matching distribution" in stderr or b"Could not find a version" in stderr:
+        return ", ".join(reqs)
+    return None
+
+
+def requirements(row: Row) -> list[str] | None:
+    try:
+        for _, v in row.named:
+            Version.parse(v)
+        return [f"{normalize_name(n)}=={v}" for n, v in row.named]
+    except (ValueError, InvalidVersion, TypeError):
+        return None

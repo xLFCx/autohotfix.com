@@ -40,7 +40,7 @@
         {
           "path": "/srv/app",
           "kind": "pip",
-          "owner": "svc-app",
+          "owner": "app-owner",
           "units": ["app-web.service", "app-worker.service"],
           "manifest": "requirements.txt",
           "enabled": true
@@ -48,7 +48,7 @@
         {
           "path": "/srv/site",
           "kind": "npm",
-          "owner": "svc-site",
+          "owner": "site-owner",
           "units": ["site.service"],
           "manifest": "package.json",
           "enabled": false

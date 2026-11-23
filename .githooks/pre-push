@@ -1,0 +1,69 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+# Refuse a push whose commits carry private network details. For every pushed ref:
+#   - the ADDED lines of the commits being pushed (remote sha all zeros: the whole history), and
+#   - every commit message, author and committer in the full history of the pushed sha, and
+#   - when the pushed sha is an annotated tag: every tag object in its chain (message, tagger).
+# Exit 1 = hits, 2 = the gate did not run (denylist missing, or git failed).
+HOOK_DIR=$(cd "$(dirname "$0")" && pwd) || exit 2
+. "$HOOK_DIR/_common.sh"
+gate_setup pre-push
+TMP=$(mktemp -d) || exit 2
+trap 'rm -rf "$TMP"' EXIT
+FMT='commit %H%nAuthor: %an <%ae>%nCommitter: %cn <%ce>%n%B%n'
+worst=0
+bump() { [ "$1" -gt "$worst" ] && worst=$1; return 0; }
+# <label> <filter: all|added> <git log args...>. "added" keeps only the lines a commit ADDS
+# (so a commit that removes a leak can be pushed); "all" scans the log text as is.
+scan_log() {
+  label=$1; mode=$2; shift 2
+  # hlog (_common.sh) pins every setting that changes what git prints.
+  hlog "$@" > "$TMP/raw" 2> "$TMP/err" || { echo "pre-push: git log failed for $label: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
+  if [ "$mode" = added ]; then
+    # drop each file's header block (up to its first @@), keep + lines minus the marker
+    awk '/^diff --git / { hdr = 1; next } /^@@/ { hdr = 0; next } !hdr && /^\+/ { print substr($0, 2) }' "$TMP/raw" > "$TMP/log" || { bump 2; return 0; }
+  else
+    cp "$TMP/raw" "$TMP/log" || { bump 2; return 0; }
+  fi
+  gate_run --stdin --label "$label" < "$TMP/log"
+  rc=$?
+  [ $rc -eq 0 ] || echo "pre-push: leak gate failed on $label (exit $rc)" >&2
+  bump $rc
+}
+scan_names() { # <label> <range>: every path added in the range (renames and copies are
+  # additions too: hlog passes --no-renames)
+  hlog --diff-merges=first-parent --name-only --diff-filter=A -z --format= "$2" > "$TMP/names" 2> "$TMP/err" || { echo "pre-push: git log failed for $1: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
+  gate_run --names-from-nul "$TMP/names"
+  rc=$?
+  [ $rc -eq 0 ] || echo "pre-push: leak gate failed on $1 (exit $rc)" >&2
+  bump $rc
+}
+scan_tags() { # <ref> <sha>: `git log` peels an annotated tag, so its message and tagger
+  # line are never in the log. Walk the chain (tag -> tag ... -> object) and scan each tag
+  # object's full text.
+  t=$2; depth=0
+  while :; do
+    typ=$(hgit cat-file -t "$t" 2> "$TMP/err") || { echo "pre-push: git cat-file failed for $1: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
+    [ "$typ" = tag ] || return 0
+    depth=$((depth + 1))
+    [ $depth -le 64 ] || { echo "pre-push: tag chain of $1 deeper than 64 (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
+    hgit cat-file -p "$t" > "$TMP/tag" 2> "$TMP/err" || { echo "pre-push: git cat-file failed for $1: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
+    gate_run --stdin --label "tag object $t of $1" < "$TMP/tag"
+    rc=$?
+    [ $rc -eq 0 ] || echo "pre-push: leak gate failed on tag object $t of $1 (exit $rc)" >&2
+    bump $rc
+    t=$(sed -n '1s/^object \([0-9a-f][0-9a-f]*\)$/\1/p' "$TMP/tag")
+    [ -n "$t" ] || { echo "pre-push: tag object of $1 names no object (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
+  done
+}
+while read -r lref lsha rref rsha; do
+  [ -n "$lsha" ] || continue
+  case $lsha in *[!0]*) ;; *) continue ;; esac   # deleting a ref pushes no commits
+  scan_tags "$lref" "$lsha"
+  scan_log "history of $lref (messages, authors)" all --format="$FMT" "$lsha"
+  case $rsha in *[!0]*) range="$rsha..$lsha" ;; *) range=$lsha ;; esac
+  scan_log "added lines $range" added -p --diff-merges=first-parent --format= "$range"
+  scan_names "file names $range" "$range"
+done
+exit $worst

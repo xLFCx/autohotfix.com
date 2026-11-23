@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""What a lane run reports (decision 0021: passed / failed / did_not_run + all_checks_ran)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from autohotfix.engine.decide import Decision
+
+Outcome = Literal["passed", "failed", "did_not_run"]
+
+
+@dataclass(frozen=True)
+class Step:
+    name: str
+    ok: bool
+    detail: str
+
+
+@dataclass(frozen=True)
+class LaneResult:
+    outcome: Outcome
+    all_checks_ran: bool
+    decision: Decision | None
+    steps: tuple[Step, ...]
+    backups: tuple[str, ...]
+    root_drift: tuple[str, ...]
+    # Facts a later rollback needs (plan 3). install_sent: the install command was handed to
+    # the runner (True even when it timed out, the host dropped, or the runner raised).
+    install_sent: bool = False
+    # normalised name -> version from the pre-plan fingerprint; empty if it never ran.
+    before: dict[str, str] = field(default_factory=dict)
+    # post-install fingerprint; None if it was not read.
+    after: dict[str, str] | None = None
+    # None = no restore attempted; True = restore verified; False = attempted, not verified.
+    manifest_restored: bool | None = None
+    # normalised name -> download URL from pip's dry-run report (string URLs only).
+    artifacts: dict[str, str] = field(default_factory=dict)

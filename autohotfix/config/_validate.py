@@ -207,8 +207,8 @@ def _abs_path(v: str, path: str) -> str:
 
 
 def _file_name(v: str, path: str) -> str:
-    if "/" in v or v in (".", "..") or _CTRL_RE.search(v):
-        raise Failure(path, f"expected a bare file name, got {v!r}")
+    if "/" in v or v in (".", "..") or v.startswith("-") or _CTRL_RE.search(v):
+        raise Failure(path, f"expected a bare file name not starting with '-', got {v!r}")
     return v
 
 
@@ -387,6 +387,8 @@ def _host(node: Any, path: str) -> Host:
         ),
     )
     host_id = _str(n, "id", path)
+    if not _NAME_RE.fullmatch(host_id):
+        raise Failure(f"{path}.id", f"expected [A-Za-z0-9][A-Za-z0-9._-]*, got {host_id!r}")
     addr = _addr(_str(n, "addr", path), f"{path}.addr")
     ssh_user = _user(_str(n, "ssh_user", path), f"{path}.ssh_user")
     os_ = _str(n, "os", path)

@@ -1,0 +1,6 @@
+{
+  "info": {"name": "examplepkg", "version": "2.0.0", "yanked": true, "yanked_reason": "broken"},
+  "urls": [
+    {"filename": "examplepkg-2.0.0.tar.gz", "upload_time_iso_8601": "2026-11-21T10:00:00.000000Z", "yanked": true}
+  ]
+}
