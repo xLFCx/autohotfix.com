@@ -13,7 +13,16 @@ from autohotfix.engine.decide import Change, Decision
 from autohotfix.lanes.pip import RollbackResult, rollback_pip
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.target.runner import FakeRunner, Result, TargetUnreachable
-from tests.lanes.test_pip_lane import NEW_TEXT, OLD_TEXT, OWNER, Cmd, fp, mk_tree, ok
+from tests.lanes.test_pip_lane import (
+    NEW_TEXT,
+    OLD_TEXT,
+    OWNER,
+    Cmd,
+    fp,
+    mk_tree,
+    ok,
+    uid_entry,
+)
 
 C = Cmd()
 BEFORE = {"examplepkg": "1.2.0", "flask": "3.0.0", "pip": "24.0"}
@@ -55,10 +64,17 @@ def manifest_entries(bak_bytes=OLD_TEXT, reread=OLD_TEXT):
 
 
 def run(script, res=None):
-    r = FakeRunner(script)
+    r = FakeRunner([uid_entry(), *script])
     out = rollback_pip(r, mk_tree(), mk_res() if res is None else res)
     r.assert_done()
+    _no_script_error(out)
     return out, r
+
+
+def _no_script_error(out):
+    """FakeRunner raises AssertionError on an unscripted call; the rollback would swallow it."""
+    for s in out.steps:
+        assert "AssertionError" not in s.detail, s
 
 
 def test_happy_rollback_exact_argv_order():
@@ -73,7 +89,7 @@ def test_happy_rollback_exact_argv_order():
     )
     assert isinstance(out, RollbackResult)
     assert out.ok and out.all_checks_ran, out.steps
-    assert all(c.timeout == 600 for c in r.calls[1:3])
+    assert all(c.timeout == 600 for c in r.calls[2:4])
     assert dataclasses.is_dataclass(out)
     with pytest.raises(dataclasses.FrozenInstanceError):
         out.ok = False  # type: ignore[misc]
@@ -91,6 +107,7 @@ def test_install_names_sorted_and_dotvenv_probe():
     res = dataclasses.replace(mk_res(changes), before=before)
     r = FakeRunner(
         [
+            uid_entry(),
             (C.probe("venv"), OWNER, ok(rc=1)),
             (C.probe(".venv"), OWNER, ok()),
             (c.install("alpha==1.0", "zeta==2.0"), OWNER, ok()),
@@ -101,6 +118,7 @@ def test_install_names_sorted_and_dotvenv_probe():
     )
     out = rollback_pip(r, mk_tree(), res)
     r.assert_done()
+    _no_script_error(out)
     assert out.ok and out.all_checks_ran, out.steps
 
 
@@ -267,9 +285,9 @@ def test_probe_failure_not_ok_all_checks_false():
     "res",
     [
         mk_res(install_sent=False),
-        mk_res(None),
-        mk_res(()),
-        mk_res((Change("examplepkg", "1.2.0", "1.2.0"),)),
+        mk_res(None, restored=True),
+        mk_res((), restored=True),
+        mk_res((Change("examplepkg", "1.2.0", "1.2.0"),), restored=True),
     ],
 )
 def test_nothing_to_roll_back_no_runner_call(res):
@@ -280,6 +298,83 @@ def test_nothing_to_roll_back_no_runner_call(res):
 
 
 def test_never_raises_on_unexpected_exception():
-    out, _ = run([(C.probe("venv"), OWNER, RuntimeError("boom"))])
+    out, _ = run([(C.probe("venv"), OWNER, RuntimeError("boom")), *manifest_entries()])
     assert not out.ok and not out.all_checks_ran
     assert any("boom" in s.detail for s in out.steps)
+
+
+# ---------------------------------------------------------------- fix round 1
+
+
+def _owner_tree(owner):
+    return dataclasses.replace(mk_tree(), owner=owner)
+
+
+def test_root_owner_refused_with_no_runner_call():
+    r = FakeRunner([])
+    out = rollback_pip(r, _owner_tree("root"), mk_res())
+    assert not out.ok and not out.all_checks_ran
+    assert r.calls == []
+    assert out.steps[0].name == "owner" and "root" in out.steps[0].detail
+
+
+@pytest.mark.parametrize(
+    "uid_res", [ok(b"0\n"), ok(b"nope\n"), Result(1, b"", b"no such user"), UNREACH]
+)
+def test_owner_uid_zero_or_unresolved_only_that_call(uid_res):
+    r = FakeRunner([uid_entry(res=uid_res)])
+    out = rollback_pip(r, mk_tree(), mk_res())
+    r.assert_done()
+    _no_script_error(out)
+    assert not out.ok and not out.all_checks_ran
+    assert [s.name for s in out.steps] == ["owner"]
+
+
+def test_empty_before_never_ok_but_still_restores():
+    res = dataclasses.replace(mk_res((Change("examplepkg", "1.2.0", "1.2.3"),)), before={})
+    out, _ = run(
+        [
+            probe(),
+            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.fingerprint(), OWNER, fp(NEW_TEXT, {"examplepkg": "1.2.0"})),
+            *manifest_entries(),
+        ],
+        res,
+    )
+    assert not out.ok and not out.all_checks_ran
+    assert any("no pre-plan fingerprint" in s.detail for s in out.steps)
+    assert any(s.name == "rollback_manifest" and s.ok for s in out.steps)
+
+
+def test_exception_in_packages_still_restores_manifest():
+    out, _ = run(
+        [
+            probe(),
+            (C.install("examplepkg==1.2.0"), OWNER, OSError("disk gone")),
+            *manifest_entries(),
+        ]
+    )
+    assert not out.ok and not out.all_checks_ran
+    assert any(s.name == "unexpected_error" and "disk gone" in s.detail for s in out.steps)
+    assert any(s.name == "rollback_manifest" and s.ok for s in out.steps)
+
+
+def test_exception_in_manifest_recorded():
+    out, _ = run(
+        [
+            probe(),
+            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (uninstall("newdep"), OWNER, ok()),
+            (C.fingerprint(), OWNER, fp(NEW_TEXT, BEFORE)),
+            (["cat", "--", C.bak], OWNER, OSError("io")),
+        ]
+    )
+    assert not out.ok and not out.all_checks_ran
+    assert any(s.name == "rollback_verify" and s.ok for s in out.steps)
+
+
+@pytest.mark.parametrize("changes", [None, (), (Change("examplepkg", "1.2.0", "1.2.0"),)])
+def test_no_package_changes_still_restores_manifest(changes):
+    out, r = run(manifest_entries(), mk_res(changes))
+    assert out.ok and out.all_checks_ran, out.steps
+    assert not any("pip" in c.argv for c in r.calls)

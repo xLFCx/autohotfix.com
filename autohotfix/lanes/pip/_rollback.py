@@ -7,10 +7,14 @@ Never raises. `ok` is True only when the rollback is proven: a failed or unverif
 makes it not ok, so the caller can hold the host (decision 0026). `all_checks_ran` is False
 when a command could not run (unreachable, timeout, refused) or a check gave no verdict.
 Every step runs even after an earlier one failed: more of the host back is always better.
+The owner check (0012) comes first: a root or unresolved owner gets no package and no
+manifest write. The manifest phase runs whenever the lane did not verify its own restore,
+even when no package changed (pin sync may have rewritten the manifest).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from autohotfix.config.model import Tree
@@ -37,24 +41,40 @@ def _real(changes: tuple[Change, ...]) -> list[Change]:
 
 def rollback_pip(runner: Runner, tree: Tree, res: LaneResult) -> RollbackResult:
     changes = _real(res.decision.changes) if res.decision is not None else []
-    if not res.install_sent or not changes:
+    manifest_due = res.manifest_restored is not True
+    if not res.install_sent or not (changes or manifest_due):
         return RollbackResult(True, True, (Step("rollback", True, "nothing to roll back"),))
     lane = _Lane(runner, tree)
     try:
-        _rollback(lane, res, changes)
-    except Exception as e:  # noqa: BLE001 - a rollback never raises; it reports
-        lane.miss("unexpected_error", _exc(e))
+        # 0012: never as root; an unresolved owner writes nothing either.
+        owner_ok = lane.owner_ok()
+    except Exception as e:  # noqa: BLE001 - owner_ok never raises; belt and braces
+        lane.miss("owner", _exc(e))
+        owner_ok = False
+    if owner_ok:
+        if changes:
+            _guarded(lane, lambda: _packages_phase(lane, res, changes))
+        _guarded(lane, lambda: _manifest(lane, res))
     return RollbackResult(not lane.failed, not lane.incomplete, tuple(lane.steps))
 
 
-def _rollback(lane: _Lane, res: LaneResult, changes: list[Change]) -> None:
+def _guarded(lane: _Lane, phase: Callable[[], None]) -> None:
+    """Each phase runs in its own try: an exception in one never skips the other."""
     try:
-        py: str | None = _venv(lane)
+        phase()
+    except Exception as e:  # noqa: BLE001 - a rollback never raises; it reports
+        lane.miss("unexpected_error", _exc(e))
+
+
+def _packages_phase(lane: _Lane, res: LaneResult, changes: list[Change]) -> None:
+    if not res.before:
+        # Still try to restore, but a rollback with nothing to compare to is never proven.
+        lane.miss("rollback_verify", "no pre-plan fingerprint to compare to")
+    try:
+        py = _venv(lane)
     except _Stop:
-        py = None  # recorded by the probe; the manifest can still be restored
-    if py is not None:
-        _packages(lane, py, res, changes)
-    _manifest(lane, res)
+        return  # recorded by the probe; the manifest phase still runs
+    _packages(lane, py, res, changes)
 
 
 def _packages(lane: _Lane, py: str, res: LaneResult, changes: list[Change]) -> None:
