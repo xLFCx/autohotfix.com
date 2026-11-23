@@ -339,7 +339,11 @@ def test_notify_entries_free_form_but_objects(tmp_path):
         (
             {
                 "units": [
-                    {"name": "a", "pickup": "reload", "health": [{"url": "u", "expect": "200"}]}
+                    {
+                        "name": "a.service",
+                        "pickup": "reload",
+                        "health": [{"url": "http://a.example.lan/", "expect": "200"}],
+                    }
                 ]
             },
             "$.hosts[0].units[0].health[0].expect",
