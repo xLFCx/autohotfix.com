@@ -243,7 +243,8 @@ def test_migration_files_ship_as_package_data():
     from pathlib import Path
 
     cfg = tomllib.loads(Path("pyproject.toml").read_text())
-    assert "autohotfix.state" in cfg["tool"]["setuptools"]["packages"]
+    # discovery (final review I1): autohotfix.state matches include = ["autohotfix*"]
+    assert cfg["tool"]["setuptools"]["packages"]["find"]["include"] == ["autohotfix*"]
     assert "migrations/*.sql" in cfg["tool"]["setuptools"]["package-data"]["autohotfix.state"]
 
 
