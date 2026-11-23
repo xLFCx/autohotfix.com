@@ -503,3 +503,16 @@ def test_rollback_verify_only_requires_the_pre_change_listeners():
     assert res.rollback == "failed" and res.host_hold is True
     bad = [s for s in res.rollback_steps if s.name == f"{UNIT}: unit" and not s.ok]
     assert bad and "8080" in bad[0].detail
+
+
+@pytest.mark.parametrize("kind", ["reload", "restart"])
+def test_inactive_unit_is_not_picked_up_and_the_change_passes(kind):
+    """Final review I4: a unit that was not running before the change gets no pickup (no
+    reload, no restart, no precheck, no health check); the change passes."""
+    cfg = mk_cfg([mk_unit(kind=kind)])
+    res, r = go([*preflight(), *probe(active="inactive", pid=0), *preview(), *lane()], cfg=cfg)
+    assert res.outcome == "passed" and res.all_checks_ran is True
+    (p,) = res.pickups
+    assert p.ok and not p.acted
+    assert [c for c in r.calls if c.argv[0] == "systemctl" and c.argv[1] != "show"] == []
+    assert [c for c in r.calls if c.argv == PRECHECK_ARGV or c.argv[0] == "curl"] == []

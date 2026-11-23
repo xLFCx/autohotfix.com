@@ -146,6 +146,11 @@ def plan_pickup(unit: Unit, state: UnitState, changed: frozenset[str]) -> Pickup
     p = unit.pickup
     if p.kind == "never":
         return PickupPlan(name, "none", None, None, None, "pickup is never for this unit")
+    if state.active != "active":
+        # Final review I4: a reload of a stopped unit fails, a restart starts a unit someone
+        # stopped on purpose. It runs no code from the tree, so there is nothing to pick up
+        # (and verify does not require it to be active: it was not serving).
+        return PickupPlan(name, "none", None, None, None, "unit not running: nothing to pick up")
     precheck = _split(name, "precheck", unit.precheck) if unit.precheck is not None else None
     action: Action = p.kind
     reason = f"configured pickup {p.kind}"

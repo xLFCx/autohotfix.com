@@ -609,3 +609,24 @@ def test_drain_kill_timed_out_still_attempts_start_and_records_kill_once():
     r.assert_done()
     assert not res.ok and res.acted and not res.all_checks_ran
     assert [s.name for s in res.steps] == ["precheck", "drain kill", "start"]
+
+
+@pytest.mark.parametrize(
+    "u",
+    [
+        unit("reload"),
+        unit("restart"),
+        unit("restart", precheck=None),  # no precheck needed: nothing will be restarted
+        unit("drain", secs=10),
+        GRACEFUL,
+    ],
+    ids=["reload", "restart", "restart-no-precheck", "drain", "graceful"],
+)
+@pytest.mark.parametrize("active", ["inactive", "failed"])
+def test_unit_not_running_before_is_planned_none(u, active):
+    """Final review I4: a unit that was not active before the change is not picked up (a
+    reload would fail, a restart would start a deliberately stopped unit)."""
+    st = UnitState("loaded", active, 0, 0, ("/usr/bin/exampleapp",), frozenset())
+    p = plan_pickup(u, st, frozenset({"exampleapp"}))
+    assert p.action == "none" and p.cmd is None and p.precheck is None
+    assert p.reason == "unit not running: nothing to pick up"
