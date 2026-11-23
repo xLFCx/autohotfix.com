@@ -128,8 +128,8 @@ def decide(
     def d(verdict: Verdict, reason: str, eligible_at: datetime | None = None) -> Decision:
         return Decision(verdict, reason, eligible_at, out)
 
-    if held:
-        return d("hold", held)
+    if held is not None:  # 0011: any hold, even one without a reason
+        return d("hold", held or "held: (no reason given)")
     if blocked_by:
         return d("hold", f"blocked by {blocked_by}")
     named: dict[str, Version] = {}
@@ -196,6 +196,14 @@ def decide(
         return d("did_not_run", f"registry facts mismatch for {_names(invalid)}")
     if missing:
         return d("did_not_run", f"no registry facts for {_names(missing)}")
+    # A flag that is not exactly a bool is never read by truthiness.
+    malformed = [
+        f"{c.name}=={c.new}"
+        for c in good
+        if type(infos[c.name].yanked) is not bool or type(infos[c.name].exists) is not bool
+    ]
+    if malformed:
+        return d("did_not_run", f"registry facts malformed for {_names(malformed)}")
 
     # 0003
     gone = [f"{c.name}=={c.new}" for c in good if not infos[c.name].exists]

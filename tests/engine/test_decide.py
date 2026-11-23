@@ -347,3 +347,22 @@ def test_changes_sorted_by_name_then_version():
     a = Change("foo", "1.0", "1.2")
     d = run([a], row=Row("h", "t", ()), held="held: x")
     assert d.changes == (a,)
+
+
+def test_empty_held_reason_is_still_a_hold():
+    """T5a / decision 0011: held="" is a hold (only None means not held)."""
+    d = run([FOO], infos=[], held="")
+    assert d.verdict == "hold" and d.reason == "held: (no reason given)"
+
+
+@pytest.mark.parametrize(
+    "field,value", [("yanked", 0), ("yanked", None), ("exists", 1), ("exists", "yes")]
+)
+def test_non_bool_registry_flags_are_did_not_run(field, value):
+    """T5b / decision 0004: yanked/exists not exactly bool is malformed, never read by
+    truthiness."""
+    kw = {"yanked": False, "exists": True, field: value}
+    info = ReleaseInfo("foo-lib", "1.2.3", OLD, kw["yanked"], kw["exists"])
+    d = run([FOO], infos=[info])
+    assert d.verdict == "did_not_run"
+    assert d.reason == "registry facts malformed for foo-lib==1.2.3"
