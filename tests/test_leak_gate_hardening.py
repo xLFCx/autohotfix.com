@@ -287,3 +287,118 @@ def test_pre_push_branch_delete_is_skipped(repo, env):
 def test_hooks_hold_no_absolute_private_default():
     for h in HOOKS.iterdir():
         assert "/" + "root/" not in h.read_text(), h.name
+
+
+# -- fix round 1 ----------------------------------------------------------------------------
+
+
+def test_path_traversal_past_allowlist_is_a_hit(tmp_path):
+    assert line_hits(tmp_path, p("etc", "ssh", "..", "..", "root", "x"))
+    assert line_hits(tmp_path, p("opt", "autohotfix", "..", "x"))
+    assert line_hits(tmp_path, p("etc", "ssh", "sshd_config")) == []
+
+
+def test_unexpected_exception_is_did_not_run(monkeypatch, tmp_path, capsys):
+    import tools.leak_gate as lg
+
+    f = tmp_path / "a.txt"
+    f.write_text("clean\n")
+
+    def boom(*a, **k):
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(lg, "scan", boom)
+    assert lg.main([str(f)]) == 2
+    assert "synthetic" in capsys.readouterr().err
+
+
+def run_msg_hook(repo, env, text):
+    mf = repo / "MSG"
+    mf.write_text(text)
+    return subprocess.run(
+        ["sh", str(HOOKS / "commit-msg"), str(mf)],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_commit_msg_ignores_git_comment_lines(repo, env):
+    svc = "svc" + "-abcd"
+    assert run_msg_hook(repo, env, f"fix: x\n\n# On branch {svc}\n").returncode == 0
+
+
+def test_commit_msg_ignores_everything_after_scissors(repo, env):
+    scissors = "# " + "-" * 24 + " >8 " + "-" * 24
+    text = f"fix: x\n{scissors}\ndiff --git a/f b/f\n+{priv()}\n"
+    assert run_msg_hook(repo, env, text).returncode == 0
+    # a leak ABOVE the scissors, and one on a non-comment line, is still refused
+    assert run_msg_hook(repo, env, f"fix: {priv()}\n{scissors}\n").returncode == 1
+
+
+def test_commit_msg_git_commit_e_with_comment_branch(repo, env):
+    svc = "svc" + "-abcd"
+    quick_commit(repo, env, "z.txt", "z\n")
+    git(repo, "checkout", "-q", "-b", svc, env=env)
+    (repo / "a.txt").write_text("hello\n")
+    git(repo, "add", "a.txt", env=env)
+    env["GIT_EDITOR"] = "true"
+    r = git(repo, "commit", "-q", "-e", "-m", "fix: x", env=env, check=False)
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.fixture
+def bare(tmp_path, repo, env):
+    b = tmp_path / "remote.git"
+    git(tmp_path, "init", "-q", "--bare", str(b))
+    git(repo, "remote", "add", "origin", str(b))
+    return b
+
+
+def push(repo, env, *refspec):
+    return git(repo, "push", "-q", "origin", *refspec, env=env, check=False)
+
+
+def test_real_push_clean_commit_on_clean_base(repo, env, bare):
+    quick_commit(repo, env, "a.txt", "one\n")
+    git(repo, "branch", "-M", "main", env=env)
+    assert push(repo, env, "main").returncode == 0
+    quick_commit(repo, env, "b.txt", "two\n")
+    assert push(repo, env, "main").returncode == 0
+
+
+def test_real_push_removing_a_leak_is_allowed_but_adding_is_not(repo, env, bare):
+    quick_commit(repo, env, "a.txt", "base\n")
+    git(repo, "branch", "-M", "main", env=env)
+    assert push(repo, env, "main").returncode == 0
+    quick_commit(repo, env, "a.txt", "base\n" + priv() + "\n", msg="A")
+    # A adds the leak: refused
+    r = push(repo, env, "main")
+    assert r.returncode != 0 and "private IPv4" in r.stdout + r.stderr
+    # pretend A was published earlier (remote already at A), then B removes the leak
+    git(repo, "push", "-q", "--no-verify", "origin", "main", env=env)
+    quick_commit(repo, env, "a.txt", "base\n", msg="B")
+    assert push(repo, env, "main").returncode == 0
+    # a NEW branch push of A..B walks the whole history, and A added the leak
+    r = push(repo, env, "main:refs/heads/fresh")
+    assert r.returncode != 0
+    assert "private IPv4" in r.stdout + r.stderr
+
+
+def test_real_push_merge_resolution_leak_is_refused(repo, env, bare):
+    quick_commit(repo, env, "a.txt", "base\n")
+    git(repo, "branch", "-M", "main", env=env)
+    git(repo, "push", "-q", "--no-verify", "origin", "main", env=env)
+    git(repo, "checkout", "-q", "-b", "side", env=env)
+    quick_commit(repo, env, "a.txt", "side\n", msg="side")
+    git(repo, "checkout", "-q", "main", env=env)
+    quick_commit(repo, env, "a.txt", "main\n", msg="main")
+    git(repo, "merge", "--no-verify", "-q", "side", env=env, check=False)
+    (repo / "a.txt").write_text("resolved " + priv() + "\n")
+    git(repo, "add", "a.txt", env=env)
+    git(repo, "commit", "-q", "--no-verify", "-m", "merge", env=env)
+    r = push(repo, env, "main")
+    assert r.returncode != 0
+    assert "private IPv4" in r.stdout + r.stderr

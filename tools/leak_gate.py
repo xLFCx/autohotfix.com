@@ -119,7 +119,9 @@ def _scan_line(text: str, deny: list[str]) -> list[str]:
             reasons.append("ntfy host that is not an example host")
     for m in PATH_RE.finditer(text):
         found = m.group()
-        if not any(found == a or found.startswith(a + "/") for a in ALLOWED_PATH_PREFIXES):
+        if ".." in found.split("/"):
+            reasons.append("absolute path with a .. component")
+        elif not any(found == a or found.startswith(a + "/") for a in ALLOWED_PATH_PREFIXES):
             reasons.append("absolute path outside the appliance's own locations")
     if SVC_RE.search(text):
         reasons.append("service account name (svc-...)")
@@ -221,6 +223,17 @@ def collect(paths: list[Path]) -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run the gate. An unexpected crash is exit 2 (did not run), never 1 (hits)."""
+    try:
+        return _main(argv)
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any crash must read as did-not-run
+        print(f"leak_gate: did not run: unexpected {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str] | None) -> int:
     ap = argparse.ArgumentParser(prog="leak_gate", description=__doc__.split("\n")[0])
     ap.add_argument("--denylist", type=Path)
     ap.add_argument("--paths-from-nul", type=Path, help="file of NUL-separated explicit paths")
