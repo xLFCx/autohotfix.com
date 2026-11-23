@@ -17,7 +17,7 @@ bump() { [ "$1" -gt "$worst" ] && worst=$1; return 0; }
 # (so a commit that removes a leak can be pushed); "all" scans the log text as is.
 scan_log() {
   label=$1; mode=$2; shift 2
-  git log "$@" > "$TMP/raw" 2> "$TMP/err" || { echo "pre-push: git log failed for $label: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
+  git log --no-color --no-ext-diff --no-textconv "$@" > "$TMP/raw" 2> "$TMP/err" || { echo "pre-push: git log failed for $label: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
   if [ "$mode" = added ]; then
     # drop each file's header block (up to its first @@), keep + lines minus the marker
     awk '/^diff --git / { hdr = 1; next } /^@@/ { hdr = 0; next } !hdr && /^\+/ { print substr($0, 2) }' "$TMP/raw" > "$TMP/log" || { bump 2; return 0; }

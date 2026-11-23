@@ -402,3 +402,14 @@ def test_real_push_merge_resolution_leak_is_refused(repo, env, bare):
     r = push(repo, env, "main")
     assert r.returncode != 0
     assert "private IPv4" in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("setting", ["color.ui=always", "color.diff=always"])
+def test_real_push_leak_refused_with_forced_color(repo, env, bare, setting):
+    quick_commit(repo, env, "a.txt", "base\n")
+    git(repo, "branch", "-M", "main", env=env)
+    git(repo, "push", "-q", "--no-verify", "origin", "main", env=env)
+    quick_commit(repo, env, "a.txt", "base\n" + priv() + "\n", msg="A")
+    r = git(repo, "-c", setting, "push", "-q", "origin", "main", env=env, check=False)
+    assert r.returncode != 0
+    assert "private IPv4" in r.stdout + r.stderr

@@ -8,8 +8,9 @@ HOOK_DIR=$(cd "$(dirname "$0")" && pwd) || exit 2
 gate_setup commit-msg
 [ -n "${1:-}" ] && [ -r "$1" ] || { echo "commit-msg: no readable message file (leak gate DID NOT RUN)" >&2; exit 2; }
 # Git's own comment lines (`# On branch ...`, `commit -v` diffs below the scissors line) are
-# not part of the message. A message written with --cleanup=verbatim keeps its `#` lines, and
-# those are therefore NOT scanned here.
+# not part of the message, so they are dropped before scanning. Gap: a `#` line that git itself
+# keeps (`git commit -m a -m "# note"` and --cleanup=verbatim/whitespace) is dropped here too,
+# so it is NOT scanned by this hook. The pre-push full-history message scan is the backstop.
 awk '/^# -+ >8 -+$/ { exit } /^#/ { next } { print }' "$1" | gate_run --stdin --label commit-message
 rc=$?
 [ $rc -eq 0 ] || echo "commit-msg: leak gate failed (exit $rc)" >&2
