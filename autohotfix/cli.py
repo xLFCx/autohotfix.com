@@ -183,7 +183,11 @@ def _refusal(detail: str, kind: str = "lane_pip_plan") -> dict:
 
 
 def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
-    """Returns (exit, payload, error). payload None = nothing to record (no config)."""
+    """Returns (exit, payload, error). payload None = nothing to record (no config, or a
+    state DB that is not ours: never write a row into it)."""
+    bad_state = _check_state(a.state)
+    if bad_state:
+        return 2, None, bad_state
     now = _now()
     try:
         _, cfg = load_live(a.config_dir)
@@ -240,12 +244,11 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
         names = [u.name for u in units_for(cfg, host.id, tree.path)]
         for p, name in zip(payload.get("pickups", []), names, strict=False):
             p["unit"] = name
+        payload["tag"] = tag
         if res.host_hold:
-            payload["_hold"] = {
-                "host": host.id,
-                "tag": tag,
-                "reason": hold_reason(res.rollback_steps),
-            }
+            why = hold_reason(res.rollback_steps)
+            payload["hold_reason"] = why  # the change row is also a hold (state/holds.py)
+            payload["_hold"] = {"host": host.id, "tag": tag, "reason": why}
     except Exception as e:  # noqa: BLE001 - the change returned: something may have been written
         return _broken_payload(res, kind, f"{type(e).__name__}: {e}", host.id, tag)
     payload["_kind"] = kind
@@ -258,14 +261,32 @@ def _held(state: Path, host_id: str) -> str:
     try:
         store = Store(state)
         try:
-            row = open_holds(store).get(host_id)
+            hold = open_holds(store).get(host_id)
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - cannot prove there is no hold: do not run
         return f"cannot read host holds: {type(e).__name__}: {e}"
-    if row is None:
+    if hold is None:
         return ""
-    return f"host held since {row.at}: {row.payload.get('reason', '')}"
+    return f"host held since {hold.since}: {hold.reason}"
+
+
+def _check_state(state: Path) -> str:
+    """'' when ``state`` is a bootstrapped state DB, else a one-line refusal. A mistyped
+    path must not become a fresh empty DB with no holds (it is never created here)."""
+    if not state.is_file():
+        return f"state DB {state} not found (wrong --state?)"
+    try:
+        store = Store(state)
+        try:
+            boot = any(r.kind == "config_bootstrap" for r in store.ledger())
+        finally:
+            store.close()
+    except Exception as e:  # noqa: BLE001 - cannot read it: do not run
+        return f"cannot read state DB {state}: {type(e).__name__}: {e}"
+    if not boot:
+        return f"state DB {state} has no config_bootstrap row (wrong --state?)"
+    return ""
 
 
 def _get(fn, default):
@@ -309,14 +330,20 @@ def _broken_payload(
     hold = _get(lambda: res.host_hold, None)  # type: ignore[attr-defined]
     if isinstance(hold, bool):
         payload["host_hold"] = hold
+    payload["tag"] = tag
     if hold is True and host_id is not None:
         why = _get(lambda: hold_reason(res.rollback_steps), "rollback not proven")  # type: ignore[attr-defined]
+        payload["hold_reason"] = why
         payload["_hold"] = {"host": host_id, "tag": tag, "reason": why}
     return (2 if outcome == "did_not_run" else 1), payload, f"cannot build the result: {msg}"
 
 
 def _hold_cmd(a: argparse.Namespace) -> int:
     """`hold list` / `hold release`. Exit 0 ok, 2 refused or could not run."""
+    bad_state = _check_state(a.state)
+    if bad_state:
+        sys.stderr.write(f"autohotfix: {bad_state}\n")
+        return 2
     if a.hold == "release":
         by, reason = a.by.strip(), a.reason.strip()
         if not by or not reason:
@@ -328,16 +355,15 @@ def _hold_cmd(a: argparse.Namespace) -> int:
             holds = open_holds(store)
             if a.hold == "list":
                 out = [
-                    {"host": h, "since": r.at, "reason": r.payload.get("reason"),
-                     "tag": r.payload.get("tag")}
-                    for h, r in holds.items()
-                ]  # fmt: skip
+                    {"host": h.host, "since": h.since, "reason": h.reason, "tag": h.tag}
+                    for h in holds.values()
+                ]
             elif a.host not in holds:
                 sys.stderr.write(f"autohotfix: no open hold for host {a.host!r}\n")
                 return 2
             else:
                 store.ledger_append(RELEASE, a.host, {"host": a.host, "by": by, "reason": reason})
-                out = {"released": a.host, "since": holds[a.host].at}
+                out = {"released": a.host, "since": holds[a.host].since}
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - never a traceback
@@ -347,17 +373,28 @@ def _hold_cmd(a: argparse.Namespace) -> int:
     return 0
 
 
+_HOLD_TRIES = 3
+_HOLD_RETRY_S = 0.5
+
+
 def _write_hold(state: Path, host_id: str, hold: dict) -> bool:
-    """Decision 0026: the hold row is written on its own, before anything that may fail."""
-    try:
-        store = Store(state)
+    """Decision 0026: the hold row is written on its own, before the change row, with up to
+    3 tries 0.5 s apart (a locked DB is usually transient). If all fail, the change row's
+    `host_hold: true` still holds the host (state/holds.py)."""
+    for i in range(_HOLD_TRIES):
         try:
-            store.ledger_append(HOLD, host_id, hold)
-        finally:
-            store.close()
-    except Exception as e:  # noqa: BLE001
-        sys.stderr.write(f"autohotfix: HOST HOLD NOT RECORDED: {type(e).__name__}: {e}\n")
-        return False
+            store = Store(state)
+            try:
+                store.ledger_append(HOLD, host_id, hold)
+            finally:
+                store.close()
+            break
+        except Exception as e:  # noqa: BLE001
+            if i + 1 < _HOLD_TRIES:
+                _sleep(_HOLD_RETRY_S)
+                continue
+            sys.stderr.write(f"autohotfix: HOST HOLD NOT RECORDED: {type(e).__name__}: {e}\n")
+            return False
     sys.stderr.write(f"autohotfix: host {host_id} held: {hold.get('reason')}\n")
     return True
 

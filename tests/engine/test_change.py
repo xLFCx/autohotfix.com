@@ -433,16 +433,21 @@ def test_pickup_refused_after_install_rolls_back(monkeypatch):
 
 
 def test_unexpected_exception_after_install_rolls_back(monkeypatch):
-    """Never raises: an unexpected error after the install goes to the rollback path."""
+    """Never raises: a pickup that raised may have acted (fix round 1, ruling 3), so the
+    rollback re-runs its plan on the old code (precheck included), not just a verify."""
 
     def boom(*a, **k):
         raise RuntimeError("kaboom")
 
     monkeypatch.setattr(change_mod, "run_pickup", boom)
-    res, _r = go([*preflight(), *probe(), *preview(), *lane(), *rollback(), *verify_only()])
+    res, r = go([*preflight(), *probe(), *preview(), *lane(), *rollback(),
+                 *probe(), *restart(pid=300, mono=3000)])  # fmt: skip
     assert res.outcome == "failed" and res.all_checks_ran is False
     assert res.rollback == "ok" and res.host_hold is False
+    (p,) = res.pickups
+    assert p.acted is True and not p.ok and "kaboom" in p.steps[0].detail
     assert any("kaboom" in s.detail for s in res.rollback_steps)
+    assert [c.argv[-1] for c in _restarts(r)] == [UNIT]
 
 
 def test_unexpected_exception_before_any_write_is_did_not_run(monkeypatch):

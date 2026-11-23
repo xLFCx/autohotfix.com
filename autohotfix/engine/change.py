@@ -186,8 +186,13 @@ def _forward(
             PickupResult(True, True, False, (Step("pickup", True, "no units configured"),))
         )
     for u, plan, st in zip(ready.units, plans, ready.states, strict=True):
-        health = health_for(ctx.cfg, ctx.host.id, u.name)
-        p = run_pickup(ctx.runner, plan, ctx.tree.owner, st, health, ctx.sleep, ctx.clock)
+        try:
+            health = health_for(ctx.cfg, ctx.host.id, u.name)
+            p = run_pickup(ctx.runner, plan, ctx.tree.owner, st, health, ctx.sleep, ctx.clock)
+        except Exception as e:  # noqa: BLE001 - it may have acted: re-run on the old code
+            why = f"unexpected error: {_exc(e)} (may have acted)"
+            pickups.append(PickupResult(False, False, True, (Step("pickup", False, why),)))
+            return f"pickup of {u.name} raised: {_exc(e)}"
         pickups.append(p)
         if not p.ok:
             return f"pickup of {u.name} not ok"

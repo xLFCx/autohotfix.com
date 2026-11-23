@@ -14,7 +14,7 @@ import pytest
 from autohotfix import cli
 from autohotfix.approve import bootstrap
 from autohotfix.registry import FetchError
-from autohotfix.state.store import Store
+from autohotfix.state.store import LedgerRow, Store
 from autohotfix.target.runner import FakeRunner
 from tests.engine.test_change import (
     BASE_INSTALLED,
@@ -348,7 +348,7 @@ class _BrokenStore:
         pass
 
     def ledger(self, *a, **k):
-        return []
+        return [LedgerRow(1, "2026-11-23T00:00:00+00:00", "config_bootstrap", None, {})]
 
     def ledger_append(self, *a, **k):
         raise OSError("disk full")
@@ -502,14 +502,37 @@ def test_runner_factory_failure_is_exit_2(env, capsys, monkeypatch):
     assert code == 2 and "FileNotFoundError" in err
 
 
+_SSH_USER_TOOLS = {"sh", "systemctl", "find", "ss", "id", "curl"}
+
+
+def _check_users(calls, tree=TREE, owner="appowner"):
+    for c in calls:
+        if c.as_user is None:
+            assert c.argv[0] in _SSH_USER_TOOLS, c.argv
+        touches = any(a == tree or a.startswith(tree + "/") for a in c.argv)
+        drift = c.argv[:2] == ["find", tree] and "-user" in c.argv
+        if touches and not drift:
+            assert c.as_user == owner, c.argv
+
+
 def test_runs_as_the_owner(env, capsys):
-    """decision 0012: every package command runs as the tree owner; only the uid lookup, the
-    drift find and the systemd/probe commands run as the SSH user."""
+    """decision 0012: only fixed probe/systemd tools run as the SSH user, and every command
+    naming the tree (or a path under it) runs as the owner, except the root-drift find."""
     _run(env, capsys)
-    users = [c.as_user for c in env.runner.calls]
-    assert set(users) - {None} == {"appowner"}
-    pkg = [c for c in env.runner.calls if "pip" in c.argv or c.argv[0] in ("cp", "tee")]
-    assert pkg and all(c.as_user == "appowner" for c in pkg)
+    _check_users(env.runner.calls)
+    assert any(c.as_user is None for c in env.runner.calls)
+
+
+def test_runs_as_the_owner_check_fires():
+    """The owner check is proven to fire: a root touch in the tree, or a tree command as the
+    SSH user, fails it."""
+    from autohotfix.target.runner import Call
+
+    bad1 = [Call(["touch", "--", f"{TREE}/x"], None, None, 1.0, None)]
+    bad2 = [Call(["cat", "--", f"{TREE}/requirements.txt"], "root", None, 1.0, None)]
+    for bad in (bad1, bad2):
+        with pytest.raises(AssertionError):
+            _check_users(bad)
 
 
 def test_module_entrypoint_exits_2_on_bad_args():
@@ -703,7 +726,7 @@ def test_unreadable_holds_fail_closed(env, capsys, monkeypatch):
     monkeypatch.setattr(cli, "Store", NoStore)
     env.use([])
     code, _, err = _run(env, capsys)
-    assert code == 2 and "cannot read host holds: OSError: locked" in err
+    assert code == 2 and "OSError: locked" in err
     assert env.runner.calls == []
 
 
@@ -724,3 +747,79 @@ def test_apply_refusal_carries_the_change_keys(env, capsys):
     doc = json.loads(out)
     assert code == 2 and doc["refused"] == "unknown host 'nope'"
     assert (doc["pickups"], doc["rollback"], doc["host_hold"]) == ([], "not_needed", False)
+
+
+class _FlakyStore:
+    """Store whose host_hold append fails ``fails`` times (OSError), the rest is real."""
+
+    fails = 1
+
+    def __init__(self, path):
+        self._s = Store(path)
+
+    def ledger_append(self, kind, host_id, payload):
+        if kind == "host_hold" and _FlakyStore.fails > 0:
+            _FlakyStore.fails -= 1
+            raise OSError("database is locked")
+        return self._s.ledger_append(kind, host_id, payload)
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+
+@pytest.mark.parametrize("fails", [1, 3])
+def test_hold_append_failure_still_holds_the_host(env, capsys, monkeypatch, fails):
+    """Fix round 1, ruling 1 / decision 0026: one locked-DB failure is retried (0.5 s apart);
+    when all 3 tries fail, the change_pip row with host_hold true still holds the host, and
+    a release closes it."""
+    _FlakyStore.fails = fails
+    slept = []
+    monkeypatch.setattr(cli, "_sleep", slept.append)
+    monkeypatch.setattr(cli, "Store", _FlakyStore)
+    env.use(_held_run())
+    code, _, err = _run(env, capsys)
+    assert code == 1
+    assert slept.count(0.5) == min(fails, 2)
+    holds = _ledger(env, "host_hold")
+    assert len(holds) == (1 if fails < 3 else 0)
+    if fails == 3:
+        assert "HOST HOLD NOT RECORDED" in err
+    monkeypatch.setattr(cli, "Store", Store)
+    env.use([])
+    code, _, err = _run(env, capsys, "--plan-only")
+    assert code == 2 and "host held since" in err and env.runner.calls == []
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    (h,) = json.loads(out)
+    assert h["host"] == "web1" and h["tag"] == "run-7" and "rollback_install" in h["reason"]
+    code, _, _ = _hold(
+        env, capsys, "release", "--state", str(env.state), "--host", "web1",
+        "--by", "op", "--reason", "verified",
+    )  # fmt: skip
+    assert code == 0
+    env.use(Script().stop_after("pre_read"))
+    code, _, _ = _run(env, capsys, "--plan-only")
+    assert code == 0
+
+
+@pytest.mark.parametrize("make", ["missing", "empty"])
+def test_state_db_without_bootstrap_is_refused(env, capsys, make):
+    """Fix round 1, ruling 5: a mistyped --state (no file, or a DB with no config_bootstrap
+    row) is refused with one line, exit 2, and a missing file is not created."""
+    bad = env.tmp / "typo.db"
+    if make == "empty":
+        Store(bad).close()
+    env.use([])
+    a = env.argv()
+    a[a.index("--state") + 1] = str(bad)
+    for argv in (
+        a,
+        [*a, "--plan-only"],
+        ["hold", "list", "--state", str(bad)],
+        ["hold", "release", "--state", str(bad), "--host", "web1", "--by", "op", "--reason", "x"],
+    ):
+        code = cli.main(argv)
+        _out, err = capsys.readouterr()
+        assert code == 2 and len(err.strip().splitlines()) == 1, (argv, err)
+        assert "config_bootstrap" in err or "state" in err
+        assert env.runner.calls == []
+    assert bad.exists() == (make == "empty")
