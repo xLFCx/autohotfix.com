@@ -6,7 +6,9 @@ Runs only when every AHF_LAB_* is set. Decisions 0016 (precheck before restart),
 pickup), 0022 (roll back on any failure after the install) and 0026 (a proven rollback holds
 nothing) are exercised for real. Case A is a passing change whose unit is restarted; case B has a
 precheck that fails, so the install is rolled back and nothing is restarted. Everything
-host-specific comes from the environment. The lab is restored in a finally block and asserted.
+host-specific comes from the environment. The lab is always restored (package, manifest,
+backups, markers, a restart of the unit and a wait for health 200) and asserted; restore errors
+are reported even when the test body itself failed.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -24,6 +27,7 @@ from autohotfix.approve import bootstrap
 from autohotfix.config.model import Apt, Host, Windows
 from autohotfix.state.store import Store
 from autohotfix.target.runner import SshRunner
+from autohotfix.versions import normalize_name
 from tests.test_minors import _full
 
 _VARS = (
@@ -39,6 +43,40 @@ _VARS = (
 pytestmark = pytest.mark.skipif(
     not all(os.environ.get(v) for v in _VARS), reason="AHF_LAB_* not set"
 )
+
+
+HEALTH_WAIT_S = 60
+
+
+def _import_name(pkg: str) -> str:
+    """The module the precheck imports: the normalised project name, '-' -> '_'."""
+    return normalize_name(pkg.partition("==")[0]).replace("-", "_")
+
+
+def _body_then_restore(body: Callable[[], None], restore: Callable[[], list[str]]) -> None:
+    """Run ``body``, then ALWAYS ``restore`` (once). Restore errors are never lost: with a
+    body error they are reported together (pytest.fail, chained to the body error; an
+    interrupt keeps its type and carries them as a note); alone they fail the test."""
+    try:
+        body()
+    except BaseException as e:
+        try:
+            errors = restore()
+        except Exception as r:  # noqa: BLE001 - a restore that raised is a restore error
+            errors = [f"restore: {type(r).__name__}: {r}"]
+        if not errors:
+            raise
+        if not isinstance(e, Exception):
+            e.add_note(f"restore errors: {errors}")
+            raise
+        msg = f"test body failed: {type(e).__name__}: {e}\nrestore errors: {errors}"
+        raise pytest.fail.Exception(msg) from e
+    try:
+        errors = restore()
+    except Exception as r:  # noqa: BLE001
+        errors = [f"restore: {type(r).__name__}: {r}"]
+    if errors:
+        pytest.fail(f"restore errors: {errors}")
 
 
 def _lab_host() -> Host:
@@ -130,9 +168,9 @@ def test_restart_pickup_passes_and_failed_precheck_rolls_back(tmp_path):
         res = r.run(cmd)
         return res.stdout.decode().strip()
 
-    def restore(label: str, argv: list[str], errors: list[str], **kw) -> None:
+    def restore(label: str, argv: list[str], errors: list[str], user=owner, **kw) -> None:
         try:
-            res = r.run(argv, as_user=owner, **kw)
+            res = r.run(argv, as_user=user, **kw)
             if res.rc != 0:
                 errors.append(f"{label}: rc {res.rc} {res.stderr[-200:]!r}")
         except Exception as e:  # noqa: BLE001 - keep restoring the rest
@@ -144,18 +182,44 @@ def test_restart_pickup_passes_and_failed_precheck_rolls_back(tmp_path):
         restore("pip", pipcmd, errors, timeout=600)
         restore("manifest", ["tee", "--", manifest], errors, input=orig_manifest)
 
+    def restore_all() -> list[str]:
+        """Package, manifest, backups, markers; then restart the unit on the old code and
+        wait for health 200. Returns the errors (never raises)."""
+        errors: list[str] = []
+        put_back(errors)
+        for t in tags:
+            restore("backup", ["sh", "-c", f'rm -f -- "$1".bak.*-{t}', "sh", manifest], errors)
+            restore("marker", ["rm", "-f", "--", f"{tree}/.autohotfix-marker-{t}"], errors)
+        restore("restart", ["systemctl", "restart", "--", unit], errors, user=None, timeout=120)
+        code = ""
+        for _ in range(HEALTH_WAIT_S):
+            try:
+                code = health_code()
+            except Exception as e:  # noqa: BLE001
+                code = f"{type(e).__name__}: {e}"
+            if code == "200":
+                break
+            time.sleep(1)
+        if code != "200":
+            errors.append(f"health after restart: {code!r} after {HEALTH_WAIT_S}s")
+        return errors
+
     # Every original read is checked BEFORE anything is changed.
     orig_manifest = read_manifest()
     orig_version = installed()
     assert orig_version != want, f"lab already at {want}; nothing to change"
     assert health_code() == "200", "lab app is not healthy before the test"
     tags = ("labpa", "labpb")
-    try:
+    mod = _import_name(os.environ["AHF_LAB_PKG"])
+
+    def cases() -> None:
         # Case A: passing change, restart pickup.
-        cfg, db = _config(tmp_path / "a", f'{py} -c "import idna"')
+        cfg, db = _config(tmp_path / "a", f'{py} -c "import {mod}"')
         pid_a = main_pid()
         rc, res = _cli(cfg, db, tags[0])
         assert rc == 0 and res["outcome"] == "passed", res
+        assert res["rollback"] == "not_needed" and res["host_hold"] is False, res
+        assert res["all_checks_ran"] is True, res
         assert installed() == want
         assert main_pid() != pid_a, "unit was not restarted"
         assert health_code() == "200"
@@ -173,14 +237,8 @@ def test_restart_pickup_passes_and_failed_precheck_rolls_back(tmp_path):
         assert installed() == orig_version
         assert read_manifest() == orig_manifest
         assert main_pid() == pid_b, "unit was restarted in case B"
-    finally:
-        errors = []
-        put_back(errors)
-        for t in tags:
-            restore("backup", ["sh", "-c", f'rm -f -- "$1".bak.*-{t}', "sh", manifest], errors)
-            restore("marker", ["rm", "-f", "--", f"{tree}/.autohotfix-marker-{t}"], errors)
-        time.sleep(1)
-    assert not errors, errors
+
+    _body_then_restore(cases, restore_all)
     assert installed() == orig_version
     assert read_manifest() == orig_manifest
     state = r.run(["systemctl", "is-active", unit])
