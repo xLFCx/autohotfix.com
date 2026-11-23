@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -66,6 +67,16 @@ def _str(node: dict, key: str, path: str, default: Any = _MISSING) -> Any:
         raise Failure(f"{path}.{key}", f"expected string, got {_kind(v)}")
     if not v:
         raise Failure(f"{path}.{key}", "must not be empty")
+    return v
+
+
+def _timestamp(v: str, path: str) -> str:
+    try:
+        ok = datetime.fromisoformat(v).tzinfo is not None
+    except ValueError:
+        ok = False
+    if not ok:
+        raise Failure(path, f"expected ISO-8601 datetime with timezone offset, got '{v}'")
     return v
 
 
@@ -296,6 +307,17 @@ def _host(node: Any, path: str) -> Host:
                     f"{path}.trees[{i}].units[{j}]",
                     f"unit '{un}' is not defined in this host's units",
                 )
+    paused_until = _opt_str(n, "paused_until", path)
+    if paused_until is not None:
+        _timestamp(paused_until, f"{path}.paused_until")
+    tree_paths = {t.path for t in trees}
+    for i, w in enumerate(web):
+        for j, vh in enumerate(w.vhosts):
+            if vh.tree is not None and vh.tree not in tree_paths:
+                raise Failure(
+                    f"{path}.web[{i}].vhosts[{j}].tree",
+                    f"tree '{vh.tree}' is not defined in this host's trees",
+                )
     return Host(
         id=host_id,
         addr=addr,
@@ -303,7 +325,7 @@ def _host(node: Any, path: str) -> Host:
         sudo=_bool(n, "sudo", path, False),
         os=os_,
         approved=_bool(n, "approved", path, False),
-        paused_until=_opt_str(n, "paused_until", path),
+        paused_until=paused_until,
         windows=windows,
         reboot=_enum(n, "reboot", path, ("allowed", "never", "ask"), "ask"),  # type: ignore[arg-type]
         reboot_group=_opt_str(n, "reboot_group", path),
@@ -335,10 +357,10 @@ def _global(node: Any, path: str) -> Global:
         ("min_release_age_h", "breaker", "notify", "snapshot_retention_h", "reboot_parallel"),
     )
     return Global(
-        min_release_age_h=_int(n, "min_release_age_h", path, 24),
+        min_release_age_h=_int(n, "min_release_age_h", path, 24, lo=1),
         breaker=_breaker(n["breaker"], f"{path}.breaker") if "breaker" in n else Breaker(2, 24),
         notify=_items(n, "notify", path, _notify),
-        snapshot_retention_h=_int(n, "snapshot_retention_h", path, 24),
+        snapshot_retention_h=_int(n, "snapshot_retention_h", path, 24, lo=1),
         reboot_parallel=_int(n, "reboot_parallel", path, 1, lo=1, hi=4),
     )
 
@@ -358,7 +380,7 @@ def build_config(data: Any) -> Config:
         raise Failure("$.schema", f"unsupported schema {schema} (this build reads schema 1)")
     version = _int(n, "version", path, lo=1)
     approved_by = _str(n, "approved_by", path)
-    approved_at = _str(n, "approved_at", path)
+    approved_at = _timestamp(_str(n, "approved_at", path), "$.approved_at")
     g = _global(n["global"], "$.global") if "global" in n else _global({}, "$.global")
     hosts = _items(n, "hosts", path, _host)
     _unique([(f"$.hosts[{i}].id", h.id) for i, h in enumerate(hosts)], "host id")

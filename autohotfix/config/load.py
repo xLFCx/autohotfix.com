@@ -21,6 +21,15 @@ class ConfigError(Exception):
         super().__init__(f"{file}: {json_path}: {problem}")
 
 
+def _no_dupes(pairs: list[tuple[str, object]]) -> dict:
+    out: dict = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key '{k}'")
+        out[k] = v
+    return out
+
+
 def load_config(path: Path) -> Config:
     name = str(path)
     try:
@@ -28,10 +37,12 @@ def load_config(path: Path) -> Config:
     except (OSError, UnicodeDecodeError) as e:
         raise ConfigError(name, "$", f"cannot read file: {e}") from e
     try:
-        data = json.loads(text)
-    except ValueError as e:
+        data = json.loads(text, object_pairs_hook=_no_dupes)
+    except (ValueError, RecursionError) as e:
         raise ConfigError(name, "$", f"not valid JSON: {e}") from e
     try:
         return build_config(data)
     except Failure as f:
         raise ConfigError(name, f.json_path, f.problem) from None
+    except RecursionError:
+        raise ConfigError(name, "$", "nesting too deep") from None

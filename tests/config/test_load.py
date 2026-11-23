@@ -349,3 +349,53 @@ def test_notify_entries_free_form_but_objects(tmp_path):
 )
 def test_field_checks(tmp_path, patch, jp):
     assert err(tmp_path, host_with(**patch)).json_path == jp
+
+
+def test_deeply_nested_json_refuses(tmp_path):
+    e = err(tmp_path, "[" * 100000)
+    assert e.json_path == "$"
+
+
+def test_duplicate_object_key_refuses(tmp_path):
+    e = err(tmp_path, '{"schema": 1, "schema": 1}')
+    assert e.json_path == "$" and "duplicate key 'schema'" in e.problem
+    text = json.dumps(base()).replace('"sudo"', '"sudo"')  # no-op guard
+    text = text.replace('"os": "debian12"', '"os": "debian12", "approved": true, "approved": false')
+    e = err(tmp_path, text)
+    assert "duplicate key 'approved'" in e.problem
+
+
+def test_vhost_tree_must_name_a_host_tree(tmp_path):
+    t = {"path": "/srv/a", "kind": "pip", "owner": "o", "manifest": "r.txt"}
+    v = {"name": "x.example.lan", "health": "https://x.example.lan/", "tree": "/srv/a"}
+    w = {"server": "nginx", "configtest": "c", "reload": "r", "vhosts": [v]}
+    assert (
+        load_config(write(tmp_path, host_with(trees=[t], web=[w]))).hosts[0].web[0].vhosts[0].tree
+    )
+    v["tree"] = "/srv/ghost"
+    e = err(tmp_path, host_with(trees=[t], web=[w]))
+    assert e.json_path == "$.hosts[0].web[0].vhosts[0].tree"
+
+
+@pytest.mark.parametrize("key", ["min_release_age_h", "snapshot_retention_h"])
+def test_global_hours_must_be_positive(tmp_path, key):
+    d = base()
+    d["global"] = {key: 0}
+    assert err(tmp_path, d).json_path == f"$.global.{key}"
+    d["global"] = {key: 1}
+    assert load_config(write(tmp_path, d))
+
+
+@pytest.mark.parametrize("bad", ["garbage", "2026-11-23T00:00:00", "2026-11-23", ""])
+def test_timestamps_need_offset(tmp_path, bad):
+    d = base()
+    d["approved_at"] = bad
+    assert err(tmp_path, d).json_path == "$.approved_at"
+    d = host_with(paused_until=bad)
+    assert err(tmp_path, d).json_path == "$.hosts[0].paused_until"
+
+
+def test_timestamps_with_offset_ok(tmp_path):
+    d = host_with(paused_until="2026-12-01T00:00:00+00:00")
+    d["approved_at"] = "2026-11-23T00:00:00-08:00"
+    assert load_config(write(tmp_path, d)).hosts[0].paused_until
