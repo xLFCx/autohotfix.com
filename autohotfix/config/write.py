@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from autohotfix.config.load import ConfigError, load_config
+from autohotfix.config.model import Config
 
 _VERSION_RE = re.compile(r"v(0|[1-9][0-9]*)\.json")
 LOCK_NAME = ".approve.lock"
@@ -29,14 +30,27 @@ def config_dir_versions(d: Path) -> list[int]:
     return sorted(out)
 
 
+def load_version(p: Path, n: int) -> Config:
+    """load_config, plus: the document's version must equal the N in its file name."""
+    cfg = load_config(p)
+    if cfg.version != n:
+        raise ConfigError(
+            str(p), "$.version", f"file name says version {n} but the document says {cfg.version}"
+        )
+    return cfg
+
+
 def scan_versions(d: Path) -> tuple[int | None, list[tuple[Path, str]]]:
-    """(highest loadable version, [(path, error)] for newer files that failed to load)."""
+    """(highest loadable version, [(path, error)] for newer files that failed to load).
+
+    A file whose document `version` differs from the N in `v<N>.json` counts as corrupt.
+    """
     d = Path(d)
     bad: list[tuple[Path, str]] = []
     for n in reversed(config_dir_versions(d)):
         p = d / f"v{n}.json"
         try:
-            load_config(p)
+            load_version(p, n)
         except ConfigError as e:
             bad.append((p, str(e)))
             continue
@@ -45,8 +59,32 @@ def scan_versions(d: Path) -> tuple[int | None, list[tuple[Path, str]]]:
 
 
 def current_version(d: Path) -> int | None:
-    """Highest `v<N>.json` that loads; corrupt newer files are skipped (caller reports them)."""
+    """Highest `v<N>.json` that loads; corrupt newer files are skipped (caller reports them).
+
+    For approve/rollback BASE selection only. Anything that ACTS on the config (the engine,
+    the board) must use load_live, which refuses instead of running an older config.
+    """
     return scan_versions(d)[0]
+
+
+def load_live(cfg_dir: Path) -> tuple[int, Config]:
+    """The live config: (N, Config) for the HIGHEST-numbered `v<N>.json`.
+
+    The engine and the board MUST read config through this. It never falls back: raises
+    ConfigError (the caller's run is did-not-run) when the directory is missing or holds no
+    `v<N>.json`, or when the highest-numbered one does not load or its document version is
+    not N. Silently running an older config after a corrupt newest one would undo an
+    approval without anyone seeing it.
+    """
+    d = Path(cfg_dir)
+    try:
+        nums = config_dir_versions(d)
+    except OSError as e:
+        raise ConfigError(str(d), "$", f"cannot read config directory: {e}") from e
+    if not nums:
+        raise ConfigError(str(d), "$", "no config version exists")
+    n = nums[-1]
+    return n, load_version(d / f"v{n}.json", n)
 
 
 def next_number(d: Path) -> int:

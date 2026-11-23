@@ -15,10 +15,11 @@ from pathlib import Path
 
 from autohotfix._time import utc_now_iso
 from autohotfix.config import _path
-from autohotfix.config.load import ConfigError, load_config
+from autohotfix.config.load import ConfigError
 from autohotfix.config.write import (
     config_dir_versions,
     config_lock,
+    load_version,
     next_number,
     scan_versions,
     write_version,
@@ -123,7 +124,7 @@ def rollback_to(cfg_dir: Path, version: int, by: str, store: Store) -> int:
         target = cfg_dir / f"v{version}.json"
         if version not in config_dir_versions(cfg_dir):
             raise LookupError(f"no config version {version}")
-        load_config(target)  # ConfigError if corrupt
+        load_version(target, version)  # ConfigError if corrupt or its version is not `version`
         number = next_number(cfg_dir)
         write_version(cfg_dir, _stamp(_read(target), number, by))
         store.ledger_append(
