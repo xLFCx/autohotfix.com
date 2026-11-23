@@ -237,6 +237,11 @@ def _main(argv: list[str] | None) -> int:
     ap = argparse.ArgumentParser(prog="leak_gate", description=__doc__.split("\n")[0])
     ap.add_argument("--denylist", type=Path)
     ap.add_argument("--paths-from-nul", type=Path, help="file of NUL-separated explicit paths")
+    ap.add_argument(
+        "--names-from-nul",
+        type=Path,
+        help="file of NUL-separated names to check as file names only (no contents are read)",
+    )
     ap.add_argument("--no-file-names", action="store_true", help="skip the file-name check")
     ap.add_argument("--stdin", action="store_true", help="scan text from stdin, not files")
     ap.add_argument("--label", default="<stdin>", help="name shown for --stdin hits")
@@ -252,6 +257,15 @@ def _main(argv: list[str] | None) -> int:
                 Path(x.decode("utf-8", "surrogateescape")) for x in raw.split(b"\0") if x
             ]
         deny = load_denylist(args.denylist) if args.denylist else []
+        if args.names_from_nul:
+            try:
+                raw = args.names_from_nul.read_bytes()
+            except OSError as exc:
+                raise DidNotRun(f"cannot read name list: {exc}") from exc
+            names = [x.decode("utf-8", "surrogateescape") for x in raw.split(b"\0") if x]
+            low = [d.lower() for d in deny]
+            hits = [Hit(Path(n), 0, f"file name: {r}") for n in names for r in _scan_line(n, low)]
+            return _report(hits)
         if args.stdin:
             hits = scan_text(sys.stdin.buffer.read().decode("utf-8", "replace"), deny, args.label)
             return _report(hits)

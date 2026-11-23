@@ -413,3 +413,57 @@ def test_real_push_leak_refused_with_forced_color(repo, env, bare, setting):
     r = git(repo, "-c", setting, "push", "-q", "origin", "main", env=env, check=False)
     assert r.returncode != 0
     assert "private IPv4" in r.stdout + r.stderr
+
+
+# -- fix round 3: git settings that change what `git log` prints ---------------------------
+
+
+def _base_pushed(repo, env):
+    quick_commit(repo, env, "base.txt", "base\n")
+    git(repo, "branch", "-M", "main", env=env)
+    git(repo, "push", "-q", "--no-verify", "origin", "main", env=env)
+
+
+def _refused(r):
+    assert r.returncode != 0, r.stderr
+    return r.stdout + r.stderr
+
+
+def test_real_push_binary_attribute_does_not_hide_a_leak(repo, env, bare):
+    _base_pushed(repo, env)
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "attributes").write_text("*.txt binary\n")
+    quick_commit(repo, env, "a.txt", priv() + "\n")
+    assert "private IPv4" in _refused(push(repo, env, "main"))
+
+
+def test_real_push_show_root_false_does_not_hide_root_commit(repo, env, bare):
+    quick_commit(repo, env, "a.txt", priv() + "\n")
+    quick_commit(repo, env, "b.txt", "fine\n")
+    git(repo, "branch", "-M", "main", env=env)
+    r = git(repo, "-c", "log.showRoot=false", "push", "-q", "origin", "main", env=env, check=False)
+    assert "private IPv4" in _refused(r)
+
+
+def test_real_push_utf16_log_encoding_does_not_hide_message_leak(repo, env, bare):
+    _base_pushed(repo, env)
+    quick_commit(repo, env, "a.txt", "fine\n", msg="note secret-host here")
+    r = git(
+        repo, "-c", "i18n.logOutputEncoding=UTF-16", "push", "-q", "origin", "main",
+        env=env, check=False,
+    )  # fmt: skip
+    assert "denylist entry" in _refused(r)
+
+
+def test_real_push_file_name_leak_is_refused(repo, env, bare):
+    _base_pushed(repo, env)
+    quick_commit(repo, env, "notes-secret-host.txt", "fine\n")
+    assert "file name" in _refused(push(repo, env, "main"))
+
+
+def test_real_push_renamed_to_leaky_name_is_refused(repo, env, bare):
+    quick_commit(repo, env, "ok.txt", "some longer content so rename detection works\n" * 3)
+    _base_pushed(repo, env)
+    git(repo, "mv", "ok.txt", "secret-host.txt", env=env)
+    git(repo, "commit", "-q", "--no-verify", "-m", "rename", env=env)
+    assert "file name" in _refused(push(repo, env, "main"))
