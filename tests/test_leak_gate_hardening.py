@@ -516,3 +516,41 @@ def test_names_from_nul_and_scan_share_file_name_hits(tmp_path, monkeypatch):
     assert hasattr(lg, "name_hits")
     hits = lg.name_hits("notes-Secret-Host.txt", ["secret-host"])
     assert hits and all(h.line == 0 and h.reason.startswith("file name: ") for h in hits)
+
+
+# -- final review I3: annotated tags are scanned, not peeled ---------------------------------
+
+
+def _tag(repo, env, name, target, msg, tagger=None):
+    e = dict(env)
+    if tagger:
+        e["GIT_COMMITTER_NAME"], e["GIT_COMMITTER_EMAIL"] = tagger
+    git(repo, "tag", "-a", name, target, "-m", msg, env=e)
+
+
+def test_real_push_annotated_tag_message_leak_is_refused(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "v1", "main", "release notes " + priv())
+    assert "private IPv4" in _refused(push(repo, env, "refs/tags/v1"))
+    assert git(bare, "tag", "-l", env=env).stdout.strip() == ""
+
+
+def test_real_push_annotated_tag_tagger_leak_is_refused(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "v1", "main", "clean notes", tagger=("t", "t@secret-host.example"))
+    assert "denylist entry" in _refused(push(repo, env, "refs/tags/v1"))
+
+
+def test_real_push_clean_annotated_tag_is_allowed(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "v1", "main", "clean notes")
+    r = push(repo, env, "refs/tags/v1")
+    assert r.returncode == 0, r.stderr
+    assert git(bare, "tag", "-l", env=env).stdout.strip() == "v1"
+
+
+def test_real_push_nested_tag_inner_message_is_scanned(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "inner", "main", "inner notes " + priv())
+    _tag(repo, env, "outer", "inner", "outer notes, clean")
+    assert "private IPv4" in _refused(push(repo, env, "refs/tags/outer"))
