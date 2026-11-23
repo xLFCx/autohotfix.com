@@ -165,6 +165,7 @@ def test_show_failure_modes_raise(outcome):
         (ok("1\n"), Result(2, b"", b"")),
         (ok("1\n"), ok("LISTEN 0\n")),
         (ok("1\n"), ok('LISTEN 0 1 *:http *:* users:(("a",pid=1,fd=1))\n')),
+        (ok("1\n"), ok('LISTEN 0 1 *:\u00b2 *:* users:(("a",pid=1,fd=1))\n')),
         (ok("1\n"), Result(0, b"", b"", True)),
         (ok("1\n"), TargetUnreachable("h", "down")),
     ],
@@ -326,3 +327,31 @@ def test_nested_cgroup_pids_are_included():
     # find ... cat prints the parent's procs, then a child cgroup's, with a blank line between
     st = probe(show_text(), procs="134\n\n135\n", ss=SS_ATTRIBUTED)
     assert st.ports == frozenset({8080, 9090})
+
+
+@pytest.mark.parametrize("procs", ["12x\n", "-1\n", "1.5\n", "134 abc\n", "²\n", "١٢\n"])
+def test_cgroup_procs_non_integer_output_raises(procs):
+    """Final review M8: anything but a list of ASCII integers from the cgroup `find` is
+    ProbeFailed (never a ValueError, never a guessed pid); ss is not run."""
+    r = FakeRunner([(SHOW, None, ok(show_text())), (PROCS, None, ok(procs))])
+    with pytest.raises(ProbeFailed) as ei:
+        probe_unit(r, UNIT)
+    assert ei.value.reason == "cgroup.procs: not a pid list"
+    r.assert_done()
+
+
+@pytest.mark.parametrize(
+    "res, reason",
+    [
+        (Result(1, b"", b"find: no such file"), "cgroup.procs: rc 1"),
+        (Result(-1, b"", b"", True), "cgroup.procs: timed out"),
+        (TargetUnreachable("h", "down"), "cgroup.procs: unreachable"),
+    ],
+)
+def test_cgroup_find_that_fails_raises(res, reason):
+    """Final review M8: the cgroup `find` with rc != 0 (or not finishing) is ProbeFailed."""
+    r = FakeRunner([(SHOW, None, ok(show_text())), (PROCS, None, res)])
+    with pytest.raises(ProbeFailed) as ei:
+        probe_unit(r, UNIT)
+    assert ei.value.reason == reason
+    r.assert_done()

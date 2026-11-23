@@ -116,7 +116,7 @@ def _listen_ports(unit: str, ss_text: str, pids: set[int]) -> tuple[frozenset[in
         if len(cols) < 5:
             raise ProbeFailed(unit, "ss: unexpected line shape")
         port_text = cols[3].rsplit(":", 1)[-1]
-        if not port_text.isdigit():
+        if not (port_text.isascii() and port_text.isdigit()):
             raise ProbeFailed(unit, "ss: unexpected local address")
         users = cols[5] if len(cols) > 5 else ""
         if "users:(" not in users:
@@ -168,7 +168,7 @@ def probe_unit(runner: Runner, unit: str) -> UnitState:
         )
         pids: set[int] = set()
         for tok in procs.split():
-            if not tok.isdigit():
+            if not (tok.isascii() and tok.isdigit()):  # "²".isdigit() is True too
                 raise ProbeFailed(unit, "cgroup.procs: not a pid list")
             pids.add(int(tok))
         ports, known = _listen_ports(unit, _run(runner, unit, ["ss", "-Hltnp"], "ss"), pids)
