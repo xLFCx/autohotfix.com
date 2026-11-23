@@ -1414,12 +1414,13 @@ def test_blocked_by_several_names_the_first_and_counts_the_rest():
 )
 def test_dependents_snippet_failure_is_did_not_run(out):
     """0021: the range check produced no verdict: did_not_run before any write."""
-    s = Script().result("dependents", out).stop_after("dependents")
+    s = Script().result("dependents", out).drop("pip_check_before").stop_after("fp_after_plan")
     res, _ = run(s)
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is False
     assert res.decision is None
     assert step(res, "dependents").ok is False
+    assert step(res, "fingerprint_after_plan").ok is True  # 0015: still proven write-free
     assert res.backups == ()
 
 
@@ -1432,7 +1433,8 @@ def test_dependents_gets_new_requires_of_changed_packages_only():
     )
     inst = {**BASE_INSTALLED, "helperlib": "2.0"}
     s = Script().result("plan", rep).result("fp_before", fp(installed=inst))
-    s.result("fp_after_plan", fp(installed=inst)).stop_after("dependents")
+    s.result("fp_after_plan", fp(installed=inst)).drop("pip_check_before")
+    s.stop_after("fp_after_plan")
     targets = {"brandnew": "0.5", "examplepkg": "1.2.3", "helperlib": "2.1"}
     replaced = {"examplepkg": ["helperlib>=2", 'fastlib; extra == "fast"'], "helperlib": []}
     s.set("dependents", (s.c.dependents(targets, replaced), OWNER, Result(3, b"", b"x")))
@@ -1451,11 +1453,12 @@ def test_requires_dist_of_the_wrong_type_is_a_plan_failure(req):
 
 @pytest.mark.parametrize("out", [Result(2, b"", b"usage"), UNREACH, TIMED_OUT])
 def test_baseline_pip_check_failure_is_did_not_run(out):
-    s = Script().result("pip_check_before", out).stop_after("pip_check_before")
+    s = Script().result("pip_check_before", out).stop_after("fp_after_plan")
     res, _ = run(s)
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is False
     assert step(res, "dependency_baseline").ok is False
+    assert step(res, "fingerprint_after_plan").ok is True
 
 
 def test_baseline_with_existing_problems_is_recorded_not_refused():
@@ -1542,3 +1545,46 @@ def test_preview_runs_the_range_check_and_baseline_too():
     r.assert_done()
     assert res.outcome == "did_not_run"
     assert res.decision.verdict == "hold"
+
+
+# --------------------- fix round 2: a failed read after the dry run still gets the proof (0015)
+
+CHANGED = fp(mtime=1_700_000_000_000_000_009)
+
+
+def test_dependents_rc4_and_a_changed_target_is_failed():
+    s = Script().result("dependents", Result(4, b"", b"dependents check failed"))
+    s.drop("pip_check_before").result("fp_after_plan", CHANGED).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "failed"
+    assert res.all_checks_ran is False
+    assert step(res, "dependents").ok is False
+    assert step(res, "fingerprint_after_plan").detail == "preview changed the target"
+
+
+def test_baseline_unreachable_and_unchanged_is_did_not_run_with_the_baseline_reason():
+    s = Script().result("pip_check_before", UNREACH).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False
+    assert res.decision is None
+    base = step(res, "dependency_baseline")
+    assert base.ok is False and "unreachable" in base.detail
+    assert step(res, "fingerprint_after_plan").detail == "unchanged"
+
+
+def test_dependents_unexpected_exception_and_a_changed_target_is_failed():
+    s = Script().result("dependents", RuntimeError("snippet runner exploded"))
+    s.drop("pip_check_before").result("fp_after_plan", CHANGED).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "failed"
+    assert "snippet runner exploded" in step(res, "unexpected_error").detail
+    assert step(res, "fingerprint_after_plan").detail == "preview changed the target"
+
+
+def test_unreadable_proof_after_a_failed_read_is_did_not_run():
+    s = Script().result("dependents", Result(4, b"", b"x")).drop("pip_check_before")
+    s.result("fp_after_plan", UNREACH).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False

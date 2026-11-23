@@ -223,9 +223,15 @@ def _decide_phase(
     try:
         p = dry_run(lane, row)
         blocked = None
-        if _deps.real_changes(p.changes):  # nothing to install: no range or baseline to check
-            blocked = _deps.blocked_by(lane, p.py, p.changes, p.requires)
-            p = replace(p, baseline=_deps.baseline(lane, p.py))
+        try:
+            if _deps.real_changes(p.changes):  # nothing to install: no range or baseline check
+                blocked = _deps.blocked_by(lane, p.py, p.changes, p.requires)
+                p = replace(p, baseline=_deps.baseline(lane, p.py))
+        except Exception as e:  # _Stop included: the dry run still needs its proof (0015)
+            if not isinstance(e, _Stop):
+                lane.miss("unexpected_error", _exc(e))
+            prove_unchanged(lane, p)  # 0015: a changed target raises _Stop("failed")
+            raise _Stop(e.outcome if isinstance(e, _Stop) else "did_not_run") from e
         p = prove_unchanged(lane, p)
         facts = _facts(fetcher, p.changes)
         failed = sorted(f"{k[0]}=={k[1]}" for k, v in facts.items() if isinstance(v, LookupFailed))
