@@ -56,7 +56,7 @@ class _Plan:
 
 
 def fingerprint(lane: _Lane, name: str, py: str) -> Fingerprint | None:
-    res = lane.call(name, [py, "-I", "-c", FINGERPRINT_SNIPPET, lane.man], timeout=_T_FP)
+    res = lane.call(name, [py, "-I", "-B", "-c", FINGERPRINT_SNIPPET, lane.man], timeout=_T_FP)
     if res is None:
         return None
     if res.rc != 0:
@@ -70,6 +70,12 @@ def fingerprint(lane: _Lane, name: str, py: str) -> Fingerprint | None:
 
 
 def plan(lane: _Lane, row: Row) -> _Plan:
+    """Dry run, then the write-free proof (0015)."""
+    return prove_unchanged(lane, dry_run(lane, row))
+
+
+def dry_run(lane: _Lane, row: Row) -> _Plan:
+    """venv, fingerprint before, pip's dry run. Every python read runs -I -B (no bytecode)."""
     py = _venv(lane)
     reqs = requirements(row)
     if reqs is None:
@@ -80,7 +86,8 @@ def plan(lane: _Lane, row: Row) -> _Plan:
         raise _Stop("did_not_run")
     lane.before = before.versions()
     lane.step("fingerprint_before", True, f"manifest sha256 {before.sha256[:12]}")
-    argv = [py, "-I", "-m", "pip", "install", "--dry-run", "--quiet", "--only-binary=:all:"]
+    argv = [py, "-I", "-B", "-m", "pip", "install", "--dry-run", "--quiet"]
+    argv += ["--only-binary=:all:"]
     argv += ["--report", "-", *_PIP_QUIET]
     res = lane.call("plan", [*argv, *reqs], timeout=_T_PLAN)
     if res is None:
@@ -116,15 +123,20 @@ def plan(lane: _Lane, row: Row) -> _Plan:
         lane.miss("plan", f"pip report unreadable: {e}")
         raise _Stop("did_not_run") from e
     lane.step("plan", True, ", ".join(f"{c.name} {c.old} -> {c.new}" for c in changes) or "-")
-    after = fingerprint(lane, "fingerprint_after_plan", py)
+    return _Plan(py, before, changes, requires)
+
+
+def prove_unchanged(lane: _Lane, p: _Plan) -> _Plan:
+    """0015: taken after the LAST preview read, so it covers every one of them."""
+    after = fingerprint(lane, "fingerprint_after_plan", p.py)
     if after is None:
         raise _Stop("did_not_run")
-    if after != before:
+    if after != p.before:
         # 0015: the preview wrote something. That is a write, so never did_not_run.
         lane.step("fingerprint_after_plan", False, "preview changed the target")
         raise _Stop("failed")
     lane.step("fingerprint_after_plan", True, "unchanged")
-    return _Plan(py, before, changes, requires)
+    return p
 
 
 def _venv(lane: _Lane) -> str:
@@ -209,11 +221,12 @@ def _decide_phase(
         # 0012: package work never runs as root; refused before any other command is sent.
         return lane.result("did_not_run", False, None)
     try:
-        p = plan(lane, row)
+        p = dry_run(lane, row)
         blocked = None
         if _deps.real_changes(p.changes):  # nothing to install: no range or baseline to check
             blocked = _deps.blocked_by(lane, p.py, p.changes, p.requires)
             p = replace(p, baseline=_deps.baseline(lane, p.py))
+        p = prove_unchanged(lane, p)
         facts = _facts(fetcher, p.changes)
         failed = sorted(f"{k[0]}=={k[1]}" for k, v in facts.items() if isinstance(v, LookupFailed))
         lane.step("registry", not failed, "lookup failed: " + ", ".join(failed) if failed else "ok")

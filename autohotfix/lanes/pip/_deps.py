@@ -33,7 +33,7 @@ def blocked_by(
         "replaced": {c.name: list(requires.get(c.name, ())) for c in real if c.old is not None},
     }
     js = json.dumps(arg, sort_keys=True, separators=(",", ":"))
-    res = lane.call("dependents", [py, "-I", "-c", DEPENDENTS_SNIPPET, js], timeout=_T_FP)
+    res = lane.call("dependents", [py, "-I", "-B", "-c", DEPENDENTS_SNIPPET, js], timeout=_T_FP)
     if res is None:
         raise _Stop("did_not_run")
     if res.rc != 0:
@@ -56,7 +56,7 @@ def blocked_by(
 
 
 def _pip_check(lane: _Lane, name: str, py: str) -> list[str] | None:
-    argv = [py, "-I", "-m", "pip", "check", "--disable-pip-version-check"]
+    argv = [py, "-I", "-B", "-m", "pip", "check", "--disable-pip-version-check"]
     res = lane.call(name, argv, timeout=_T_FP)
     if res is None:
         return None
@@ -76,15 +76,17 @@ def baseline(lane: _Lane, py: str) -> tuple[str, ...]:
     return tuple(lines)
 
 
-def dependency_check(lane: _Lane, py: str, before: tuple[str, ...]) -> None:
-    """0020: any `pip check` line absent from the baseline fails the row."""
+def dependency_check(lane: _Lane, py: str, before: tuple[str, ...]) -> bool:
+    """0020: any `pip check` line absent from the baseline fails the row. False also when the
+    check could not run; the caller then treats it like a failed re-read (no pin sync)."""
     lines = _pip_check(lane, "dependency_check", py)
     if lines is None:
-        return
+        return False
     known = set(before)
     new = [ln for ln in lines if ln not in known]
     if new:
         lane.step("dependency_check", False, "new: " + "; ".join(new))
-        return
+        return False
     old = f" ({len(lines)} existing)" if lines else ""
     lane.step("dependency_check", True, f"no new problems{old}")
+    return True

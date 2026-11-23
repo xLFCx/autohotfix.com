@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -55,12 +56,17 @@ def venv(tmp_path_factory) -> Path:
     _dist(site, "extrauser", "0.3", ['examplepkg<1.8; extra == "fast"'])
     _dist(site, "py2only", "1.0", ['examplepkg<1.0; python_version < "3"'])
     _dist(site, "Mixed_Case.Pkg", "2.0", ["examplepkg>=1.9"])
+    _dist(site, "orextra", "1.0", ['sidepkg<1.5; python_version >= "3" or extra == "x"'])
+    _dist(site, "onlyextra", "1.0", ['sidepkg<1.2; extra == "x"'])
+    # a .pth that imports an uncompiled module: python without -B would write its .pyc
+    (site / "zz_hookmod.py").write_text("HOOKED = True\n")
+    (site / "zz_hook.pth").write_text("import zz_hookmod\n")
     return py
 
 
 def _run(py: Path, arg: object) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [str(py), "-I", "-c", DEPENDENTS_SNIPPET, json.dumps(arg)],
+        [str(py), "-I", "-B", "-c", DEPENDENTS_SNIPPET, json.dumps(arg)],
         capture_output=True,
         timeout=120,
         check=False,
@@ -120,6 +126,7 @@ def test_bad_input_exits_4_with_nothing_on_stdout(venv, arg):
         [
             str(venv),
             "-I",
+            "-B",
             "-c",
             DEPENDENTS_SNIPPET,
             arg if isinstance(arg, str) else json.dumps(arg),
@@ -132,8 +139,23 @@ def test_bad_input_exits_4_with_nothing_on_stdout(venv, arg):
     assert cp.stdout == b""
 
 
-def test_writes_nothing_into_the_venv(venv):
+def test_or_extra_marker_applies_when_the_rest_is_true(venv):
+    """The marker is evaluated with extra="" : `python_version >= "3" or extra == "x"` applies;
+    `extra == "x"` alone does not."""
+    assert _blocked(venv, {"sidepkg": "2.0"}) == [["sidepkg", "orextra", "1.0", "<1.5"]]
+    assert _blocked(venv, {"sidepkg": "1.3"}) == []
+
+
+def test_reads_write_nothing_even_with_a_pth_import(venv):
+    """0015: the dependents snippet and `pip check`, run as the lane runs them (-I -B), write
+    no bytecode although a .pth imports an uncompiled module. Positive control: without -B
+    the same interpreter DOES write it, so the hook is live."""
     root = venv.parent.parent
+    site = _site_packages(root)
+    cache = site / "__pycache__"
+
+    def hook_pycs() -> list[str]:
+        return sorted(p.name for p in cache.glob("zz_hookmod.*")) if cache.exists() else []
 
     def snap() -> dict[str, int]:
         out = {}
@@ -143,9 +165,64 @@ def test_writes_nothing_into_the_venv(venv):
                 out[p] = os.lstat(p).st_mtime_ns
         return out
 
-    before = snap()
+    assert hook_pycs() == []
+    before, site_mtime = snap(), site.stat().st_mtime_ns
     _blocked(venv, {"examplepkg": "2.0"})
+    cp = subprocess.run(
+        [str(venv), "-I", "-B", "-m", "pip", "check", "--disable-pip-version-check"],
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert cp.returncode in (0, 1), cp.stderr
+    assert hook_pycs() == []
+    assert site.stat().st_mtime_ns == site_mtime
     assert snap() == before
+    # positive control, then undo it
+    subprocess.run([str(venv), "-I", "-c", "pass"], capture_output=True, timeout=60, check=True)
+    try:
+        assert hook_pycs() != [], "the .pth hook did not import: the check above proves nothing"
+    finally:
+        for p in cache.glob("zz_hookmod.*"):
+            p.unlink()
+
+
+@pytest.fixture(scope="module")
+def badvenv(tmp_path_factory) -> Path:
+    root = tmp_path_factory.mktemp("badvenv")
+    py = _make_venv(root / "v", with_pip=True)
+    return py
+
+
+def _bad_run(py: Path, make) -> subprocess.CompletedProcess:
+    site = _site_packages(py.parent.parent)
+    made = make(site)
+    try:
+        return _run(py, {"targets": {"examplepkg": "2.0"}, "replaced": {}})
+    finally:
+        shutil.rmtree(made)
+
+
+def test_bad_requires_dist_exit_4_names_the_distribution(badvenv):
+    def make(site):
+        _dist(site, "brokenreq", "1.0", ["examplepkg <<< 2"])
+        return site / "brokenreq-1.0.dist-info"
+
+    cp = _bad_run(badvenv, make)
+    assert cp.returncode == 4 and cp.stdout == b""
+    assert b"brokenreq" in cp.stderr
+
+
+def test_empty_distribution_exit_4_names_its_path_without_a_warning(badvenv):
+    def make(site):
+        d = site / "emptydist-1.0.dist-info"
+        d.mkdir()
+        return d
+
+    cp = _bad_run(badvenv, make)
+    assert cp.returncode == 4 and cp.stdout == b""
+    assert b"emptydist-1.0.dist-info" in cp.stderr
+    assert b"Warning" not in cp.stderr, cp.stderr
 
 
 def test_without_pips_packaging_exits_3(tmp_path):

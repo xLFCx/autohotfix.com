@@ -88,7 +88,7 @@ def _write(lane: _Lane, plan: _Plan, decision: Decision, bak: str, marker: str) 
 
     ok = _install(lane, plan, decision)
     if lane.after is not None:  # 0020: the re-read ran; now did the install break a range?
-        dependency_check(lane, plan.py, plan.baseline)
+        ok = dependency_check(lane, plan.py, plan.baseline) and ok
     if ok:
         ok = _pin_sync(lane, decision, bak, bak_bytes)
     else:
