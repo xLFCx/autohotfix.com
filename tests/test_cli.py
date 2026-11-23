@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -507,10 +508,16 @@ def test_runner_factory_failure_is_exit_2(env, capsys, monkeypatch):
 _SSH_USER_TOOLS = {"sh", "systemctl", "find", "ss", "id", "curl"}
 
 
+_PREFLIGHT_SH = ["sh", "-c", 'command -v "$1"', "sh"]
+
+
 def _check_users(calls, tree=TREE, owner="appowner"):
     for c in calls:
         if c.as_user is None:
             assert c.argv[0] in _SSH_USER_TOOLS, c.argv
+            if c.argv[0] == "sh":  # final review M6: only the preflight's exact shape
+                assert len(c.argv) == 5 and c.argv[:4] == _PREFLIGHT_SH, c.argv
+                assert re.fullmatch(r"[a-z][a-z0-9_-]*", c.argv[4]), c.argv
         touches = any(a == tree or a.startswith(tree + "/") for a in c.argv)
         drift = c.argv[:2] == ["find", tree] and "-user" in c.argv
         if touches and not drift:
@@ -535,6 +542,27 @@ def test_runs_as_the_owner_check_fires():
     for bad in (bad1, bad2):
         with pytest.raises(AssertionError):
             _check_users(bad)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["sh", "-c", "rm -rf /tmp/x"],
+        ["sh", "-c", 'command -v "$1"', "sh", "curl", "extra"],
+        ["sh", "-c", 'command -v "$1"', "sh", "curl; reboot"],
+        ["sh", "-c", 'command -v "$1"', "bash", "curl"],
+        ["sh", "-c", "command -v $1", "sh", "curl"],
+        ["sh", "/tmp/script.sh"],
+    ],
+)
+def test_ssh_user_sh_is_only_the_preflight_shape(argv):
+    """Final review M6: the only `sh` the SSH user may run is the preflight's
+    `sh -c 'command -v "$1"' sh <tool>`; any other shape fails the owner check."""
+    from autohotfix.target.runner import Call
+
+    _check_users([Call(["sh", "-c", 'command -v "$1"', "sh", "curl"], None, None, 1.0, None)])
+    with pytest.raises(AssertionError):
+        _check_users([Call(argv, None, None, 1.0, None)])
 
 
 def test_module_entrypoint_exits_2_on_bad_args():
