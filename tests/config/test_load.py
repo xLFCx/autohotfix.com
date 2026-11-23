@@ -24,6 +24,7 @@ def full() -> dict:
 def write(tmp_path: Path, data) -> Path:
     p = tmp_path / "config.json"
     p.write_text(data if isinstance(data, str) else json.dumps(data))
+    p.chmod(0o600)  # load_config refuses group/other-accessible files
     return p
 
 
@@ -39,8 +40,8 @@ def host_with(**kw) -> dict:
     return d
 
 
-def test_valid_min_loads():
-    cfg = load_config(FIX / "valid_min.json")
+def test_valid_min_loads(tmp_path):
+    cfg = load_config(write(tmp_path, base()))
     assert cfg.schema == 1
     assert cfg.global_.min_release_age_h == 24
     assert cfg.global_.breaker == Breaker(2, 24)
@@ -62,8 +63,8 @@ def test_valid_min_loads():
     assert (h.windows.deploy, h.windows.reboot) == ((), ())
 
 
-def test_valid_full_loads():
-    cfg = load_config(FIX / "valid_full.json")
+def test_valid_full_loads(tmp_path):
+    cfg = load_config(write(tmp_path, full()))
     h = cfg.hosts[0]
     pk = {u.name: u.pickup for u in h.units}
     assert pk["app-web.service"] == Pickup("graceful", "apachectl graceful", None)

@@ -4,6 +4,9 @@ Automatic, tested dependency patching for servers: autohotfix finds the Python a
 Node.js environments on a host, applies security and maintenance updates, checks
 that the services still work, and rolls back when they don't.
 
+Scope covers pip and npm dependency updates, apt package updates, restarts of
+services left running on stale libraries, and kernel reboots.
+
 > Status: early. The code is being prepared for public release.
 
 ## License

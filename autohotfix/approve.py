@@ -22,6 +22,7 @@ from autohotfix.config.write import (
     load_version,
     next_number,
     scan_versions,
+    tighten_dir,
     write_version,
 )
 from autohotfix.state.store import Store
@@ -51,6 +52,13 @@ def _stamp(doc: dict, number: int, by: str) -> dict:
     return doc
 
 
+def _require_dir(cfg_dir: Path) -> Path:
+    d = Path(cfg_dir)
+    if not d.is_dir():
+        raise ConfigError(str(d), "$", "config directory does not exist")
+    return d
+
+
 def _locked_current(store: Store, d: Path) -> int:
     cur, bad = scan_versions(d)
     _report_corrupt(store, bad)
@@ -67,7 +75,7 @@ def approve(
     Raises VersionConflict(current) when `base_version` is not the highest loadable version,
     LookupError for an unknown proposal id, ValueError for a bad proposal set (empty,
     duplicate ids, a proposal that is not open, two proposals on one path), ConfigError when
-    a path cannot be applied, or the result does not validate (nothing is
+    `cfg_dir` does not exist, a path cannot be applied, or the result does not validate (nothing is
     written, proposals stay open).
 
     The proposals are CLAIMED in a DB write transaction (Store.claim_proposals) that re-checks
@@ -82,7 +90,7 @@ def approve(
     The new number is max(existing, corrupt included)+1, so a corrupt file is never
     overwritten.
     """
-    cfg_dir = Path(cfg_dir)
+    cfg_dir = _require_dir(cfg_dir)
     ids = list(proposal_ids)
     if not ids:
         raise ValueError("no proposals given")
@@ -121,9 +129,10 @@ def rollback_to(cfg_dir: Path, version: int, by: str, store: Store, base_version
 
     Raises VersionConflict(current) when `base_version` is not the highest loadable version
     (a stale rollback must not silently discard a newer approval), LookupError when
-    `version` does not exist, ConfigError when it is corrupt or its version does not match.
+    `version` does not exist, ConfigError when `cfg_dir` does not exist or the target is
+    corrupt or its version does not match.
     """
-    cfg_dir = Path(cfg_dir)
+    cfg_dir = _require_dir(cfg_dir)
     with config_lock(cfg_dir):
         current = _locked_current(store, cfg_dir)
         if base_version != current:
@@ -143,9 +152,13 @@ def rollback_to(cfg_dir: Path, version: int, by: str, store: Store, base_version
 
 
 def bootstrap(cfg_dir: Path, doc: dict, by: str, store: Store) -> int:
-    """Write v1.json (the import confirmation). Refuses if any version file exists."""
+    """Write v1.json (the import confirmation). Refuses if any version file exists.
+
+    Creates `cfg_dir` (0700) if missing and tightens an existing one to 0700.
+    """
     cfg_dir = Path(cfg_dir)
     cfg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tighten_dir(cfg_dir)
     with config_lock(cfg_dir):
         if config_dir_versions(cfg_dir):
             raise ValueError("config versions already exist; bootstrap refused")

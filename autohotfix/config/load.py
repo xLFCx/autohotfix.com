@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 from autohotfix.config._validate import Failure, build_config, parse_pickup
@@ -31,11 +33,23 @@ def _no_dupes(pairs: list[tuple[str, object]]) -> dict:
 
 
 def load_config(path: Path) -> Config:
+    """Load and validate one config file. Refuses a file readable by group or others: a
+    config names hosts, users and commands, and is only ever written 0600."""
     name = str(path)
     try:
-        text = Path(path).read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError as e:
         raise ConfigError(name, "$", f"cannot read file: {e}") from e
+    with os.fdopen(fd, "rb") as f:  # mode checked on the open file, not the name (no TOCTOU)
+        mode = stat.S_IMODE(os.fstat(f.fileno()).st_mode)
+        if mode & 0o077:
+            raise ConfigError(
+                name, "$", f"insecure mode {mode:o} (must not be accessible by group or others)"
+            )
+        try:
+            text = f.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError) as e:
+            raise ConfigError(name, "$", f"cannot read file: {e}") from e
     try:
         data = json.loads(text, object_pairs_hook=_no_dupes)
     except (ValueError, RecursionError) as e:

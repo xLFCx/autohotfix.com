@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -105,6 +106,12 @@ def config_lock(d: Path) -> Iterator[None]:
         os.close(fd)  # closing releases the flock
 
 
+def tighten_dir(d: Path) -> None:
+    """The config dir is owner-only (0700); an existing looser dir is tightened."""
+    if stat.S_IMODE(os.stat(d).st_mode) & 0o077:
+        os.chmod(d, 0o700)
+
+
 def _fsync_dir(d: Path) -> None:
     fd = os.open(d, os.O_RDONLY)
     try:
@@ -120,6 +127,7 @@ def write_version(d: Path, doc: dict) -> Path:
     does not validate (nothing is linked). Mode 0600.
     """
     d = Path(d)
+    tighten_dir(d)
     version = doc.get("version")
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
         raise ConfigError(str(d), "$.version", "must be a positive integer")

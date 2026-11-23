@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 import dataclasses
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from autohotfix.config._validate import build_config
 from autohotfix.config.access import (
     health_for,
     host,
@@ -14,7 +16,6 @@ from autohotfix.config.access import (
     pickup,
     units_for,
 )
-from autohotfix.config.load import load_config
 from autohotfix.config.model import (
     Apt,
     Health,
@@ -71,7 +72,7 @@ def mk_cfg(paused_until=None):
         ),
         low_risk_during_watch=False,
     )
-    base = load_config(FIX / "valid_min.json")
+    base = build_config(json.loads((FIX / "valid_min.json").read_text()))
     return dataclasses.replace(base, hosts=(h,))
 
 
