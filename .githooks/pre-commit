@@ -1,20 +1,30 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-# Refuse a commit whose staged files carry private network details.
-# Optional private denylist: AUTOHOTFIX_DENYLIST, else ../autohotfix-private/denylist.txt.
-cd "$(git rev-parse --show-toplevel)" || exit 2
-DL="${AUTOHOTFIX_DENYLIST:-../autohotfix-private/denylist.txt}"
-files=$(git diff --cached --name-only --diff-filter=ACMR)
-[ -n "$files" ] || exit 0
-PY=python3; [ -x .venv/bin/python ] && PY=.venv/bin/python
-if [ -e "$DL" ]; then
-  # shellcheck disable=SC2086
-  $PY -m tools.leak_gate --denylist "$DL" $files
+# Refuse a commit whose STAGED content carries private network details.
+# Denylist: $AUTOHOTFIX_DENYLIST, else ../autohotfix-private/denylist.txt next to the repo.
+# It is required. Contributors without one set AUTOHOTFIX_LEAK_NO_DENYLIST=1 (generic rules only).
+GATE_ROOT=$(cd "$(dirname "$0")/.." && pwd) || exit 2
+TOP=$(git rev-parse --show-toplevel) || exit 2
+cd "$TOP" || exit 2
+DL="${AUTOHOTFIX_DENYLIST:-$TOP/../autohotfix-private/denylist.txt}"
+if [ "${AUTOHOTFIX_LEAK_NO_DENYLIST:-}" = 1 ]; then
+  echo "pre-commit: WARNING: denylist check skipped (AUTOHOTFIX_LEAK_NO_DENYLIST=1); generic rules only" >&2
+  set --
+elif [ -r "$DL" ]; then
+  set -- --denylist "$DL"
 else
-  # shellcheck disable=SC2086
-  $PY -m tools.leak_gate $files
+  echo "pre-commit: denylist not readable: $DL (leak gate DID NOT RUN; set AUTOHOTFIX_DENYLIST or AUTOHOTFIX_LEAK_NO_DENYLIST=1)" >&2
+  exit 2
 fi
+PY=python3; [ -x "$GATE_ROOT/.venv/bin/python" ] && PY="$GATE_ROOT/.venv/bin/python"
+TMP=$(mktemp -d) || exit 2
+trap 'rm -rf "$TMP"' EXIT
+# Scan the index content, not the working tree.
+git diff --cached -z --name-only --diff-filter=ACMR | git checkout-index -z --stdin --prefix="$TMP/" || exit 2
+[ -n "$(ls -A "$TMP")" ] || exit 0
+cd "$TMP" || exit 2
+PYTHONPATH="$GATE_ROOT" "$PY" -m tools.leak_gate "$@" .
 rc=$?
 [ $rc -eq 0 ] || echo "pre-commit: leak gate failed (exit $rc)" >&2
 exit $rc
