@@ -93,6 +93,31 @@ def parse_report(stdout: bytes) -> list[tuple[str, str]]:
     return out
 
 
+def parse_artifacts(stdout: bytes) -> dict[str, str]:
+    """pip --report JSON -> {normalised name: install[].download_info.url}. Strict: only a
+    str url on a dict download_info is taken; anything else is omitted, never raised on.
+    Call after parse_report accepted the same bytes."""
+    out: dict[str, str] = {}
+    try:
+        body = _json(stdout)
+    except Malformed:
+        return out
+    install = body.get("install") if isinstance(body, dict) else None
+    for item in install if isinstance(install, list) else ():
+        md = item.get("metadata") if isinstance(item, dict) else None
+        info = item.get("download_info") if isinstance(item, dict) else None
+        name = md.get("name") if isinstance(md, dict) else None
+        if not isinstance(name, str) or not isinstance(info, dict):
+            continue
+        u = info.get("url")
+        if type(u) is str and u:
+            try:
+                out[normalize_name(name)] = u
+            except ValueError:
+                continue
+    return out
+
+
 def _logical_lines(text: str) -> list[str]:
     out: list[str] = []
     buf = ""

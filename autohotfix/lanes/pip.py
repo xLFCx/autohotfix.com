@@ -26,6 +26,7 @@ from autohotfix.engine.decide import Change, Decision, Row, Waivers, decide
 from autohotfix.lanes._pipparse import (
     Fingerprint,
     no_wheel,
+    parse_artifacts,
     parse_fingerprint,
     parse_report,
     pin_check,
@@ -86,6 +87,12 @@ class _Lane:
         self.incomplete = False  # some check did not produce a verdict
         self.failed = False
         self.marker_sent = False
+        # rollback facts (LaneResult I6)
+        self.install_sent = False
+        self.before: dict[str, str] = {}
+        self.after: dict[str, str] | None = None
+        self.manifest_restored: bool | None = None
+        self.artifacts: dict[str, str] = {}
 
     # -- bookkeeping
     def step(self, name: str, ok: bool, detail: str) -> None:
@@ -100,7 +107,17 @@ class _Lane:
 
     def result(self, outcome: Outcome, all_checks: bool, decision: Decision | None) -> LaneResult:
         return LaneResult(
-            outcome, all_checks, decision, tuple(self.steps), tuple(self.backups), self.drift
+            outcome,
+            all_checks,
+            decision,
+            tuple(self.steps),
+            tuple(self.backups),
+            self.drift,
+            install_sent=self.install_sent,
+            before=dict(self.before),
+            after=None if self.after is None else dict(self.after),
+            manifest_restored=self.manifest_restored,
+            artifacts=dict(self.artifacts),
         )
 
     def call(
@@ -163,6 +180,7 @@ class _Lane:
         before = self.fingerprint("fingerprint_before", py)
         if before is None:
             raise _Stop("did_not_run")
+        self.before = before.versions()
         self.step("fingerprint_before", True, f"manifest sha256 {before.sha256[:12]}")
         argv = [py, "-I", "-m", "pip", "install", "--dry-run", "--quiet", "--only-binary=:all:"]
         argv += ["--report", "-", *_PIP_QUIET]
@@ -184,6 +202,7 @@ class _Lane:
             raise _Stop("did_not_run")
         try:
             items = parse_report(res.stdout)
+            self.artifacts = parse_artifacts(res.stdout)
             installed = before.versions()
             changes = tuple(
                 Change(normalize_name(n), installed.get(normalize_name(n)), v) for n, v in items
@@ -291,6 +310,7 @@ class _Lane:
         reqs = [f"{c.name}=={c.new}" for c in decision.changes]
         argv = [plan.py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:"]
         argv += _PIP_QUIET
+        self.install_sent = True  # from here the install may have run, whatever comes back
         res = self.call("install", [*argv, *reqs], timeout=_T_INSTALL, check=False)
         sent_ok = res is not None and res.rc == 0
         if res is not None:
@@ -299,6 +319,7 @@ class _Lane:
         after = self.fingerprint("verify_install", plan.py)
         if after is None:
             return False
+        self.after = after.versions()
         problems = verify_install(plan.before, after, decision.changes)
         self.step("verify_install", not problems, "; ".join(problems) or "all at target")
         return sent_ok and not problems
@@ -346,6 +367,7 @@ class _Lane:
         return ok
 
     def _restore(self, bak: str, bak_bytes: bytes) -> None:
+        self.manifest_restored = False  # attempted; True only once verified below
         res = self.call("restore_manifest", ["cp", "-p", "--", bak, self.man], check=False)
         if res is None:
             self.steps[-1] = Step(
@@ -362,6 +384,7 @@ class _Lane:
             )
             return
         if got == bak_bytes:
+            self.manifest_restored = True
             self.step("restore_manifest", True, f"restore verified; {_LEFT_AT_NEW}")
         else:
             self.step("restore_manifest", False, f"restore NOT verified; {_LEFT_AT_NEW}")

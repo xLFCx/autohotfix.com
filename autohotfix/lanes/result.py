@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from autohotfix.engine.decide import Decision
@@ -27,3 +27,14 @@ class LaneResult:
     steps: tuple[Step, ...]
     backups: tuple[str, ...]
     root_drift: tuple[str, ...]
+    # Facts a later rollback needs (plan 3). install_sent: the install command was handed to
+    # the runner (True even when it timed out, the host dropped, or the runner raised).
+    install_sent: bool = False
+    # normalised name -> version from the pre-plan fingerprint; empty if it never ran.
+    before: dict[str, str] = field(default_factory=dict)
+    # post-install fingerprint; None if it was not read.
+    after: dict[str, str] | None = None
+    # None = no restore attempted; True = restore verified; False = attempted, not verified.
+    manifest_restored: bool | None = None
+    # normalised name -> download URL from pip's dry-run report (string URLs only).
+    artifacts: dict[str, str] = field(default_factory=dict)

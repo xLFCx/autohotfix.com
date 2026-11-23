@@ -968,3 +968,115 @@ def test_root_owner_is_refused_before_any_call():
     assert res.outcome == "did_not_run"
     assert res.steps[-1].detail == want
     assert r.calls == [] and f.calls == []
+
+
+# I6: typed rollback facts for plan 3
+
+
+def report_urls(*pkgs):
+    """A dry-run report whose entries carry download_info (None = key absent)."""
+    items = []
+    for n, v, u in pkgs:
+        item = {"metadata": {"name": n, "version": v}}
+        if u is not None:
+            item["download_info"] = {"url": u}
+        items.append(item)
+    return ok(json.dumps({"version": "1", "install": items}).encode())
+
+
+WHEEL = "https://files.example.org/examplepkg-1.2.3-py3-none-any.whl"
+
+
+def test_rollback_facts_on_a_passed_run():
+    """I6: install_sent, before, after, manifest_restored (None: none attempted), artifacts."""
+    s = Script()
+    s.result("plan", report_urls(("ExamplePkg", "1.2.3", WHEEL)))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+    assert res.install_sent is True
+    assert res.before == BASE_INSTALLED
+    assert res.after == {**BASE_INSTALLED, "examplepkg": "1.2.3"}
+    assert res.manifest_restored is None
+    assert res.artifacts == {"examplepkg": WHEEL}
+
+
+@pytest.mark.parametrize(
+    "info",
+    [{"url": 7}, {"url": None}, "https://x.example/a.whl", {"no_url": "x"}, None],
+)
+def test_artifacts_omit_anything_but_a_string_url(info):
+    """I6: download_info.url is taken only when it is a str; anything else is omitted."""
+    s = Script()
+    body = {"version": "1", "install": [{"metadata": {"name": "examplepkg", "version": "1.2.3"}}]}
+    if info is not None:
+        body["install"][0]["download_info"] = info
+    s.result("plan", ok(json.dumps(body).encode()))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+    assert res.artifacts == {}
+
+
+def test_rollback_facts_when_verify_fails():
+    """I6: failed at verify: the install was sent, the after-read is kept, restore verified."""
+    after = {**BASE_INSTALLED, "examplepkg": "1.2.2"}
+    s = Script().result("verify_install", fp(installed=after))
+    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(OLD_TEXT)))
+    res, _ = run(s)
+    assert res.outcome == "failed"
+    assert res.install_sent is True
+    assert res.before == BASE_INSTALLED
+    assert res.after == after
+    assert res.manifest_restored is True
+
+
+def test_rollback_facts_when_restore_not_verified():
+    """I6: a restore that could not be verified is manifest_restored False."""
+    s = Script().result("verify_install", fp(installed=BASE_INSTALLED))
+    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(NEW_TEXT)))
+    res, _ = run(s)
+    assert res.manifest_restored is False
+
+
+@pytest.mark.parametrize("outcome", [UNREACH, TIMED_OUT])
+def test_install_sent_even_when_install_never_answered(outcome):
+    """I6: handed to the runner = sent, even on timeout/unreachable; after unread = None."""
+    s = Script().result("install", outcome).result("verify_install", UNREACH)
+    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, UNREACH))
+    res, _ = run(s)
+    assert res.install_sent is True
+    assert res.after is None
+    assert res.manifest_restored is False
+
+
+def test_rollback_facts_on_unexpected_exception_at_install():
+    """I6: an exception raised by the runner for the install still counts as sent."""
+    s = Script()
+    keys = [k for k, _ in s.items]
+    i = keys.index("install")
+    entries = [e for _, e in s.items[:i]] + [dict(s.items)["marker_cleanup"]]
+    r = _RaisingRunner(entries, at=i)
+    res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
+    assert res.outcome == "failed"
+    assert res.install_sent is True
+    assert res.before == BASE_INSTALLED
+    assert res.after is None
+    assert res.manifest_restored is None
+
+
+def test_rollback_facts_before_any_write():
+    """I6: nothing sent; before is empty when the fingerprint never ran."""
+    s = Script().result("backup_check", ok(rc=0)).stop_after("backup_check")
+    res, _ = run(s)
+    assert res.install_sent is False
+    assert res.before == BASE_INSTALLED
+    assert res.after is None and res.manifest_restored is None
+    c = Cmd()
+    s = Script()
+    s.items = [("p1", (c.probe("venv"), OWNER, UNREACH))]
+    res, _ = run(s)
+    assert res.install_sent is False and res.before == {} and res.artifacts == {}

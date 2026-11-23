@@ -100,6 +100,11 @@ def _payload(res: LaneResult) -> dict:
         "steps": [asdict(s) for s in res.steps],
         "backups": list(res.backups),
         "root_drift": list(res.root_drift),
+        "install_sent": res.install_sent,
+        "before": dict(res.before),
+        "after": None if res.after is None else dict(res.after),
+        "manifest_restored": res.manifest_restored,
+        "artifacts": dict(res.artifacts),
     }
 
 
@@ -112,6 +117,11 @@ def _refusal(detail: str) -> dict:
         "steps": [{"name": "precondition", "ok": False, "detail": detail}],
         "backups": [],
         "root_drift": [],
+        "install_sent": False,
+        "before": {},
+        "after": None,
+        "manifest_restored": None,
+        "artifacts": {},
     }
 
 
