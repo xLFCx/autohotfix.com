@@ -106,3 +106,23 @@ def sync_requirements(text: str, new_versions: Mapping[str, str]) -> tuple[str, 
         out.extend(lines[i + 1 : j + 1])
         i = j + 1
     return "".join(out), sorted(changed)
+
+
+def pinned_names(text: str) -> frozenset[str]:
+    """Normalised names that some line of `text` pins with `==` (not `===`, not a range)."""
+    names: set[str] = set()
+    for line in _LINES.findall(text):
+        body = _split_eol(line)[0].removeprefix("\ufeff")
+        m = _PIN_RE.fullmatch(body)
+        if m is not None and not body.lstrip().startswith(("#", "-")):
+            names.add(normalize_name(m["name"]))
+    return frozenset(names)
+
+
+def first_include_line(text: str) -> str | None:
+    """The first `-r`/`--requirement`/`-c`/`--constraint` line (stripped), else None."""
+    for line in _LINES.findall(text):
+        body = _split_eol(line)[0].removeprefix("\ufeff").strip()
+        if body.startswith(("-r", "--requirement", "-c", "--constraint")):
+            return body
+    return None

@@ -23,6 +23,12 @@ from autohotfix.lanes._pipparse import (
     same_version,
 )
 from autohotfix.lanes._snippets import FINGERPRINT_SNIPPET
+from autohotfix.lanes.pins import (
+    PinSyncRefused,
+    first_include_line,
+    pinned_names,
+    sync_requirements,
+)
 from autohotfix.lanes.pip._lane import (
     _PIP_QUIET,
     _T_FP,
@@ -145,6 +151,45 @@ def _facts(fetcher: Fetcher, changes: tuple[Change, ...]) -> dict:
     return facts
 
 
+def _pin_precheck(lane: _Lane, decision: Decision) -> Decision:
+    """0010: refuse before any write a manifest whose pins cannot be synced safely.
+
+    Reads the manifest as the owner and dry-runs the sync in memory; the write phase reads it
+    again (the file may change in between) and keeps its own check. Returns the decision, or a
+    `refuse` carrying the same changes. Raises _Stop when the manifest could not be read.
+    """
+    raw = lane.read("pin_precheck", lane.man)
+    if raw is None:
+        raise _Stop("did_not_run")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        lane.miss("pin_precheck", "manifest is not UTF-8")
+        raise _Stop("did_not_run") from None
+    reason: str | None = None
+    try:
+        sync_requirements(text, {c.name: c.new for c in decision.changes})
+    except (PinSyncRefused, ValueError) as e:
+        reason = f"manifest: {e}"
+    if reason is None:
+        include = first_include_line(text)
+        pinned = pinned_names(text)
+        for c in decision.changes:
+            if c.old is not None and same_version(c.old, c.new):
+                continue
+            if c.name not in pinned and include is not None:
+                reason = (
+                    f"manifest: {c.name} may be pinned in an included file ({include}), "
+                    "which v1 does not edit"
+                )
+                break
+    if reason is None:
+        lane.step("pin_precheck", True, "manifest pins can be synced")
+        return decision
+    lane.step("pin_precheck", False, reason)
+    return Decision("refuse", reason, None, decision.changes)
+
+
 def _decide_phase(
     lane: _Lane,
     row: Row,
@@ -163,14 +208,18 @@ def _decide_phase(
         failed = sorted(f"{k[0]}=={k[1]}" for k, v in facts.items() if isinstance(v, LookupFailed))
         lane.step("registry", not failed, "lookup failed: " + ", ".join(failed) if failed else "ok")
         decision = decide(row, p.changes, facts, now, min_age_h, waivers)
+        if decision.verdict == "apply":
+            lane.step("decide", True, f"apply: {decision.reason}")
+            decision = _pin_precheck(lane, decision)
     except _Stop as s:
         return lane.result(s.outcome, False, None)
     except Exception as e:  # noqa: BLE001 - nothing written yet: did_not_run, never escape
         lane.miss("unexpected_error", _exc(e))
         return lane.result("did_not_run", False, None)
+    if decision.verdict == "refuse" and lane.steps[-1].name == "pin_precheck":
+        return lane.result("did_not_run", True, decision)  # the pre-check step carries the reason
     if decision.verdict != "apply":
         lane.step("decide", False, f"{decision.verdict}: {decision.reason}")
         # refuse/wait/hold: a complete verdict, nothing attempted (0024).
         return lane.result("did_not_run", decision.verdict != "did_not_run", decision)
-    lane.step("decide", True, f"apply: {decision.reason}")
     return p, decision

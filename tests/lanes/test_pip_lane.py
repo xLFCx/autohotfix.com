@@ -175,6 +175,7 @@ class Script:
             ("fp_before", (c.fingerprint(), OWNER, fp())),
             ("plan", (c.plan("examplepkg==1.2.3"), OWNER, report(("examplepkg", "1.2.3")))),
             ("fp_after_plan", (c.fingerprint(), OWNER, fp())),
+            ("pre_read", (c.cat_man(), OWNER, ok(OLD_TEXT))),
             ("backup_check", (c.backup_check(), OWNER, ok(rc=1))),
             ("backup", (c.backup(), OWNER, ok())),
             ("backup_verify", (c.cat_bak(), OWNER, ok(OLD_TEXT))),
@@ -253,7 +254,7 @@ def test_happy_path_exact_sequence_passes():
     assert all(st.ok for st in res.steps), res.steps
     assert [st.name for st in res.steps] == [
         "venv", "fingerprint_before", "plan", "fingerprint_after_plan", "registry", "decide",
-        "backup_check", "backup", "backup_verify", "marker", "install", "verify_install",
+        "pin_precheck", "backup_check", "backup", "backup_verify", "marker", "install", "verify_install",
         "pin_read", "pin_write", "manifest_reread", "pin_verify", "root_drift", "marker_cleanup",
     ]  # fmt: skip
     # every non-root command ran as the tree owner; only the uid lookup and the root-drift
@@ -668,7 +669,8 @@ def test_marker_cleanup_failure_is_recorded_only():
 
 
 def test_hash_manifest_fails_at_pin_sync_without_writing():
-    """decision 0010: a --hash pinned manifest cannot be edited safely -> failed, nothing written."""
+    """decision 0010: the write phase re-reads; a manifest that became unsyncable after the
+    pre-check (changed between preview and write) is the second check -> failed, nothing written."""
     text = b"examplepkg==1.2.0 --hash=sha256:" + b"a" * 64 + b"\n"
     s = Script()
     s.result("fp_before", fp(text)).result("fp_after_plan", fp(text))
@@ -686,6 +688,7 @@ def test_range_pin_passes_with_detail():
     """decision 0010 ruling 3: a range (not ==) pin is left alone and recorded as not pinned."""
     text = b"examplepkg>=1.0\n"
     s = Script()
+    s.result("pre_read", ok(text))
     s.result("fp_before", fp(text)).result("fp_after_plan", fp(text))
     s.result("backup_verify", ok(text))
     s.result("verify_install", fp(text, {**BASE_INSTALLED, "examplepkg": "1.2.3"}))
@@ -701,6 +704,7 @@ def test_other_version_eq_pin_fails():
     """0010 ruling 3: an == pin at another version after sync is a failure."""
     text = b"examplepkg>=1.0,==1.2.0\n"
     s = Script()
+    s.result("pre_read", ok(text))
     s.result("fp_before", fp(text)).result("fp_after_plan", fp(text))
     s.result("backup_verify", ok(text))
     s.result("verify_install", fp(text, {**BASE_INSTALLED, "examplepkg": "1.2.3"}))
@@ -1199,3 +1203,125 @@ def test_pip_package_modules_stay_small():
     assert Path(pkg.__file__).name == "__init__.py"
     for p in root.glob("*.py"):
         assert len(p.read_text().splitlines()) <= 260, p
+
+
+# ------------------------------------------------- plan 3 task 3: refuse unsyncable pins (0010)
+
+
+def _precheck_script(text, *, stop=True):
+    """A script whose manifest is `text` through the preview and the pre-check read."""
+    s = Script()
+    s.result("fp_before", fp(text)).result("fp_after_plan", fp(text)).result("pre_read", ok(text))
+    if stop:
+        s.stop_after("pre_read")
+    return s
+
+
+def _refused(res, r, reason):
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is True
+    d = res.decision
+    assert d is not None and d.verdict == "refuse" and d.reason == reason
+    assert d.eligible_at is None
+    assert d.changes == (Change("examplepkg", "1.2.0", "1.2.3"),)
+    st = step(res, "pin_precheck")
+    assert st.ok is False and st.detail == reason
+    assert res.backups == () and res.install_sent is False
+    assert [c.argv[0] for c in r.calls if c.argv[0] in ("cp", "tee", "touch")] == []
+
+
+def test_hash_pin_of_a_changed_package_is_refused_before_backup():
+    text = b"examplepkg==1.2.0 --hash=sha256:" + b"a" * 64 + b"\n"
+    res, r = run(_precheck_script(text))
+    _refused(res, r, step(res, "pin_precheck").detail)
+    assert step(res, "pin_precheck").detail.startswith("manifest: examplepkg: cannot safely edit")
+    assert r.calls[-1].argv == Cmd().cat_man() and r.calls[-1].as_user == OWNER
+
+
+def test_multi_line_pin_is_refused_before_backup():
+    text = b"examplepkg==1.2.0 \\\n    --hash=sha256:abc\n"
+    res, _ = run(_precheck_script(text))
+    assert res.decision.verdict == "refuse"
+    assert step(res, "pin_precheck").detail.startswith("manifest: examplepkg: cannot safely edit")
+    assert res.all_checks_ran is True and res.outcome == "did_not_run"
+
+
+def test_pinned_on_two_lines_is_refused_before_backup():
+    text = b'examplepkg==1.2.0; python_version<"3.9"\nexamplepkg==1.1.0; python_version>="3.9"\n'
+    res, _ = run(_precheck_script(text))
+    assert res.decision.verdict == "refuse"
+    assert "more than one line" in step(res, "pin_precheck").detail
+
+
+def test_include_and_unpinned_change_is_refused_naming_the_include():
+    text = b"flask==3.0.0\n-r base.txt\n"
+    res, _ = run(_precheck_script(text))
+    _refused(
+        res,
+        r,
+        "manifest: examplepkg may be pinned in an included file (-r base.txt), "
+        "which v1 does not edit",
+    )
+
+
+def test_constraint_include_is_refused_too():
+    text = b"--constraint=c.txt\nflask==3.0.0\n"
+    res, _ = run(_precheck_script(text))
+    assert "(--constraint=c.txt)" in step(res, "pin_precheck").detail
+
+
+def test_include_with_the_change_pinned_in_the_main_file_proceeds():
+    text = b"-r base.txt\nexamplepkg==1.2.0\n"
+    new = b"-r base.txt\nexamplepkg==1.2.3\n"
+    s = Script()
+    s.result("fp_before", fp(text)).result("fp_after_plan", fp(text)).result("pre_read", ok(text))
+    s.result("backup_verify", ok(text))
+    s.result("verify_install", fp(text, {**BASE_INSTALLED, "examplepkg": "1.2.3"}))
+    s.result("pin_read", ok(text))
+    s.set("pin_write", (s.c.tee(), OWNER, ok(new), new))
+    s.result("manifest_reread", ok(new))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+    assert step(res, "pin_precheck").ok is True
+
+
+def test_unpinned_change_without_an_include_proceeds():
+    text = b"examplepkg>=1.0\n"
+    s = Script()
+    s.result("fp_before", fp(text)).result("fp_after_plan", fp(text)).result("pre_read", ok(text))
+    s.result("backup_verify", ok(text))
+    s.result("verify_install", fp(text, {**BASE_INSTALLED, "examplepkg": "1.2.3"}))
+    s.result("pin_read", ok(text)).drop("pin_write")
+    s.result("manifest_reread", ok(text))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+
+
+@pytest.mark.parametrize("outcome", ["rc", "timeout", "unreachable"])
+def test_unreadable_manifest_is_did_not_run(outcome):
+    e = (Cmd().cat_man(), OWNER, {"rc": Result(1, b"", b"cat: denied"), "timeout": TIMED_OUT,
+                                  "unreachable": UNREACH}[outcome])  # fmt: skip
+    s = Script().set("pre_read", e).stop_after("pre_read")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert step(res, "pin_precheck").ok is False
+    assert res.backups == ()
+
+
+def test_manifest_that_is_not_utf8_is_did_not_run():
+    s = Script().result("pre_read", ok(b"examplepkg==1.2.0\n\xff\xfe\n")).stop_after("pre_read")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert "UTF-8" in step(res, "pin_precheck").detail
+
+
+def test_preview_shows_the_same_refusal():
+    text = b"examplepkg==1.2.0 --hash=sha256:" + b"a" * 64 + b"\n"
+    s = _precheck_script(text)
+    r = FakeRunner(with_uid([e for _, e in s.items]))
+    res = _preview(r, good_fetcher())
+    r.assert_done()
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.decision.verdict == "refuse"
+    assert res.decision.reason.startswith("manifest: examplepkg")
+    assert step(res, "pin_precheck").ok is False

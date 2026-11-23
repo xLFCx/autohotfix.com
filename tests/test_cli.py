@@ -180,7 +180,7 @@ def test_young_release_is_a_refusal_did_not_run(env, capsys):
 
 
 def _preview_script():
-    return Script().stop_after("fp_after_plan")
+    return Script().stop_after("pre_read")
 
 
 def _no_writes(env):
