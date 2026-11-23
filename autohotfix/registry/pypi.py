@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""PyPI release facts (exists, published time, yanked) from the public JSON API."""
+"""PyPI release facts (exists, published time, yanked) from the public JSON API.
+
+published_at is the upload time of the release's NEWEST file (decision 0002): a wheel added
+today to an old release is a day-old artifact, so the age floor starts from it. yanked is the
+release-level flag, or any file's flag.
+"""
 
 from __future__ import annotations
 
@@ -86,4 +91,4 @@ def _facts(body: object, name: str, version: str, want: Version) -> ReleaseInfo:
             raise LookupFailed(name, version, "file yanked is not a boolean")
         yanked = yanked or fy
         times.append(_parse_time(f.get("upload_time_iso_8601")))
-    return ReleaseInfo(name, version, min(times), yanked, True)
+    return ReleaseInfo(name, version, max(times), yanked, True)

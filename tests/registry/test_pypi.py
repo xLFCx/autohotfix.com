@@ -46,17 +46,27 @@ def good():
     return load("examplepkg-1.2.3.json")
 
 
-def test_normal_release_earliest_upload():
+def test_normal_release_latest_upload():
+    """0002 (I4): the release counts as published when its NEWEST file was uploaded."""
     f = FakeFetcher({URL: good()})
     r = pypi_release(f, "examplepkg", "1.2.3")
     assert r == ReleaseInfo(
         name="examplepkg",
         version="1.2.3",
-        published_at=datetime(2026, 11, 20, 9, 30, tzinfo=UTC),
+        published_at=datetime(2026, 11, 20, 10, 0, 0, 500000, tzinfo=UTC),
         yanked=False,
         exists=True,
     )
     assert f.calls == [(URL, 10.0)]
+
+
+def test_file_added_to_an_old_release_resets_the_age():
+    """0002 (I4): a wheel added an hour ago to a 400-day-old release is one hour old."""
+    d = good()
+    d["urls"][0]["upload_time_iso_8601"] = "2025-10-19T12:00:00Z"  # 400 days before
+    d["urls"][1]["upload_time_iso_8601"] = "2026-11-23T11:00:00Z"  # 1 hour before
+    r = pypi_release(FakeFetcher({URL: d}), "examplepkg", "1.2.3")
+    assert r.published_at == datetime(2026, 11, 23, 11, 0, tzinfo=UTC)
 
 
 def test_timeout_passed_through():
