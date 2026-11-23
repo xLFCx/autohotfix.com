@@ -5,7 +5,9 @@
 Usage: python -m tools.leak_gate [--denylist PATH] [PATHS...]
 
 Exit 0 clean, 1 hits (one `path:line: reason` per hit), 2 did not run (denylist given
-but unreadable or empty, a path missing, or no files scanned).
+but unreadable or empty, a path missing, no files scanned, or a text-like file that holds
+NUL bytes, e.g. UTF-16, so it could not be scanned). Every file skipped as binary is named
+on stderr as `path: skipped (binary)`.
 """
 
 from __future__ import annotations
@@ -21,9 +23,15 @@ from pathlib import Path
 # holds no private-range literal that the gate would flag in itself.
 _PRIVATE_BASES = ((10, 0, 8), (172, 16, 12), (192, 168, 16), (100, 64, 10))
 PRIVATE_NETS = [ipaddress.ip_network(f"{a}.{b}.0.0/{n}") for a, b, n in _PRIVATE_BASES]
-IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+# Lookarounds, not \b: \b misses letter-prefixed forms like "x" + an address. Not preceded by a
+# digit or "digit.", not followed by a digit or ".digit" (so a sentence-final "." still hits).
+IPV4_RE = re.compile(r"(?<!\d)(?<!\d\.)\d{1,3}(?:\.\d{1,3}){3}(?!\d)(?!\.\d)")
 NTFY_RE = re.compile(r"\bntfy\.([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)", re.IGNORECASE)
 EXAMPLE_SUFFIXES = ("example.lan", "example.com", "example.org", "example.net", "example")
+TEXT_LIKE = frozenset(
+    {".py", ".md", ".txt", ".json", ".toml", ".yml", ".yaml", ".sh", ".sql", ".cfg", ".ini"}
+    | {".html", ".js", ".ts", ".css"}
+)
 SKIP_DIRS = {".git", "__pycache__", ".venv", ".pytest_cache", ".ruff_cache", ".superpowers"}
 
 
@@ -62,7 +70,8 @@ def _scan_line(text: str, deny: list[str]) -> list[str]:
     return reasons
 
 
-def scan(paths: list[Path], deny: list[str]) -> list[Hit]:
+def scan(paths: list[Path], deny: list[str], skipped: list[Path] | None = None) -> list[Hit]:
+    """Hits in `paths`. Files holding NUL bytes are not scanned; they go to `skipped`."""
     deny = [d.lower() for d in deny if d]
     hits: list[Hit] = []
     for path in paths:
@@ -71,6 +80,8 @@ def scan(paths: list[Path], deny: list[str]) -> list[Hit]:
         except OSError as exc:
             raise DidNotRun(f"cannot read {path}: {exc}") from exc
         if b"\0" in data:
+            if skipped is not None:
+                skipped.append(Path(path))
             continue
         for n, text in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
             for reason in _scan_line(text, deny):
@@ -122,7 +133,15 @@ def main(argv: list[str] | None = None) -> int:
         files = collect(args.paths)
         if not files:
             raise DidNotRun("no files scanned")
-        hits = scan(files, deny)
+        skipped: list[Path] = []
+        hits = scan(files, deny, skipped)
+        for p in skipped:
+            print(f"{p}: skipped (binary)", file=sys.stderr)
+        unscanned = [p for p in skipped if p.suffix.lower() in TEXT_LIKE]
+        if unscanned:
+            raise DidNotRun(
+                f"{len(unscanned)} text-like file(s) hold NUL bytes and were not scanned"
+            )
     except DidNotRun as exc:
         print(f"leak_gate: did not run: {exc}", file=sys.stderr)
         return 2
