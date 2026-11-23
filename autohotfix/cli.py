@@ -11,6 +11,9 @@ those as a failed result) is reported did_not_run.
 preview ran and the verdict is apply/wait/refuse/hold (the verdict is in the JSON), 2 when
 the verdict or the preview is did_not_run, 1 when the preview itself changed the target.
 Stdout carries exactly one JSON object and nothing else.
+After an apply whose outcome is not did_not_run (something may have been written), a failure
+to serialise, record in the ledger or print the result exits 1 with the reason on stderr,
+never 2 (decisions 0021, 0040). In preview mode such a failure is still 2.
 """
 
 from __future__ import annotations
@@ -192,11 +195,14 @@ def main(argv: list[str] | None = None) -> int:
     if payload is None:
         return code
     kind = payload.pop("_kind")
+    # 0021/0040: once an apply may have written (outcome not did_not_run), a failure to
+    # serialise, record or print the result is `failed` (1), never did_not_run (2).
+    post = 1 if not a.plan_only and payload.get("outcome") != "did_not_run" else 2
     try:
         text = json.dumps(payload, sort_keys=True) + "\n"
     except (TypeError, ValueError) as e:
         sys.stderr.write(f"autohotfix: cannot serialise the result: {type(e).__name__}: {e}\n")
-        return 2
+        return post
     try:
         store = Store(a.state)
         try:
@@ -205,11 +211,11 @@ def main(argv: list[str] | None = None) -> int:
             store.close()
     except Exception as e:  # noqa: BLE001
         sys.stderr.write(f"autohotfix: ledger write failed: {type(e).__name__}: {e}\n")
-        code = 2 if code == 0 else code
+        code = post if code == 0 else code
     try:
         sys.stdout.write(text)
         sys.stdout.flush()
     except Exception as e:  # noqa: BLE001
         sys.stderr.write(f"autohotfix: cannot write the result: {type(e).__name__}: {e}\n")
-        return 2
+        return post if code == 0 else code
     return code

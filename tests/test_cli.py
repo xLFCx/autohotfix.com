@@ -235,10 +235,89 @@ def test_preview_lookup_failure_exits_2(env, capsys):
 
 
 def test_main_survives_unserialisable_payload(env, capsys, monkeypatch):
-    """decision 0020: a JSON error is exit 2 with a message, never a traceback exit 1."""
+    """decisions 0020/0021 (I1): a JSON error after an apply that may have written is exit 1
+    (never 2, never a traceback), with the reason on stderr."""
     monkeypatch.setattr(cli, "_payload", lambda *a, **k: {"outcome": "passed", "x": object()})
     code, out, err = _run(env, capsys)
-    assert code == 2 and out == "" and "Traceback" not in err and err.strip()
+    assert code == 1 and out == "" and "Traceback" not in err
+    assert "cannot serialise the result" in err
+
+
+def test_preview_unserialisable_payload_is_still_exit_2(env, capsys, monkeypatch):
+    """I1: preview mode is unchanged: nothing was written, so a JSON error is did_not_run."""
+    monkeypatch.setattr(cli, "_payload", lambda *a, **k: {"outcome": "passed", "x": object()})
+    env.use(Script().stop_after("fp_after_plan"))
+    code, out, err = _run(env, capsys, "--plan-only")
+    assert code == 2 and out == "" and "cannot serialise the result" in err
+
+
+class _BrokenStore:
+    def __init__(self, path):
+        pass
+
+    def ledger_append(self, *a, **k):
+        raise OSError("disk full")
+
+    def close(self):
+        pass
+
+
+def test_ledger_failure_after_passed_apply_exits_1(env, capsys, monkeypatch):
+    """I1 / decisions 0021, 0040: the apply may have written; a lost ledger row is failed (1),
+    never did_not_run (2). The JSON still goes to stdout."""
+    monkeypatch.setattr(cli, "Store", _BrokenStore)
+    code, out, err = _run(env, capsys)
+    assert code == 1
+    assert json.loads(out)["outcome"] == "passed"
+    assert "ledger write failed: OSError: disk full" in err
+
+
+def test_ledger_failure_after_failed_apply_exits_1(env, capsys, monkeypatch):
+    """I1: a failed apply stays exit 1 when the ledger write also fails."""
+    monkeypatch.setattr(cli, "Store", _BrokenStore)
+    env.use(Script().result("install", ok(rc=1)).stop_after("install"))
+    code, out, err = _run(env, capsys)
+    assert code == 1 and json.loads(out)["outcome"] == "failed"
+    assert "ledger write failed" in err
+
+
+class _BrokenOut:
+    def write(self, text):
+        raise OSError("broken pipe")
+
+    def flush(self):
+        pass
+
+
+def test_stdout_failure_after_passed_apply_exits_1(env, capsys, monkeypatch):
+    """I1: the result could not be printed after an apply that may have written: exit 1."""
+    monkeypatch.setattr(cli.sys, "stdout", _BrokenOut())
+    code = cli.main(env.argv())
+    err = capsys.readouterr().err
+    assert code == 1
+    assert "cannot write the result: OSError: broken pipe" in err
+    assert env.rows()[0].payload["outcome"] == "passed"
+
+
+def test_json_carries_rollback_facts(env, capsys):
+    """I6: the CLI JSON carries install_sent, before, after, manifest_restored, artifacts."""
+    code, out, _ = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 0
+    assert doc["install_sent"] is True
+    assert doc["before"]["examplepkg"] == "1.2.0"
+    assert doc["after"]["examplepkg"] == "1.2.3"
+    assert doc["manifest_restored"] is None
+    assert doc["artifacts"] == {}
+
+
+def test_refusal_json_carries_empty_rollback_facts(env, capsys):
+    """I6: a refusal before the lane ran has the same keys, all empty."""
+    code, out, _ = _run(env, capsys, host="nope")
+    doc = json.loads(out)
+    assert code == 2
+    assert (doc["install_sent"], doc["before"], doc["after"]) == (False, {}, None)
+    assert (doc["manifest_restored"], doc["artifacts"]) == (None, {})
 
 
 def test_plan_failure_exits_2(env, capsys):
