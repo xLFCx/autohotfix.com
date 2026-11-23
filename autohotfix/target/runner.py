@@ -28,6 +28,20 @@ _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _BAD_PATH_CHARS = re.compile(r'[\s%"\0]')
 # coreutils timeout: 124 = timed out, 137 = killed by -k after the grace period.
 _REMOTE_TIMEOUT_RCS = (124, 137)
+# ssh prints one of these at the start of a stderr line when it fails BEFORE a
+# session runs the command (connect, banner, kex, host key, auth). Such a 255 is
+# always TargetUnreachable, however long it took.
+_SSH_PREAUTH_MARKERS = (
+    "ssh: connect to host",
+    "ssh: Could not resolve hostname",
+    "Connection timed out during banner exchange",
+    "kex_exchange_identification:",
+    "Host key verification failed.",
+    "Permission denied (",
+    "Connection closed by",
+    "Connection reset by",
+    "No route to host",
+)
 REMOTE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -93,7 +107,10 @@ class SshRunner:
     indistinguishable from an ssh failure and raises TargetUnreachable, except
     that a 255 arriving after the requested timeout has elapsed is reported as
     timed_out. A command that itself exits 124 or 137 is also reported as
-    timed_out (conservative: "may have partly run").
+    timed_out (conservative: "may have partly run"), as is an outside SIGKILL of
+    the command (e.g. the OOM killer). A 255 whose stderr starts a line with an ssh
+    pre-session failure marker (connect, banner, kex, host key, auth) is always
+    TargetUnreachable, however slow.
 
     The command runs as ``sh -c 'timeout -k 5 "$@"; exit $?'`` so a shell outlives
     ``timeout``'s process group: when the -k grace expires and the group is
@@ -148,7 +165,12 @@ class SshRunner:
         home: str | None = None,
     ) -> Result:
         _check(argv, as_user, home)
-        if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
             raise ValueError(f"timeout must be a finite number > 0: {timeout!r}")
         tmo = ["sh", "-c", 'timeout -k 5 "$@"; exit $?', "sh", str(math.ceil(timeout))]
         home_wrap = ["env", "HOME=" + home] if home is not None else []
@@ -183,10 +205,12 @@ class SshRunner:
             return Result(-1, out, b"timeout", True)
         if cp.returncode in _REMOTE_TIMEOUT_RCS:
             return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
-        if cp.returncode == 255 and time.monotonic() - t0 >= timeout:
+        err = cp.stderr.decode("utf-8", "replace")
+        preauth = any(ln.startswith(_SSH_PREAUTH_MARKERS) for ln in err.splitlines())
+        if cp.returncode == 255 and not preauth and time.monotonic() - t0 >= timeout:
             return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
         if cp.returncode == 255:
-            raise TargetUnreachable(self.host.id, cp.stderr.decode("utf-8", "replace"))
+            raise TargetUnreachable(self.host.id, err)
         return Result(cp.returncode, cp.stdout, cp.stderr, False)
 
 

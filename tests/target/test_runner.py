@@ -380,3 +380,35 @@ def test_key_mode_0400_ok(keys):
     k, kh = keys
     k.chmod(0o400)
     SshRunner(make_host(), k, kh)
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        b"ssh: connect to host 192.0.2.10 port 22: Connection timed out\n",
+        b"Connection timed out during banner exchange\n",
+        b"warn\nPermission denied (publickey).\n",
+        b"ssh: Could not resolve hostname x\n",
+        b"Connection closed by 192.0.2.10 port 22\n",
+    ],
+)
+def test_255_slow_preauth_failure_is_unreachable(monkeypatch, keys, err):
+    patch(monkeypatch, result=subprocess.CompletedProcess([], 255, b"", err))
+    ticks = iter([100.0, 110.0])
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    with pytest.raises(TargetUnreachable):
+        SshRunner(make_host(), *keys).run(["id"], timeout=3)
+
+
+@pytest.mark.parametrize("err", [b"Killed\n", b""])
+def test_255_late_nonmarker_is_timed_out(monkeypatch, keys, err):
+    patch(monkeypatch, result=subprocess.CompletedProcess([], 255, b"", err))
+    ticks = iter([100.0, 110.0])
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    assert SshRunner(make_host(), *keys).run(["id"], timeout=3).timed_out
+
+
+def test_bool_timeout_rejected(monkeypatch, keys):
+    patch(monkeypatch)
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), *keys).run(["id"], timeout=True)
