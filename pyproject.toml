@@ -10,7 +10,7 @@ dependencies = []
 dev = ["pytest", "ruff"]
 
 [tool.setuptools]
-packages = ["autohotfix", "autohotfix.config", "autohotfix.state", "autohotfix.versions", "autohotfix.registry"]
+packages = ["autohotfix", "autohotfix.config", "autohotfix.state", "autohotfix.versions", "autohotfix.registry", "autohotfix.engine"]
 
 [tool.setuptools.package-data]
 "autohotfix.state" = ["migrations/*.sql"]

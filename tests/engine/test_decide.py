@@ -1,0 +1,239 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from autohotfix.engine.decide import Change, Row, Waivers, decide
+from autohotfix.registry.pypi import LookupFailed, ReleaseInfo
+
+NOW = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
+OLD = NOW - timedelta(hours=100)
+W = Waivers()
+
+
+def rel(name, ver, age_h=100.0, yanked=False, exists=True, published=True):
+    at = NOW - timedelta(hours=age_h) if published else None
+    return ReleaseInfo(name, ver, at, yanked, exists)
+
+
+def facts_for(*infos):
+    return {(i.name.lower().replace("_", "-"), i.version): i for i in infos}
+
+
+def run(changes, infos=None, row=None, waivers=W, now=NOW, min_age_h=24, **kw):
+    if infos is None:
+        infos = [rel(c.name, c.new) for c in changes]
+    row = row or Row("h1", "/srv/app", (("foo-lib", "1.2.3"),))
+    return decide(row, tuple(changes), facts_for(*infos), now, min_age_h, waivers, **kw)
+
+
+FOO = Change("foo-lib", "1.2.0", "1.2.3")
+
+
+def test_apply_when_everything_is_fine():
+    """decision 0001: exact, old enough, named version -> apply."""
+    d = run([FOO])
+    assert (d.verdict, d.reason, d.eligible_at) == ("apply", "ok", None)
+    assert d.changes == (FOO,)
+
+
+def test_held_wins_over_everything():
+    """decision 0011: a hold is first, even before a lookup failure."""
+    d = run([FOO], infos=[], held="held: op says wait")
+    assert d.verdict == "hold" and d.reason == "held: op says wait"
+
+
+def test_blocked_by():
+    """decision 0009."""
+    d = run([FOO], blocked_by="bar-lib 2.0 (<1.3)")
+    assert d.verdict == "hold" and d.reason == "blocked by bar-lib 2.0 (<1.3)"
+
+
+def test_held_beats_blocked():
+    """decisions 0011, 0009: order."""
+    d = run([FOO], held="held: x", blocked_by="y")
+    assert d.reason == "held: x"
+
+
+def test_lookup_failed_is_did_not_run():
+    """decision 0004."""
+    f = {("foo-lib", "1.2.3"): LookupFailed("foo-lib", "1.2.3", "timeout")}
+    d = decide(Row("h", "t", (("foo-lib", "1.2.3"),)), (FOO,), f, NOW, 24, W)
+    assert d.verdict == "did_not_run" and d.reason.startswith("lookup failed: foo-lib")
+
+
+def test_lookup_failed_beats_yanked():
+    """decisions 0004, 0003: order."""
+    other = Change("zed", "1.0", "1.0.1")
+    f = facts_for(rel("zed", "1.0.1", yanked=True))
+    f[("foo-lib", "1.2.3")] = LookupFailed("foo-lib", "1.2.3", "boom")
+    d = decide(Row("h", "t", ()), (FOO, other), f, NOW, 24, W)
+    assert d.verdict == "did_not_run"
+
+
+def test_missing_fact_is_did_not_run():
+    """decision 0004: a missing check is never a pass."""
+    d = run([FOO], infos=[])
+    assert d.verdict == "did_not_run" and d.reason.startswith(
+        "no registry facts for foo-lib==1.2.3"
+    )
+
+
+def test_yanked_refused_even_if_young():
+    """decision 0003: yanked AND young -> refuse, not wait."""
+    d = run([FOO], infos=[rel("foo-lib", "1.2.3", age_h=1, yanked=True)])
+    assert d.verdict == "refuse" and d.reason.startswith("yanked foo-lib")
+
+
+def test_missing_release_refused():
+    """decision 0003."""
+    d = run([FOO], infos=[rel("foo-lib", "1.2.3", exists=False, published=False)])
+    assert d.verdict == "refuse" and d.reason.startswith("not found foo-lib")
+
+
+def test_resolver_chose_other_version():
+    """decision 0001: named package must land on the target."""
+    c = Change("foo-lib", "1.2.0", "1.2.4")
+    d = run([c])
+    assert d.verdict == "refuse"
+    assert d.reason == "resolver chose 1.2.4 for foo-lib, expected 1.2.3"
+
+
+def test_resolver_check_precedes_downgrade():
+    """decisions 0001, 0005: order."""
+    c = Change("foo-lib", "2.0.0", "1.2.4")
+    assert run([c]).reason.startswith("resolver chose")
+
+
+def test_downgrade():
+    """decision 0005."""
+    c = Change("foo-lib", "1.3.0", "1.2.3")
+    d = run([c])
+    assert d.verdict == "refuse" and d.reason.startswith("downgrade foo-lib")
+
+
+def test_adds_package_refused():
+    """decision 0006."""
+    extra = Change("newdep", None, "0.1.0")
+    d = run([FOO, extra])
+    assert d.verdict == "refuse" and d.reason.startswith("adds package newdep")
+
+
+def test_adds_package_waived():
+    """decisions 0006, 0011: per-row waiver."""
+    extra = Change("newdep", None, "0.1.0")
+    assert run([FOO, extra], waivers=Waivers(allow_new_packages=True)).verdict == "apply"
+
+
+def test_named_major_refused_and_waivable():
+    """decision 0007."""
+    c = Change("foo-lib", "1.2.0", "2.0.0")
+    row = Row("h", "t", (("foo-lib", "2.0.0"),))
+    d = run([c], row=row)
+    assert d.verdict == "refuse" and d.reason.startswith("major foo-lib")
+    assert run([c], row=row, waivers=Waivers(allow_major=True)).verdict == "apply"
+
+
+def test_zero_x_minor_counts_as_major():
+    """decision 0007: 0.x minor bump is a major."""
+    c = Change("foo-lib", "0.4.1", "0.5.0")
+    row = Row("h", "t", (("foo-lib", "0.5.0"),))
+    assert run([c], row=row).reason.startswith("major foo-lib")
+
+
+def test_nested_major_names_dependency_and_no_waiver():
+    """decision 0008: refused, allow_major does not waive."""
+    dep = Change("under-lib", "1.4.0", "2.0.0")
+    d = run([FOO, dep], waivers=Waivers(allow_major=True, allow_new_packages=True))
+    assert d.verdict == "refuse" and d.reason.startswith("nested major under-lib")
+
+
+def test_young_waits_with_eligible_at():
+    """decision 0002."""
+    d = run([FOO], infos=[rel("foo-lib", "1.2.3", age_h=3)])
+    assert d.verdict == "wait" and d.reason.startswith("too new foo-lib")
+    assert d.eligible_at == NOW - timedelta(hours=3) + timedelta(hours=24)
+
+
+def test_eligible_at_is_latest_of_young():
+    """decision 0002: floor applies to dependencies too; latest wins."""
+    dep = Change("under-lib", "1.0.0", "1.0.1")
+    infos = [rel("foo-lib", "1.2.3", age_h=20), rel("under-lib", "1.0.1", age_h=2)]
+    d = run([FOO, dep], infos=infos)
+    assert d.eligible_at == NOW - timedelta(hours=2) + timedelta(hours=24)
+    assert "foo-lib" in d.reason and "under-lib" in d.reason
+
+
+def test_exactly_at_floor_applies():
+    """decision 0002: age == floor is old enough."""
+    assert run([FOO], infos=[rel("foo-lib", "1.2.3", age_h=24)]).verdict == "apply"
+
+
+def test_refuse_beats_wait():
+    """decisions 0007, 0002: order."""
+    c = Change("foo-lib", "1.2.0", "2.0.0")
+    row = Row("h", "t", (("foo-lib", "2.0.0"),))
+    assert run([c], infos=[rel("foo-lib", "2.0.0", age_h=1)], row=row).verdict == "refuse"
+
+
+def test_names_compared_normalised():
+    """decision 0001: Foo_Lib is foo-lib; facts keyed normalised."""
+    c = Change("Foo_Lib", "1.2.0", "1.2.3.0")
+    f = {("foo-lib", "1.2.3.0"): rel("foo-lib", "1.2.3.0")}
+    d = decide(Row("h", "t", (("foo.lib", "1.2.3.0"),)), (c,), f, NOW, 24, W)
+    assert d.verdict == "apply"
+
+
+def test_noop_ignored_and_all_noop_refused():
+    """decision 0005 family: no-op changes dropped; nothing left -> refuse."""
+    noop = Change("zed", "1.0", "1.0.0")
+    d = run([noop], infos=[])
+    assert d.verdict == "refuse" and d.reason == "nothing to change"
+    d2 = run([FOO, noop], infos=[rel("foo-lib", "1.2.3")])
+    assert d2.verdict == "apply" and d2.changes == (FOO,)
+
+
+def test_changes_sorted_by_name():
+    """decision 0001: stable output."""
+    a, b = Change("aaa", "1.0", "1.1"), Change("bbb", "1.0", "1.1")
+    d = run([b, a, FOO])
+    assert [c.name for c in d.changes] == ["aaa", "bbb", "foo-lib"]
+
+
+def test_multiple_offenders_named_sorted():
+    """decision 0003: all named, sorted."""
+    a, b = Change("zz", "1.0", "1.1"), Change("aa", "1.0", "1.1")
+    d = run([a, b], infos=[rel("zz", "1.1", yanked=True), rel("aa", "1.1", yanked=True)])
+    assert d.reason.index("aa") < d.reason.index("zz")
+
+
+def test_unparseable_version_is_did_not_run():
+    """decision 0004: bad input is did-not-run, not an exception."""
+    d = run([Change("foo-lib", "1.0", "banana")], infos=[])
+    assert d.verdict == "did_not_run" and "unparseable version" in d.reason
+    assert "foo-lib" in d.reason
+
+
+def test_missing_publish_time_is_did_not_run():
+    """decision 0002: no publish time cannot be aged."""
+    d = run([FOO], infos=[rel("foo-lib", "1.2.3", published=False)])
+    assert d.verdict == "did_not_run" and d.reason.startswith("no publish time for foo-lib")
+
+
+def test_naive_now_rejected():
+    """decision 0002: clock must be tz-aware."""
+    with pytest.raises(ValueError):
+        run([FOO], now=datetime(2026, 1, 1))
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5, "24"])
+def test_bad_min_age_rejected(bad):
+    """decision 0002: floor is an int >= 1."""
+    with pytest.raises(ValueError):
+        run([FOO], min_age_h=bad)
+
+
+def test_min_age_one_ok():
+    """decision 0002: minimum 1 h."""
+    assert run([FOO], min_age_h=1).verdict == "apply"
