@@ -25,7 +25,6 @@ from autohotfix.lanes._pipparse import (
 from autohotfix.lanes._snippets import FINGERPRINT_SNIPPET
 from autohotfix.lanes.pip._lane import (
     _PIP_QUIET,
-    _ROOT_OWNER,
     _T_FP,
     _T_PLAN,
     _exc,
@@ -155,9 +154,8 @@ def _decide_phase(
     waivers: Waivers,
 ) -> tuple[_Plan, Decision] | LaneResult:
     """Preview + registry + decide. Writes nothing. A LaneResult means stop with that result."""
-    if lane.tree.owner == "root":
-        # 0012: package work never runs as root; refused before any command is sent.
-        lane.miss("owner", _ROOT_OWNER)
+    if not lane.owner_ok():
+        # 0012: package work never runs as root; refused before any other command is sent.
         return lane.result("did_not_run", False, None)
     try:
         p = plan(lane, row)

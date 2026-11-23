@@ -57,6 +57,8 @@ def plan_pip(runner: Runner, tree: Tree, row: Row) -> tuple[Change, ...]:
     """Preview only (0015). Raises PlanFailed (with a LaneResult) when no trustworthy plan."""
     _check_args(tree, row, None, None)
     lane = _Lane(runner, tree)
+    if not lane.owner_ok():  # 0012: refused before any other command is sent
+        raise PlanFailed(lane.result("did_not_run", False, None))
     try:
         return plan(lane, row).changes
     except _Stop as s:

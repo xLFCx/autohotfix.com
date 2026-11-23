@@ -251,6 +251,43 @@ def test_preview_unserialisable_payload_is_still_exit_2(env, capsys, monkeypatch
     assert code == 2 and out == "" and "cannot serialise the result" in err
 
 
+def test_payload_error_after_passed_apply_exits_1_and_is_recorded(env, capsys, monkeypatch):
+    """0021/0040: building the payload failed AFTER apply_pip returned: something may have
+    been written, so exit 1 (never 2); the ledger row keeps the lane's outcome + the error."""
+
+    def bad(res):
+        raise ValueError("cannot build")
+
+    monkeypatch.setattr(cli, "_payload", bad)
+    code, out, err = _run(env, capsys)
+    assert code == 1 and "Traceback" not in err
+    assert "cannot build" in err
+    env.runner.assert_done()
+    row = env.rows()[0].payload
+    assert row["outcome"] == "passed"
+    assert row["mode"] == "apply"
+    assert row["payload_error"] == "ValueError: cannot build"
+    assert json.loads(out)["payload_error"] == "ValueError: cannot build"
+
+
+def test_payload_error_keeps_the_lane_outcome_category(env, capsys, monkeypatch):
+    """0021: a failed apply stays 1; an apply that did_not_run (nothing written) stays 2."""
+
+    def bad(res):
+        raise ValueError("cannot build")
+
+    monkeypatch.setattr(cli, "_payload", bad)
+    env.use(Script().result("install", ok(rc=1)).stop_after("install"))
+    code, _out, _err = _run(env, capsys)
+    assert code == 1 and env.rows()[-1].payload["outcome"] == "failed"
+    env.use(
+        Script().stop_after("probe").set("probe", (Script().c.probe("venv"), "appowner", UNREACH))
+    )
+    code, _out, _err = _run(env, capsys)
+    assert code == 2 and env.rows()[-1].payload["outcome"] == "did_not_run"
+    assert env.rows()[-1].payload["payload_error"] == "ValueError: cannot build"
+
+
 class _BrokenStore:
     def __init__(self, path):
         pass
@@ -408,10 +445,11 @@ def test_runner_factory_failure_is_exit_2(env, capsys, monkeypatch):
 
 
 def test_runs_as_the_owner(env, capsys):
-    """decision 0012: every command runs as the tree owner (root only for the drift find)."""
+    """decision 0012: every command runs as the tree owner (the SSH user only for the uid
+    lookup and the drift find)."""
     _run(env, capsys)
     users = [c.as_user for c in env.runner.calls]
-    assert users.count(None) == 1 and set(users) - {None} == {"appowner"}
+    assert users.count(None) == 2 and set(users) - {None} == {"appowner"}
 
 
 def test_module_entrypoint_exits_2_on_bad_args():

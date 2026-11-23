@@ -108,6 +108,30 @@ class _Lane:
             return None
         return res
 
+    def owner_ok(self) -> bool:
+        """0012: package work never runs as root. A literal `root` is refused with no runner
+        call; any other name is resolved to its uid on the target (`id -u`, as the SSH user,
+        the run's first command) and uid 0 is refused too. False = a recorded did_not_run
+        miss: the owner is root or could not be resolved. Never raises."""
+        owner = self.tree.owner
+        if owner == "root":
+            self.miss("owner", _ROOT_OWNER)
+            return False
+        uid: str | None = None
+        try:
+            res = self.r.run(["id", "-u", "--", owner], as_user=None, timeout=_T_SHORT)
+            if not res.timed_out and res.rc == 0:
+                uid = res.stdout.decode("ascii").strip()
+        except Exception:  # noqa: BLE001 - unreachable, refused or anything else: unresolved
+            uid = None
+        if uid is None or not uid.isdigit():  # ASCII-only here, so isdigit means 0-9
+            self.miss("owner", f"cannot resolve tree owner {owner}")
+            return False
+        if int(uid) == 0:
+            self.miss("owner", _ROOT_OWNER)
+            return False
+        return True
+
     def read(self, name: str, path: str) -> bytes | None:
         res = self.call(name, ["cat", "--", path])
         if res is None:

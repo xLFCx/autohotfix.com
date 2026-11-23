@@ -13,7 +13,9 @@ the verdict or the preview is did_not_run, 1 when the preview itself changed the
 Stdout carries exactly one JSON object and nothing else.
 After an apply whose outcome is not did_not_run (something may have been written), a failure
 to serialise, record in the ledger or print the result exits 1 with the reason on stderr,
-never 2 (decisions 0021, 0040). In preview mode such a failure is still 2.
+never 2 (decisions 0021, 0040). In preview mode such a failure is still 2. The same holds
+when building the result fails after apply_pip returned: the ledger row then carries the
+lane's `outcome` and a `payload_error`.
 """
 
 from __future__ import annotations
@@ -175,12 +177,31 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
                 runner, tree, row, _make_fetcher(), now, cfg.global_.min_release_age_h,
                 Waivers(), tag,
             )  # fmt: skip
-            payload = _payload(res) | {"mode": "apply"}
     except Exception as e:  # noqa: BLE001 - never a traceback exit 1
         msg = f"{type(e).__name__}: {e}"
         return 2, _refusal(msg) | {"_kind": kind}, msg
+    try:
+        payload = _payload(res) | {"mode": "apply"}
+    except Exception as e:  # noqa: BLE001 - apply_pip returned: something may have been written
+        return _broken_payload(res, kind, f"{type(e).__name__}: {e}")
     payload["_kind"] = kind
     return _EXIT[payload["outcome"]], payload, None
+
+
+def _broken_payload(res: LaneResult, kind: str, msg: str) -> tuple[int, dict, str]:
+    """0021/0040: the apply ran but its result could not be built. Record the lane's own
+    outcome with the error; exit 1 unless the lane said did_not_run (nothing was written)."""
+    outcome = getattr(res, "outcome", "failed")
+    if outcome not in ("passed", "failed", "did_not_run"):
+        outcome = "failed"
+    payload = {
+        "outcome": outcome,
+        "all_checks_ran": getattr(res, "all_checks_ran", False) is True,
+        "mode": "apply",
+        "payload_error": msg,
+        "_kind": kind,
+    }
+    return (2 if outcome == "did_not_run" else 1), payload, f"cannot build the result: {msg}"
 
 
 def main(argv: list[str] | None = None) -> int:

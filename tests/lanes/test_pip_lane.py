@@ -151,6 +151,15 @@ def good_fetcher():
     return FakeFetcher({url("examplepkg", "1.2.3"): pypi_body("examplepkg", "1.2.3")})
 
 
+def uid_entry(owner=OWNER, res=None):
+    """Decision 0012: the first runner call resolves the tree owner's uid, as the SSH user."""
+    return (["id", "-u", "--", owner], None, ok(b"1001\n") if res is None else res)
+
+
+def with_uid(entries):
+    return [uid_entry(), *entries]
+
+
 UNREACH = TargetUnreachable("app1", "ssh: connect to host app1.example.lan port 22: timed out")
 TIMED_OUT = Result(-1, b"", b"timeout", True)
 
@@ -202,7 +211,7 @@ class Script:
         return self
 
     def runner(self):
-        return FakeRunner([e for _, e in self.items])
+        return FakeRunner(with_uid([e for _, e in self.items]))
 
 
 def run(script, fetcher=None, tree=None, row=None, waivers=None, tag=TAG, now=NOW):
@@ -247,8 +256,10 @@ def test_happy_path_exact_sequence_passes():
         "backup_check", "backup", "backup_verify", "marker", "install", "verify_install",
         "pin_read", "pin_write", "manifest_reread", "pin_verify", "root_drift", "marker_cleanup",
     ]  # fmt: skip
-    # every non-root command ran as the tree owner; only the root-drift find ran without as_user
-    assert [c.as_user for c in r.calls].count(None) == 1
+    # every non-root command ran as the tree owner; only the uid lookup and the root-drift
+    # find ran without as_user
+    assert [c.as_user for c in r.calls].count(None) == 2
+    assert r.calls[0].argv == ["id", "-u", "--", OWNER] and r.calls[0].as_user is None
     assert r.calls[-2].argv[0] == "find" and r.calls[-2].as_user is None
     # the tee got exactly the synced text
     tee = next(c for c in r.calls if c.argv[0] == "tee")
@@ -268,7 +279,7 @@ def test_every_config_value_is_its_own_argv_element():
                 continue
             if " " in el:
                 assert el.startswith(tp), (el, call.argv)
-    assert ["test", "-x", "/srv/example app/venv/bin/python"] == r.calls[0].argv
+    assert ["test", "-x", "/srv/example app/venv/bin/python"] == r.calls[1].argv
     assert ["cp", "-p", "--", f"{tp}/requirements.txt", c.bak] in [x.argv for x in r.calls]
 
 
@@ -876,7 +887,7 @@ class _RaisingRunner(FakeRunner):
 def test_unexpected_exception_in_preview_is_did_not_run():
     """0021: an unexpected error never escapes; before any write it is did_not_run."""
     s = Script()
-    r = _RaisingRunner([e for _, e in s.items[:2]], at=2)
+    r = _RaisingRunner(with_uid([e for _, e in s.items[:2]]), at=3)
     res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is False
@@ -890,7 +901,7 @@ def test_unexpected_exception_at_install_is_failed_with_cleanup():
     keys = [k for k, _ in s.items]
     i = keys.index("install")
     entries = [e for _, e in s.items[:i]] + [dict(s.items)["marker_cleanup"]]
-    r = _RaisingRunner(entries, at=i)
+    r = _RaisingRunner(with_uid(entries), at=i + 1)
     res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
     r.assert_done()
     assert res.outcome == "failed"
@@ -1059,7 +1070,7 @@ def test_rollback_facts_on_unexpected_exception_at_install():
     keys = [k for k, _ in s.items]
     i = keys.index("install")
     entries = [e for _, e in s.items[:i]] + [dict(s.items)["marker_cleanup"]]
-    r = _RaisingRunner(entries, at=i)
+    r = _RaisingRunner(with_uid(entries), at=i + 1)
     res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
     assert res.outcome == "failed"
     assert res.install_sent is True
@@ -1080,3 +1091,111 @@ def test_rollback_facts_before_any_write():
     s.items = [("p1", (c.probe("venv"), OWNER, UNREACH))]
     res, _ = run(s)
     assert res.install_sent is False and res.before == {} and res.artifacts == {}
+
+
+# ---------------------------------------------------------------- plan 3 task 2: owner by uid
+
+
+def _preview(r, f=None, tree=None):
+    from autohotfix.lanes.pip import preview_pip
+
+    return preview_pip(r, tree or mk_tree(), mk_row(), f or FakeFetcher(), NOW, 24, Waivers())
+
+
+ROOT_WANT = "tree owner is root: package work never runs as root (decision 0012)"
+CANNOT = f"cannot resolve tree owner {OWNER}"
+
+
+@pytest.mark.parametrize("out", [b"0\n", b"0", b" 0 \n"])
+def test_uid_0_under_another_name_is_refused_before_any_other_call(out):
+    """0012: a non-root name whose uid is 0 is root. Refused after the uid lookup, before any
+    other call, as did_not_run, in apply, preview and plan."""
+    f = FakeFetcher()
+    r = FakeRunner([uid_entry(res=ok(out))])
+    res = apply_pip(r, mk_tree(), mk_row(), f, NOW, 24, Waivers(), TAG)
+    r.assert_done()
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert res.decision is None and res.backups == () and res.install_sent is False
+    assert res.steps[-1].name == "owner" and res.steps[-1].detail == ROOT_WANT
+    assert f.calls == []
+    r = FakeRunner([uid_entry(res=ok(out))])
+    res = _preview(r, f)
+    r.assert_done()
+    assert res.outcome == "did_not_run" and res.steps[-1].detail == ROOT_WANT
+    r = FakeRunner([uid_entry(res=ok(out))])
+    with pytest.raises(PlanFailed) as ei:
+        plan_pip(r, mk_tree(), mk_row())
+    r.assert_done()
+    assert ei.value.result.outcome == "did_not_run"
+    assert ei.value.result.steps[-1].detail == ROOT_WANT
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        Result(1, b"", b"id: 'appowner': no such user\n"),
+        ok(b""),
+        ok(b"appowner\n"),
+        ok(b"-1\n"),
+        ok(b"1001\n0\n"),
+        ok(b"\xff\n"),
+        ok("١٠".encode()),  # non-ASCII digits are not a uid
+        TIMED_OUT,
+        UNREACH,
+        PermissionError("denied"),
+        _Boom("ssh binary missing"),
+    ],
+)
+def test_uid_lookup_failure_is_did_not_run(outcome):
+    """0012/0021: an owner that cannot be resolved is did_not_run before any other call; an
+    unexpected exception there never escapes."""
+    for mode in ("apply", "preview", "plan"):
+        r = FakeRunner([uid_entry(res=outcome)])
+        if mode == "apply":
+            res = apply_pip(r, mk_tree(), mk_row(), FakeFetcher(), NOW, 24, Waivers(), TAG)
+        elif mode == "preview":
+            res = _preview(r)
+        else:
+            with pytest.raises(PlanFailed) as ei:
+                plan_pip(r, mk_tree(), mk_row())
+            res = ei.value.result
+        r.assert_done()
+        assert res.outcome == "did_not_run", mode
+        assert res.all_checks_ran is False
+        assert res.steps[-1].name == "owner" and res.steps[-1].detail == CANNOT
+
+
+def test_literal_root_owner_makes_no_uid_call():
+    """0012: the literal-root fast path stays: no runner call at all, plan_pip included."""
+    r = FakeRunner([])
+    with pytest.raises(PlanFailed) as ei:
+        plan_pip(r, _root_tree(), mk_row())
+    assert r.calls == []
+    assert ei.value.result.steps[-1].detail == ROOT_WANT
+
+
+def test_uid_lookup_is_first_and_runs_as_the_ssh_user():
+    """0012/0043: the lookup is one argv, owner its own element after --, no as_user."""
+    _res, r = run(Script())
+    assert r.calls[0].argv == ["id", "-u", "--", OWNER]
+    assert r.calls[0].as_user is None
+
+
+def test_lane_result_is_explicitly_unhashable():
+    """LaneResult holds dicts: hashing it is a TypeError by declaration, not by accident."""
+    lr = LaneResult("passed", True, None, (), (), ())
+    assert LaneResult.__hash__ is None
+    with pytest.raises(TypeError):
+        hash(lr)
+
+
+def test_pip_package_modules_stay_small():
+    """Plan 3 task 2: the pip lane is a package; no module is over ~250 lines."""
+    from pathlib import Path
+
+    import autohotfix.lanes.pip as pkg
+
+    root = Path(pkg.__file__).parent
+    assert Path(pkg.__file__).name == "__init__.py"
+    for p in root.glob("*.py"):
+        assert len(p.read_text().splitlines()) <= 260, p
