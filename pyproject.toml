@@ -9,8 +9,8 @@ dependencies = []
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
 
-[tool.setuptools]
-packages = ["autohotfix", "autohotfix.config", "autohotfix.state", "autohotfix.versions", "autohotfix.registry", "autohotfix.engine", "autohotfix.lanes"]
+[tool.setuptools.packages.find]
+include = ["autohotfix*"]
 
 [tool.setuptools.package-data]
 "autohotfix.state" = ["migrations/*.sql"]
