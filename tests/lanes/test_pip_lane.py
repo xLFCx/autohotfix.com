@@ -53,11 +53,12 @@ class Cmd:
         return ["test", "-x", f"{self.tree}/{venv}/bin/python"]
 
     def fingerprint(self):
-        return [self.py, "-c", FINGERPRINT_SNIPPET, self.man]
+        return [self.py, "-I", "-c", FINGERPRINT_SNIPPET, self.man]
 
     def plan(self, *reqs):
         return [
-            self.py, "-m", "pip", "install", "--dry-run", "--quiet", "--report", "-",
+            self.py, "-I", "-m", "pip", "install", "--dry-run", "--quiet", "--only-binary=:all:",
+            "--report", "-",
             "--no-input", "--disable-pip-version-check", *reqs,
         ]  # fmt: skip
 
@@ -75,7 +76,7 @@ class Cmd:
 
     def install(self, *reqs):
         return [
-            self.py, "-m", "pip", "install", "--no-deps", "--only-binary=:all:",
+            self.py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:",
             "--no-input", "--disable-pip-version-check", *reqs,
         ]  # fmt: skip
 
@@ -816,3 +817,121 @@ def test_fingerprint_snippet_fails_on_missing_manifest(tmp_path):
     )
     assert cp.returncode != 0
     assert cp.stdout == b""
+
+
+# ---------------------------------------------------------------------------- fix round 1
+
+
+def test_plan_and_install_are_binary_only_and_isolated():
+    """0015/0012: the preview never builds a source dist; the venv python runs with -I."""
+    _res, r = run(Script())
+    plan = next(c.argv for c in r.calls if "--dry-run" in c.argv)
+    inst = next(c.argv for c in r.calls if "--no-deps" in c.argv)
+    assert "--only-binary=:all:" in plan and "--only-binary=:all:" in inst
+    for c in r.calls:
+        if c.argv[0].endswith("/bin/python"):
+            assert c.argv[1] == "-I"
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        (
+            b"ERROR: Could not find a version that satisfies the requirement examplepkg==1.2.3 "
+            b"(from versions: none)\nERROR: No matching distribution found for examplepkg==1.2.3\n"
+        ),
+        b"ERROR: No matching distribution found for examplepkg==1.2.3\n",
+    ],
+)
+def test_sdist_only_release_is_did_not_run_with_reason(err):
+    """0015/0021: a version with no wheel is never built from source; did_not_run."""
+    s = Script().result("plan", Result(1, b"", err)).stop_after("plan")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert step(res, "plan").detail == (
+        "no wheel for examplepkg==1.2.3 (source builds are not allowed)"
+    )
+
+
+class _Boom(OSError):
+    pass
+
+
+class _RaisingRunner(FakeRunner):
+    def __init__(self, script, at):
+        super().__init__(script)
+        self.at = at
+
+    def run(self, argv, **kw):
+        if len(self.calls) == self.at:
+            self.calls.append(None)
+            raise _Boom("ssh binary missing")
+        return super().run(argv, **kw)
+
+
+def test_unexpected_exception_in_preview_is_did_not_run():
+    """0021: an unexpected error never escapes; before any write it is did_not_run."""
+    s = Script()
+    r = _RaisingRunner([e for _, e in s.items[:2]], at=2)
+    res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False
+    assert "_Boom" in res.steps[-1].detail and "ssh binary missing" in res.steps[-1].detail
+
+
+def test_unexpected_exception_at_install_is_failed_with_cleanup():
+    """0021/0014/0012: after the backup an unexpected error is failed; backup listed; marker
+    removal still attempted."""
+    s = Script()
+    keys = [k for k, _ in s.items]
+    i = keys.index("install")
+    entries = [e for _, e in s.items[:i]] + [dict(s.items)["marker_cleanup"]]
+    r = _RaisingRunner(entries, at=i)
+    res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
+    r.assert_done()
+    assert res.outcome == "failed"
+    assert res.all_checks_ran is False
+    assert res.backups == (s.c.bak,)
+    assert any("_Boom" in st.detail for st in res.steps)
+    assert res.steps[-1].name == "marker_cleanup"
+
+
+def test_named_package_already_at_target_is_a_noop_change():
+    """0001: a named package already installed at its target is reported as a no-op, so
+    decide says "nothing to change" rather than "resolver did not install"."""
+    s = Script().set("plan", (Cmd().plan("examplepkg==1.2.0"), OWNER, report()))
+    s.stop_after("fp_after_plan")
+    f = FakeFetcher()
+    res, _ = run(s, fetcher=f, row=mk_row(named=(("examplepkg", "1.2.0"),)))
+    assert res.decision.verdict == "refuse"
+    assert res.decision.reason == "nothing to change"
+    assert f.calls == []
+    r = s.runner()
+    assert plan_pip(r, mk_tree(), mk_row(named=(("examplepkg", "1.2.0"),))) == (
+        Change("examplepkg", "1.2.0", "1.2.0"),
+    )
+
+
+@pytest.mark.parametrize("outcome", [UNREACH, TIMED_OUT, Result(2, b"", b"test: error")])
+def test_backup_check_not_answered_is_did_not_run(outcome):
+    """0014/0021: `test -e` writes nothing, so a failure there is did_not_run."""
+    s = Script().result("backup_check", outcome).stop_after("backup_check")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False
+    assert res.backups == ()
+
+
+def test_venv_probe_error_is_did_not_run_not_no_venv():
+    """0021: a probe that errored is not evidence of a missing venv."""
+    s = Script().result("probe", Result(2, b"", b"test: extra argument")).stop_after("probe")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert step(res, "venv").detail == "venv probe failed (rc 2)"
+
+
+def test_root_drift_wording():
+    """0012: the drift step names what was found."""
+    s = Script().result("root_drift", ok(b"/srv/exampleapp/x\0"))
+    res, _ = run(s)
+    assert "root-owned paths modified since the marker" in step(res, "root_drift").detail

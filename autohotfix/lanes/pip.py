@@ -6,6 +6,11 @@ Category rule (decision 0021): until a write is SENT, any failure is did_not_run
 backup on, anything may have been written, so every failure is `failed` and never
 did_not_run. `all_checks_ran` is True only when every check the path needed produced a
 verdict. Package rollback is not done here: a failed run may leave the venv at new versions.
+
+A refused pin sync (PinSyncRefused) or a non-UTF-8 manifest fails the run but keeps
+all_checks_ran True: nothing was written to the manifest, so the manifest re-read and
+pin_verify do not apply. An unexpected exception never escapes: did_not_run before the
+backup is sent, failed (all_checks_ran False, marker removal attempted) from then on.
 """
 
 from __future__ import annotations
@@ -20,9 +25,12 @@ from autohotfix.config.model import Tree
 from autohotfix.engine.decide import Change, Decision, Row, Waivers, decide
 from autohotfix.lanes._pipparse import (
     Fingerprint,
+    no_wheel,
     parse_fingerprint,
     parse_report,
     pin_check,
+    requirements,
+    same_version,
     verify_install,
 )
 from autohotfix.lanes._snippets import FINGERPRINT_SNIPPET
@@ -30,7 +38,7 @@ from autohotfix.lanes.pins import PinSyncRefused, sync_requirements
 from autohotfix.lanes.result import LaneResult, Outcome, Step
 from autohotfix.registry import Fetcher, FetchError, LookupFailed, ReleaseInfo, pypi_release
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
-from autohotfix.versions import InvalidVersion, Version, normalize_name
+from autohotfix.versions import normalize_name
 
 __all__ = ["FINGERPRINT_SNIPPET", "PlanFailed", "apply_pip", "plan_pip"]
 
@@ -76,6 +84,7 @@ class _Lane:
         self.drift: tuple[str, ...] = ()
         self.incomplete = False  # some check did not produce a verdict
         self.failed = False
+        self.marker_sent = False
 
     # -- bookkeeping
     def step(self, name: str, ok: bool, detail: str) -> None:
@@ -122,7 +131,7 @@ class _Lane:
         return res
 
     def fingerprint(self, name: str, py: str) -> Fingerprint | None:
-        res = self.call(name, [py, "-c", FINGERPRINT_SNIPPET, self.man], timeout=_T_FP)
+        res = self.call(name, [py, "-I", "-c", FINGERPRINT_SNIPPET, self.man], timeout=_T_FP)
         if res is None:
             return None
         if res.rc != 0:
@@ -146,7 +155,7 @@ class _Lane:
     # -- phase 1: preview (nothing written; every failure is did_not_run except 0015)
     def plan(self, row: Row) -> _Plan:
         py = self._venv()
-        reqs = _requirements(row)
+        reqs = requirements(row)
         if reqs is None:
             self.miss("plan", "unparseable name or version in the row")
             raise _Stop("did_not_run")
@@ -154,13 +163,17 @@ class _Lane:
         if before is None:
             raise _Stop("did_not_run")
         self.step("fingerprint_before", True, f"manifest sha256 {before.sha256[:12]}")
-        argv = [py, "-m", "pip", "install", "--dry-run", "--quiet", "--report", "-", *_PIP_QUIET]
+        argv = [py, "-I", "-m", "pip", "install", "--dry-run", "--quiet", "--only-binary=:all:"]
+        argv += ["--report", "-", *_PIP_QUIET]
         res = self.call("plan", [*argv, *reqs], timeout=_T_PLAN)
         if res is None:
             raise _Stop("did_not_run")
         if res.rc != 0:
+            nowheel = no_wheel(res.stderr, reqs)
             if b"--report" in res.stderr:
                 self.miss("plan", "pip too old for --report")
+            elif nowheel is not None:
+                self.miss("plan", f"no wheel for {nowheel} (source builds are not allowed)")
             else:
                 self.miss("plan", f"pip dry run exited {res.rc}: {_short(res.stderr)}")
             raise _Stop("did_not_run")
@@ -170,6 +183,12 @@ class _Lane:
             changes = tuple(
                 Change(normalize_name(n), installed.get(normalize_name(n)), v) for n, v in items
             )
+            # pip omits a requirement that is already satisfied: report it as a no-op change.
+            listed = {c.name for c in changes}
+            for n, v in row.named:
+                key, have = normalize_name(n), installed.get(normalize_name(n))
+                if key not in listed and have is not None and same_version(have, v):
+                    changes += (Change(key, have, v),)
         except ValueError as e:
             self.miss("plan", f"pip report unreadable: {e}")
             raise _Stop("did_not_run") from e
@@ -193,6 +212,9 @@ class _Lane:
             if res.rc == 0:
                 self.step("venv", True, py)
                 return py
+            if res.rc != 1:
+                self.miss("venv", f"venv probe failed (rc {res.rc})")
+                raise _Stop("did_not_run")
         self.miss("venv", "no venv")
         raise _Stop("did_not_run")
 
@@ -200,19 +222,29 @@ class _Lane:
     def write(self, plan: _Plan, decision: Decision, now: datetime, tag: str) -> LaneResult:
         bak = f"{self.man}.bak.{now.astimezone(UTC):%Y%m%d}-{tag}"
         marker = posixpath.join(self.tree.path, f".autohotfix-marker-{tag}")
+        try:
+            return self._write(plan, decision, bak, marker)
+        except Exception as e:  # noqa: BLE001 - never escape once a write may have happened
+            self.incomplete = True
+            self.step("unexpected_error", False, _exc(e))
+            if self.marker_sent:
+                self._cleanup(marker)
+            outcome: Outcome = "failed" if self.backups else "did_not_run"
+            return self.result(outcome, False, decision)
 
+    def _write(self, plan: _Plan, decision: Decision, bak: str, marker: str) -> LaneResult:
         def stop() -> LaneResult:
             return self.result("failed", False, decision)
 
         res = self.call("backup_check", ["test", "-e", bak])
         if res is None:
-            return stop()
+            return self.result("did_not_run", False, decision)  # nothing written yet
         if res.rc == 0:
             self.step("backup_check", False, f"backup name exists: {bak}")
             return stop()
         if res.rc != 1:
             self.miss("backup_check", f"test -e exited {res.rc}: {_short(res.stderr)}")
-            return stop()
+            return self.result("did_not_run", False, decision)
         self.step("backup_check", True, "free")
         self.backups.append(bak)  # from here a backup file may exist
         res = self.call("backup", ["cp", "-p", "--", self.man, bak], check=False)
@@ -229,6 +261,7 @@ class _Lane:
             self.step("backup_verify", False, "backup content differs from the manifest")
             return stop()
         self.step("backup_verify", True, "matches the manifest")
+        self.marker_sent = True
         res = self.call("marker", ["touch", "--", marker], check=False)
         if res is None or res.rc != 0:
             if res is not None:
@@ -250,7 +283,8 @@ class _Lane:
 
     def _install(self, plan: _Plan, decision: Decision) -> bool:
         reqs = [f"{c.name}=={c.new}" for c in decision.changes]
-        argv = [plan.py, "-m", "pip", "install", "--no-deps", "--only-binary=:all:", *_PIP_QUIET]
+        argv = [plan.py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:"]
+        argv += _PIP_QUIET
         res = self.call("install", [*argv, *reqs], timeout=_T_INSTALL, check=False)
         sent_ok = res is not None and res.rc == 0
         if res is not None:
@@ -338,7 +372,11 @@ class _Lane:
             return
         if paths:
             shown = f" (showing {_DRIFT_CAP})" if len(paths) > _DRIFT_CAP else ""
-            self.step("root_drift", False, f"{len(paths)} new root-owned path(s){shown}")
+            self.step(
+                "root_drift",
+                False,
+                f"{len(paths)} root-owned paths modified since the marker{shown}",
+            )
         else:
             self.step("root_drift", True, "none")
 
@@ -346,26 +384,23 @@ class _Lane:
         """Best effort: recorded, but never changes the outcome or all_checks_ran."""
         try:
             res = self.r.run(["rm", "-f", "--", marker], as_user=self.tree.owner, timeout=_T_SHORT)
-        except (TargetUnreachable, PermissionError) as e:
-            self.steps.append(Step("marker_cleanup", False, f"marker left behind: {e}"))
+        except Exception as e:  # noqa: BLE001 - best effort: only recorded
+            self.steps.append(Step("marker_cleanup", False, f"marker left behind: {_exc(e)}"))
             return
         good = not res.timed_out and res.rc == 0
         detail = "removed" if good else f"marker may be left behind: {marker}"
         self.steps.append(Step("marker_cleanup", good, detail))
 
 
-def _requirements(row: Row) -> list[str] | None:
-    try:
-        for _, v in row.named:
-            Version.parse(v)
-        return [f"{normalize_name(n)}=={v}" for n, v in row.named]
-    except (ValueError, InvalidVersion, TypeError):
-        return None
+def _exc(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"[:300]
 
 
 def _facts(fetcher: Fetcher, changes: tuple[Change, ...]) -> dict:
     facts: dict[tuple[str, str], ReleaseInfo | LookupFailed] = {}
     for c in changes:
+        if c.old is not None and same_version(c.old, c.new):
+            continue  # a no-op installs nothing; decide needs no facts for it
         try:
             facts[(c.name, c.new)] = pypi_release(fetcher, c.name, c.new)
         except LookupFailed as e:
@@ -394,6 +429,9 @@ def plan_pip(runner: Runner, tree: Tree, row: Row) -> tuple[Change, ...]:
         return lane.plan(row).changes
     except _Stop as s:
         raise PlanFailed(lane.result(s.outcome, False, None)) from None
+    except Exception as e:  # preview wrote nothing we asked for: did_not_run
+        lane.miss("unexpected_error", _exc(e))
+        raise PlanFailed(lane.result("did_not_run", False, None)) from e
 
 
 def apply_pip(
@@ -410,12 +448,15 @@ def apply_pip(
     lane = _Lane(runner, tree)
     try:
         plan = lane.plan(row)
+        facts = _facts(fetcher, plan.changes)
+        failed = sorted(f"{k[0]}=={k[1]}" for k, v in facts.items() if isinstance(v, LookupFailed))
+        lane.step("registry", not failed, "lookup failed: " + ", ".join(failed) if failed else "ok")
+        decision = decide(row, plan.changes, facts, now, min_age_h, waivers)
     except _Stop as s:
         return lane.result(s.outcome, False, None)
-    facts = _facts(fetcher, plan.changes)
-    failed = sorted(f"{k[0]}=={k[1]}" for k, v in facts.items() if isinstance(v, LookupFailed))
-    lane.step("registry", not failed, "lookup failed: " + ", ".join(failed) if failed else "ok")
-    decision = decide(row, plan.changes, facts, now, min_age_h, waivers)
+    except Exception as e:  # noqa: BLE001 - nothing written yet: did_not_run, never escape
+        lane.miss("unexpected_error", _exc(e))
+        return lane.result("did_not_run", False, None)
     if decision.verdict != "apply":
         lane.step("decide", False, f"{decision.verdict}: {decision.reason}")
         # refuse/wait/hold: a complete verdict, nothing attempted (0024).

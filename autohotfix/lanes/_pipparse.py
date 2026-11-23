@@ -10,7 +10,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from autohotfix.engine.decide import Change
+from autohotfix.engine.decide import Change, Row
 from autohotfix.versions import InvalidVersion, Version, normalize_name
 
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
@@ -164,3 +164,28 @@ def pin_check(text: str, changes: tuple[Change, ...]) -> tuple[bool, str]:
         else:
             notes.append(f"{c.name}: pinned at {c.new}")
     return not bad, "; ".join(bad or notes)
+
+
+_NO_WHEEL_RE = re.compile(
+    rb"(?:No matching distribution found for|Could not find a version that satisfies the "
+    rb"requirement) ([A-Za-z0-9][A-Za-z0-9._-]*==[^\s()]+)"
+)
+
+
+def no_wheel(stderr: bytes, reqs: list[str]) -> str | None:
+    """With --only-binary=:all:, pip reports an sdist-only version as not found."""
+    m = _NO_WHEEL_RE.search(stderr)
+    if m is not None:
+        return m[1].decode("ascii", "replace")
+    if b"No matching distribution" in stderr or b"Could not find a version" in stderr:
+        return ", ".join(reqs)
+    return None
+
+
+def requirements(row: Row) -> list[str] | None:
+    try:
+        for _, v in row.named:
+            Version.parse(v)
+        return [f"{normalize_name(n)}=={v}" for n, v in row.named]
+    except (ValueError, InvalidVersion, TypeError):
+        return None
