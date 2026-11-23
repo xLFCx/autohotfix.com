@@ -46,6 +46,7 @@ _TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
 _PIP_QUIET = ("--no-input", "--disable-pip-version-check")
 _DRIFT_CAP = 50
 _T_SHORT, _T_FP, _T_PLAN, _T_INSTALL, _T_FIND = 60.0, 120.0, 600.0, 1800.0, 600.0
+_ROOT_OWNER = "tree owner is root: package work never runs as root (decision 0012)"
 _LEFT_AT_NEW = "the venv may be left at the new versions (package rollback is not done here)"
 
 
@@ -443,6 +444,10 @@ def _decide_phase(
     waivers: Waivers,
 ) -> tuple[_Plan, Decision] | LaneResult:
     """Preview + registry + decide. Writes nothing. A LaneResult means stop with that result."""
+    if lane.tree.owner == "root":
+        # 0012: package work never runs as root; refused before any command is sent.
+        lane.miss("owner", _ROOT_OWNER)
+        return lane.result("did_not_run", False, None)
     try:
         plan = lane.plan(row)
         facts = _facts(fetcher, plan.changes)

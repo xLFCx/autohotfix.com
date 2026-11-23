@@ -935,3 +935,32 @@ def test_root_drift_wording():
     s = Script().result("root_drift", ok(b"/srv/exampleapp/x\0"))
     res, _ = run(s)
     assert "root-owned paths modified since the marker" in step(res, "root_drift").detail
+
+
+# ---------------------------------------------------------------- final review fix wave
+
+
+def _root_tree():
+    from autohotfix.config.model import Tree
+
+    return Tree(TREE_PATH, "pip", "root", ("exampleapp.service",), "requirements.txt", True)
+
+
+def test_root_owner_is_refused_before_any_call():
+    """0012: package work never runs as root. A root-owned tree is refused before any runner
+    call, in apply and in preview, as did_not_run."""
+    from autohotfix.lanes.pip import preview_pip
+
+    want = "tree owner is root: package work never runs as root (decision 0012)"
+    r = FakeRunner([])
+    f = FakeFetcher()
+    res = apply_pip(r, _root_tree(), mk_row(), f, NOW, 24, Waivers(), TAG)
+    assert res.outcome == "did_not_run"
+    assert res.decision is None
+    assert res.backups == ()
+    assert res.steps[-1].detail == want
+    assert r.calls == [] and f.calls == []
+    res = preview_pip(r, _root_tree(), mk_row(), f, NOW, 24, Waivers())
+    assert res.outcome == "did_not_run"
+    assert res.steps[-1].detail == want
+    assert r.calls == [] and f.calls == []
