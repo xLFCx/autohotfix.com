@@ -386,10 +386,12 @@ def test_key_mode_0400_ok(keys):
     "err",
     [
         b"ssh: connect to host 192.0.2.10 port 22: Connection timed out\n",
+        b"ssh: Could not resolve hostname 192.0.2.10: Name or service not known\n",
         b"Connection timed out during banner exchange\n",
-        b"warn\nPermission denied (publickey).\n",
-        b"ssh: Could not resolve hostname x\n",
-        b"Connection closed by 192.0.2.10 port 22\n",
+        b"kex_exchange_identification: read: Connection reset by peer\n",
+        b"warn\nHost key verification failed.\n",
+        b"appowner@192.0.2.10: Permission denied (publickey).\n",
+        b"warn\nappowner@192.0.2.10: Permission denied (publickey,password).\n",
     ],
 )
 def test_255_slow_preauth_failure_is_unreachable(monkeypatch, keys, err):
@@ -397,15 +399,46 @@ def test_255_slow_preauth_failure_is_unreachable(monkeypatch, keys, err):
     ticks = iter([100.0, 110.0])
     monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
     with pytest.raises(TargetUnreachable):
-        SshRunner(make_host(), *keys).run(["id"], timeout=3)
+        SshRunner(make_host(ssh_user="appowner", sudo=True), *keys).run(["id"], timeout=3)
 
 
-@pytest.mark.parametrize("err", [b"Killed\n", b""])
-def test_255_late_nonmarker_is_timed_out(monkeypatch, keys, err):
+@pytest.mark.parametrize(
+    ("out", "err"),
+    [
+        (b"", b"Killed\n"),
+        (b"", b""),
+        # ssh's packet layer prints these at any stage, also when the host drops mid-command.
+        (b"", b"Connection reset by 192.0.2.10 port 22\n"),
+        (b"", b"Connection closed by 192.0.2.10 port 22\n"),
+        (b"", b"No route to host\n"),
+        # bare marker without the runner's own user@addr anchor
+        (b"", b"Permission denied (publickey).\n"),
+        # a marker for ANOTHER host: a nested ssh run by the remote command
+        (b"", b"ssh: connect to host 198.51.100.7 port 22: Connection refused\n"),
+        (b"", b"ssh: Could not resolve hostname 198.51.100.7: Name or service not known\n"),
+        (b"", b"appowner@198.51.100.7: Permission denied (publickey).\n"),
+        (b"", b"other@192.0.2.10: Permission denied (publickey).\n"),
+        # an anchored marker, but the command produced output: a session ran
+        (b"partial\n", b"ssh: connect to host 192.0.2.10 port 22: Connection timed out\n"),
+        (b"partial\n", b"appowner@192.0.2.10: Permission denied (publickey).\n"),
+        (b"x", b"Host key verification failed.\n"),
+    ],
+)
+def test_255_late_nonmarker_is_timed_out(monkeypatch, keys, out, err):
+    patch(monkeypatch, result=subprocess.CompletedProcess([], 255, out, err))
+    ticks = iter([100.0, 110.0])
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    r = SshRunner(make_host(ssh_user="appowner", sudo=True), *keys).run(["id"], timeout=3)
+    assert r.timed_out and r.rc == -1 and r.stdout == out
+
+
+def test_255_late_marker_for_prefix_addr_is_timed_out(monkeypatch, keys):
+    # host 192.0.2.1 must not match a marker for 192.0.2.10
+    err = b"ssh: Could not resolve hostname 192.0.2.10: Name or service not known\n"
     patch(monkeypatch, result=subprocess.CompletedProcess([], 255, b"", err))
     ticks = iter([100.0, 110.0])
     monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
-    assert SshRunner(make_host(), *keys).run(["id"], timeout=3).timed_out
+    assert SshRunner(make_host(addr="192.0.2.1"), *keys).run(["id"], timeout=3).timed_out
 
 
 def test_bool_timeout_rejected(monkeypatch, keys):

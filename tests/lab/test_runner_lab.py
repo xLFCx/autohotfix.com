@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from autohotfix.config.model import Apt, Host, Windows
-from autohotfix.target.runner import SshRunner
+from autohotfix.target.runner import SshRunner, TargetUnreachable
 
 _VARS = ("AHF_LAB_HOST", "AHF_LAB_KEY", "AHF_LAB_KNOWN_HOSTS", "AHF_LAB_OWNER")
 pytestmark = pytest.mark.skipif(
@@ -61,3 +61,21 @@ def test_cat_returns_promptly(lab):
     t0 = time.monotonic()
     res = r.run(["cat"], timeout=30)
     assert res.rc == 0 and time.monotonic() - t0 < 15
+
+
+@pytest.mark.parametrize("timeout", [1, 0.01])
+def test_auth_failure_is_unreachable(timeout):
+    # 0.01 s makes the run finish after the timeout, so only the anchored
+    # "<user>@<addr>: Permission denied (" marker keeps it TargetUnreachable.
+    addr = os.environ["AHF_LAB_HOST"]
+    host = Host(
+        id="lab", addr=addr, ssh_user="nosuchuser", sudo=False, os="debian",
+        approved=True, paused_until=None, windows=Windows((), (), "UTC"), reboot="ask",
+        reboot_group=None, hypervisor=None, apt=Apt(True, (), ()), trees=(), units=(),
+        web=(), low_risk_during_watch=False,
+    )  # fmt: skip
+    r = SshRunner(host, Path(os.environ["AHF_LAB_KEY"]), Path(os.environ["AHF_LAB_KNOWN_HOSTS"]))
+    with pytest.raises(TargetUnreachable) as ei:
+        r.run(["true"], timeout=timeout)
+    lines = ei.value.stderr.splitlines()
+    assert any(ln.startswith(f"nosuchuser@{addr}: Permission denied (") for ln in lines)

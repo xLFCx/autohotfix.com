@@ -28,19 +28,15 @@ _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 _BAD_PATH_CHARS = re.compile(r'[\s%"\0]')
 # coreutils timeout: 124 = timed out, 137 = killed by -k after the grace period.
 _REMOTE_TIMEOUT_RCS = (124, 137)
-# ssh prints one of these at the start of a stderr line when it fails BEFORE a
-# session runs the command (connect, banner, kex, host key, auth). Such a 255 is
-# always TargetUnreachable, however long it took.
-_SSH_PREAUTH_MARKERS = (
-    "ssh: connect to host",
-    "ssh: Could not resolve hostname",
+# Client-side ssh lines that only appear when ssh fails BEFORE a session runs the
+# command. Host-specific ones are anchored to this runner's own user/addr so a
+# nested ssh run by the remote command cannot match. "Connection closed/reset by"
+# and "No route to host" are deliberately absent: ssh's packet layer prints them
+# at any stage, including when the host drops mid-command.
+_SSH_PRESESSION_STATIC = (
     "Connection timed out during banner exchange",
     "kex_exchange_identification:",
     "Host key verification failed.",
-    "Permission denied (",
-    "Connection closed by",
-    "Connection reset by",
-    "No route to host",
 )
 REMOTE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -59,7 +55,9 @@ class TargetUnreachable(Exception):
     """ssh exited 255 (connection or auth failure).
 
     A remote command that itself exits 255 is indistinguishable from this and
-    is reported the same way.
+    is reported the same way, and so is a session that drops mid-command before
+    the timeout. After any write step has started, callers must treat
+    TargetUnreachable as "unknown: may have partly run", never as "nothing ran".
     """
 
     def __init__(self, host_id: str, stderr: str) -> None:
@@ -108,9 +106,12 @@ class SshRunner:
     that a 255 arriving after the requested timeout has elapsed is reported as
     timed_out. A command that itself exits 124 or 137 is also reported as
     timed_out (conservative: "may have partly run"), as is an outside SIGKILL of
-    the command (e.g. the OOM killer). A 255 whose stderr starts a line with an ssh
-    pre-session failure marker (connect, banner, kex, host key, auth) is always
-    TargetUnreachable, however slow.
+    the command (e.g. the OOM killer). A 255 with empty stdout whose stderr starts a
+    line with an ssh pre-session failure marker (connect or resolve of this host,
+    banner, kex, host key, ``<ssh_user>@<addr>: Permission denied (``) is always
+    TargetUnreachable, however slow. After any write step has started, callers
+    must treat TargetUnreachable as "unknown: may have partly run", never as
+    "nothing ran".
 
     The command runs as ``sh -c 'timeout -k 5 "$@"; exit $?'`` so a shell outlives
     ``timeout``'s process group: when the -k grace expires and the group is
@@ -154,6 +155,19 @@ class SshRunner:
                 f"{h.id}: cannot switch to {as_user!r}: ssh user is not root and sudo is off"
             )
         return ["sudo", "-n", "-H", "-u", as_user, "--"]
+
+    def _pre_session(self, stdout: bytes, err: str) -> bool:
+        """True when an rc-255 run provably failed before a session started."""
+        if stdout:
+            return False
+        a, u = self.host.addr, self.host.ssh_user
+        markers = (
+            f"ssh: connect to host {a} port ",
+            f"ssh: Could not resolve hostname {a}:",
+            f"{u}@{a}: Permission denied (",
+            *_SSH_PRESESSION_STATIC,
+        )
+        return any(ln.startswith(markers) for ln in err.splitlines())
 
     def run(
         self,
@@ -206,8 +220,8 @@ class SshRunner:
         if cp.returncode in _REMOTE_TIMEOUT_RCS:
             return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
         err = cp.stderr.decode("utf-8", "replace")
-        preauth = any(ln.startswith(_SSH_PREAUTH_MARKERS) for ln in err.splitlines())
-        if cp.returncode == 255 and not preauth and time.monotonic() - t0 >= timeout:
+        late = time.monotonic() - t0 >= timeout
+        if cp.returncode == 255 and late and not self._pre_session(cp.stdout, err):
             return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
         if cp.returncode == 255:
             raise TargetUnreachable(self.host.id, err)
