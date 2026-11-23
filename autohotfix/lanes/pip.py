@@ -174,7 +174,11 @@ class _Lane:
             if b"--report" in res.stderr:
                 self.miss("plan", "pip too old for --report")
             elif nowheel is not None:
-                self.miss("plan", f"no wheel for {nowheel} (source builds are not allowed)")
+                self.miss(
+                    "plan",
+                    f"no wheel, or no such version reachable, for {nowheel} "
+                    "(source builds are not allowed)",
+                )
             else:
                 self.miss("plan", f"pip dry run exited {res.rc}: {_short(res.stderr)}")
             raise _Stop("did_not_run")

@@ -852,7 +852,8 @@ def test_sdist_only_release_is_did_not_run_with_reason(err):
     res, _ = run(s)
     assert res.outcome == "did_not_run"
     assert step(res, "plan").detail == (
-        "no wheel for examplepkg==1.2.3 (source builds are not allowed)"
+        "no wheel, or no such version reachable, for examplepkg==1.2.3 "
+        "(source builds are not allowed)"
     )
 
 
