@@ -237,3 +237,113 @@ def test_bad_min_age_rejected(bad):
 def test_min_age_one_ok():
     """decision 0002: minimum 1 h."""
     assert run([FOO], min_age_h=1).verdict == "apply"
+
+
+def _foo(n, o, v):
+    return Change(n, o, v)
+
+
+@pytest.mark.parametrize("order", [0, 1])
+def test_duplicate_changes_are_did_not_run(order):
+    """decision 0004: two changes for one package never share facts, either order."""
+    a, b = _foo("foo", "1.0", "1.1"), _foo("foo", "1.0", "1.2")
+    infos = [rel("foo", "1.1", yanked=True), rel("foo", "1.2")]
+    cs = [a, b] if order == 0 else [b, a]
+    d = run(cs, infos=infos, row=Row("h", "t", ()))
+    assert d.verdict == "did_not_run" and d.reason.startswith(
+        "conflicting changes for foo: 1.1, 1.2"
+    )
+
+
+def test_duplicate_changes_differently_spelled():
+    """decision 0004: Foo_Bar and foo-bar are one package."""
+    cs = [_foo("Foo_Bar", "1.0", "1.1"), _foo("foo-bar", "1.0", "1.2")]
+    infos = [rel("foo-bar", "1.1", yanked=True), rel("foo-bar", "1.2")]
+    d = run(cs, infos=infos, row=Row("h", "t", ()))
+    assert d.verdict == "did_not_run" and "conflicting changes for foo-bar" in d.reason
+
+
+def test_duplicate_with_noop_is_still_conflict():
+    """decision 0004: dup detection happens before the no-op drop."""
+    cs = [_foo("foo", "1.0", "1.0"), _foo("foo", "1.0", "1.2")]
+    d = run(cs, row=Row("h", "t", ()))
+    assert d.verdict == "did_not_run" and d.reason.startswith("conflicting changes")
+
+
+def test_named_target_absent_from_plan_is_refused():
+    """decision 0001: the named package was not installed."""
+    row = Row("h", "t", (("foo", "1.5"),))
+    d = run([_foo("bar", "1.0", "1.1")], row=row)
+    assert d.verdict == "refuse"
+    assert d.reason == "resolver did not install foo, expected 1.5"
+
+
+def test_named_noop_at_wrong_version_is_refused():
+    """decision 0001: a no-op at a version other than the target does not satisfy it."""
+    row = Row("h", "t", (("foo", "1.5"),))
+    d = run([_foo("foo", "1.2", "1.2"), _foo("bar", "1.0", "1.1")], row=row)
+    assert d.verdict == "refuse" and d.reason.startswith("resolver did not install foo")
+
+
+def test_named_noop_at_target_is_satisfied():
+    """decision 0001: already at the target counts."""
+    row = Row("h", "t", (("foo", "1.5"),))
+    d = run([_foo("foo", "1.5", "1.5.0"), _foo("bar", "1.0", "1.1")], row=row)
+    assert d.verdict == "apply"
+
+
+def test_duplicate_named_targets_did_not_run():
+    """decision 0011: ambiguous row is did-not-run."""
+    row = Row("h", "t", (("foo", "1.2.3"), ("Foo", "1.2.4")))
+    d = run([FOO], row=row)
+    assert d.verdict == "did_not_run" and d.reason == "conflicting named targets for foo"
+
+
+def test_facts_keys_canonicalised():
+    """decision 0001: 1.2.3 and 1.2.3.0 are the same version."""
+    f = {("Foo_Lib", "1.2.3.0"): rel("foo-lib", "1.2.3")}
+    d = decide(Row("h", "t", (("foo-lib", "1.2.3"),)), (FOO,), f, NOW, 24, W)
+    assert d.verdict == "apply"
+
+
+def test_unparseable_facts_key():
+    """decision 0004."""
+    f = {("foo-lib", "banana"): rel("foo-lib", "1.2.3")}
+    d = decide(Row("h", "t", ()), (FOO,), f, NOW, 24, W)
+    assert d.verdict == "did_not_run"
+
+
+def test_garbage_fact_value_never_raises():
+    """decision 0004."""
+    f = {("foo-lib", "1.2.3"): "yes"}
+    d = decide(Row("h", "t", ()), (FOO,), f, NOW, 24, W)
+    assert d.verdict == "did_not_run"
+
+
+def test_naive_published_at_is_no_publish_time():
+    """decision 0002."""
+    r = ReleaseInfo("foo-lib", "1.2.3", datetime(2026, 1, 1), False, True)
+    d = run([FOO], infos=[r])
+    assert d.verdict == "did_not_run" and d.reason.startswith("no publish time")
+
+
+def test_min_age_cap():
+    """decision 0002: one year cap."""
+    assert run([FOO], min_age_h=8760).verdict in {"apply", "wait"}
+    with pytest.raises(ValueError):
+        run([FOO], min_age_h=8761)
+
+
+def test_fact_name_or_version_mismatch():
+    """decision 0004: a fact must describe the change it is keyed for."""
+    for r in (rel("other", "1.2.3"), rel("foo-lib", "1.2.4")):
+        f = {("foo-lib", "1.2.3"): r}
+        d = decide(Row("h", "t", ()), (FOO,), f, NOW, 24, W)
+        assert d.verdict == "did_not_run" and d.reason.startswith("registry facts mismatch")
+
+
+def test_changes_sorted_by_name_then_version():
+    """decision 0001: stable order."""
+    a = Change("foo", "1.0", "1.2")
+    d = run([a], row=Row("h", "t", ()), held="held: x")
+    assert d.changes == (a,)
