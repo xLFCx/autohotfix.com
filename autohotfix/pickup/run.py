@@ -67,6 +67,7 @@ class PickupPlan:
 
 @dataclass(frozen=True)
 class PickupResult:
+    unit: str  # the unit this result is about ("" only for "no units configured")
     ok: bool
     all_checks_ran: bool
     acted: bool
@@ -370,24 +371,24 @@ def run_pickup(
     steps: list[Step] = []
     if plan.action in ("restart", "drain") and plan.precheck is None:
         steps.append(Step("precheck", False, f"{plan.unit} has no precheck (decision 0016)"))
-        return PickupResult(False, False, False, tuple(steps))
+        return PickupResult(plan.unit, False, False, False, tuple(steps))
     # 1. precheck, as the tree owner. Nothing has been sent yet.
     if plan.precheck is not None:
         try:
             res = runner.run(list(plan.precheck), as_user=owner, timeout=_CMD_TIMEOUT)
         except TargetUnreachable:
             steps.append(Step("precheck", False, "could not run: unreachable"))
-            return PickupResult(False, False, False, tuple(steps))
+            return PickupResult(plan.unit, False, False, False, tuple(steps))
         except Exception as e:  # noqa: BLE001 - never raise; report did-not-run
             steps.append(Step("precheck", False, f"could not run: {type(e).__name__}"))
-            return PickupResult(False, False, False, tuple(steps))
+            return PickupResult(plan.unit, False, False, False, tuple(steps))
         if res.timed_out:
             steps.append(Step("precheck", False, "could not run: timed out"))
-            return PickupResult(False, False, False, tuple(steps))
+            return PickupResult(plan.unit, False, False, False, tuple(steps))
         if res.rc != 0:
             err = res.stderr.decode("utf-8", "replace").strip()[:200]
             steps.append(Step("precheck", False, f"rc {res.rc}: {err} (decision 0016)"))
-            return PickupResult(False, True, False, tuple(steps))
+            return PickupResult(plan.unit, False, True, False, tuple(steps))
         steps.append(Step("precheck", True, "rc 0"))
     # 2. the action, as the SSH user. From here on acted=True (it may have partly run).
     acted = plan.action != "none"
@@ -406,15 +407,15 @@ def run_pickup(
         if any(not s.ok for s in steps if s.name in _ACTION_STEPS):
             # A command of the action itself failed: verify was not run. (A drain whose
             # old process outlived `secs` is not this: verify runs and names it.)
-            return PickupResult(False, False, acted, tuple(steps))
+            return PickupResult(plan.unit, False, False, acted, tuple(steps))
         # 3. verify (decision 0019).
         vsteps, ran = _verify(runner, plan, before, health, sleep, clock, acted, check_ports)
         steps.extend(vsteps)
     except _Abort as e:
         if not e.recorded:
             steps.append(e.step)
-        return PickupResult(False, False, acted, tuple(steps))
+        return PickupResult(plan.unit, False, False, acted, tuple(steps))
     except Exception as e:  # noqa: BLE001 - never raise; report did-not-run
         steps.append(Step(plan.action, False, f"unexpected error: {type(e).__name__}"))
-        return PickupResult(False, False, acted, tuple(steps))
-    return PickupResult(all(s.ok for s in steps) and ran, ran, acted, tuple(steps))
+        return PickupResult(plan.unit, False, False, acted, tuple(steps))
+    return PickupResult(plan.unit, all(s.ok for s in steps) and ran, ran, acted, tuple(steps))

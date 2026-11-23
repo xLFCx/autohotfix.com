@@ -41,7 +41,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from autohotfix.config import ConfigError, load_live
-from autohotfix.config.access import is_paused, units_for
+from autohotfix.config.access import is_paused
 from autohotfix.config.model import Host
 from autohotfix.engine._rollback_flow import hold_reason
 from autohotfix.engine.change import ChangeResult, run_pip_change
@@ -153,7 +153,7 @@ def _payload(res: LaneResult | ChangeResult) -> dict:
     return base | {
         "outcome": res.outcome,
         "all_checks_ran": res.all_checks_ran,
-        "pickups": [{"unit": None, **asdict(p)} for p in res.pickups],
+        "pickups": [asdict(p) | {"unit": p.unit or None} for p in res.pickups],
         "rollback": res.rollback,
         "rollback_steps": [asdict(s) for s in res.rollback_steps],
         "refused": res.refused,
@@ -245,9 +245,6 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
         return 2, _refusal(msg, kind) | {"_kind": kind}, msg
     try:
         payload = _payload(res) | {"mode": "apply"}
-        names = [u.name for u in units_for(cfg, host.id, tree.path)]
-        for p, name in zip(payload.get("pickups", []), names, strict=False):
-            p["unit"] = name
         payload["tag"] = tag
         if res.host_hold:
             why = hold_reason(res.rollback_steps)

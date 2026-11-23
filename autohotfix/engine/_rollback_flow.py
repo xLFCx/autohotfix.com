@@ -66,7 +66,7 @@ def rollback_and_reverify(
         try:
             p = _repickup(ctx, u, plans[i], states[i]) if acted else _verify_only(ctx, u, states[i])
         except Exception as e:  # noqa: BLE001 - recorded as a check that could not run
-            p = PickupResult(False, False, False, (Step("verify", False, _exc(e)),))
+            p = PickupResult(u.name, False, False, False, (Step("verify", False, _exc(e)),))
         steps += [Step(f"{u.name}: {s.name}", s.ok, s.detail) for s in p.steps]
         ok = ok and p.ok
         ran = ran and p.all_checks_ran
@@ -78,7 +78,7 @@ def _repickup(ctx: Ctx, u: Unit, plan: PickupPlan, pre: UnitState) -> PickupResu
         fresh = probe_unit(ctx.runner, u.name)
     except ProbeFailed as e:
         return PickupResult(
-            False, False, False, (Step("probe", False, f"could not probe: {e.reason}"),)
+            u.name, False, False, False, (Step("probe", False, f"could not probe: {e.reason}"),)
         )
     before = replace(fresh, ports=pre.ports, ports_known=pre.ports_known)
     health = health_for(ctx.cfg, ctx.host.id, u.name)

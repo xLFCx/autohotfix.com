@@ -930,3 +930,20 @@ def test_change_start_not_recorded_is_did_not_run_and_writes_nothing(env, capsys
     writes = [c for c in env.runner.calls if c.argv[0] in ("cp", "tee", "touch", "rm")]
     assert writes == [] and not any("--no-deps" in c.argv for c in env.runner.calls)
     assert _ledger(env, "change_started") == []
+
+
+def test_pickup_unit_comes_from_the_pickup_result_not_the_position(env, capsys, monkeypatch):
+    """Final review M4: each pickup in the JSON names the unit its PickupResult carries,
+    never a name zipped by position from the config."""
+    from autohotfix.engine.change import ChangeResult
+    from autohotfix.lanes.result import Step
+    from autohotfix.pickup.run import PickupResult
+
+    p = PickupResult("site.service", True, True, False, (Step("verify", True, "x"),))
+    fake = ChangeResult("passed", True, None, (p,), "not_needed", (), None, False)
+    monkeypatch.setattr(cli, "run_pip_change", lambda *a, **k: fake)
+    env.use([])
+    code, out, _ = _run(env, capsys)
+    assert code == 0
+    (got,) = json.loads(out)["pickups"]
+    assert got["unit"] == "site.service"

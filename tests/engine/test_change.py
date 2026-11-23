@@ -601,3 +601,15 @@ def test_error_in_forward_outside_the_pickup_rolls_back_and_is_not_all_ran(monke
     assert res.pickups == () and _restarts(r) == []
     (cause,) = [s for s in res.rollback_steps if s.name == "cause"]
     assert "unexpected error: RuntimeError: planner blew up" in cause.detail
+
+
+def test_each_pickup_result_names_its_unit():
+    """Final review M4: PickupResult carries the unit it is about."""
+    cfg = mk_cfg([mk_unit(), mk_unit(WORKER)])
+    res, _r = go(
+        [*preflight(), *probe(), *probe(WORKER, pid=140, port=9090), *preview(), *lane(),
+         *restart(), *restart(WORKER, pid=240, mono=2400, port=9090)],
+        cfg=cfg,
+    )  # fmt: skip
+    assert res.outcome == "passed"
+    assert [p.unit for p in res.pickups] == [UNIT, WORKER]

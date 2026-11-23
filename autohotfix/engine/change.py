@@ -203,7 +203,7 @@ def _forward(
             return f"unit {e.unit}: {e.reason}"
     if not ready.units:
         pickups.append(
-            PickupResult(True, True, False, (Step("pickup", True, "no units configured"),))
+            PickupResult("", True, True, False, (Step("pickup", True, "no units configured"),))
         )
     for u, plan, st in zip(ready.units, plans, ready.states, strict=True):
         try:
@@ -211,7 +211,7 @@ def _forward(
             p = run_pickup(ctx.runner, plan, ctx.tree.owner, st, health, ctx.sleep, ctx.clock)
         except Exception as e:  # noqa: BLE001 - it may have acted: re-run on the old code
             why = f"unexpected error: {_exc(e)} (may have acted)"
-            pickups.append(PickupResult(False, False, True, (Step("pickup", False, why),)))
+            pickups.append(PickupResult(u.name, False, False, True, (Step("pickup", False, why),)))
             return f"pickup of {u.name} raised: {_exc(e)}"
         pickups.append(p)
         if not p.ok:
