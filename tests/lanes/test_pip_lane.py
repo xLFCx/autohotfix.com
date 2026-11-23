@@ -1255,7 +1255,7 @@ def test_pinned_on_two_lines_is_refused_before_backup():
 
 def test_include_and_unpinned_change_is_refused_naming_the_include():
     text = b"flask==3.0.0\n-r base.txt\n"
-    res, _ = run(_precheck_script(text))
+    res, r = run(_precheck_script(text))
     _refused(
         res,
         r,
