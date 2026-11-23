@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""CLI for one pip row: exit codes per outcome, ledger rows, plan-only writes nothing."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from datetime import UTC, datetime
+
+import pytest
+
+from autohotfix import cli
+from autohotfix.approve import bootstrap
+from autohotfix.state.store import Store
+from tests.lanes.test_pip_lane import (
+    UNREACH,
+    Cmd,
+    FakeFetcher,
+    Script,
+    good_fetcher,
+    ok,
+)
+from tests.test_minors import _full
+
+NOW = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
+TREE = "/srv/exampleapp"
+
+
+def _doc(**host_edits):
+    text = json.dumps(_full()).replace("/srv/app", TREE).replace("app-owner", "appowner")
+    doc = json.loads(text)
+    doc["global"]["min_release_age_h"] = 24
+    doc["hosts"][0]["paused_until"] = None
+    doc["hosts"][0].update(host_edits)
+    return doc
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    key = tmp_path / "key"
+    key.write_text("k")
+    key.chmod(0o600)
+    kh = tmp_path / "kh"
+    kh.write_text("")
+    cfg = tmp_path / "cfg"
+    state = tmp_path / "state.db"
+    s = Store(state)
+    bootstrap(cfg, _doc(), "op", s)
+    s.close()
+    monkeypatch.setattr(cli, "_now", lambda: NOW)
+
+    class E:
+        pass
+
+    e = E()
+    e.cfg, e.state, e.key, e.kh, e.tmp = cfg, state, key, kh, tmp_path
+    e.runner = None
+    e.fetcher = good_fetcher()
+
+    def use(script):
+        e.runner = script.runner()
+        monkeypatch.setattr(cli, "_make_runner", lambda host, k, h: e.runner)
+        monkeypatch.setattr(cli, "_make_fetcher", lambda: e.fetcher)
+
+    e.use = use
+
+    def reconfig(doc):
+        for p in cfg.glob("v*.json"):
+            p.unlink()
+        st = Store(state)
+        bootstrap(cfg, doc, "op", st)
+        st.close()
+
+    e.reconfig = reconfig
+    use(Script())
+
+    def argv(*extra, tree=TREE, host="web1", pkg=("examplepkg==1.2.3",)):
+        a = ["lane", "pip", "--config-dir", str(cfg), "--state", str(state), "--host", host]
+        a += ["--tree", tree, "--key", str(key), "--known-hosts", str(kh)]
+        for p in pkg:
+            a += ["--pkg", p]
+        if "--tag" not in extra:
+            a += ["--tag", "run-7"]
+        return [*a, *extra]
+
+    e.argv = argv
+
+    def rows():
+        s = Store(state)
+        try:
+            return [r for r in s.ledger() if r.kind.startswith("lane_pip")]
+        finally:
+            s.close()
+
+    e.rows = rows
+    return e
+
+
+def _run(env, capsys, *extra, **kw):
+    code = cli.main(env.argv(*extra, **kw))
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def test_passed_exits_0_with_one_json_object_and_a_ledger_row(env, capsys):
+    """decision 0021: passed is exit 0; decision 0040: the run is kept in the ledger."""
+    code, out, _ = _run(env, capsys)
+    assert code == 0
+    doc = json.loads(out)
+    assert out.count("\n") == 1
+    assert doc["outcome"] == "passed" and doc["all_checks_ran"] is True
+    assert doc["decision"]["verdict"] == "apply"
+    assert doc["changes"] == [{"name": "examplepkg", "old": "1.2.0", "new": "1.2.3"}]
+    assert doc["backups"] == [f"{TREE}/requirements.txt.bak.20261123-run-7"]
+    assert {s["name"] for s in doc["steps"]} >= {"install", "pin_verify"}
+    env.runner.assert_done()
+    (row,) = env.rows()
+    assert row.kind == "lane_pip" and row.host_id == "web1"
+    assert row.payload["outcome"] == "passed"
+
+
+def test_default_tag_is_cli_utc_timestamp(env, capsys):
+    """decision 0014: the backup name carries a tag; the default is cli-<UTC stamp>."""
+    tag = "cli-20261123120000"
+    env.use(Script(Cmd(tag=tag)))
+    a = env.argv()
+    i = a.index("--tag")
+    code = cli.main(a[:i] + a[i + 2 :])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert json.loads(out)["backups"] == [f"{TREE}/requirements.txt.bak.20261123-{tag}"]
+
+
+def test_failed_exits_1(env, capsys):
+    """decision 0021: failed after the backup is exit 1."""
+    s = Script().result("install", ok(rc=1)).stop_after("install")
+    env.use(s)
+    code, out, _ = _run(env, capsys)
+    assert code == 1 and json.loads(out)["outcome"] == "failed"
+    assert env.rows()[0].payload["outcome"] == "failed"
+
+
+def test_did_not_run_exits_2_and_is_recorded(env, capsys):
+    """decision 0021: a lane that could not run is exit 2, never 1."""
+    c = Script().c
+    env.use(Script().stop_after("probe").set("probe", (c.probe("venv"), "appowner", UNREACH)))
+    code, out, _ = _run(env, capsys)
+    assert code == 2 and json.loads(out)["outcome"] == "did_not_run"
+    assert env.rows()[0].payload["outcome"] == "did_not_run"
+
+
+def test_young_release_is_a_refusal_did_not_run(env, capsys):
+    """decision 0002: a too-young release waits; the CLI says did_not_run with the decision."""
+    s = Script().stop_after("fp_after_plan")
+    env.use(s)
+    env.fetcher = FakeFetcher(
+        {
+            "https://pypi.org/pypi/examplepkg/1.2.3/json": {
+                "info": {"name": "examplepkg", "version": "1.2.3", "yanked": False},
+                "urls": [{"upload_time_iso_8601": "2026-11-23T11:00:00Z", "yanked": False}],
+            }
+        }
+    )
+    code, out, _ = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 2 and doc["decision"]["verdict"] == "wait"
+    assert doc["decision"]["eligible_at"] is not None
+
+
+def test_plan_only_installs_nothing_and_records_plan_row(env, capsys):
+    """decision 0015: a preview is proven to write nothing; plan-only never installs."""
+    env.use(Script().stop_after("fp_after_plan"))
+    code, out, _ = _run(env, capsys, "--plan-only")
+    assert code == 0
+    doc = json.loads(out)
+    assert doc["outcome"] == "passed"
+    assert doc["changes"] == [{"name": "examplepkg", "old": "1.2.0", "new": "1.2.3"}]
+    env.runner.assert_done()
+    assert not any(c.argv[:1] == ["cp"] or "--no-deps" in c.argv for c in env.runner.calls)
+    assert env.fetcher.calls == []
+    (row,) = env.rows()
+    assert row.kind == "lane_pip_plan"
+
+
+def test_plan_failure_exits_2(env, capsys):
+    """decision 0004: a plan that cannot be trusted is did_not_run."""
+    env.use(
+        Script().stop_after("probe").set("probe", (Script().c.probe("venv"), "appowner", ok(rc=3)))
+    )
+    code, out, _ = _run(env, capsys, "--plan-only")
+    assert code == 2 and json.loads(out)["outcome"] == "did_not_run"
+
+
+@pytest.mark.parametrize("kind", ["missing", "corrupt"])
+def test_missing_or_corrupt_config_exits_2(env, capsys, kind):
+    """decision 0042: config only through the validated loader; a bad newest is did_not_run."""
+    if kind == "missing":
+        for p in env.cfg.glob("v*.json"):
+            p.unlink()
+    else:
+        (env.cfg / "v2.json").write_text("{not json")
+    code, out, err = _run(env, capsys)
+    assert code == 2 and out == "" and "config" in err
+    assert env.runner.calls == []
+    assert env.rows() == []
+
+
+def test_host_not_approved(env, capsys):
+    """decision 0033: a host that is not approved is never touched."""
+    env.reconfig(_doc(approved=False))
+    code, _out, err = _run(env, capsys)
+    assert code == 2 and "host not approved" in err
+    assert env.runner.calls == []
+    assert env.rows()[0].payload["outcome"] == "did_not_run"
+
+
+def test_host_paused(env, capsys):
+    """decision 0033: a paused host is skipped, with the expiry in the message."""
+    env.reconfig(_doc(paused_until="2026-12-01T00:00:00Z"))
+    code, _, err = _run(env, capsys)
+    assert code == 2 and "host paused until 2026-12-01T00:00:00Z" in err
+    assert env.runner.calls == []
+
+
+@pytest.mark.parametrize(
+    ("tree", "host"), [("/srv/nope", "web1"), ("/srv/site", "web1"), (TREE, "ghost")]
+)
+def test_unknown_or_unusable_tree_or_host(env, capsys, tree, host):
+    """decision 0006: only configured, enabled pip trees on known hosts are touched."""
+    code, _, err = _run(env, capsys, tree=tree, host=host)
+    assert code == 2 and err
+    assert env.runner.calls == []
+
+
+@pytest.mark.parametrize(
+    "bad", ["flask", "flask==", "==1.0", "fl ask==1.0", "flask==1.x.y", "flask>=1.0", "a==1==2"]
+)
+def test_bad_pkg_exits_2_one_line(env, capsys, bad):
+    """decision 0001: only exact name==version targets are accepted."""
+    with pytest.raises(SystemExit) as ei:
+        cli.main(env.argv(pkg=(bad,)))
+    assert ei.value.code == 2
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1
+    assert env.runner.calls == []
+
+
+def test_unexpected_exception_is_exit_2_not_a_traceback(env, capsys, monkeypatch):
+    """decision 0020: a crash is did_not_run (2), never reads as failed (1)."""
+
+    def boom(*a, **k):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(cli, "apply_pip", boom)
+    code, out, err = _run(env, capsys)
+    assert code == 2 and "kaboom" in err and "Traceback" not in err
+    assert json.loads(out)["outcome"] == "did_not_run"
+    assert env.rows()[0].payload["outcome"] == "did_not_run"
+
+
+def test_runner_factory_failure_is_exit_2(env, capsys, monkeypatch):
+    """decision 0043: a bad key path is rejected before any command is built."""
+
+    def bad(host, k, h):
+        raise FileNotFoundError(k)
+
+    monkeypatch.setattr(cli, "_make_runner", bad)
+    code, _, err = _run(env, capsys)
+    assert code == 2 and "FileNotFoundError" in err
+
+
+def test_runs_as_the_owner(env, capsys):
+    """decision 0012: every command runs as the tree owner (root only for the drift find)."""
+    _run(env, capsys)
+    users = [c.as_user for c in env.runner.calls]
+    assert users.count(None) == 1 and set(users) - {None} == {"appowner"}
+
+
+def test_module_entrypoint_exits_2_on_bad_args():
+    """python -m autohotfix is wired and a usage error is exit 2 with one line."""
+    p = subprocess.run(
+        [sys.executable, "-m", "autohotfix", "lane", "pip"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert p.returncode == 2 and p.stdout == ""
+    assert len(p.stderr.strip().splitlines()) == 1

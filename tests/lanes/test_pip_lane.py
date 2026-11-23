@@ -655,7 +655,7 @@ def test_marker_cleanup_failure_is_recorded_only():
 
 
 def test_hash_manifest_fails_at_pin_sync_without_writing():
-    """0010: a --hash pinned manifest cannot be edited safely -> failed, nothing written."""
+    """decision 0010: a --hash pinned manifest cannot be edited safely -> failed, nothing written."""
     text = b"examplepkg==1.2.0 --hash=sha256:" + b"a" * 64 + b"\n"
     s = Script()
     s.result("fp_before", fp(text)).result("fp_after_plan", fp(text))
@@ -670,7 +670,7 @@ def test_hash_manifest_fails_at_pin_sync_without_writing():
 
 
 def test_range_pin_passes_with_detail():
-    """0010 ruling 3: a range (not ==) pin is left alone and recorded as not pinned."""
+    """decision 0010 ruling 3: a range (not ==) pin is left alone and recorded as not pinned."""
     text = b"examplepkg>=1.0\n"
     s = Script()
     s.result("fp_before", fp(text)).result("fp_after_plan", fp(text))
