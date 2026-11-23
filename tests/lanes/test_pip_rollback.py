@@ -371,6 +371,9 @@ def test_exception_in_manifest_recorded():
     )
     assert not out.ok and not out.all_checks_ran
     assert any(s.name == "rollback_verify" and s.ok for s in out.steps)
+    # final review M9: the exception itself is recorded, by name and type
+    (err,) = [s for s in out.steps if s.name == "unexpected_error"]
+    assert not err.ok and err.detail.startswith("OSError") and "io" in err.detail
 
 
 @pytest.mark.parametrize("changes", [None, (), (Change("examplepkg", "1.2.0", "1.2.0"),)])
