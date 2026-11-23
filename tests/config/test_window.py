@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -109,3 +109,55 @@ def test_multiple_windows():
     assert in_window(ws, "deploy", at(2026, 6, 1, 13, 30))
     assert not in_window(ws, "deploy", at(2026, 6, 1, 7, 0))
     assert next_window_start(ws, "deploy", at(2026, 6, 1, 7, 0)) == at(2026, 6, 1, 13, 0)
+
+
+def ts(d):
+    return d.timestamp()
+
+
+def test_fall_back_now_in_second_hour_result_is_after_now():
+    ws = w([("01:45", "03:00")])
+    now = at(2026, 11, 1, 1, 30, fold=1)  # 01:30 PST, 09:30 UTC
+    nxt = next_window_start(ws, "deploy", now)
+    assert ts(nxt) > ts(now)
+    assert ts(nxt) == ts(at(2026, 11, 2, 1, 45))
+
+
+def test_spring_gap_start_maps_to_transition_instant():
+    for span in (("02:30", "03:15"), ("02:30", "04:00")):
+        ws = w([span])
+        nxt = next_window_start(ws, "deploy", at(2026, 3, 8, 0, 0))
+        assert ts(nxt) == ts(datetime(2026, 3, 8, 10, 0, tzinfo=ZoneInfo("UTC")))
+        assert (nxt.hour, nxt.minute) == (3, 0)
+        assert in_window(ws, "deploy", nxt)
+
+
+def test_lord_howe_half_hour_gap():
+    tz = ZoneInfo("Australia/Lord_Howe")
+    ws = Windows(deploy=(("02:10", "03:00"),), reboot=(), tz="Australia/Lord_Howe")
+    now = datetime(2026, 10, 4, 0, 0, tzinfo=tz)  # DST starts 02:00 -> 02:30
+    nxt = next_window_start(ws, "deploy", now)
+    assert (nxt.hour, nxt.minute) == (2, 30)
+    assert in_window(ws, "deploy", nxt)
+    assert ts(nxt) > ts(now)
+
+
+def test_next_start_strictly_after_and_tz_independent_across_transitions():
+    utc = ZoneInfo("UTC")
+    wins = [
+        [("01:45", "03:00")],
+        [("02:30", "03:15")],
+        [("01:00", "02:00"), ("22:00", "04:00")],
+    ]
+    for span in wins:
+        ws = w(span)
+        for start in (
+            datetime(2026, 3, 7, 12, 0, tzinfo=utc),
+            datetime(2026, 10, 31, 12, 0, tzinfo=utc),
+        ):
+            for i in range(48 * 4):
+                now_utc = start + timedelta(minutes=15 * i)
+                a = next_window_start(ws, "deploy", now_utc)
+                b = next_window_start(ws, "deploy", now_utc.astimezone(LA))
+                assert ts(a) > ts(now_utc)
+                assert ts(a) == ts(b)
