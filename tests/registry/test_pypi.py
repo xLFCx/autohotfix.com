@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 import copy
+import http.client
 import io
 import json
 import urllib.error
@@ -18,6 +19,7 @@ from autohotfix.registry import (
     UrllibFetcher,
     pypi_release,
 )
+from autohotfix.registry.fetch import _SameHostHttpsRedirect
 
 FIX = Path(__file__).parent / "fixtures"
 URL = "https://pypi.org/pypi/examplepkg/1.2.3/json"
@@ -168,12 +170,14 @@ def test_url_is_quoted():
 
 # ---- UrllibFetcher: urlopen monkeypatched, no network ----
 
-pytestmark_urllib = pytest.mark.urllib
-
 
 class FakeResp:
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, url: str = URL):
+        self.url = url
         self.buf = io.BytesIO(data)
+
+    def geturl(self):
+        return self.url
 
     def read(self, n=-1):
         return self.buf.read(n)
@@ -188,7 +192,7 @@ class FakeResp:
 def patch_open(monkeypatch, result):
     seen = {}
 
-    def fake(req, timeout=None, **kw):
+    def fake(self, req, data=None, timeout=None, **kw):
         seen["req"] = req
         seen["timeout"] = timeout
         seen["kw"] = kw
@@ -196,7 +200,7 @@ def patch_open(monkeypatch, result):
             raise result
         return result
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", fake)
     return seen
 
 
@@ -275,3 +279,55 @@ def test_urllib_garbage_body(monkeypatch, body):
 def test_guard_fires():
     with pytest.raises(AssertionError, match="urlopen touched"):
         urllib.request.urlopen("https://example.invalid/")
+
+
+@pytest.mark.urllib
+def test_urllib_final_url_not_https_refused(monkeypatch):
+    patch_open(monkeypatch, FakeResp(b"{}", url="http://pypi.org/x"))
+    with pytest.raises(FetchError):
+        UrllibFetcher().get_json(URL, 5.0)
+
+
+@pytest.mark.urllib
+def test_urllib_final_url_other_host_refused(monkeypatch):
+    patch_open(monkeypatch, FakeResp(b"{}", url="https://evil.example/x"))
+    with pytest.raises(FetchError):
+        UrllibFetcher().get_json(URL, 5.0)
+
+
+def _redirect(target):
+    h = _SameHostHttpsRedirect()
+    req = urllib.request.Request(URL)
+    return h.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, target)
+
+
+def test_redirect_to_http_refused():
+    with pytest.raises(FetchError):
+        _redirect("http://pypi.org/pypi/examplepkg/1.2.3/json")
+
+
+def test_redirect_other_host_refused():
+    with pytest.raises(FetchError):
+        _redirect("https://evil.example/pypi/examplepkg/1.2.3/json")
+
+
+def test_redirect_same_host_https_followed():
+    r = _redirect("https://pypi.org/pypi/examplepkg/1.2.3/json?x=1")
+    assert r is not None and r.full_url.startswith("https://pypi.org/")
+
+
+@pytest.mark.urllib
+def test_urllib_recursion_bomb(monkeypatch):
+    patch_open(monkeypatch, FakeResp(b"[" * 200000))
+    with pytest.raises(FetchError):
+        UrllibFetcher().get_json(URL, 5.0)
+
+
+@pytest.mark.urllib
+@pytest.mark.parametrize(
+    "exc", [http.client.IncompleteRead(b"x"), http.client.BadStatusLine("junk")]
+)
+def test_urllib_http_exceptions(monkeypatch, exc):
+    patch_open(monkeypatch, exc)
+    with pytest.raises(FetchError):
+        UrllibFetcher().get_json(URL, 5.0)
