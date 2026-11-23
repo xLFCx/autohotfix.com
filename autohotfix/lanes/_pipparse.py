@@ -76,12 +76,11 @@ def parse_fingerprint(stdout: bytes) -> Fingerprint:
     return Fingerprint(size, mtime, m[2], tuple(pairs))
 
 
-def parse_report(stdout: bytes) -> list[tuple[str, str]]:
-    """pip --report JSON -> [(name as reported, version)] from install[].metadata."""
+def _report_items(stdout: bytes) -> list[tuple[str, str, tuple[str, ...]]]:
     body = _json(stdout)
     if not isinstance(body, dict) or not isinstance(body.get("install"), list):
         raise Malformed("report has no install list")
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, tuple[str, ...]]] = []
     for item in body["install"]:
         md = item.get("metadata") if isinstance(item, dict) else None
         if not isinstance(md, dict):
@@ -89,8 +88,48 @@ def parse_report(stdout: bytes) -> list[tuple[str, str]]:
         name, version = md.get("name"), md.get("version")
         if not isinstance(name, str) or not name or not isinstance(version, str) or not version:
             raise Malformed("install entry metadata lacks name or version")
-        out.append((name, version))
+        req = md.get("requires_dist", [])  # pip omits the key when there are none
+        if not isinstance(req, list) or not all(isinstance(r, str) for r in req):
+            raise Malformed(f"requires_dist of {name} is not a list of strings")
+        out.append((name, version, tuple(req)))
     return out
+
+
+def parse_report(stdout: bytes) -> list[tuple[str, str]]:
+    """pip --report JSON -> [(name as reported, version)] from install[].metadata."""
+    return [(n, v) for n, v, _ in _report_items(stdout)]
+
+
+def parse_requires(stdout: bytes) -> dict[str, tuple[str, ...]]:
+    """pip --report JSON -> {normalised name: install[].metadata.requires_dist} (0009)."""
+    return {normalize_name(n): r for n, _, r in _report_items(stdout)}
+
+
+def parse_dependents(stdout: bytes) -> tuple[tuple[str, str, str, str], ...]:
+    """DEPENDENTS_SNIPPET output -> sorted unique (target, dependent, version, specifier)."""
+    if stdout.count(b"\n") != 1 or not stdout.endswith(b"\n"):
+        raise Malformed("dependents output is not exactly one line")
+    body = _json(stdout)
+    if not isinstance(body, dict) or set(body) != {"blocked"}:
+        raise Malformed("dependents keys are not exactly blocked")
+    if not isinstance(body["blocked"], list):
+        raise Malformed("blocked is not a list")
+    out: list[tuple[str, str, str, str]] = []
+    for e in body["blocked"]:
+        if not isinstance(e, list) or len(e) != 4 or not all(isinstance(x, str) for x in e):
+            raise Malformed(f"blocked entry malformed: {e!r}")
+        if not all(e[:3]):
+            raise Malformed(f"blocked entry has an empty name or version: {e!r}")
+        out.append((e[0], e[1], e[2], e[3]))
+    if out != sorted(set(out)):
+        raise Malformed("blocked entries not sorted and unique")
+    return tuple(out)
+
+
+def pip_check_lines(stdout: bytes) -> list[str]:
+    """`pip check` problem lines, trailing whitespace stripped, blank lines dropped (0020)."""
+    text = stdout.decode("utf-8", "replace")
+    return [ln.rstrip() for ln in text.splitlines() if ln.strip()]
 
 
 def parse_artifacts(stdout: bytes) -> dict[str, str]:

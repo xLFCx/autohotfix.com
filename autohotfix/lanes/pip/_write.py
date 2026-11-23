@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from autohotfix.engine.decide import Change, Decision
 from autohotfix.lanes._pipparse import pin_check, verify_install
 from autohotfix.lanes.pins import PinSyncRefused, sync_requirements
+from autohotfix.lanes.pip._deps import dependency_check
 from autohotfix.lanes.pip._lane import (
     _DRIFT_CAP,
     _LEFT_AT_NEW,
@@ -86,6 +87,8 @@ def _write(lane: _Lane, plan: _Plan, decision: Decision, bak: str, marker: str) 
     lane.step("marker", True, marker)
 
     ok = _install(lane, plan, decision)
+    if lane.after is not None:  # 0020: the re-read ran; now did the install break a range?
+        dependency_check(lane, plan.py, plan.baseline)
     if ok:
         ok = _pin_sync(lane, decision, bak, bak_bytes)
     else:

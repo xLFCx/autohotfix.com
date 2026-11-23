@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""pip lane phase 1: venv, fingerprints, dry-run plan, registry facts, decide.
+"""pip lane phase 1: venv, fingerprints, dry-run plan, other packages' ranges (0009),
+`pip check` baseline (0020), registry facts, decide, pin pre-check.
 
 Nothing here writes. Every failure is did_not_run, except a preview proven to have changed
 the target (decision 0015), which is `failed`.
@@ -9,7 +10,7 @@ the target (decision 0015), which is `failed`.
 from __future__ import annotations
 
 import posixpath
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from autohotfix.engine.decide import Change, Decision, Row, Waivers, decide
@@ -19,6 +20,7 @@ from autohotfix.lanes._pipparse import (
     parse_artifacts,
     parse_fingerprint,
     parse_report,
+    parse_requires,
     requirements,
     same_version,
 )
@@ -29,6 +31,7 @@ from autohotfix.lanes.pins import (
     pinned_names,
     sync_requirements,
 )
+from autohotfix.lanes.pip import _deps
 from autohotfix.lanes.pip._lane import (
     _PIP_QUIET,
     _T_FP,
@@ -48,6 +51,8 @@ class _Plan:
     py: str
     before: Fingerprint
     changes: tuple[Change, ...]
+    requires: dict[str, tuple[str, ...]] = field(default_factory=dict)  # new requires_dist
+    baseline: tuple[str, ...] = ()  # `pip check` lines before install (0020)
 
 
 def fingerprint(lane: _Lane, name: str, py: str) -> Fingerprint | None:
@@ -95,6 +100,7 @@ def plan(lane: _Lane, row: Row) -> _Plan:
         raise _Stop("did_not_run")
     try:
         items = parse_report(res.stdout)
+        requires = parse_requires(res.stdout)
         lane.artifacts = parse_artifacts(res.stdout)
         installed = before.versions()
         changes = tuple(
@@ -118,7 +124,7 @@ def plan(lane: _Lane, row: Row) -> _Plan:
         lane.step("fingerprint_after_plan", False, "preview changed the target")
         raise _Stop("failed")
     lane.step("fingerprint_after_plan", True, "unchanged")
-    return _Plan(py, before, changes)
+    return _Plan(py, before, changes, requires)
 
 
 def _venv(lane: _Lane) -> str:
@@ -204,10 +210,14 @@ def _decide_phase(
         return lane.result("did_not_run", False, None)
     try:
         p = plan(lane, row)
+        blocked = None
+        if _deps.real_changes(p.changes):  # nothing to install: no range or baseline to check
+            blocked = _deps.blocked_by(lane, p.py, p.changes, p.requires)
+            p = replace(p, baseline=_deps.baseline(lane, p.py))
         facts = _facts(fetcher, p.changes)
         failed = sorted(f"{k[0]}=={k[1]}" for k, v in facts.items() if isinstance(v, LookupFailed))
         lane.step("registry", not failed, "lookup failed: " + ", ".join(failed) if failed else "ok")
-        decision = decide(row, p.changes, facts, now, min_age_h, waivers)
+        decision = decide(row, p.changes, facts, now, min_age_h, waivers, blocked_by=blocked)
         if decision.verdict == "apply":
             lane.step("decide", True, f"apply: {decision.reason}")
             decision = _pin_precheck(lane, decision)

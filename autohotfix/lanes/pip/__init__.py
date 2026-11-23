@@ -11,7 +11,8 @@ An unexpected exception never escapes: did_not_run before the backup is sent, fa
 (all_checks_ran False, marker removal attempted) from then on.
 
 Layout: `_lane` (shared run state, `call`, steps), `_preview` (venv, fingerprints, plan,
-decide phase; writes nothing), `_write` (backup -> install -> verify -> pin sync -> drift).
+decide phase; writes nothing), `_write` (backup -> install -> verify -> dependency check ->
+pin sync -> drift), `_deps` (the range check of decision 0009 and `pip check`, decision 0020).
 """
 
 from __future__ import annotations

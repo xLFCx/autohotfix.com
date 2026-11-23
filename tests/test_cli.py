@@ -163,7 +163,7 @@ def test_did_not_run_exits_2_and_is_recorded(env, capsys):
 
 def test_young_release_is_a_refusal_did_not_run(env, capsys):
     """decision 0002: a too-young release waits; the CLI says did_not_run with the decision."""
-    s = Script().stop_after("fp_after_plan")
+    s = Script().stop_after("pip_check_before")
     env.use(s)
     env.fetcher = FakeFetcher(
         {
