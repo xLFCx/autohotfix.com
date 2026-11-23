@@ -647,3 +647,49 @@ def test_ports_unknown_at_settle_is_not_all_ran():
     assert res.steps[-1].name == "ports" and not res.steps[-1].ok
     assert res.steps[-1].detail == "could not run: listener owners unknown"
     assert c.sleeps == [5.0]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("/usr/bin/env", "-i", "gunicorn", "app:app"),
+        ("/usr/bin/env", "--ignore-environment", "A=1", "gunicorn"),
+        ("env", "-u", "HOME", "gunicorn", "app:app"),
+        ("env", "-uHOME", "gunicorn"),
+        ("env", "--unset=HOME", "B=2", "gunicorn"),
+        ("env", "--unset", "HOME", "gunicorn"),
+        ("env", "-C", "/srv/exampleapp", "gunicorn", "app:app"),
+        ("env", "-C/srv/exampleapp", "gunicorn"),
+        ("env", "--chdir=/srv/exampleapp", "gunicorn"),
+        ("env", "--chdir", "/srv/exampleapp", "gunicorn"),
+        ("env", "-i", "-u", "X", "-C", "/srv", "--", "A=1", "gunicorn"),
+        ("env", "-", "A=1", "gunicorn"),
+        ("env", "-i", "A=1", "/usr/bin/python3", "-m", "gunicorn"),
+    ],
+)
+def test_server_package_skips_env_options(argv):
+    """Final review M5: env's own options are skipped to find the server program."""
+    p = plan_pickup(GRACEFUL, state(*argv), frozenset({"gunicorn"}))
+    assert p.action == "restart" and "server package gunicorn changed" in p.reason
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("env", "-S", "gunicorn app:app"),
+        ("env", "--split-string=gunicorn app:app"),
+        ("env", "--split-string", "gunicorn app:app"),
+        ("env", "-Sgunicorn app:app"),
+        ("env", "-i", "-S", "gunicorn app:app"),
+        ("env", "-u"),
+        ("env", "-C"),
+        ("env", "--frobnicate", "gunicorn"),
+        ("env", "A=1", "-u", "X", "gunicorn"),
+    ],
+)
+def test_server_package_unknown_for_split_string_or_odd_env(argv):
+    """Final review M5: `env -S` re-splits its argument (unsupported), a missing option
+    value or an unknown env option: the server cannot be told (None)."""
+    from autohotfix.pickup.run import _server_package
+
+    assert _server_package(argv) is None

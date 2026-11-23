@@ -36,6 +36,11 @@ _PYTHON_RE = re.compile(r"python(3(\.\d+t?)?)?")
 _ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
 # Interpreter options whose value is the NEXT argument (so it is not the script path).
 _PY_OPT_WITH_VALUE = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+# env(1) options that can be skipped to reach the command (final review M5).
+_ENV_FLAGS = frozenset({"-i", "--ignore-environment", "-"})
+_ENV_OPT_WITH_VALUE = frozenset({"-u", "--unset", "-C", "--chdir"})
+_ENV_SHORT_WITH_VALUE = frozenset({"-u", "-C"})
+_ENV_LONG_EQ = ("--unset=", "--chdir=")
 _CMD_TIMEOUT = 120.0
 _SYSTEMCTL_TIMEOUT = 60.0
 _VERIFY_DEADLINE = 30.0
@@ -84,19 +89,54 @@ def _split(unit: str, what: str, text: str) -> tuple[str, ...]:
     return argv
 
 
+def _after_env(argv: list[str]) -> list[str] | None:
+    """The command after ``env``'s own options and ``VAR=val`` arguments, or None when it
+    cannot be told: ``-S``/``--split-string`` (env re-splits a string: unsupported), an
+    option missing its value, or an option this parser does not know.
+
+    Like env(1): options first (up to ``--`` or the first non-option), then assignments,
+    then the command."""
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            i += 1
+            break
+        if arg in _ENV_FLAGS:
+            i += 1
+        elif arg in _ENV_OPT_WITH_VALUE:
+            if i + 1 >= len(argv):
+                return None
+            i += 2
+        elif arg.startswith(_ENV_LONG_EQ) or (arg[:2] in _ENV_SHORT_WITH_VALUE and len(arg) > 2):
+            i += 1  # --unset=NAME, --chdir=DIR, -uNAME, -CDIR
+        elif arg.startswith("-"):
+            return None  # -S/--split-string, or an option we do not know
+        else:
+            break
+    while i < len(argv) and _ENV_ASSIGN_RE.fullmatch(argv[i]):
+        i += 1
+    rest = argv[i:]
+    if rest and rest[0].startswith("-"):
+        return None  # env would run a command literally named like an option
+    return rest
+
+
 def _server_package(exec_argv: tuple[str, ...]) -> str | None:
     """The normalised package name of the unit's server program, if it can be told.
 
-    A leading ``env`` and its ``VAR=val`` arguments are skipped. For a Python interpreter
+    A leading ``env``, its options (``-i``, ``-u NAME``, ``-C DIR`` and their long forms)
+    and its ``VAR=val`` arguments are skipped; ``env -S`` makes it unknown (None). For a Python interpreter
     (python, python3, python3.N, python3.Nt) the server is the top-level module after
     ``-m``, or else the basename of the script (``.py`` dropped); interpreter options are
     scanned only up to the first argument that is not an option.
     """
     argv = list(exec_argv)
     if argv and posixpath.basename(argv[0]) == "env":
-        argv = argv[1:]
-        while argv and _ENV_ASSIGN_RE.fullmatch(argv[0]):
-            argv = argv[1:]
+        rest = _after_env(argv[1:])
+        if rest is None:
+            return None
+        argv = rest
     if not argv:
         return None
     name = posixpath.basename(argv[0])
