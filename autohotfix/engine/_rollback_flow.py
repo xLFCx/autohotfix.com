@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The rollback path of one change (decision 0022): old version and manifest back, then the
-SAME pickup on the old code for every unit whose pickup acted (precheck included, with a
-fresh probe as `before`), and a verify-only check (active if it was active + health) for
-every unit that did not act. Proven only when all of it is ok (decision 0026).
+SAME pickup on the old code for every unit whose pickup acted (precheck included), and a
+verify-only check for every unit that did not act. Proven only when all of it is ok
+(decision 0026).
+
+What the old code must restore comes from the PRE-CHANGE probe (final review I3): the
+listeners it had, and whether it was active. The re-pickup's `before` is a fresh probe
+(MainPID and start time, so a new process can be told apart) with the pre-change ports; a
+forward pickup that left the unit down must not shrink what the rollback has to prove.
 
 Never raises. Each unit's steps are recorded as ``<unit>: <step>``; the first step,
 ``cause``, says why the rollback ran.
@@ -12,7 +17,7 @@ Never raises. Each unit's steps are recorded as ``<unit>: <step>``; the first st
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from autohotfix.config.access import health_for
 from autohotfix.config.model import Config, Host, Tree, Unit
@@ -59,7 +64,7 @@ def rollback_and_reverify(
     for i, u in enumerate(units):
         acted = i < len(pickups) and pickups[i].acted and i < len(plans)
         try:
-            p = _repickup(ctx, u, plans[i]) if acted else _verify_only(ctx, u, states[i])
+            p = _repickup(ctx, u, plans[i], states[i]) if acted else _verify_only(ctx, u, states[i])
         except Exception as e:  # noqa: BLE001 - recorded as a check that could not run
             p = PickupResult(False, False, False, (Step("verify", False, _exc(e)),))
         steps += [Step(f"{u.name}: {s.name}", s.ok, s.detail) for s in p.steps]
@@ -68,22 +73,26 @@ def rollback_and_reverify(
     return ok, ran, tuple(steps)
 
 
-def _repickup(ctx: Ctx, u: Unit, plan: PickupPlan) -> PickupResult:
+def _repickup(ctx: Ctx, u: Unit, plan: PickupPlan, pre: UnitState) -> PickupResult:
     try:
         fresh = probe_unit(ctx.runner, u.name)
     except ProbeFailed as e:
         return PickupResult(
             False, False, False, (Step("probe", False, f"could not probe: {e.reason}"),)
         )
+    before = replace(fresh, ports=pre.ports, ports_known=pre.ports_known)
     health = health_for(ctx.cfg, ctx.host.id, u.name)
-    return run_pickup(ctx.runner, plan, ctx.tree.owner, fresh, health, ctx.sleep, ctx.clock)
+    return run_pickup(ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock)
 
 
 def _verify_only(ctx: Ctx, u: Unit, before: UnitState) -> PickupResult:
-    """Nothing was restarted for this unit: active (if it was before the change) + health."""
+    """Nothing was restarted for this unit: if it was active before the change, it must be
+    active, listening on its pre-change ports, and pass its health checks."""
     plan = PickupPlan(u.name, "none", None, None, None, "verify on the old code")
     health = health_for(ctx.cfg, ctx.host.id, u.name)
-    return run_pickup(ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock)
+    return run_pickup(
+        ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock, check_ports=True
+    )
 
 
 def hold_reason(steps: tuple[Step, ...]) -> str:

@@ -288,12 +288,16 @@ def _verify(
     sleep: Callable[[float], None],
     clock: Callable[[], float],
     acted: bool,
+    check_ports: bool = False,
 ) -> tuple[list[Step], bool]:
-    """Returns (steps, all_checks_ran). Raises _Abort when a probe cannot run."""
+    """Returns (steps, all_checks_ran). Raises _Abort when a probe cannot run.
+
+    Listeners are required back after an action, and also for a `none` plan when
+    ``check_ports`` is set (the rollback's verify of a unit that did not act)."""
     if plan.action == "none" and before.active != "active":
         return [Step("verify", True, "unit was not active before; nothing to check")], True
     new_proc = plan.action in ("restart", "drain")
-    want_ports = plan.action != "none"
+    want_ports = plan.action != "none" or check_ports
     ran = True
     steps: list[Step] = []
     if want_ports and not before.ports_known:
@@ -342,8 +346,12 @@ def run_pickup(
     health: tuple[Health, ...],
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    check_ports: bool = False,
 ) -> PickupResult:
     """Precheck, act, verify. Never raises.
+
+    ``check_ports``: a `none` plan also requires ``before.ports`` to be listening (used by
+    the rollback's verify-only path; an action always requires them).
 
     - precheck rc != 0: ok=False, acted=False, all_checks_ran=True (decision 0016: a
       determined refusal; nothing was sent).
@@ -395,7 +403,7 @@ def run_pickup(
             # old process outlived `secs` is not this: verify runs and names it.)
             return PickupResult(False, False, acted, tuple(steps))
         # 3. verify (decision 0019).
-        vsteps, ran = _verify(runner, plan, before, health, sleep, clock, acted)
+        vsteps, ran = _verify(runner, plan, before, health, sleep, clock, acted, check_ports)
         steps.extend(vsteps)
     except _Abort as e:
         if not e.recorded:

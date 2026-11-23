@@ -460,3 +460,46 @@ def test_unexpected_exception_before_any_write_is_did_not_run(monkeypatch):
     res, r = go([*preflight(), *probe()])
     assert res.outcome == "did_not_run" and res.refused and "kaboom" in res.refused
     assert _writes(r) == []
+
+
+VERIFY_PROBES = 31  # _verify polls 1 s apart up to its 30 s deadline
+
+
+def test_rollback_repickup_requires_the_pre_change_listeners():
+    """Final review I3 (reviewer's probe): a restart unit with no health check; the new code
+    came up but not on 8080, so the forward pickup failed. On the old code the unit is
+    active again but still not on 8080. The re-pickup's `before` must carry the PRE-CHANGE
+    listeners, not the fresh probe's empty set: the rollback is not proven and the host is
+    held."""
+    cfg = mk_cfg([mk_unit(health=())])
+    fwd = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (["systemctl", "restart", "--", UNIT], None, ok()),
+        *probe(pid=200, mono=2000, port=9999) * VERIFY_PROBES,
+    ]
+    back = [
+        *rollback(),
+        *probe(pid=200, mono=2000, port=9999),  # the fresh probe before the re-pickup
+        (PRECHECK_ARGV, OWNER, ok()),
+        (["systemctl", "restart", "--", UNIT], None, ok()),
+        *probe(pid=300, mono=3000, port=9999) * VERIFY_PROBES,
+    ]
+    res, r = go([*preflight(), *probe(), *preview(), *lane(), *fwd, *back], cfg=cfg)
+    assert res.outcome == "failed"
+    assert res.rollback == "failed" and res.host_hold is True
+    bad = [s for s in res.rollback_steps if s.name == f"{UNIT}: unit" and not s.ok]
+    assert bad and "8080" in bad[0].detail
+    assert len(_restarts(r)) == 2
+
+
+def test_rollback_verify_only_requires_the_pre_change_listeners():
+    """Final review I3: a unit that never acted is verified on the old code against its
+    PRE-CHANGE state: it was active on 8080, so it must be listening on 8080 again."""
+    res, _r = go(
+        [*preflight(), *probe(), *preview(), *lane(dep_fail_lane()), *rollback(manifest=False),
+         *probe(port=9999) * VERIFY_PROBES, curl()]
+    )  # fmt: skip
+    assert res.outcome == "failed"
+    assert res.rollback == "failed" and res.host_hold is True
+    bad = [s for s in res.rollback_steps if s.name == f"{UNIT}: unit" and not s.ok]
+    assert bad and "8080" in bad[0].detail
