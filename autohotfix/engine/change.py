@@ -129,12 +129,25 @@ def run_pip_change(
     tag: str,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    on_write_start: Callable[[], None] | None = None,
 ) -> ChangeResult:
+    """``on_write_start`` is called once, immediately before ``apply_pip`` (the first
+    write). The CLI records a `change_started` row there, so a process that dies mid-change
+    leaves a trace that holds the host (final review I5). If it raises, nothing is written:
+    did_not_run."""
     ctx = Ctx(runner, cfg, host, tree, sleep, clock)
     try:
         ready = _before_any_write(ctx, row, fetcher, now, waivers)
         if isinstance(ready, ChangeResult):
             return ready
+    except Exception as e:  # noqa: BLE001 - nothing was written yet
+        return _refused(f"unexpected error before any write: {_exc(e)}", False)
+    if on_write_start is not None:
+        try:
+            on_write_start()
+        except Exception as e:  # noqa: BLE001 - no trace of the start: do not write
+            return _refused(f"could not record the change start: {_exc(e)}", False)
+    try:
         min_age = cfg.global_.min_release_age_h
         res = apply_pip(runner, tree, row, fetcher, now, min_age, waivers, tag)
     except Exception as e:  # noqa: BLE001 - nothing was written yet

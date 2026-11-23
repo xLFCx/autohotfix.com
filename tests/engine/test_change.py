@@ -516,3 +516,51 @@ def test_inactive_unit_is_not_picked_up_and_the_change_passes(kind):
     assert p.ok and not p.acted
     assert [c for c in r.calls if c.argv[0] == "systemctl" and c.argv[1] != "show"] == []
     assert [c for c in r.calls if c.argv == PRECHECK_ARGV or c.argv[0] == "curl"] == []
+
+
+def _go_with_start(script, on_write_start, cfg=None):
+    config, host, tree = cfg or mk_cfg()
+    r = FakeRunner(script)
+    c = Clock()
+    res = run_pip_change(
+        r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
+        sleep=c.sleep, clock=c.now, on_write_start=on_write_start,
+    )  # fmt: skip
+    r.assert_done()
+    return res, r
+
+
+def test_on_write_start_is_called_once_right_before_the_lane_writes():
+    """Final review I5: the caller records `change_started` immediately before apply_pip."""
+    seen: list[int] = []
+    runner_box: list[FakeRunner] = []
+
+    def started():
+        seen.append(len(runner_box[0].calls))
+
+    script = [*preflight(), *probe(), *preview(), *lane(), *restart()]
+    config, host, tree = mk_cfg()
+    r = FakeRunner(script)
+    runner_box.append(r)
+    c = Clock()
+    res = run_pip_change(
+        r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
+        sleep=c.sleep, clock=c.now, on_write_start=started,
+    )  # fmt: skip
+    r.assert_done()
+    assert res.outcome == "passed"
+    n_before = len(preflight()) + len(probe()) + len(preview())
+    assert seen == [n_before]
+
+
+def test_on_write_start_failure_is_did_not_run_and_writes_nothing():
+    """Final review I5: if the start cannot be recorded, the change does not proceed."""
+
+    def started():
+        raise OSError("database is locked")
+
+    res, r = _go_with_start([*preflight(), *probe(), *preview()], started)
+    assert res.outcome == "did_not_run" and res.rollback == "not_needed"
+    assert res.refused is not None and "database is locked" in res.refused
+    assert "record the change start" in res.refused
+    assert _writes(r) == [] and res.host_hold is False

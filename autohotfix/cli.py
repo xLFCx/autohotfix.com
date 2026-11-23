@@ -4,7 +4,8 @@
 list and release host holds.
 
 Apply mode runs `run_pip_change` (refusals, preview, install, pickup, verify, rollback) and
-records a `change_pip` row; preview mode (--plan-only) runs `preview_pip` only and records
+records a `change_started` row immediately before the first write (if that append fails,
+nothing is written: did_not_run) and a `change_pip` row at the end; preview mode (--plan-only) runs `preview_pip` only and records
 `lane_pip_plan`. A rollback that is not proven also appends a `host_hold` row (decision
 0026). Every `lane pip` run first checks for an open hold on the host (the latest
 `host_hold` row with no later `host_hold_release` row, by ledger id) and exits 2 "host held
@@ -48,7 +49,7 @@ from autohotfix.engine.decide import Row, Waivers
 from autohotfix.lanes.pip import preview_pip
 from autohotfix.lanes.result import LaneResult
 from autohotfix.registry import Fetcher, UrllibFetcher
-from autohotfix.state.holds import HOLD, RELEASE, open_holds
+from autohotfix.state.holds import HOLD, RELEASE, STARTED, open_holds
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Runner, SshRunner
 from autohotfix.versions import InvalidVersion, Version, normalize_name
@@ -237,6 +238,7 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
             res = run_pip_change(
                 runner, cfg, host, tree, row, _make_fetcher(), now, Waivers(), tag,
                 sleep=_sleep, clock=_clock,
+                on_write_start=lambda: _record_start(a.state, host.id, tag, tree.path),
             )  # fmt: skip
     except Exception as e:  # noqa: BLE001 - never a traceback exit 1
         msg = f"{type(e).__name__}: {e}"
@@ -255,6 +257,18 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
         return _broken_payload(res, kind, f"{type(e).__name__}: {e}", host.id, tag)
     payload["_kind"] = kind
     return _EXIT[payload["outcome"]], payload, None
+
+
+def _record_start(state: Path, host_id: str, tag: str, tree: str) -> None:
+    """Final review I5: the `change_started` row, appended immediately before the first
+    write. Until the change row with the same host and tag follows, it holds the host
+    (state/holds.py), so a process that dies mid-change leaves the host held. Raises when
+    the row cannot be appended: the change then does not proceed."""
+    store = Store(state)
+    try:
+        store.ledger_append(STARTED, host_id, {"host": host_id, "tag": tag, "tree": tree})
+    finally:
+        store.close()
 
 
 def _held(state: Path, host_id: str) -> str:

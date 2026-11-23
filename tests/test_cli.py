@@ -350,7 +350,9 @@ class _BrokenStore:
     def ledger(self, *a, **k):
         return [LedgerRow(1, "2026-11-23T00:00:00+00:00", "config_bootstrap", None, {})]
 
-    def ledger_append(self, *a, **k):
+    def ledger_append(self, kind, *a, **k):
+        if kind == "change_started":  # these tests are about the change row at the end
+            return 1
         raise OSError("disk full")
 
     def close(self):
@@ -860,3 +862,71 @@ def test_foreign_state_file_is_refused_untouched(env, capsys, make):
         assert (bad.read_bytes(), os.stat(bad).st_mode) == before
         for suffix in ("-wal", "-shm", "-journal"):
             assert not (env.tmp / f"other.db{suffix}").exists(), suffix
+
+
+def test_change_started_row_precedes_the_change_row_and_holds_nothing(env, capsys):
+    """Final review I5: an apply records `change_started` {host, tag, tree} before the first
+    write; the change row closes it, so no hold is left."""
+    code, _, _ = _run(env, capsys)
+    assert code == 0
+    s = Store(env.state)
+    try:
+        kinds = [(r.kind, r.payload) for r in s.ledger() if r.kind.startswith("change_")]
+    finally:
+        s.close()
+    assert kinds[0] == ("change_started", {"host": "web1", "tag": "run-7", "tree": TREE})
+    assert [k for k, _ in kinds] == ["change_started", "change_pip"]
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    assert code == 0 and json.loads(out) == []
+
+
+def test_process_dying_mid_change_holds_the_host(env, capsys, monkeypatch):
+    """Final review I5: the process stops after the start was recorded and before the
+    change row: the next run is refused until a person releases the host."""
+    real = cli.run_pip_change
+
+    def dies(*a, **k):
+        k["on_write_start"]()
+        raise KeyboardInterrupt  # SIGINT / the process killed mid-change
+
+    monkeypatch.setattr(cli, "run_pip_change", dies)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(env.argv())
+    capsys.readouterr()
+    assert env.rows() == []
+    monkeypatch.setattr(cli, "run_pip_change", real)
+    env.use([])
+    code, _, err = _run(env, capsys)
+    assert code == 2 and "change run-7 started and never finished" in err
+    assert env.runner.calls == []
+    code, _, _ = _hold(
+        env, capsys, "release", "--state", str(env.state), "--host", "web1",
+        "--by", "op", "--reason", "venv checked by hand",
+    )  # fmt: skip
+    assert code == 0
+    env.use(change())
+    code, _, _ = _run(env, capsys)  # the same tag again: its own change row closes it
+    assert code == 0
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    assert code == 0 and json.loads(out) == []
+
+
+class _NoStartStore(_FlakyStore):
+    def ledger_append(self, kind, host_id, payload):
+        if kind == "change_started":
+            raise OSError("disk full")
+        return self._s.ledger_append(kind, host_id, payload)
+
+
+def test_change_start_not_recorded_is_did_not_run_and_writes_nothing(env, capsys, monkeypatch):
+    """Final review I5: if the start row cannot be appended, nothing is written on the host."""
+    monkeypatch.setattr(cli, "Store", _NoStartStore)
+    env.use([*preflight(), *probe(), *preview()])
+    code, out, _err = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 2 and doc["outcome"] == "did_not_run"
+    assert "could not record the change start" in doc["refused"] and "disk full" in doc["refused"]
+    env.runner.assert_done()
+    writes = [c for c in env.runner.calls if c.argv[0] in ("cp", "tee", "touch", "rm")]
+    assert writes == [] and not any("--no-deps" in c.argv for c in env.runner.calls)
+    assert _ledger(env, "change_started") == []
