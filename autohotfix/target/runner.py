@@ -10,11 +10,13 @@ environment.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shlex
 import stat
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -88,7 +90,17 @@ class SshRunner:
 
     The target user's login shell must be POSIX-compatible (sh/bash/dash/zsh):
     OpenSSH hands the remote string to it. A remote command that exits 255 is
-    indistinguishable from an ssh failure and raises TargetUnreachable.
+    indistinguishable from an ssh failure and raises TargetUnreachable, except
+    that a 255 arriving after the requested timeout has elapsed is reported as
+    timed_out. A command that itself exits 124 or 137 is also reported as
+    timed_out (conservative: "may have partly run").
+
+    The command runs as ``sh -c 'timeout -k 5 "$@"; exit $?'`` so a shell outlives
+    ``timeout``'s process group: when the -k grace expires and the group is
+    SIGKILLed, the shell still reports exit 137 instead of sshd reporting a signal
+    (which would surface as ssh 255). The sudo path (non-root ssh user) relies on
+    sudo not allocating a pty so that timeout's group signal reaches the command;
+    that is not lab-verified (the lab is root-only).
     """
 
     def __init__(
@@ -103,8 +115,11 @@ class SshRunner:
         st = Path(key_path).stat()
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"key is not a regular file: {key_path}")
-        if stat.S_IMODE(st.st_mode) != 0o600:
-            raise ValueError(f"key mode must be 600, is {stat.S_IMODE(st.st_mode):o}")
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            raise ValueError(
+                f"key must not be accessible by group/other (0600 or 0400), mode is "
+                f"{stat.S_IMODE(st.st_mode):o}"
+            )
         self.host = host
         self.key_path = Path(key_path)
         self.known_hosts = Path(known_hosts)
@@ -133,7 +148,9 @@ class SshRunner:
         home: str | None = None,
     ) -> Result:
         _check(argv, as_user, home)
-        tmo = ["timeout", "-k", "5", str(max(1, int(timeout)))]
+        if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(f"timeout must be a finite number > 0: {timeout!r}")
+        tmo = ["sh", "-c", 'timeout -k 5 "$@"; exit $?', "sh", str(math.ceil(timeout))]
         home_wrap = ["env", "HOME=" + home] if home is not None else []
         wrapped = [
             "env", "-i", f"PATH={REMOTE_PATH}", "LANG=C.UTF-8",
@@ -151,12 +168,13 @@ class SshRunner:
             "-l", self.host.ssh_user, "--", self.host.addr, remote,
         ]  # fmt: skip
         kw: dict = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
+        t0 = time.monotonic()
         try:
             cp = subprocess.run(
                 cmd,
                 check=False,
                 capture_output=True,
-                timeout=timeout + 15,
+                timeout=timeout + self.connect_timeout + 5 + 10,
                 **kw,
                 env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
             )
@@ -164,6 +182,8 @@ class SshRunner:
             out = e.stdout if isinstance(e.stdout, bytes) else b""
             return Result(-1, out, b"timeout", True)
         if cp.returncode in _REMOTE_TIMEOUT_RCS:
+            return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
+        if cp.returncode == 255 and time.monotonic() - t0 >= timeout:
             return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
         if cp.returncode == 255:
             raise TargetUnreachable(self.host.id, cp.stderr.decode("utf-8", "replace"))

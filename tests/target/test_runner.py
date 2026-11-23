@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import shlex
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 from autohotfix.config.model import Apt, Host, Windows
 from autohotfix.target.runner import FakeRunner, Result, SshRunner, TargetUnreachable
 
-TW = ["timeout", "-k", "5", "120"]
+TW = ["sh", "-c", 'timeout -k 5 "$@"; exit $?', "sh", "120"]
 PATHV = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -141,8 +142,14 @@ def test_stdin_devnull_when_no_input(monkeypatch, keys):
 def test_local_timeout_has_margin_and_remote_timeout_exit(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host(), *keys).run(["id"], timeout=30)
-    assert cap.calls[0][1]["timeout"] == 45
-    assert shlex.split(cap.calls[0][0][-1])[4:8] == ["timeout", "-k", "5", "30"]
+    assert cap.calls[0][1]["timeout"] == 30 + 10 + 5 + 10
+    assert shlex.split(cap.calls[0][0][-1])[4:9] == [
+        "sh",
+        "-c",
+        'timeout -k 5 "$@"; exit $?',
+        "sh",
+        "30",
+    ]
     for rc in (124, 137):
         patch(monkeypatch, result=subprocess.CompletedProcess([], rc, b"p", b""))
         r = SshRunner(make_host(), *keys).run(["id"])
@@ -242,7 +249,7 @@ def test_timeout_result(monkeypatch, keys):
 def test_timeout_and_input_passed(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host(), *keys).run(["cat"], input=b"data", timeout=7.5)
-    assert cap.calls[0][1]["timeout"] == 22.5 and cap.calls[0][1]["input"] == b"data"
+    assert cap.calls[0][1]["timeout"] == 7.5 + 10 + 5 + 10 and cap.calls[0][1]["input"] == b"data"
 
 
 def test_local_env_is_path_only(monkeypatch, keys):
@@ -337,3 +344,39 @@ def test_fake_runner_expected_input():
 def test_fake_runner_validates_argv():
     with pytest.raises(ValueError):
         FakeRunner([]).run(["a\0"])
+
+
+def test_timeout_ceil(monkeypatch, keys):
+    cap = patch(monkeypatch)
+    SshRunner(make_host(), *keys).run(["id"], timeout=2.1)
+    assert shlex.split(cap.calls[0][0][-1])[8] == "3"
+
+
+@pytest.mark.parametrize("bad", [0, -1, float("inf"), float("nan")])
+def test_bad_timeout(monkeypatch, keys, bad):
+    cap = patch(monkeypatch)
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), *keys).run(["id"], timeout=bad)
+    assert cap.calls == []
+
+
+def test_255_after_timeout_elapsed_is_timed_out(monkeypatch, keys):
+    patch(monkeypatch, result=subprocess.CompletedProcess([], 255, b"o", b"killed"))
+    ticks = iter([100.0, 103.5])
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    r = SshRunner(make_host(), *keys).run(["id"], timeout=3)
+    assert r.timed_out and r.rc == -1 and r.stdout == b"o"
+
+
+def test_255_quickly_is_unreachable(monkeypatch, keys):
+    patch(monkeypatch, result=subprocess.CompletedProcess([], 255, b"", b"refused"))
+    ticks = iter([100.0, 100.2])
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    with pytest.raises(TargetUnreachable):
+        SshRunner(make_host(), *keys).run(["id"], timeout=3)
+
+
+def test_key_mode_0400_ok(keys):
+    k, kh = keys
+    k.chmod(0o400)
+    SshRunner(make_host(), k, kh)
