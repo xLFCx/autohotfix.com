@@ -38,3 +38,7 @@ class LaneResult:
     manifest_restored: bool | None = None
     # normalised name -> download URL from pip's dry-run report (string URLs only).
     artifacts: dict[str, str] = field(default_factory=dict)
+
+    # Holds dicts, so it can never be hashed. Said explicitly: a frozen dataclass would
+    # otherwise generate a __hash__ that only fails when called.
+    __hash__ = None  # type: ignore[assignment]

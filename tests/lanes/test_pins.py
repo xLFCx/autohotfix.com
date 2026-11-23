@@ -256,3 +256,24 @@ def test_equal_version_is_not_rewritten_cosmetically():
         "x==1\nother==1.0  # c\n",
         [],
     )
+
+
+# ---- plan 3 task 3: helpers for the pre-write pin check
+
+
+def test_pinned_names_lists_normalised_eq_pins_only():
+    from autohotfix.lanes.pins import pinned_names
+
+    text = (
+        "\ufeffFlask[async]==3.0\nMy_Pkg == 1.0 ; python_version>'3'\nrange>=1\n# x==1\nzed===1.0\n"
+    )
+    assert pinned_names(text) == frozenset({"flask", "my-pkg"})
+
+
+def test_first_include_line_finds_requirement_and_constraint_lines():
+    from autohotfix.lanes.pins import first_include_line
+
+    assert first_include_line("a==1\n  -r base.txt\n-c x\n") == "-r base.txt"
+    assert first_include_line("a==1\n--constraint=c.txt\r\n") == "--constraint=c.txt"
+    assert first_include_line("--requirement b.txt") == "--requirement b.txt"
+    assert first_include_line("a==1\n--index-url https://x\n# -r no\n") is None

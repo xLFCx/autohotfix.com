@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Host holds in the ledger (decision 0026).
+
+A hold is opened by a `host_hold` row, by any change row (a kind starting with `change_`,
+e.g. `change_pip`) whose payload says `host_hold: true`, or by a `change_started` row that no
+LATER change result row (any other `change_*` kind) with the same host and tag follows. The
+second kind is a backstop for when the `host_hold` append itself failed; the third is the
+trace of a process that died while its change was writing (final review I5). A later
+`host_hold_release` row for the same host closes it. "Later" is by ledger row id, never by
+timestamp.
+
+One release closes EVERY hold open on that host at that moment. This is intended: a release
+is a person confirming the host as a whole is in a known state (decision 0011 records who
+and why). `since`, `reason` and `tag` come from the first opening row after the host's last
+release that is still open. Runs are refused while a host is held, so later opening rows on
+the same host are the same incident, recorded twice.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from autohotfix.state.store import LedgerRow, Store
+
+HOLD = "host_hold"
+RELEASE = "host_hold_release"
+CHANGE_PREFIX = "change_"
+STARTED = "change_started"
+
+
+@dataclass(frozen=True)
+class Hold:
+    host: str
+    since: str
+    reason: str
+    tag: str | None
+    row_id: int
+
+
+def _tag(p: dict) -> str | None:
+    tag = p.get("tag")
+    return tag if isinstance(tag, str) else None
+
+
+def _opening(row: LedgerRow, p: dict) -> Hold | None:
+    if row.kind == HOLD:
+        reason = p.get("reason")
+    elif row.kind == STARTED:
+        reason = f"change {_tag(p)} started and never finished (process stopped?)"
+    elif row.kind.startswith(CHANGE_PREFIX) and p.get("host_hold") is True:
+        reason = p.get("hold_reason")
+    else:
+        return None
+    return Hold(
+        str(row.host_id),
+        row.at,
+        reason if isinstance(reason, str) and reason else "rollback failed",
+        _tag(p),
+        row.id,
+    )
+
+
+def open_holds(store: Store) -> dict[str, Hold]:
+    """host id -> its open hold, in the order the holds were opened."""
+    open_: dict[str, list[tuple[bool, Hold]]] = {}  # host -> [(is a start, hold)]
+    for row in store.ledger():  # ordered by id
+        if row.host_id is None:
+            continue
+        if row.kind == RELEASE:
+            open_.pop(row.host_id, None)
+            continue
+        p = row.payload if isinstance(row.payload, dict) else {}
+        if row.kind.startswith(CHANGE_PREFIX) and row.kind != STARTED:
+            # a change result row closes the start of the same run (host + tag)
+            tag = _tag(p)
+            held = open_.get(row.host_id, [])
+            held[:] = [(st, h) for st, h in held if not (st and h.tag == tag)]
+        hold = _opening(row, p)
+        if hold is not None:
+            open_.setdefault(row.host_id, []).append((row.kind == STARTED, hold))
+    first = {host: held[0][1] for host, held in open_.items() if held}
+    return dict(sorted(first.items(), key=lambda kv: kv[1].row_id))

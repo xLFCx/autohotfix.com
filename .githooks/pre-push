@@ -57,10 +57,20 @@ scan_tags() { # <ref> <sha>: `git log` peels an annotated tag, so its message an
     [ -n "$t" ] || { echo "pre-push: tag object of $1 names no object (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
   done
 }
+check_commit() { # <ref> <sha>: after peeling tags the object must be a commit. A tree or blob
+  # would upload its content with no commit for the log scans to see. Returns 1 = refused.
+  peeled=$(hgit rev-parse --verify --quiet "$2^{}" 2> "$TMP/err") || { echo "pre-push: git rev-parse failed for $1: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 1; }
+  ptyp=$(hgit cat-file -t "$peeled" 2> "$TMP/err") || { echo "pre-push: git cat-file failed for $1: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 1; }
+  [ "$ptyp" = commit ] && return 0
+  echo "pre-push: $1 points at a $ptyp, not a commit (refused: its content would be pushed unscanned)" >&2
+  bump 1
+  return 1
+}
 while read -r lref lsha rref rsha; do
   [ -n "$lsha" ] || continue
   case $lsha in *[!0]*) ;; *) continue ;; esac   # deleting a ref pushes no commits
   scan_tags "$lref" "$lsha"
+  check_commit "$lref" "$lsha" || continue
   scan_log "history of $lref (messages, authors)" all --format="$FMT" "$lsha"
   case $rsha in *[!0]*) range="$rsha..$lsha" ;; *) range=$lsha ;; esac
   scan_log "added lines $range" added -p --diff-merges=first-parent --format= "$range"

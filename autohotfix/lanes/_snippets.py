@@ -32,3 +32,75 @@ except Exception as e:
     sys.exit(3)
 sys.stdout.write(json.dumps(out) + "\\n")
 """
+
+# argv[1] = JSON {"targets": {name: version}, "replaced": {name: [requires_dist, ...]}}.
+# Decision 0009: for every installed distribution (first found per name wins), take its own
+# Requires-Dist, or replaced[name] when that package is being changed (it is then reported at
+# its target version). A marker is evaluated against this interpreter's environment with
+# extra="" (so an extras-only requirement never applies, `... or extra == "x"` may). One naming a target
+# whose specifier excludes the target version is one blocked entry. Prints ONE JSON line
+#   {"blocked": [[target, dependent, dependent_version, specifier], ...]}
+# with canonical names, sorted and unique. Uses only the stdlib and pip's vendored
+# `packaging`: if that cannot be imported, exit 3; any other error exits 4 (naming the
+# distribution at fault). Writes nothing (the lane also passes -B).
+DEPENDENTS_SNIPPET = """\
+import sys
+sys.dont_write_bytecode = True
+import json
+from importlib import metadata
+try:
+    from pip._vendor.packaging.requirements import Requirement
+    from pip._vendor.packaging.utils import canonicalize_name
+    from pip._vendor.packaging.version import Version
+    from pip._vendor.packaging import markers as _markers
+except Exception as e:
+    sys.stderr.write("pip's vendored packaging is not importable: %r\\n" % (e,))
+    sys.exit(3)
+try:
+    arg = json.loads(sys.argv[1])
+    if not isinstance(arg, dict) or set(arg) != {"targets", "replaced"}:
+        raise ValueError("argument keys are not exactly targets, replaced")
+    targets = {canonicalize_name(k): Version(v) for k, v in arg["targets"].items()}
+    shown = {canonicalize_name(k): str(v) for k, v in arg["targets"].items()}
+    replaced = {}
+    for k, v in arg["replaced"].items():
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            raise ValueError("replaced requirements are not a list of strings")
+        replaced[canonicalize_name(k)] = v
+    env = dict(_markers.default_environment(), extra="")
+    seen = set()
+    blocked = set()
+    for d in metadata.distributions():
+        where = str(getattr(d, "_path", None) or "?")
+        try:
+            md = d.metadata
+            name = md.get("Name") if md is not None else None
+            version = md.get("Version") if md is not None else None
+            if not isinstance(name, str) or not name or not isinstance(version, str) or not version:
+                raise ValueError("distribution without name or version")
+            where = "%s %s (%s)" % (name, version, where)
+            key = canonicalize_name(name)
+            if key in seen:
+                continue
+            seen.add(key)
+            if key in replaced:
+                reqs, version = replaced[key], shown.get(key, version)
+            else:
+                reqs = (md.get_all("Requires-Dist") or []) if md is not None else []
+            for line in reqs:
+                req = Requirement(line)
+                if req.marker is not None and not req.marker.evaluate(env):
+                    continue
+                t = canonicalize_name(req.name)
+                if t not in targets or t == key:
+                    continue
+                if not req.specifier.contains(targets[t], prereleases=True):
+                    blocked.add((t, key, version, str(req.specifier)))
+        except Exception as e:
+            raise ValueError("distribution %s: %r" % (where, e)) from e
+    out = {"blocked": sorted([list(b) for b in blocked])}
+except Exception as e:
+    sys.stderr.write("dependents check failed: %r\\n" % (e,))
+    sys.exit(4)
+sys.stdout.write(json.dumps(out) + "\\n")
+"""

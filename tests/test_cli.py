@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -14,7 +15,21 @@ import pytest
 from autohotfix import cli
 from autohotfix.approve import bootstrap
 from autohotfix.registry import FetchError
-from autohotfix.state.store import Store
+from autohotfix.state.store import LedgerRow, Store
+from autohotfix.target.runner import FakeRunner
+from tests.engine.test_change import (
+    BASE_INSTALLED,
+    HEALTH_TRIES,
+    curl,
+    dep_fail_lane,
+    lane,
+    preflight,
+    preview,
+    probe,
+    restart,
+    rollback,
+    verify_only,
+)
 from tests.lanes.test_pip_lane import (
     UNREACH,
     Cmd,
@@ -42,9 +57,43 @@ def _doc(**host_edits):
     text = json.dumps(_full()).replace("/srv/app", TREE).replace("app-owner", "appowner")
     doc = json.loads(text)
     doc["global"]["min_release_age_h"] = 24
-    doc["hosts"][0]["paused_until"] = None
-    doc["hosts"][0].update(host_edits)
+    h = doc["hosts"][0]
+    h["paused_until"] = None
+    h["web"] = []
+    h["trees"][0]["units"] = ["exampleapp.service"]
+    h["units"] = [
+        {
+            "name": "exampleapp.service",
+            "pickup": "restart",
+            "precheck": "/srv/exampleapp/venv/bin/python -c 'import app'",
+            "health": [{"url": "http://127.0.0.1:8080/healthz", "expect": 200}],
+        },
+        {"name": "site.service", "pickup": "reload"},
+    ]
+    h.update(host_edits)
     return doc
+
+
+def change(lane_script=None, *, pre=None, tail=None):
+    """The whole apply-mode sequence: preflight, unit probe, preview, the lane, the pickup.
+    ``pre`` replaces the preview (lane and tail then default to nothing)."""
+    if pre is not None:
+        return [*preflight(), *probe(), *preview(pre)]
+    return [
+        *preflight(), *probe(), *preview(), *lane(lane_script),
+        *(restart() if tail is None else tail),
+    ]  # fmt: skip
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
 
 
 @pytest.fixture
@@ -60,6 +109,9 @@ def env(tmp_path, monkeypatch):
     bootstrap(cfg, _doc(), "op", s)
     s.close()
     monkeypatch.setattr(cli, "_now", lambda: NOW)
+    clock = Clock()
+    monkeypatch.setattr(cli, "_sleep", clock.sleep)
+    monkeypatch.setattr(cli, "_clock", clock.now)
 
     class E:
         pass
@@ -70,7 +122,7 @@ def env(tmp_path, monkeypatch):
     e.fetcher = good_fetcher()
 
     def use(script):
-        e.runner = script.runner()
+        e.runner = script.runner() if isinstance(script, Script) else FakeRunner(script)
         monkeypatch.setattr(cli, "_make_runner", lambda host, k, h: e.runner)
         monkeypatch.setattr(cli, "_make_fetcher", lambda: e.fetcher)
 
@@ -84,7 +136,7 @@ def env(tmp_path, monkeypatch):
         st.close()
 
     e.reconfig = reconfig
-    use(Script())
+    use(change())
 
     def argv(*extra, tree=TREE, host="web1", pkg=("examplepkg==1.2.3",)):
         a = ["lane", "pip", "--config-dir", str(cfg), "--state", str(state), "--host", host]
@@ -100,12 +152,21 @@ def env(tmp_path, monkeypatch):
     def rows():
         s = Store(state)
         try:
-            return [r for r in s.ledger() if r.kind.startswith("lane_pip")]
+            return [r for r in s.ledger() if r.kind in ("lane_pip_plan", "change_pip")]
         finally:
             s.close()
 
     e.rows = rows
     return e
+
+
+def _backup_fails():
+    return Script().result("backup", ok(rc=1)).stop_after("backup")
+
+
+def _venv_unreachable():
+    c = Script().c
+    return Script().stop_after("probe").set("probe", (c.probe("venv"), "appowner", UNREACH))
 
 
 def _run(env, capsys, *extra, **kw):
@@ -127,14 +188,14 @@ def test_passed_exits_0_with_one_json_object_and_a_ledger_row(env, capsys):
     assert {s["name"] for s in doc["steps"]} >= {"install", "pin_verify"}
     env.runner.assert_done()
     (row,) = env.rows()
-    assert row.kind == "lane_pip" and row.host_id == "web1"
+    assert row.kind == "change_pip" and row.host_id == "web1"
     assert row.payload["outcome"] == "passed"
 
 
 def test_default_tag_is_cli_utc_timestamp(env, capsys):
     """decision 0014: the backup name carries a tag; the default is cli-<UTC stamp>."""
     tag = "cli-20261123120000"
-    env.use(Script(Cmd(tag=tag)))
+    env.use(change(Script(Cmd(tag=tag))))
     a = env.argv()
     i = a.index("--tag")
     code = cli.main(a[:i] + a[i + 2 :])
@@ -145,8 +206,7 @@ def test_default_tag_is_cli_utc_timestamp(env, capsys):
 
 def test_failed_exits_1(env, capsys):
     """decision 0021: failed after the backup is exit 1."""
-    s = Script().result("install", ok(rc=1)).stop_after("install")
-    env.use(s)
+    env.use(change(_backup_fails(), tail=[]))
     code, out, _ = _run(env, capsys)
     assert code == 1 and json.loads(out)["outcome"] == "failed"
     assert env.rows()[0].payload["outcome"] == "failed"
@@ -154,8 +214,7 @@ def test_failed_exits_1(env, capsys):
 
 def test_did_not_run_exits_2_and_is_recorded(env, capsys):
     """decision 0021: a lane that could not run is exit 2, never 1."""
-    c = Script().c
-    env.use(Script().stop_after("probe").set("probe", (c.probe("venv"), "appowner", UNREACH)))
+    env.use(change(pre=_venv_unreachable()))
     code, out, _ = _run(env, capsys)
     assert code == 2 and json.loads(out)["outcome"] == "did_not_run"
     assert env.rows()[0].payload["outcome"] == "did_not_run"
@@ -163,8 +222,7 @@ def test_did_not_run_exits_2_and_is_recorded(env, capsys):
 
 def test_young_release_is_a_refusal_did_not_run(env, capsys):
     """decision 0002: a too-young release waits; the CLI says did_not_run with the decision."""
-    s = Script().stop_after("fp_after_plan")
-    env.use(s)
+    env.use(change(pre=Script().stop_after("fp_after_plan")))
     env.fetcher = FakeFetcher(
         {
             "https://pypi.org/pypi/examplepkg/1.2.3/json": {
@@ -180,7 +238,7 @@ def test_young_release_is_a_refusal_did_not_run(env, capsys):
 
 
 def _preview_script():
-    return Script().stop_after("fp_after_plan")
+    return Script().stop_after("pre_read")
 
 
 def _no_writes(env):
@@ -251,11 +309,51 @@ def test_preview_unserialisable_payload_is_still_exit_2(env, capsys, monkeypatch
     assert code == 2 and out == "" and "cannot serialise the result" in err
 
 
+def test_payload_error_after_passed_apply_exits_1_and_is_recorded(env, capsys, monkeypatch):
+    """0021/0040: building the payload failed AFTER apply_pip returned: something may have
+    been written, so exit 1 (never 2); the ledger row keeps the lane's outcome + the error."""
+
+    def bad(res):
+        raise ValueError("cannot build")
+
+    monkeypatch.setattr(cli, "_payload", bad)
+    code, out, err = _run(env, capsys)
+    assert code == 1 and "Traceback" not in err
+    assert "cannot build" in err
+    env.runner.assert_done()
+    row = env.rows()[0].payload
+    assert row["outcome"] == "passed"
+    assert row["mode"] == "apply"
+    assert row["payload_error"] == "ValueError: cannot build"
+    assert json.loads(out)["payload_error"] == "ValueError: cannot build"
+
+
+def test_payload_error_keeps_the_lane_outcome_category(env, capsys, monkeypatch):
+    """0021: a failed apply stays 1; an apply that did_not_run (nothing written) stays 2."""
+
+    def bad(res):
+        raise ValueError("cannot build")
+
+    monkeypatch.setattr(cli, "_payload", bad)
+    env.use(change(_backup_fails(), tail=[]))
+    code, _out, _err = _run(env, capsys)
+    assert code == 1 and env.rows()[-1].payload["outcome"] == "failed"
+    env.use(change(pre=_venv_unreachable()))
+    code, _out, _err = _run(env, capsys)
+    assert code == 2 and env.rows()[-1].payload["outcome"] == "did_not_run"
+    assert env.rows()[-1].payload["payload_error"] == "ValueError: cannot build"
+
+
 class _BrokenStore:
     def __init__(self, path):
         pass
 
-    def ledger_append(self, *a, **k):
+    def ledger(self, *a, **k):
+        return [LedgerRow(1, "2026-11-23T00:00:00+00:00", "config_bootstrap", None, {})]
+
+    def ledger_append(self, kind, *a, **k):
+        if kind == "change_started":  # these tests are about the change row at the end
+            return 1
         raise OSError("disk full")
 
     def close(self):
@@ -275,7 +373,7 @@ def test_ledger_failure_after_passed_apply_exits_1(env, capsys, monkeypatch):
 def test_ledger_failure_after_failed_apply_exits_1(env, capsys, monkeypatch):
     """I1: a failed apply stays exit 1 when the ledger write also fails."""
     monkeypatch.setattr(cli, "Store", _BrokenStore)
-    env.use(Script().result("install", ok(rc=1)).stop_after("install"))
+    env.use(change(_backup_fails(), tail=[]))
     code, out, err = _run(env, capsys)
     assert code == 1 and json.loads(out)["outcome"] == "failed"
     assert "ledger write failed" in err
@@ -389,7 +487,7 @@ def test_unexpected_exception_is_exit_2_not_a_traceback(env, capsys, monkeypatch
     def boom(*a, **k):
         raise RuntimeError("kaboom")
 
-    monkeypatch.setattr(cli, "apply_pip", boom)
+    monkeypatch.setattr(cli, "run_pip_change", boom)
     code, out, err = _run(env, capsys)
     assert code == 2 and "kaboom" in err and "Traceback" not in err
     assert json.loads(out)["outcome"] == "did_not_run"
@@ -407,11 +505,64 @@ def test_runner_factory_failure_is_exit_2(env, capsys, monkeypatch):
     assert code == 2 and "FileNotFoundError" in err
 
 
+_SSH_USER_TOOLS = {"sh", "systemctl", "find", "ss", "id", "curl"}
+
+
+_PREFLIGHT_SH = ["sh", "-c", 'command -v "$1"', "sh"]
+
+
+def _check_users(calls, tree=TREE, owner="appowner"):
+    for c in calls:
+        if c.as_user is None:
+            assert c.argv[0] in _SSH_USER_TOOLS, c.argv
+            if c.argv[0] == "sh":  # final review M6: only the preflight's exact shape
+                assert len(c.argv) == 5 and c.argv[:4] == _PREFLIGHT_SH, c.argv
+                assert re.fullmatch(r"[a-z][a-z0-9_-]*", c.argv[4]), c.argv
+        touches = any(a == tree or a.startswith(tree + "/") for a in c.argv)
+        drift = c.argv[:2] == ["find", tree] and "-user" in c.argv
+        if touches and not drift:
+            assert c.as_user == owner, c.argv
+
+
 def test_runs_as_the_owner(env, capsys):
-    """decision 0012: every command runs as the tree owner (root only for the drift find)."""
+    """decision 0012: only fixed probe/systemd tools run as the SSH user, and every command
+    naming the tree (or a path under it) runs as the owner, except the root-drift find."""
     _run(env, capsys)
-    users = [c.as_user for c in env.runner.calls]
-    assert users.count(None) == 1 and set(users) - {None} == {"appowner"}
+    _check_users(env.runner.calls)
+    assert any(c.as_user is None for c in env.runner.calls)
+
+
+def test_runs_as_the_owner_check_fires():
+    """The owner check is proven to fire: a root touch in the tree, or a tree command as the
+    SSH user, fails it."""
+    from autohotfix.target.runner import Call
+
+    bad1 = [Call(["touch", "--", f"{TREE}/x"], None, None, 1.0, None)]
+    bad2 = [Call(["cat", "--", f"{TREE}/requirements.txt"], "root", None, 1.0, None)]
+    for bad in (bad1, bad2):
+        with pytest.raises(AssertionError):
+            _check_users(bad)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["sh", "-c", "rm -rf /tmp/x"],
+        ["sh", "-c", 'command -v "$1"', "sh", "curl", "extra"],
+        ["sh", "-c", 'command -v "$1"', "sh", "curl; reboot"],
+        ["sh", "-c", 'command -v "$1"', "bash", "curl"],
+        ["sh", "-c", "command -v $1", "sh", "curl"],
+        ["sh", "/tmp/script.sh"],
+    ],
+)
+def test_ssh_user_sh_is_only_the_preflight_shape(argv):
+    """Final review M6: the only `sh` the SSH user may run is the preflight's
+    `sh -c 'command -v "$1"' sh <tool>`; any other shape fails the owner check."""
+    from autohotfix.target.runner import Call
+
+    _check_users([Call(["sh", "-c", 'command -v "$1"', "sh", "curl"], None, None, 1.0, None)])
+    with pytest.raises(AssertionError):
+        _check_users([Call(argv, None, None, 1.0, None)])
 
 
 def test_module_entrypoint_exits_2_on_bad_args():
@@ -424,3 +575,403 @@ def test_module_entrypoint_exits_2_on_bad_args():
     )
     assert p.returncode == 2 and p.stdout == ""
     assert len(p.stderr.strip().splitlines()) == 1
+
+
+# --------------------------------------------------------------- change + host hold (Task 8)
+
+
+def _held_run():
+    """A dependency check failure after install whose rollback install fails: host held."""
+    bad = {**BASE_INSTALLED, "examplepkg": "1.2.3"}
+    return change(
+        dep_fail_lane(),
+        tail=[*rollback(install_rc=1, manifest=False, installed=bad), *verify_only()],
+    )
+
+
+def _hold(env, capsys, *args):
+    code = cli.main(["hold", *args])
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def _ledger(env, kind):
+    s = Store(env.state)
+    try:
+        return [r for r in s.ledger() if r.kind == kind]
+    finally:
+        s.close()
+
+
+def test_apply_json_carries_the_change_keys(env, capsys):
+    """decisions 0019, 0021: the apply JSON adds pickups, rollback, rollback_steps, refused,
+    host_hold; each pickup names its unit."""
+    code, out, _ = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 0 and doc["outcome"] == "passed"
+    assert doc["rollback"] == "not_needed" and doc["rollback_steps"] == []
+    assert doc["refused"] is None and doc["host_hold"] is False
+    (p,) = doc["pickups"]
+    assert p["unit"] == "exampleapp.service" and p["ok"] and p["acted"]
+    assert any(st["name"] == "restart" for st in p["steps"])
+    assert _ledger(env, "host_hold") == []
+
+
+def test_health_failure_rolls_back_and_exits_1(env, capsys):
+    """decision 0022: a failed health check after the restart is rolled back; exit 1."""
+    bad = restart(health=None) + [curl("503")] * HEALTH_TRIES
+    tail = [*bad, *rollback(), *probe(pid=200, mono=2000), *restart(pid=300, mono=3000)]
+    env.use(change(tail=tail))
+    code, out, _ = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 1 and doc["outcome"] == "failed"
+    assert doc["rollback"] == "ok" and doc["host_hold"] is False
+    env.runner.assert_done()
+
+
+def test_unit_not_found_is_refused_exit_2(env, capsys):
+    """Review Focus 4: an unknown unit is refused before any write; exit 2, reason in JSON."""
+    env.use([*preflight(), *probe(active="inactive", load="not-found")])
+    code, out, _ = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 2 and "not found on host" in doc["refused"]
+    env.runner.assert_done()
+
+
+def test_failed_rollback_holds_the_host_until_released(env, capsys):
+    """decision 0026: a failed rollback holds the host; every later run (preview too) is
+    refused before any command, until a person releases it with who and why (0011)."""
+    env.use(_held_run())
+    code, out, _ = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 1 and doc["host_hold"] is True and doc["rollback"] == "failed"
+    env.runner.assert_done()
+    (hold,) = _ledger(env, "host_hold")
+    assert hold.host_id == "web1"
+    assert hold.payload["host"] == "web1" and hold.payload["tag"] == "run-7"
+    assert "rollback_install" in hold.payload["reason"] and "\n" not in hold.payload["reason"]
+
+    for extra in ((), ("--plan-only",)):
+        env.use([])
+        code, out, err = _run(env, capsys, *extra)
+        assert code == 2 and f"host held since {hold.at}" in err
+        assert hold.payload["reason"] in err
+        assert env.runner.calls == []
+
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    assert code == 0
+    assert json.loads(out) == [
+        {"host": "web1", "since": hold.at, "reason": hold.payload["reason"], "tag": "run-7"}
+    ]
+
+    base = ["release", "--state", str(env.state), "--host", "web1"]
+    with pytest.raises(SystemExit) as ei:
+        cli.main(["hold", *base, "--by", "op"])  # no --reason
+    assert ei.value.code == 2
+    for by, reason in (("  ", "verified"), ("op", " ")):
+        code, _, err = _hold(env, capsys, *base, "--by", by, "--reason", reason)
+        assert code == 2 and err
+    assert _ledger(env, "host_hold_release") == []
+
+    code, _, _ = _hold(env, capsys, *base, "--by", "op", "--reason", "venv verified by hand")
+    assert code == 0
+    (rel,) = _ledger(env, "host_hold_release")
+    assert rel.host_id == "web1"
+    assert rel.payload == {"host": "web1", "by": "op", "reason": "venv verified by hand"}
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    assert code == 0 and json.loads(out) == []
+
+    env.use(Script().stop_after("pre_read"))
+    code, _, _ = _run(env, capsys, "--plan-only")
+    assert code == 0
+
+
+def test_release_without_an_open_hold_exits_2(env, capsys):
+    """decision 0026: only an open hold can be released."""
+    code, _, err = _hold(
+        env, capsys, "release", "--state", str(env.state), "--host", "web1",
+        "--by", "op", "--reason", "x",
+    )  # fmt: skip
+    assert code == 2 and "no open hold" in err
+    assert _ledger(env, "host_hold_release") == []
+
+
+def test_a_hold_after_a_release_is_open_again(env, capsys):
+    """The open check compares ledger row ids: a newer hold after a release is open."""
+    s = Store(env.state)
+    s.ledger_append("host_hold", "web1", {"host": "web1", "tag": "a", "reason": "one"})
+    s.ledger_append("host_hold_release", "web1", {"host": "web1", "by": "op", "reason": "ok"})
+    s.ledger_append("host_hold", "web1", {"host": "web1", "tag": "b", "reason": "two"})
+    s.ledger_append("host_hold", "web2", {"host": "web2", "tag": "c", "reason": "three"})
+    s.close()
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    got = json.loads(out)
+    assert code == 0 and [(h["host"], h["reason"]) for h in got] == [
+        ("web1", "two"),
+        ("web2", "three"),
+    ]
+
+
+def test_payload_error_salvages_rollback_facts_and_still_holds(env, capsys, monkeypatch):
+    """Carry-forward (Task 2) + decision 0026: when the result cannot be built, the ledger row
+    keeps install_sent, backups, before and host_hold, and the hold row is still written."""
+
+    def bad(res):
+        raise ValueError("cannot build")
+
+    monkeypatch.setattr(cli, "_payload", bad)
+    env.use(_held_run())
+    code, _, err = _run(env, capsys)
+    assert code == 1 and "cannot build" in err
+    row = env.rows()[-1].payload
+    assert row["install_sent"] is True and row["host_hold"] is True
+    assert row["backups"] == [f"{TREE}/requirements.txt.bak.20261123-run-7"]
+    assert row["before"]["examplepkg"] == "1.2.0"
+    assert len(_ledger(env, "host_hold")) == 1
+
+
+def test_broken_payload_defaults_install_sent_true_when_unreadable():
+    """Carry-forward (Task 2): an unreadable install_sent is assumed sent (it may have run)."""
+
+    class Weird:
+        outcome = "failed"
+
+        @property
+        def lane(self):
+            raise RuntimeError("no")
+
+    code, payload, _ = cli._broken_payload(Weird(), "change_pip", "x")
+    assert code == 1 and payload["install_sent"] is True
+    assert payload["backups"] == [] and payload["before"] == {}
+
+
+def test_unreadable_holds_fail_closed(env, capsys, monkeypatch):
+    """decision 0026: when the holds cannot be read, the run is refused (exit 2) before any
+    runner is created."""
+
+    class NoStore:
+        def __init__(self, path):
+            raise OSError("locked")
+
+    monkeypatch.setattr(cli, "Store", NoStore)
+    env.use([])
+    code, _, err = _run(env, capsys)
+    assert code == 2 and "OSError: locked" in err
+    assert env.runner.calls == []
+
+
+def test_hold_row_survives_an_unserialisable_result(env, capsys, monkeypatch):
+    """decision 0026: the hold row is written on its own, before the result is serialised,
+    so a JSON error can never lose it."""
+    monkeypatch.setattr(cli, "_payload", lambda *a, **k: {"outcome": "failed", "x": object()})
+    env.use(_held_run())
+    code, out, err = _run(env, capsys)
+    assert code == 1 and out == "" and "cannot serialise the result" in err
+    (hold,) = _ledger(env, "host_hold")
+    assert hold.payload["host"] == "web1" and "rollback_install" in hold.payload["reason"]
+
+
+def test_apply_refusal_carries_the_change_keys(env, capsys):
+    """decision 0021: a refusal in apply mode has the same keys as a change result."""
+    code, out, _ = _run(env, capsys, host="nope")
+    doc = json.loads(out)
+    assert code == 2 and doc["refused"] == "unknown host 'nope'"
+    assert (doc["pickups"], doc["rollback"], doc["host_hold"]) == ([], "not_needed", False)
+
+
+class _FlakyStore:
+    """Store whose host_hold append fails ``fails`` times (OSError), the rest is real."""
+
+    fails = 1
+
+    def __init__(self, path):
+        self._s = Store(path)
+
+    def ledger_append(self, kind, host_id, payload):
+        if kind == "host_hold" and _FlakyStore.fails > 0:
+            _FlakyStore.fails -= 1
+            raise OSError("database is locked")
+        return self._s.ledger_append(kind, host_id, payload)
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+
+@pytest.mark.parametrize("fails", [1, 3])
+def test_hold_append_failure_still_holds_the_host(env, capsys, monkeypatch, fails):
+    """Fix round 1, ruling 1 / decision 0026: one locked-DB failure is retried (0.5 s apart);
+    when all 3 tries fail, the change_pip row with host_hold true still holds the host, and
+    a release closes it."""
+    _FlakyStore.fails = fails
+    slept = []
+    monkeypatch.setattr(cli, "_sleep", slept.append)
+    monkeypatch.setattr(cli, "Store", _FlakyStore)
+    env.use(_held_run())
+    code, _, err = _run(env, capsys)
+    assert code == 1
+    assert slept.count(0.5) == min(fails, 2)
+    holds = _ledger(env, "host_hold")
+    assert len(holds) == (1 if fails < 3 else 0)
+    if fails == 3:
+        assert "HOST HOLD NOT RECORDED" in err
+    monkeypatch.setattr(cli, "Store", Store)
+    env.use([])
+    code, _, err = _run(env, capsys, "--plan-only")
+    assert code == 2 and "host held since" in err and env.runner.calls == []
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    (h,) = json.loads(out)
+    assert h["host"] == "web1" and h["tag"] == "run-7" and "rollback_install" in h["reason"]
+    code, _, _ = _hold(
+        env, capsys, "release", "--state", str(env.state), "--host", "web1",
+        "--by", "op", "--reason", "verified",
+    )  # fmt: skip
+    assert code == 0
+    env.use(Script().stop_after("pre_read"))
+    code, _, _ = _run(env, capsys, "--plan-only")
+    assert code == 0
+
+
+@pytest.mark.parametrize("make", ["missing", "empty"])
+def test_state_db_without_bootstrap_is_refused(env, capsys, make):
+    """Fix round 1, ruling 5: a mistyped --state (no file, or a DB with no config_bootstrap
+    row) is refused with one line, exit 2, and a missing file is not created."""
+    bad = env.tmp / "typo.db"
+    if make == "empty":
+        Store(bad).close()
+    env.use([])
+    a = env.argv()
+    a[a.index("--state") + 1] = str(bad)
+    for argv in (
+        a,
+        [*a, "--plan-only"],
+        ["hold", "list", "--state", str(bad)],
+        ["hold", "release", "--state", str(bad), "--host", "web1", "--by", "op", "--reason", "x"],
+    ):
+        code = cli.main(argv)
+        _out, err = capsys.readouterr()
+        assert code == 2 and len(err.strip().splitlines()) == 1, (argv, err)
+        assert "config_bootstrap" in err or "state" in err
+        assert env.runner.calls == []
+    assert bad.exists() == (make == "empty")
+
+
+@pytest.mark.parametrize("make", ["foreign_sqlite", "not_sqlite"])
+def test_foreign_state_file_is_refused_untouched(env, capsys, make):
+    """Final review I2: a --state that is not ours (another app's SQLite DB, or not SQLite
+    at all) is probed read-only and refused, exit 2: its bytes, its mode and the absence
+    of -wal/-shm files are unchanged (no chmod, no tables, no WAL)."""
+    import os
+    import sqlite3
+
+    bad = env.tmp / "other.db"
+    if make == "foreign_sqlite":
+        con = sqlite3.connect(bad)
+        con.execute("CREATE TABLE things (id INTEGER PRIMARY KEY, name TEXT)")
+        con.execute("INSERT INTO things (name) VALUES ('x')")
+        con.commit()
+        con.close()
+    else:
+        bad.write_bytes(b"just some text, not a database\n")
+    bad.chmod(0o644)
+    before = (bad.read_bytes(), os.stat(bad).st_mode)
+    env.use([])
+    a = env.argv()
+    a[a.index("--state") + 1] = str(bad)
+    for argv in (
+        a,
+        [*a, "--plan-only"],
+        ["hold", "list", "--state", str(bad)],
+        ["hold", "release", "--state", str(bad), "--host", "web1", "--by", "op", "--reason", "x"],
+    ):
+        code = cli.main(argv)
+        _out, err = capsys.readouterr()
+        assert code == 2 and len(err.strip().splitlines()) == 1, (argv, err)
+        assert env.runner.calls == []
+        assert (bad.read_bytes(), os.stat(bad).st_mode) == before
+        for suffix in ("-wal", "-shm", "-journal"):
+            assert not (env.tmp / f"other.db{suffix}").exists(), suffix
+
+
+def test_change_started_row_precedes_the_change_row_and_holds_nothing(env, capsys):
+    """Final review I5: an apply records `change_started` {host, tag, tree} before the first
+    write; the change row closes it, so no hold is left."""
+    code, _, _ = _run(env, capsys)
+    assert code == 0
+    s = Store(env.state)
+    try:
+        kinds = [(r.kind, r.payload) for r in s.ledger() if r.kind.startswith("change_")]
+    finally:
+        s.close()
+    assert kinds[0] == ("change_started", {"host": "web1", "tag": "run-7", "tree": TREE})
+    assert [k for k, _ in kinds] == ["change_started", "change_pip"]
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    assert code == 0 and json.loads(out) == []
+
+
+def test_process_dying_mid_change_holds_the_host(env, capsys, monkeypatch):
+    """Final review I5: the process stops after the start was recorded and before the
+    change row: the next run is refused until a person releases the host."""
+    real = cli.run_pip_change
+
+    def dies(*a, **k):
+        k["on_write_start"]()
+        raise KeyboardInterrupt  # SIGINT / the process killed mid-change
+
+    monkeypatch.setattr(cli, "run_pip_change", dies)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(env.argv())
+    capsys.readouterr()
+    assert env.rows() == []
+    monkeypatch.setattr(cli, "run_pip_change", real)
+    env.use([])
+    code, _, err = _run(env, capsys)
+    assert code == 2 and "change run-7 started and never finished" in err
+    assert env.runner.calls == []
+    code, _, _ = _hold(
+        env, capsys, "release", "--state", str(env.state), "--host", "web1",
+        "--by", "op", "--reason", "venv checked by hand",
+    )  # fmt: skip
+    assert code == 0
+    env.use(change())
+    code, _, _ = _run(env, capsys)  # the same tag again: its own change row closes it
+    assert code == 0
+    code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
+    assert code == 0 and json.loads(out) == []
+
+
+class _NoStartStore(_FlakyStore):
+    def ledger_append(self, kind, host_id, payload):
+        if kind == "change_started":
+            raise OSError("disk full")
+        return self._s.ledger_append(kind, host_id, payload)
+
+
+def test_change_start_not_recorded_is_did_not_run_and_writes_nothing(env, capsys, monkeypatch):
+    """Final review I5: if the start row cannot be appended, nothing is written on the host."""
+    monkeypatch.setattr(cli, "Store", _NoStartStore)
+    env.use([*preflight(), *probe(), *preview()])
+    code, out, _err = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 2 and doc["outcome"] == "did_not_run"
+    assert "could not record the change start" in doc["refused"] and "disk full" in doc["refused"]
+    env.runner.assert_done()
+    writes = [c for c in env.runner.calls if c.argv[0] in ("cp", "tee", "touch", "rm")]
+    assert writes == [] and not any("--no-deps" in c.argv for c in env.runner.calls)
+    assert _ledger(env, "change_started") == []
+
+
+def test_pickup_unit_comes_from_the_pickup_result_not_the_position(env, capsys, monkeypatch):
+    """Final review M4: each pickup in the JSON names the unit its PickupResult carries,
+    never a name zipped by position from the config."""
+    from autohotfix.engine.change import ChangeResult
+    from autohotfix.lanes.result import Step
+    from autohotfix.pickup.run import PickupResult
+
+    p = PickupResult("site.service", True, True, False, (Step("verify", True, "x"),))
+    fake = ChangeResult("passed", True, None, (p,), "not_needed", (), None, False)
+    monkeypatch.setattr(cli, "run_pip_change", lambda *a, **k: fake)
+    env.use([])
+    code, out, _ = _run(env, capsys)
+    assert code == 0
+    (got,) = json.loads(out)["pickups"]
+    assert got["unit"] == "site.service"

@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Host holds read from the ledger (decision 0026)."""
+
+from __future__ import annotations
+
+import pytest
+
+from autohotfix.state.holds import open_holds
+from autohotfix.state.store import Store
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "s.db")
+    yield s
+    s.close()
+
+
+def _release(s, host="web1"):
+    s.ledger_append("host_hold_release", host, {"host": host, "by": "op", "reason": "ok"})
+
+
+def test_any_change_row_with_host_hold_opens_a_hold(store):
+    """Final review I6: the backstop is every `change_*` kind, not only change_pip."""
+    store.ledger_append(
+        "change_npm", "web1", {"host_hold": True, "hold_reason": "npm rollback", "tag": "t1"}
+    )
+    (h,) = open_holds(store).values()
+    assert (h.host, h.reason, h.tag) == ("web1", "npm rollback", "t1")
+    _release(store)
+    assert open_holds(store) == {}
+
+
+@pytest.mark.parametrize("kind", ["change_npm", "change_pip"])
+def test_change_row_without_host_hold_opens_nothing(store, kind):
+    store.ledger_append(kind, "web1", {"host_hold": False, "tag": "t1"})
+    store.ledger_append("lane_npm_plan", "web1", {"host_hold": True, "tag": "t1"})
+    assert open_holds(store) == {}
+
+
+def _started(s, host="web1", tag="t1"):
+    s.ledger_append("change_started", host, {"host": host, "tag": tag, "tree": "/srv/exampleapp"})
+
+
+def test_change_started_without_a_result_is_an_open_hold(store):
+    """Final review I5: the process died between the start of the writes and the change
+    row: the host is held until a person releases it."""
+    _started(store)
+    store.ledger_append("change_pip", "web1", {"tag": "other", "host_hold": False})
+    (h,) = open_holds(store).values()
+    assert h.host == "web1" and h.tag == "t1"
+    assert h.reason == "change t1 started and never finished (process stopped?)"
+    _release(store)
+    assert open_holds(store) == {}
+
+
+@pytest.mark.parametrize("kind", ["change_pip", "change_npm"])
+def test_change_started_closed_by_its_result_row(store, kind):
+    _started(store)
+    store.ledger_append(kind, "web1", {"tag": "t1", "host_hold": False})
+    assert open_holds(store) == {}
+
+
+def test_result_on_another_host_does_not_close_a_start(store):
+    _started(store)
+    store.ledger_append("change_pip", "web2", {"tag": "t1", "host_hold": False})
+    assert list(open_holds(store)) == ["web1"]
+
+
+def test_result_row_closes_its_start_but_keeps_a_real_hold(store):
+    """The CLI writes host_hold before the change row: closing the start must not close the
+    hold that the same run opened."""
+    _started(store)
+    store.ledger_append("host_hold", "web1", {"host": "web1", "tag": "t1", "reason": "rb"})
+    store.ledger_append("change_pip", "web1", {"tag": "t1", "host_hold": True})
+    (h,) = open_holds(store).values()
+    assert h.reason == "rb" and h.tag == "t1"

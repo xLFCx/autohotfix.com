@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from autohotfix.engine.decide import Change, Row, Waivers
+from autohotfix.lanes._snippets import DEPENDENTS_SNIPPET
 from autohotfix.lanes.pip import FINGERPRINT_SNIPPET, PlanFailed, apply_pip, plan_pip
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.registry import FetchError
@@ -53,14 +54,25 @@ class Cmd:
         return ["test", "-x", f"{self.tree}/{venv}/bin/python"]
 
     def fingerprint(self):
-        return [self.py, "-I", "-c", FINGERPRINT_SNIPPET, self.man]
+        return [self.py, "-I", "-B", "-c", FINGERPRINT_SNIPPET, self.man]
 
     def plan(self, *reqs):
         return [
-            self.py, "-I", "-m", "pip", "install", "--dry-run", "--quiet", "--only-binary=:all:",
+            self.py, "-I", "-B", "-m", "pip", "install", "--dry-run", "--quiet", "--only-binary=:all:",
             "--report", "-",
             "--no-input", "--disable-pip-version-check", *reqs,
         ]  # fmt: skip
+
+    def dependents(self, targets=None, replaced=None):
+        arg = {
+            "targets": {"examplepkg": "1.2.3"} if targets is None else targets,
+            "replaced": {"examplepkg": []} if replaced is None else replaced,
+        }
+        js = json.dumps(arg, sort_keys=True, separators=(",", ":"))
+        return [self.py, "-I", "-B", "-c", DEPENDENTS_SNIPPET, js]
+
+    def pip_check(self):
+        return [self.py, "-I", "-B", "-m", "pip", "check", "--disable-pip-version-check"]
 
     def backup_check(self):
         return ["test", "-e", self.bak]
@@ -151,8 +163,19 @@ def good_fetcher():
     return FakeFetcher({url("examplepkg", "1.2.3"): pypi_body("examplepkg", "1.2.3")})
 
 
+def uid_entry(owner=OWNER, res=None):
+    """Decision 0012: the first runner call resolves the tree owner's uid, as the SSH user."""
+    return (["id", "-u", "--", owner], None, ok(b"1001\n") if res is None else res)
+
+
+def with_uid(entries):
+    return [uid_entry(), *entries]
+
+
 UNREACH = TargetUnreachable("app1", "ssh: connect to host app1.example.lan port 22: timed out")
 TIMED_OUT = Result(-1, b"", b"timeout", True)
+NOT_BLOCKED = Result(0, b'{"blocked": []}\n', b"")
+CHECK_CLEAN = Result(0, b"No broken requirements found.\n", b"")
 
 
 class Script:
@@ -165,13 +188,17 @@ class Script:
             ("probe", (c.probe("venv"), OWNER, ok())),
             ("fp_before", (c.fingerprint(), OWNER, fp())),
             ("plan", (c.plan("examplepkg==1.2.3"), OWNER, report(("examplepkg", "1.2.3")))),
+            ("dependents", (c.dependents(), OWNER, NOT_BLOCKED)),
+            ("pip_check_before", (c.pip_check(), OWNER, CHECK_CLEAN)),
             ("fp_after_plan", (c.fingerprint(), OWNER, fp())),
+            ("pre_read", (c.cat_man(), OWNER, ok(OLD_TEXT))),
             ("backup_check", (c.backup_check(), OWNER, ok(rc=1))),
             ("backup", (c.backup(), OWNER, ok())),
             ("backup_verify", (c.cat_bak(), OWNER, ok(OLD_TEXT))),
             ("marker", (c.touch(), OWNER, ok())),
             ("install", (c.install("examplepkg==1.2.3"), OWNER, ok())),
             ("verify_install", (c.fingerprint(), OWNER, fp(installed=after))),
+            ("pip_check_after", (c.pip_check(), OWNER, CHECK_CLEAN)),
             ("pin_read", (c.cat_man(), OWNER, ok(OLD_TEXT))),
             ("pin_write", (c.tee(), OWNER, ok(NEW_TEXT), NEW_TEXT)),
             ("manifest_reread", (c.cat_man(), OWNER, ok(NEW_TEXT))),
@@ -202,7 +229,7 @@ class Script:
         return self
 
     def runner(self):
-        return FakeRunner([e for _, e in self.items])
+        return FakeRunner(with_uid([e for _, e in self.items]))
 
 
 def run(script, fetcher=None, tree=None, row=None, waivers=None, tag=TAG, now=NOW):
@@ -243,12 +270,14 @@ def test_happy_path_exact_sequence_passes():
     assert res.root_drift == ()
     assert all(st.ok for st in res.steps), res.steps
     assert [st.name for st in res.steps] == [
-        "venv", "fingerprint_before", "plan", "fingerprint_after_plan", "registry", "decide",
-        "backup_check", "backup", "backup_verify", "marker", "install", "verify_install",
-        "pin_read", "pin_write", "manifest_reread", "pin_verify", "root_drift", "marker_cleanup",
+        "venv", "fingerprint_before", "plan", "dependents", "dependency_baseline",
+        "fingerprint_after_plan", "registry", "decide", "pin_precheck", "backup_check", "backup",
+        "backup_verify", "marker", "install", "verify_install", "dependency_check", "pin_read", "pin_write", "manifest_reread", "pin_verify", "root_drift", "marker_cleanup",
     ]  # fmt: skip
-    # every non-root command ran as the tree owner; only the root-drift find ran without as_user
-    assert [c.as_user for c in r.calls].count(None) == 1
+    # every non-root command ran as the tree owner; only the uid lookup and the root-drift
+    # find ran without as_user
+    assert [c.as_user for c in r.calls].count(None) == 2
+    assert r.calls[0].argv == ["id", "-u", "--", OWNER] and r.calls[0].as_user is None
     assert r.calls[-2].argv[0] == "find" and r.calls[-2].as_user is None
     # the tee got exactly the synced text
     tee = next(c for c in r.calls if c.argv[0] == "tee")
@@ -264,11 +293,11 @@ def test_every_config_value_is_its_own_argv_element():
     assert res.outcome == "passed"
     for call in r.calls:
         for el in call.argv:
-            if el == FINGERPRINT_SNIPPET:
+            if el in (FINGERPRINT_SNIPPET, DEPENDENTS_SNIPPET):
                 continue
             if " " in el:
                 assert el.startswith(tp), (el, call.argv)
-    assert ["test", "-x", "/srv/example app/venv/bin/python"] == r.calls[0].argv
+    assert ["test", "-x", "/srv/example app/venv/bin/python"] == r.calls[1].argv
     assert ["cp", "-p", "--", f"{tp}/requirements.txt", c.bak] in [x.argv for x in r.calls]
 
 
@@ -388,6 +417,8 @@ def test_extra_package_in_report_is_refused_before_any_write():
     """0006: a package beyond the named ones is refused; 0024 nothing written; all checks ran."""
     s = Script().result("plan", report(("examplepkg", "1.2.3"), ("newdep", "0.1.0")))
     s.stop_after("fp_after_plan")
+    targets = {"examplepkg": "1.2.3", "newdep": "0.1.0"}  # newdep is new: not in replaced
+    s.set("dependents", (s.c.dependents(targets), OWNER, NOT_BLOCKED))
     f = FakeFetcher(
         {
             url("examplepkg", "1.2.3"): pypi_body("examplepkg", "1.2.3"),
@@ -437,7 +468,8 @@ def test_fetches_only_new_versions_and_nothing_for_zero_changes():
     assert f.calls == [url("examplepkg", "1.2.3")]
 
     f2 = FakeFetcher()
-    s = Script().result("plan", report()).stop_after("fp_after_plan")
+    s = Script().result("plan", report()).drop("dependents", "pip_check_before")
+    s.stop_after("fp_after_plan")
     res, _ = run(s, fetcher=f2)
     assert f2.calls == []
     assert res.decision.verdict == "refuse"
@@ -448,6 +480,7 @@ def test_major_is_refused_without_waiver():
     """0007: a named major bump is refused."""
     s = Script().result("plan", report(("examplepkg", "2.0.0"))).stop_after("fp_after_plan")
     s.set("plan", (s.c.plan("examplepkg==2.0.0"), OWNER, report(("examplepkg", "2.0.0"))))
+    s.set("dependents", (s.c.dependents({"examplepkg": "2.0.0"}), OWNER, NOT_BLOCKED))
     f = FakeFetcher({url("examplepkg", "2.0.0"): pypi_body("examplepkg", "2.0.0")})
     res, _ = run(s, fetcher=f, row=mk_row(named=(("examplepkg", "2.0.0"),)))
     assert res.decision.verdict == "refuse"
@@ -509,7 +542,7 @@ def test_drop_during_install_is_failed_without_all_checks(outcome):
     """0020/0021 ruling 1: the install was sent; outcome unknown -> failed, all_checks_ran False."""
     s = Script().result("install", outcome)
     s.result("verify_install", UNREACH)
-    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.drop("pin_read", "pin_write", "manifest_reread", "pip_check_after")
     s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, UNREACH))
     s.result("root_drift", UNREACH).result("marker_cleanup", UNREACH)
     res, _ = run(s)
@@ -522,7 +555,7 @@ def test_timeout_during_install_but_every_later_check_ran():
     """0021 ruling 1: failed, but all_checks_ran True when every later check completed."""
     s = Script().result("install", TIMED_OUT)
     s.drop("pin_read", "pin_write", "manifest_reread")
-    s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("pip_check_after", "restore", (s.c.restore(), OWNER, ok()))
     s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(OLD_TEXT)))
     res, _ = run(s)
     assert res.outcome == "failed"
@@ -533,7 +566,7 @@ def test_timeout_during_install_but_every_later_check_ran():
 def test_unreachable_after_install_is_failed():
     """0020/0021: the re-read could not run -> failed and all_checks_ran False."""
     s = Script().result("verify_install", UNREACH)
-    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.drop("pin_read", "pin_write", "manifest_reread", "pip_check_after")
     s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
     s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(OLD_TEXT)))
     res, _ = run(s)
@@ -546,7 +579,7 @@ def test_install_nonzero_rc_fails_and_restores():
     s = Script().result("install", Result(1, b"", b"ERROR: no matching distribution"))
     s.result("verify_install", fp())
     s.drop("pin_read", "pin_write", "manifest_reread")
-    s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("pip_check_after", "restore", (s.c.restore(), OWNER, ok()))
     s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(OLD_TEXT)))
     res, _ = run(s)
     assert res.outcome == "failed"
@@ -556,7 +589,7 @@ def test_install_nonzero_rc_fails_and_restores():
 def test_bad_fingerprint_after_install_is_failed():
     """0020/0021: an unparseable re-read after install is failed, never did_not_run."""
     s = Script().result("verify_install", ok(b"garbage"))
-    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.drop("pin_read", "pin_write", "manifest_reread", "pip_check_after")
     s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
     s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(OLD_TEXT)))
     res, _ = run(s)
@@ -570,7 +603,7 @@ def test_bad_fingerprint_after_install_is_failed():
 def _mismatch_script(restore_read):
     s = Script().result("verify_install", fp())  # still 1.2.0
     s.drop("pin_read", "pin_write", "manifest_reread")
-    s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("pip_check_after", "restore", (s.c.restore(), OWNER, ok()))
     s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, restore_read))
     return s
 
@@ -657,7 +690,8 @@ def test_marker_cleanup_failure_is_recorded_only():
 
 
 def test_hash_manifest_fails_at_pin_sync_without_writing():
-    """decision 0010: a --hash pinned manifest cannot be edited safely -> failed, nothing written."""
+    """decision 0010: the write phase re-reads; a manifest that became unsyncable after the
+    pre-check (changed between preview and write) is the second check -> failed, nothing written."""
     text = b"examplepkg==1.2.0 --hash=sha256:" + b"a" * 64 + b"\n"
     s = Script()
     s.result("fp_before", fp(text)).result("fp_after_plan", fp(text))
@@ -675,6 +709,7 @@ def test_range_pin_passes_with_detail():
     """decision 0010 ruling 3: a range (not ==) pin is left alone and recorded as not pinned."""
     text = b"examplepkg>=1.0\n"
     s = Script()
+    s.result("pre_read", ok(text))
     s.result("fp_before", fp(text)).result("fp_after_plan", fp(text))
     s.result("backup_verify", ok(text))
     s.result("verify_install", fp(text, {**BASE_INSTALLED, "examplepkg": "1.2.3"}))
@@ -690,6 +725,7 @@ def test_other_version_eq_pin_fails():
     """0010 ruling 3: an == pin at another version after sync is a failure."""
     text = b"examplepkg>=1.0,==1.2.0\n"
     s = Script()
+    s.result("pre_read", ok(text))
     s.result("fp_before", fp(text)).result("fp_after_plan", fp(text))
     s.result("backup_verify", ok(text))
     s.result("verify_install", fp(text, {**BASE_INSTALLED, "examplepkg": "1.2.3"}))
@@ -764,7 +800,7 @@ def test_backup_date_is_utc_date_of_now():
 
 def test_plan_pip_returns_changes():
     """0015: plan_pip runs probe, fingerprint, dry run, fingerprint and returns the changes."""
-    s = Script().stop_after("fp_after_plan")
+    s = Script().drop("dependents", "pip_check_before").stop_after("fp_after_plan")
     r = s.runner()
     changes = plan_pip(r, mk_tree(), mk_row())
     r.assert_done()
@@ -774,7 +810,7 @@ def test_plan_pip_returns_changes():
 def test_plan_pip_new_package_has_old_none():
     """0006: a package not installed before shows old=None."""
     s = Script().result("plan", report(("examplepkg", "1.2.3"), ("New_Dep", "0.1")))
-    s.stop_after("fp_after_plan")
+    s.drop("dependents", "pip_check_before").stop_after("fp_after_plan")
     r = s.runner()
     changes = plan_pip(r, mk_tree(), mk_row())
     assert Change("new-dep", None, "0.1") in changes
@@ -834,6 +870,8 @@ def test_plan_and_install_are_binary_only_and_isolated():
     for c in r.calls:
         if c.argv[0].endswith("/bin/python"):
             assert c.argv[1] == "-I"
+            # every read runs with -B (writes no bytecode); only the install may write
+            assert (c.argv[2] == "-B") == ("--no-deps" not in c.argv), c.argv
 
 
 @pytest.mark.parametrize(
@@ -876,7 +914,7 @@ class _RaisingRunner(FakeRunner):
 def test_unexpected_exception_in_preview_is_did_not_run():
     """0021: an unexpected error never escapes; before any write it is did_not_run."""
     s = Script()
-    r = _RaisingRunner([e for _, e in s.items[:2]], at=2)
+    r = _RaisingRunner(with_uid([e for _, e in s.items[:2]]), at=3)
     res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is False
@@ -890,7 +928,7 @@ def test_unexpected_exception_at_install_is_failed_with_cleanup():
     keys = [k for k, _ in s.items]
     i = keys.index("install")
     entries = [e for _, e in s.items[:i]] + [dict(s.items)["marker_cleanup"]]
-    r = _RaisingRunner(entries, at=i)
+    r = _RaisingRunner(with_uid(entries), at=i + 1)
     res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
     r.assert_done()
     assert res.outcome == "failed"
@@ -904,6 +942,7 @@ def test_named_package_already_at_target_is_a_noop_change():
     """0001: a named package already installed at its target is reported as a no-op, so
     decide says "nothing to change" rather than "resolver did not install"."""
     s = Script().set("plan", (Cmd().plan("examplepkg==1.2.0"), OWNER, report()))
+    s.drop("dependents", "pip_check_before")  # nothing to install: no range check, no baseline
     s.stop_after("fp_after_plan")
     f = FakeFetcher()
     res, _ = run(s, fetcher=f, row=mk_row(named=(("examplepkg", "1.2.0"),)))
@@ -1021,7 +1060,7 @@ def test_rollback_facts_when_verify_fails():
     after = {**BASE_INSTALLED, "examplepkg": "1.2.2"}
     s = Script().result("verify_install", fp(installed=after))
     s.drop("pin_read", "pin_write", "manifest_reread")
-    s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("pip_check_after", "restore", (s.c.restore(), OWNER, ok()))
     s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(OLD_TEXT)))
     res, _ = run(s)
     assert res.outcome == "failed"
@@ -1035,7 +1074,7 @@ def test_rollback_facts_when_restore_not_verified():
     """I6: a restore that could not be verified is manifest_restored False."""
     s = Script().result("verify_install", fp(installed=BASE_INSTALLED))
     s.drop("pin_read", "pin_write", "manifest_reread")
-    s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("pip_check_after", "restore", (s.c.restore(), OWNER, ok()))
     s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(NEW_TEXT)))
     res, _ = run(s)
     assert res.manifest_restored is False
@@ -1045,7 +1084,7 @@ def test_rollback_facts_when_restore_not_verified():
 def test_install_sent_even_when_install_never_answered(outcome):
     """I6: handed to the runner = sent, even on timeout/unreachable; after unread = None."""
     s = Script().result("install", outcome).result("verify_install", UNREACH)
-    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.drop("pin_read", "pin_write", "manifest_reread", "pip_check_after")
     s.insert_after("verify_install", "restore", (s.c.restore(), OWNER, UNREACH))
     res, _ = run(s)
     assert res.install_sent is True
@@ -1059,7 +1098,7 @@ def test_rollback_facts_on_unexpected_exception_at_install():
     keys = [k for k, _ in s.items]
     i = keys.index("install")
     entries = [e for _, e in s.items[:i]] + [dict(s.items)["marker_cleanup"]]
-    r = _RaisingRunner(entries, at=i)
+    r = _RaisingRunner(with_uid(entries), at=i + 1)
     res = apply_pip(r, mk_tree(), mk_row(), good_fetcher(), NOW, 24, Waivers(), TAG)
     assert res.outcome == "failed"
     assert res.install_sent is True
@@ -1080,3 +1119,472 @@ def test_rollback_facts_before_any_write():
     s.items = [("p1", (c.probe("venv"), OWNER, UNREACH))]
     res, _ = run(s)
     assert res.install_sent is False and res.before == {} and res.artifacts == {}
+
+
+# ---------------------------------------------------------------- plan 3 task 2: owner by uid
+
+
+def _preview(r, f=None, tree=None):
+    from autohotfix.lanes.pip import preview_pip
+
+    return preview_pip(r, tree or mk_tree(), mk_row(), f or FakeFetcher(), NOW, 24, Waivers())
+
+
+ROOT_WANT = "tree owner is root: package work never runs as root (decision 0012)"
+CANNOT = f"cannot resolve tree owner {OWNER}"
+
+
+@pytest.mark.parametrize("out", [b"0\n", b"0", b" 0 \n"])
+def test_uid_0_under_another_name_is_refused_before_any_other_call(out):
+    """0012: a non-root name whose uid is 0 is root. Refused after the uid lookup, before any
+    other call, as did_not_run, in apply, preview and plan."""
+    f = FakeFetcher()
+    r = FakeRunner([uid_entry(res=ok(out))])
+    res = apply_pip(r, mk_tree(), mk_row(), f, NOW, 24, Waivers(), TAG)
+    r.assert_done()
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert res.decision is None and res.backups == () and res.install_sent is False
+    assert res.steps[-1].name == "owner" and res.steps[-1].detail == ROOT_WANT
+    assert f.calls == []
+    r = FakeRunner([uid_entry(res=ok(out))])
+    res = _preview(r, f)
+    r.assert_done()
+    assert res.outcome == "did_not_run" and res.steps[-1].detail == ROOT_WANT
+    r = FakeRunner([uid_entry(res=ok(out))])
+    with pytest.raises(PlanFailed) as ei:
+        plan_pip(r, mk_tree(), mk_row())
+    r.assert_done()
+    assert ei.value.result.outcome == "did_not_run"
+    assert ei.value.result.steps[-1].detail == ROOT_WANT
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        Result(1, b"", b"id: 'appowner': no such user\n"),
+        ok(b""),
+        ok(b"appowner\n"),
+        ok(b"-1\n"),
+        ok(b"1001\n0\n"),
+        ok(b"\xff\n"),
+        ok("١٠".encode()),  # non-ASCII digits are not a uid
+        TIMED_OUT,
+        UNREACH,
+        PermissionError("denied"),
+        _Boom("ssh binary missing"),
+    ],
+)
+def test_uid_lookup_failure_is_did_not_run(outcome):
+    """0012/0021: an owner that cannot be resolved is did_not_run before any other call; an
+    unexpected exception there never escapes."""
+    for mode in ("apply", "preview", "plan"):
+        r = FakeRunner([uid_entry(res=outcome)])
+        if mode == "apply":
+            res = apply_pip(r, mk_tree(), mk_row(), FakeFetcher(), NOW, 24, Waivers(), TAG)
+        elif mode == "preview":
+            res = _preview(r)
+        else:
+            with pytest.raises(PlanFailed) as ei:
+                plan_pip(r, mk_tree(), mk_row())
+            res = ei.value.result
+        r.assert_done()
+        assert res.outcome == "did_not_run", mode
+        assert res.all_checks_ran is False
+        assert res.steps[-1].name == "owner" and res.steps[-1].detail == CANNOT
+
+
+def test_literal_root_owner_makes_no_uid_call():
+    """0012: the literal-root fast path stays: no runner call at all, plan_pip included."""
+    r = FakeRunner([])
+    with pytest.raises(PlanFailed) as ei:
+        plan_pip(r, _root_tree(), mk_row())
+    assert r.calls == []
+    assert ei.value.result.steps[-1].detail == ROOT_WANT
+
+
+def test_uid_lookup_is_first_and_runs_as_the_ssh_user():
+    """0012/0043: the lookup is one argv, owner its own element after --, no as_user."""
+    _res, r = run(Script())
+    assert r.calls[0].argv == ["id", "-u", "--", OWNER]
+    assert r.calls[0].as_user is None
+
+
+def test_lane_result_is_explicitly_unhashable():
+    """LaneResult holds dicts: hashing it is a TypeError by declaration, not by accident."""
+    lr = LaneResult("passed", True, None, (), (), ())
+    assert LaneResult.__hash__ is None
+    with pytest.raises(TypeError):
+        hash(lr)
+
+
+def test_pip_package_modules_stay_small():
+    """Plan 3 task 2: the pip lane is a package; no module is over ~250 lines."""
+    from pathlib import Path
+
+    import autohotfix.lanes.pip as pkg
+
+    root = Path(pkg.__file__).parent
+    assert Path(pkg.__file__).name == "__init__.py"
+    for p in root.glob("*.py"):
+        assert len(p.read_text().splitlines()) <= 260, p
+
+
+# ------------------------------------------------- plan 3 task 3: refuse unsyncable pins (0010)
+
+
+def _precheck_script(text, *, stop=True):
+    """A script whose manifest is `text` through the preview and the pre-check read."""
+    s = Script()
+    s.result("fp_before", fp(text)).result("fp_after_plan", fp(text)).result("pre_read", ok(text))
+    if stop:
+        s.stop_after("pre_read")
+    return s
+
+
+def _refused(res, r, reason):
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is True
+    d = res.decision
+    assert d is not None and d.verdict == "refuse" and d.reason == reason
+    assert d.eligible_at is None
+    assert d.changes == (Change("examplepkg", "1.2.0", "1.2.3"),)
+    st = step(res, "pin_precheck")
+    assert st.ok is False and st.detail == reason
+    assert res.backups == () and res.install_sent is False
+    assert [c.argv[0] for c in r.calls if c.argv[0] in ("cp", "tee", "touch")] == []
+
+
+def test_hash_pin_of_a_changed_package_is_refused_before_backup():
+    text = b"examplepkg==1.2.0 --hash=sha256:" + b"a" * 64 + b"\n"
+    res, r = run(_precheck_script(text))
+    _refused(res, r, step(res, "pin_precheck").detail)
+    assert step(res, "pin_precheck").detail.startswith("manifest: examplepkg: cannot safely edit")
+    assert r.calls[-1].argv == Cmd().cat_man() and r.calls[-1].as_user == OWNER
+
+
+def test_multi_line_pin_is_refused_before_backup():
+    text = b"examplepkg==1.2.0 \\\n    --hash=sha256:abc\n"
+    res, _ = run(_precheck_script(text))
+    assert res.decision.verdict == "refuse"
+    assert step(res, "pin_precheck").detail.startswith("manifest: examplepkg: cannot safely edit")
+    assert res.all_checks_ran is True and res.outcome == "did_not_run"
+
+
+def test_pinned_on_two_lines_is_refused_before_backup():
+    text = b'examplepkg==1.2.0; python_version<"3.9"\nexamplepkg==1.1.0; python_version>="3.9"\n'
+    res, _ = run(_precheck_script(text))
+    assert res.decision.verdict == "refuse"
+    assert "more than one line" in step(res, "pin_precheck").detail
+
+
+def test_include_and_unpinned_change_is_refused_naming_the_include():
+    text = b"flask==3.0.0\n-r base.txt\n"
+    res, r = run(_precheck_script(text))
+    _refused(
+        res,
+        r,
+        "manifest: examplepkg may be pinned in an included file (-r base.txt), "
+        "which v1 does not edit",
+    )
+
+
+def test_constraint_include_is_refused_too():
+    text = b"--constraint=c.txt\nflask==3.0.0\n"
+    res, _ = run(_precheck_script(text))
+    assert "(--constraint=c.txt)" in step(res, "pin_precheck").detail
+
+
+def test_include_with_the_change_pinned_in_the_main_file_proceeds():
+    text = b"-r base.txt\nexamplepkg==1.2.0\n"
+    new = b"-r base.txt\nexamplepkg==1.2.3\n"
+    s = Script()
+    s.result("fp_before", fp(text)).result("fp_after_plan", fp(text)).result("pre_read", ok(text))
+    s.result("backup_verify", ok(text))
+    s.result("verify_install", fp(text, {**BASE_INSTALLED, "examplepkg": "1.2.3"}))
+    s.result("pin_read", ok(text))
+    s.set("pin_write", (s.c.tee(), OWNER, ok(new), new))
+    s.result("manifest_reread", ok(new))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+    assert step(res, "pin_precheck").ok is True
+
+
+def test_unpinned_change_without_an_include_proceeds():
+    text = b"examplepkg>=1.0\n"
+    s = Script()
+    s.result("fp_before", fp(text)).result("fp_after_plan", fp(text)).result("pre_read", ok(text))
+    s.result("backup_verify", ok(text))
+    s.result("verify_install", fp(text, {**BASE_INSTALLED, "examplepkg": "1.2.3"}))
+    s.result("pin_read", ok(text)).drop("pin_write")
+    s.result("manifest_reread", ok(text))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+
+
+@pytest.mark.parametrize("outcome", ["rc", "timeout", "unreachable"])
+def test_unreadable_manifest_is_did_not_run(outcome):
+    e = (Cmd().cat_man(), OWNER, {"rc": Result(1, b"", b"cat: denied"), "timeout": TIMED_OUT,
+                                  "unreachable": UNREACH}[outcome])  # fmt: skip
+    s = Script().set("pre_read", e).stop_after("pre_read")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert step(res, "pin_precheck").ok is False
+    assert res.backups == ()
+
+
+def test_manifest_that_is_not_utf8_is_did_not_run():
+    s = Script().result("pre_read", ok(b"examplepkg==1.2.0\n\xff\xfe\n")).stop_after("pre_read")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert "UTF-8" in step(res, "pin_precheck").detail
+
+
+def test_preview_shows_the_same_refusal():
+    text = b"examplepkg==1.2.0 --hash=sha256:" + b"a" * 64 + b"\n"
+    s = _precheck_script(text)
+    r = FakeRunner(with_uid([e for _, e in s.items]))
+    res = _preview(r, good_fetcher())
+    r.assert_done()
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.decision.verdict == "refuse"
+    assert res.decision.reason.startswith("manifest: examplepkg")
+    assert step(res, "pin_precheck").ok is False
+
+
+# ------------------------------- plan 3 task 4: blocked by another package's range (0009, 0020)
+
+
+def blocked_out(*entries):
+    return ok(json.dumps({"blocked": [list(e) for e in entries]}).encode() + b"\n")
+
+
+def report_req(*pkgs):
+    """pip --report with metadata.requires_dist given per package (None = key absent)."""
+    items = []
+    for n, v, req in pkgs:
+        md = {"name": n, "version": v}
+        if req is not None:
+            md["requires_dist"] = req
+        items.append({"metadata": md})
+    return ok(json.dumps({"version": "1", "install": items}).encode())
+
+
+def test_blocked_by_an_installed_range_is_held_before_any_write():
+    """0009: an installed package whose range excludes the target holds the row."""
+    s = Script().result("dependents", blocked_out(("examplepkg", "otherapp", "4.1.0", "<1.2.3")))
+    s.stop_after("fp_after_plan")
+    res, r = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is True
+    d = res.decision
+    assert d.verdict == "hold"
+    assert d.reason == "blocked by otherapp 4.1.0 requires examplepkg<1.2.3"
+    assert d.changes == (Change("examplepkg", "1.2.0", "1.2.3"),)
+    assert step(res, "dependents").detail == "otherapp 4.1.0 requires examplepkg<1.2.3"
+    assert res.backups == () and res.install_sent is False
+    call = next(c for c in r.calls if DEPENDENTS_SNIPPET in c.argv)
+    assert call.as_user == OWNER
+
+
+def test_blocked_by_several_names_the_first_and_counts_the_rest():
+    s = Script().result(
+        "dependents",
+        blocked_out(
+            ("examplepkg", "alphaapp", "1.0", ">=1.0,<1.2"),
+            ("examplepkg", "betaapp", "2.0", "<1.2.1"),
+            ("examplepkg", "gammaapp", "3.0", "==1.2.0"),
+        ),
+    )
+    s.stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.decision.verdict == "hold"
+    assert res.decision.reason == "blocked by alphaapp 1.0 requires examplepkg>=1.0,<1.2 (+2 more)"
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        Result(3, b"", b"no pip._vendor.packaging"),
+        Result(4, b"", b"boom"),
+        ok(b"garbage\n"),
+        ok(b'{"blocked": [["examplepkg"]]}\n'),
+        UNREACH,
+        TIMED_OUT,
+    ],
+)
+def test_dependents_snippet_failure_is_did_not_run(out):
+    """0021: the range check produced no verdict: did_not_run before any write."""
+    s = Script().result("dependents", out).drop("pip_check_before").stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False
+    assert res.decision is None
+    assert step(res, "dependents").ok is False
+    assert step(res, "fingerprint_after_plan").ok is True  # 0015: still proven write-free
+    assert res.backups == ()
+
+
+def test_dependents_gets_new_requires_of_changed_packages_only():
+    """A changed package uses its new requires_dist; a newly added one is in targets only."""
+    rep = report_req(
+        ("examplepkg", "1.2.3", ["helperlib>=2", 'fastlib; extra == "fast"']),
+        ("helperlib", "2.1", None),
+        ("brandnew", "0.5", ["examplepkg<9"]),
+    )
+    inst = {**BASE_INSTALLED, "helperlib": "2.0"}
+    s = Script().result("plan", rep).result("fp_before", fp(installed=inst))
+    s.result("fp_after_plan", fp(installed=inst)).drop("pip_check_before")
+    s.stop_after("fp_after_plan")
+    targets = {"brandnew": "0.5", "examplepkg": "1.2.3", "helperlib": "2.1"}
+    replaced = {"examplepkg": ["helperlib>=2", 'fastlib; extra == "fast"'], "helperlib": []}
+    s.set("dependents", (s.c.dependents(targets, replaced), OWNER, Result(3, b"", b"x")))
+    res, _ = run(s)  # the FakeRunner asserted the exact argument
+    assert res.outcome == "did_not_run"
+
+
+@pytest.mark.parametrize("req", ["helperlib>=2", [1], {"a": 1}, [None]])
+def test_requires_dist_of_the_wrong_type_is_a_plan_failure(req):
+    s = Script().result("plan", report_req(("examplepkg", "1.2.3", req))).stop_after("plan")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False
+    assert "pip report unreadable" in step(res, "plan").detail
+
+
+@pytest.mark.parametrize("out", [Result(2, b"", b"usage"), UNREACH, TIMED_OUT])
+def test_baseline_pip_check_failure_is_did_not_run(out):
+    s = Script().result("pip_check_before", out).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False
+    assert step(res, "dependency_baseline").ok is False
+    assert step(res, "fingerprint_after_plan").ok is True
+
+
+def test_baseline_with_existing_problems_is_recorded_not_refused():
+    line = b"oldapp 1.0 has requirement examplepkg<1.0, but you have examplepkg 1.2.0.\n"
+    s = Script().result("pip_check_before", ok(line, rc=1))
+    s.result("pip_check_after", ok(line, rc=1))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+    assert res.all_checks_ran is True
+    assert step(res, "dependency_baseline").detail == "1 existing problem"
+    assert step(res, "dependency_check").ok is True
+
+
+def test_new_pip_check_line_after_install_fails_the_row():
+    """0020: the install introduced breakage -> failed; later steps still run."""
+    new = b"otherapp 4.1.0 has requirement examplepkg<1.2.3, but you have examplepkg 1.2.3.\n"
+    s = Script().result("pip_check_after", ok(new, rc=1))
+    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.insert_after("pip_check_after", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(OLD_TEXT)))
+    res, r = run(s)
+    assert res.outcome == "failed"
+    assert res.all_checks_ran is True
+    st = step(res, "dependency_check")
+    assert st.ok is False
+    assert st.detail == "new: " + new.decode().strip()
+    names = [x.name for x in res.steps]
+    assert names.index("dependency_check") == names.index("verify_install") + 1
+    assert "pin_read" not in names and "pin_write" not in names and "pin_verify" not in names
+    assert not any(c.argv[0] == "tee" for c in r.calls)
+    assert step(res, "restore_manifest").ok is True and res.manifest_restored is True
+    assert names[-2:] == ["root_drift", "marker_cleanup"]
+
+
+def test_preexisting_line_only_passes_even_with_trailing_whitespace():
+    line = "oldapp 1.0 has requirement examplepkg<1.0, but you have examplepkg 1.2.0."
+    s = Script().result("pip_check_before", ok((line + "  \n").encode(), rc=1))
+    s.result("pip_check_after", ok((line + "\n").encode(), rc=1))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+    assert step(res, "dependency_check").detail == "no new problems (1 existing)"
+
+
+def test_a_problem_that_went_away_is_fine():
+    line = b"oldapp 1.0 has requirement examplepkg>=1.2.3, but you have examplepkg 1.2.0.\n"
+    s = Script().result("pip_check_before", ok(line, rc=1))
+    res, _ = run(s)
+    assert res.outcome == "passed"
+    assert step(res, "dependency_check").detail == "no new problems"
+
+
+@pytest.mark.parametrize("out", [Result(2, b"", b"usage"), UNREACH, TIMED_OUT])
+def test_dependency_check_that_did_not_run_fails_incomplete(out):
+    """Could not run -> no pin sync either; the manifest is restored as for a verify failure."""
+    s = Script().result("pip_check_after", out)
+    s.drop("pin_read", "pin_write", "manifest_reread")
+    s.insert_after("pip_check_after", "restore", (s.c.restore(), OWNER, ok()))
+    s.insert_after("restore", "restore_read", (s.c.cat_man(), OWNER, ok(OLD_TEXT)))
+    res, r = run(s)
+    assert res.outcome == "failed"
+    assert res.all_checks_ran is False
+    assert step(res, "dependency_check").ok is False
+    assert not any(c.argv[0] == "tee" for c in r.calls)
+    assert res.manifest_restored is True
+
+
+def test_proof_of_no_write_comes_after_every_preview_read():
+    """0015: the after fingerprint is the last target read before registry/decide, so it covers
+    the range check and the pip check baseline too."""
+    s = Script().result("fp_after_plan", fp(mtime=1_700_000_000_000_000_002))
+    s.stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "failed"
+    names = [x.name for x in res.steps]
+    assert names[-3:] == ["dependents", "dependency_baseline", "fingerprint_after_plan"]
+    assert step(res, "fingerprint_after_plan").detail == "preview changed the target"
+
+
+def test_preview_runs_the_range_check_and_baseline_too():
+    s = Script().result("dependents", blocked_out(("examplepkg", "otherapp", "4.1.0", "<1.2.3")))
+    s.stop_after("fp_after_plan")
+    r = s.runner()
+    res = _preview(r, good_fetcher())
+    r.assert_done()
+    assert res.outcome == "did_not_run"
+    assert res.decision.verdict == "hold"
+
+
+# --------------------- fix round 2: a failed read after the dry run still gets the proof (0015)
+
+CHANGED = fp(mtime=1_700_000_000_000_000_009)
+
+
+def test_dependents_rc4_and_a_changed_target_is_failed():
+    s = Script().result("dependents", Result(4, b"", b"dependents check failed"))
+    s.drop("pip_check_before").result("fp_after_plan", CHANGED).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "failed"
+    assert res.all_checks_ran is False
+    assert step(res, "dependents").ok is False
+    assert step(res, "fingerprint_after_plan").detail == "preview changed the target"
+
+
+def test_baseline_unreachable_and_unchanged_is_did_not_run_with_the_baseline_reason():
+    s = Script().result("pip_check_before", UNREACH).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False
+    assert res.decision is None
+    base = step(res, "dependency_baseline")
+    assert base.ok is False and "unreachable" in base.detail
+    assert step(res, "fingerprint_after_plan").detail == "unchanged"
+
+
+def test_dependents_unexpected_exception_and_a_changed_target_is_failed():
+    s = Script().result("dependents", RuntimeError("snippet runner exploded"))
+    s.drop("pip_check_before").result("fp_after_plan", CHANGED).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "failed"
+    assert "snippet runner exploded" in step(res, "unexpected_error").detail
+    assert step(res, "fingerprint_after_plan").detail == "preview changed the target"
+
+
+def test_unreadable_proof_after_a_failed_read_is_did_not_run():
+    s = Script().result("dependents", Result(4, b"", b"x")).drop("pip_check_before")
+    s.result("fp_after_plan", UNREACH).stop_after("fp_after_plan")
+    res, _ = run(s)
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is False
