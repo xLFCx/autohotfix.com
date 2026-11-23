@@ -22,7 +22,18 @@ SHOW = [
     UNIT,
 ]
 CG = "/system.slice/exampleapp.service"
-PROCS = ["cat", "--", f"/sys/fs/cgroup{CG}/cgroup.procs"]
+PROCS = [
+    "find",
+    "--",
+    f"/sys/fs/cgroup{CG}",
+    "-name",
+    "cgroup.procs",
+    "-exec",
+    "cat",
+    "--",
+    "{}",
+    "+",
+]
 SS = ["ss", "-Hltnp"]
 
 
@@ -60,6 +71,11 @@ SS_TEXT = (
 )
 
 
+SS_ATTRIBUTED = SS_TEXT.replace(
+    "[::1]:25    [::]:* \n", '[::1]:25    [::]:* users:(("master",pid=354,fd=14))\n'
+)
+
+
 def probe(text: str, procs="134\n135\n", ss=SS_TEXT) -> UnitState:
     r = FakeRunner([(SHOW, None, ok(text)), (PROCS, None, ok(procs)), (SS, None, ok(ss))])
     st = probe_unit(r, UNIT)
@@ -76,6 +92,7 @@ def test_realistic_block_with_ports_from_two_pids_and_foreign_pids_ignored():
         157908636822,
         ("/usr/bin/exampleapp", "--port", "8080"),
         frozenset({8080, 9090}),
+        False,
     )
 
 
@@ -170,7 +187,19 @@ H = Health("http://127.0.0.1:8080/healthz", 200)
 
 
 def curl(url=H.url):
-    return ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", "--", url]
+    return [
+        "curl",
+        "-sS",
+        "-g",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "--max-time",
+        "5",
+        "--",
+        url,
+    ]
 
 
 class Clock:
@@ -253,6 +282,8 @@ def test_preflight_lists_curl_missing_in_order():
             (probe_tool("ss"), None, ok("/usr/bin/ss\n")),
             (probe_tool("curl"), None, Result(1, b"", b"")),
             (probe_tool("timeout"), None, ok("/usr/bin/timeout\n")),
+            (probe_tool("cat"), None, ok("/usr/bin/cat\n")),
+            (probe_tool("find"), None, ok("/usr/bin/find\n")),
         ]
     )
     assert preflight(r) == ("curl",)
@@ -261,9 +292,12 @@ def test_preflight_lists_curl_missing_in_order():
 
 def test_preflight_all_missing_in_given_order():
     r = FakeRunner(
-        [(probe_tool(t), None, Result(1, b"", b"")) for t in ("systemctl", "ss", "curl", "timeout")]
+        [
+            (probe_tool(t), None, Result(1, b"", b""))
+            for t in ("systemctl", "ss", "curl", "timeout", "cat", "find")
+        ]
     )
-    assert preflight(r) == ("systemctl", "ss", "curl", "timeout")
+    assert preflight(r) == ("systemctl", "ss", "curl", "timeout", "cat", "find")
 
 
 @pytest.mark.parametrize("outcome", [Result(0, b"", b"", True), TargetUnreachable("h", "down")])
@@ -271,3 +305,24 @@ def test_preflight_could_not_run_raises(outcome):
     with pytest.raises(ProbeFailed) as e:
         preflight(FakeRunner([(probe_tool("systemctl"), None, outcome)]))
     assert e.value.unit == "preflight"
+
+
+def test_ports_known_false_when_a_listen_line_has_no_process_field():
+    assert probe(show_text()).ports_known is False
+
+
+def test_ports_known_true_when_every_line_is_attributed():
+    st = probe(show_text(), ss=SS_ATTRIBUTED)
+    assert st.ports_known is True and st.ports == frozenset({8080, 9090})
+
+
+def test_inactive_unit_ports_known_true():
+    r = FakeRunner([(SHOW, None, ok(show_text(active="inactive", pid="0", mono="0", cg="")))])
+    st = probe_unit(r, UNIT)
+    assert st.ports_known is True and st.ports == frozenset()
+
+
+def test_nested_cgroup_pids_are_included():
+    # find ... cat prints the parent's procs, then a child cgroup's, with a blank line between
+    st = probe(show_text(), procs="134\n\n135\n", ss=SS_ATTRIBUTED)
+    assert st.ports == frozenset({8080, 9090})

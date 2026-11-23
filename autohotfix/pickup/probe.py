@@ -29,7 +29,7 @@ _SHOW_KEYS = (
 )
 _PID_RE = re.compile(r"pid=(\d+)")
 _CODE_RE = re.compile(r"^\d{3}$")
-_TOOLS = ("systemctl", "ss", "curl", "timeout")
+_TOOLS = ("systemctl", "ss", "curl", "timeout", "cat", "find")
 _DETAIL_MAX = 200
 
 
@@ -50,6 +50,11 @@ class UnitState:
     start_mono: int
     exec_argv: tuple[str, ...]
     ports: frozenset[int]
+    # False when the unit is active and some LISTEN line carried no process field (ss run
+    # without root omits it for other users' sockets), so `ports` may be incomplete.
+    # Task 6's verify must treat ports_known=False as a check that COULD NOT RUN, never as
+    # "nothing to check". Inactive units are ports_known=True with ports=frozenset().
+    ports_known: bool = True
 
 
 def _run(runner: Runner, unit: str, argv: list[str], what: str, timeout: float = 30.0) -> str:
@@ -101,8 +106,9 @@ def _exec_argv(unit: str, value: str) -> tuple[str, ...]:
         raise ProbeFailed(unit, f"ExecStart argv does not split: {e}") from e
 
 
-def _listen_ports(unit: str, ss_text: str, pids: set[int]) -> frozenset[int]:
+def _listen_ports(unit: str, ss_text: str, pids: set[int]) -> tuple[frozenset[int], bool]:
     ports: set[int] = set()
+    known = True
     for line in ss_text.splitlines():
         if not line.strip():
             continue
@@ -113,9 +119,12 @@ def _listen_ports(unit: str, ss_text: str, pids: set[int]) -> frozenset[int]:
         if not port_text.isdigit():
             raise ProbeFailed(unit, "ss: unexpected local address")
         users = cols[5] if len(cols) > 5 else ""
+        if "users:(" not in users:
+            known = False
+            continue
         if any(int(m) in pids for m in _PID_RE.findall(users)):
             ports.add(int(port_text))
-    return frozenset(ports)
+    return frozenset(ports), known
 
 
 def probe_unit(runner: Runner, unit: str) -> UnitState:
@@ -138,17 +147,34 @@ def probe_unit(runner: Runner, unit: str) -> UnitState:
     if cg and (not cg.startswith("/") or ".." in cg.split("/")):
         raise ProbeFailed(unit, "ControlGroup is not a plain absolute path")
     ports: frozenset[int] = frozenset()
+    known = True
     if show["ActiveState"] == "active" and cg:
         procs = _run(
-            runner, unit, ["cat", "--", f"/sys/fs/cgroup{cg}/cgroup.procs"], "cgroup.procs"
+            runner,
+            unit,
+            [
+                "find",
+                "--",
+                f"/sys/fs/cgroup{cg}",
+                "-name",
+                "cgroup.procs",
+                "-exec",
+                "cat",
+                "--",
+                "{}",
+                "+",
+            ],
+            "cgroup.procs",
         )
         pids: set[int] = set()
         for tok in procs.split():
             if not tok.isdigit():
                 raise ProbeFailed(unit, "cgroup.procs: not a pid list")
             pids.add(int(tok))
-        ports = _listen_ports(unit, _run(runner, unit, ["ss", "-Hltnp"], "ss"), pids)
-    return UnitState(show["LoadState"], show["ActiveState"], main_pid, start_mono, exec_argv, ports)
+        ports, known = _listen_ports(unit, _run(runner, unit, ["ss", "-Hltnp"], "ss"), pids)
+    return UnitState(
+        show["LoadState"], show["ActiveState"], main_pid, start_mono, exec_argv, ports, known
+    )
 
 
 def check_health(
@@ -159,7 +185,19 @@ def check_health(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> Step:
-    argv = ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", "--", h.url]
+    argv = [
+        "curl",
+        "-sS",
+        "-g",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        "--max-time",
+        "5",
+        "--",
+        h.url,
+    ]
     start = clock()
     last = "no try ran"
     while True:
