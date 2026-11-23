@@ -608,3 +608,40 @@ def test_real_push_delete_of_ref_unaffected(repo, env, bare):
     assert push(repo, env, "refs/tags/v3").returncode == 0
     r = push(repo, env, ":refs/tags/v3")
     assert r.returncode == 0, r.stderr
+
+
+# -- final review M7: more ways to point a pushed ref at a blob ---------------------------
+
+
+def _remote_refs(bare, env):
+    return git(bare, "for-each-ref", "--format=%(refname) %(objectname)", env=env).stdout
+
+
+def test_real_push_tag_on_tag_on_blob_is_refused(repo, env, bare):
+    _base_pushed(repo, env)
+    _tag(repo, env, "inner", _blob_sha(repo, env), "clean inner notes")
+    _tag(repo, env, "outer", "inner", "clean outer notes")
+    before = _remote_refs(bare, env)
+    _refused_not_commit(push(repo, env, "refs/tags/outer"), "refs/tags/outer", "blob")
+    assert _remote_refs(bare, env) == before
+
+
+def test_real_push_raw_blob_sha_refspec_is_refused(repo, env, bare):
+    _base_pushed(repo, env)
+    sha = _blob_sha(repo, env)
+    before = _remote_refs(bare, env)
+    out = _refused(push(repo, env, f"{sha}:refs/tags/x"))
+    assert "points at a blob, not a commit" in out
+    assert _remote_refs(bare, env) == before
+    assert git(bare, "cat-file", "-e", sha, env=env, check=False).returncode != 0
+
+
+def test_real_push_multi_ref_with_one_blob_refuses_all(repo, env, bare):
+    _base_pushed(repo, env)
+    quick_commit(repo, env, "c.txt", "clean\n")
+    _tag(repo, env, "v9", "main", "clean notes")
+    git(repo, "update-ref", "refs/tags/b9", _blob_sha(repo, env), env=env)
+    before = _remote_refs(bare, env)
+    out = _refused(push(repo, env, "main", "refs/tags/v9", "refs/tags/b9"))
+    assert "refs/tags/b9 points at a blob, not a commit" in out
+    assert _remote_refs(bare, env) == before
