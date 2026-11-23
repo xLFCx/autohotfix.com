@@ -8,7 +8,7 @@ import ast
 import re
 from pathlib import Path
 
-REQUIRED = [*range(1, 13), 14, 15, 20, 21, 43]
+REQUIRED = [*range(1, 13), 14, 15, 16, 18, 19, 20, 21, 22, 23, 26, 43]
 _NAMED = re.compile(r"\bdecisions?\s+((?:00\d\d)(?:\s*(?:,|/|-|and)\s*00\d\d)*)", re.IGNORECASE)
 
 
