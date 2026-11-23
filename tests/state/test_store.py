@@ -1,0 +1,251 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+import dataclasses
+import os
+import sqlite3
+import stat
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from autohotfix.state.store import LedgerRow, Proposal, Store
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "state.db")
+    yield s
+    s.close()
+
+
+def _tables(path):
+    c = sqlite3.connect(path)
+    try:
+        return {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
+    finally:
+        c.close()
+
+
+def test_fresh_store_creates_tables_and_records_migration(tmp_path):
+    p = tmp_path / "s.db"
+    Store(p).close()
+    assert {"proposals", "ledger", "schema_migrations"} <= _tables(p)
+    c = sqlite3.connect(p)
+    rows = c.execute("select version, applied_at from schema_migrations").fetchall()
+    c.close()
+    assert [r[0] for r in rows] == ["0001"]
+    assert rows[0][1]
+
+
+def test_reopen_does_not_reapply(tmp_path):
+    p = tmp_path / "s.db"
+    Store(p).close()
+    c = sqlite3.connect(p)
+    before = c.execute("select applied_at from schema_migrations").fetchall()
+    c.close()
+    s = Store(p)
+    s.add_proposal("w", None, "a.b", 1, {})
+    s.close()
+    Store(p).close()
+    c = sqlite3.connect(p)
+    after = c.execute("select version, applied_at from schema_migrations").fetchall()
+    c.close()
+    assert [a[1] for a in after] == [b[0] for b in before]
+    assert len(after) == 1
+
+
+def test_wal_and_foreign_keys(store):
+    assert store._conn.execute("pragma journal_mode").fetchone()[0] == "wal"
+    assert store._conn.execute("pragma foreign_keys").fetchone()[0] == 1
+    assert store._conn.execute("pragma busy_timeout").fetchone()[0] == 5000
+
+
+def test_proposal_roundtrip_keeps_types(store):
+    path = "hosts[h_7f3a].units[app-web.service].pickup"
+    ev = {"seen": [1, 2], "n": {"x": None}}
+    i1 = store.add_proposal("obs", "h_7f3a", path, 3, ev)
+    i2 = store.add_proposal("obs", "h_7f3a", path + "2", [1, "a", {"k": 2.5}], {})
+    i3 = store.add_proposal("obs", None, "defaults.x", {"a": [1, 2]}, {})
+    got = {p.id: p for p in store.open_proposals()}
+    assert got[i1].value == 3 and type(got[i1].value) is int
+    assert got[i1].path == path and got[i1].evidence == ev
+    assert got[i2].value == [1, "a", {"k": 2.5}]
+    assert got[i3].value == {"a": [1, 2]} and got[i3].host_id is None
+    assert got[i1].status == "open" and got[i1].source == "obs"
+    ts = datetime.fromisoformat(got[i1].created_at)
+    assert ts.utcoffset() == timedelta(0)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        got[i1].status = "x"  # frozen
+
+
+def test_open_proposals_filters_by_host(store):
+    store.add_proposal("s", "h1", "p", 1, {})
+    store.add_proposal("s", "h2", "p", 2, {})
+    store.add_proposal("s", None, "p", 3, {})
+    assert [p.value for p in store.open_proposals("h1")] == [1]
+    assert len(store.open_proposals()) == 3
+
+
+def test_supersede_same_host_and_path(store):
+    a = store.add_proposal("s", "h1", "p", 1, {})
+    other = store.add_proposal("s", "h1", "q", 1, {})
+    b = store.add_proposal("s", "h1", "p", 2, {})
+    open_ids = {p.id for p in store.open_proposals()}
+    assert open_ids == {b, other}
+    row = store._conn.execute("select status from proposals where id=?", (a,)).fetchone()
+    assert row[0] == "superseded"
+
+
+def test_supersede_null_host_uses_is_semantics(store):
+    a = store.add_proposal("s", None, "p", 1, {})
+    h = store.add_proposal("s", "h1", "p", 1, {})
+    b = store.add_proposal("s", None, "p", 2, {})
+    assert {p.id for p in store.open_proposals()} == {h, b}
+    assert a not in {p.id for p in store.open_proposals()}
+
+
+def test_decided_proposal_not_superseded(store):
+    a = store.add_proposal("s", "h1", "p", 1, {})
+    store.set_proposal_status([a], "approved", "op")
+    store.add_proposal("s", "h1", "p", 2, {})
+    st = store._conn.execute("select status from proposals where id=?", (a,)).fetchone()[0]
+    assert st == "approved"
+
+
+def test_set_status_records_who_and_when(store):
+    a = store.add_proposal("s", "h1", "p", 1, {})
+    store.set_proposal_status([a], "rejected", "alice")
+    r = store._conn.execute(
+        "select status, decided_by, decided_at from proposals where id=?", (a,)
+    ).fetchone()
+    assert r[0] == "rejected" and r[1] == "alice"
+    assert datetime.fromisoformat(r[2]).utcoffset() == timedelta(0)
+    assert store.open_proposals() == []
+
+
+def test_set_status_unknown_id_changes_nothing(store):
+    a = store.add_proposal("s", "h1", "p", 1, {})
+    with pytest.raises(LookupError):
+        store.set_proposal_status([a, 9999], "approved", "op")
+    assert [p.id for p in store.open_proposals()] == [a]
+    # store still usable afterwards (no dangling transaction)
+    store.set_proposal_status([a], "approved", "op")
+
+
+@pytest.mark.parametrize("bad", ["open", "bogus", ""])
+def test_set_status_rejects_bad_status(store, bad):
+    a = store.add_proposal("s", "h1", "p", 1, {})
+    with pytest.raises(ValueError):
+        store.set_proposal_status([a], bad, "op")
+    assert len(store.open_proposals()) == 1
+
+
+def test_add_proposal_non_json_raises_before_writing(store):
+    with pytest.raises(TypeError):
+        store.add_proposal("s", "h1", "p", {1, 2}, {})
+    with pytest.raises(TypeError):
+        store.add_proposal("s", "h1", "p", 1, {"x": object()})
+    with pytest.raises(ValueError):
+        store.add_proposal("s", "h1", "p", float("nan"), {})
+    prior = store.add_proposal("s", "h1", "p", 1, {})
+    with pytest.raises(TypeError):
+        store.add_proposal("s", "h1", "p", {1}, {})
+    # failed add must not have superseded the earlier one
+    assert [p.id for p in store.open_proposals()] == [prior]
+    assert store._conn.execute("select count(*) from proposals").fetchone()[0] == 1
+
+
+def test_ledger_append_and_read(store):
+    i = store.ledger_append("apply", "h1", {"pkg": "x", "n": [1]})
+    j = store.ledger_append("note", None, {})
+    rows = store.ledger()
+    assert [r.id for r in rows] == [i, j]
+    assert isinstance(rows[0], LedgerRow)
+    assert rows[0].kind == "apply" and rows[0].payload == {"pkg": "x", "n": [1]}
+    assert rows[1].host_id is None
+    assert [r.id for r in store.ledger(host_id="h1")] == [i]
+
+
+def test_ledger_since(store):
+    store.ledger_append("a", None, {})
+    cut = datetime.now(UTC) + timedelta(seconds=60)
+    assert store.ledger(since=cut) == []
+    past = datetime.now(UTC) - timedelta(seconds=60)
+    assert len(store.ledger(since=past)) == 1
+    with pytest.raises(ValueError):
+        store.ledger(since=datetime.now())
+
+
+def test_ledger_since_compares_instants_across_offsets(store):
+    from datetime import timezone
+
+    store.ledger_append("a", None, {})
+    tz = timezone(timedelta(hours=-8))
+    assert len(store.ledger(since=datetime.now(tz) - timedelta(minutes=5))) == 1
+    assert store.ledger(since=datetime.now(tz) + timedelta(minutes=5)) == []
+
+
+def test_ledger_non_json_payload_raises(store):
+    with pytest.raises(TypeError):
+        store.ledger_append("a", None, {"x": {1}})
+    assert store.ledger() == []
+
+
+def test_ledger_is_append_only(store, tmp_path):
+    for name in dir(Store):
+        assert not name.startswith(("ledger_delete", "ledger_update", "ledger_edit"))
+    assert not hasattr(Store, "ledger_delete")
+    i = store.ledger_append("a", None, {})
+    with pytest.raises(sqlite3.DatabaseError):
+        store._conn.execute("update ledger set kind='x' where id=?", (i,))
+    with pytest.raises(sqlite3.DatabaseError):
+        store._conn.execute("delete from ledger where id=?", (i,))
+    assert store.ledger()[0].kind == "a"
+
+
+def test_file_mode_0600_even_with_open_umask(tmp_path):
+    old = os.umask(0)
+    try:
+        p = tmp_path / "s.db"
+        s = Store(p)
+        s.add_proposal("s", None, "p", 1, {})
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600
+        for suffix in ("-wal", "-shm"):
+            side = p.with_name(p.name + suffix)
+            if side.exists():
+                assert stat.S_IMODE(side.stat().st_mode) == 0o600
+        s.close()
+    finally:
+        os.umask(old)
+
+
+def test_existing_file_mode_is_tightened(tmp_path):
+    p = tmp_path / "s.db"
+    Store(p).close()
+    p.chmod(0o644)
+    Store(p).close()
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+
+
+def test_two_connections_share_data(tmp_path):
+    p = tmp_path / "s.db"
+    a, b = Store(p), Store(p)
+    i = a.add_proposal("s", None, "p", 1, {})
+    assert [x.id for x in b.open_proposals()] == [i]
+    a.close()
+    b.close()
+
+
+def test_migration_files_ship_as_package_data():
+    import tomllib
+    from pathlib import Path
+
+    cfg = tomllib.loads(Path("pyproject.toml").read_text())
+    assert "autohotfix.state" in cfg["tool"]["setuptools"]["packages"]
+    assert "migrations/*.sql" in cfg["tool"]["setuptools"]["package-data"]["autohotfix.state"]
+
+
+def test_proposal_type_is_frozen_dataclass():
+    p = Proposal(1, "t", "s", None, "p", 1, {}, "open")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        p.id = 2  # type: ignore[misc]

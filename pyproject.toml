@@ -10,7 +10,10 @@ dependencies = []
 dev = ["pytest", "ruff"]
 
 [tool.setuptools]
-packages = ["autohotfix", "autohotfix.config"]
+packages = ["autohotfix", "autohotfix.config", "autohotfix.state"]
+
+[tool.setuptools.package-data]
+"autohotfix.state" = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
