@@ -241,8 +241,9 @@ class _Lane:
         if res is None:
             return self.result("did_not_run", False, decision)  # nothing written yet
         if res.rc == 0:
-            self.step("backup_check", False, f"backup name exists: {bak}")
-            return stop()
+            # 0014: never overwrite a backup. Nothing written and the check gave a verdict.
+            self.step("backup_check", False, f"backup {bak} already exists")
+            return self.result("did_not_run", True, decision)
         if res.rc != 1:
             self.miss("backup_check", f"test -e exited {res.rc}: {_short(res.stderr)}")
             return self.result("did_not_run", False, decision)

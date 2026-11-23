@@ -493,13 +493,15 @@ def test_backup_content_mismatch_is_failed():
     assert step(res, "backup_verify").ok is False
 
 
-def test_backup_name_exists_is_failed_and_nothing_copied():
-    """0014: never overwrite an existing backup name."""
+def test_backup_name_exists_is_did_not_run_and_nothing_copied():
+    """0014/0021: never overwrite an existing backup name; nothing was written, every check
+    gave a verdict: did_not_run with all_checks_ran True."""
     s = Script().result("backup_check", ok(rc=0)).stop_after("backup_check")
     res, _ = run(s)
-    assert res.outcome == "failed"
+    assert res.outcome == "did_not_run"
+    assert res.all_checks_ran is True
     assert res.backups == ()
-    assert "exists" in step(res, "backup_check").detail
+    assert step(res, "backup_check").detail == f"backup {s.c.bak} already exists"
 
 
 @pytest.mark.parametrize("outcome", [UNREACH, TIMED_OUT])
