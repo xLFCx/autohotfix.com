@@ -216,6 +216,7 @@ def test_quoted_precheck_reaches_runner_as_three_argv_elements_as_owner():
         (PRECHECK_ARGV, OWNER, ok()),
         (RESTART, None, ok()),
         *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=200, mono=2000),  # settle re-probe
         (curl(), None, ok("200")),
     ]
     res, r, _ = go(script, plan_pickup(unit("restart"), BEFORE, frozenset()))
@@ -246,6 +247,7 @@ def test_restart_passes_only_with_new_pid_and_later_start():
         (PRECHECK_ARGV, OWNER, ok()),
         (RESTART, None, ok()),
         *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=200, mono=2000),  # settle re-probe
         (curl(), None, ok("200")),
     ]
     res, r, _ = go(script, RPLAN)
@@ -289,6 +291,7 @@ def test_health_refused_twice_then_200_passes():
         (PRECHECK_ARGV, OWNER, ok()),
         (RESTART, None, ok()),
         *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=200, mono=2000),  # settle re-probe
         (curl(), None, refused),
         (curl(), None, refused),
         (curl(), None, ok("200")),
@@ -305,11 +308,12 @@ def test_unit_comes_up_on_third_poll():
         *probe_calls(active="activating", pid=0, mono=0),
         *probe_calls(pid=200, mono=2000, ports=()),
         *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=200, mono=2000),  # settle re-probe
         (curl(), None, ok("200")),
     ]
     res, r, c = go(script, RPLAN)
     r.assert_done()
-    assert res.ok and c.sleeps == [1.0, 1.0]
+    assert res.ok and c.sleeps == [1.0, 1.0, 5.0]  # two polls, then the settle
 
 
 def test_drain_where_systemd_restarts_the_unit_itself():
@@ -321,6 +325,7 @@ def test_drain_where_systemd_restarts_the_unit_itself():
         *probe_calls(pid=300, mono=3000),  # Restart=always brought it back
         (START, None, ok()),  # no-op, rc 0
         *probe_calls(pid=300, mono=3000),
+        *probe_calls(pid=300, mono=3000),  # settle re-probe
         (curl(), None, ok("200")),
     ]
     res, r, _ = go(script, plan)
@@ -336,6 +341,7 @@ def test_drain_stops_waiting_when_unit_goes_inactive_then_starts():
         *probe_calls(active="inactive", pid=0, mono=0),
         (START, None, ok()),
         *probe_calls(pid=301, mono=3001),
+        *probe_calls(pid=301, mono=3001),  # settle re-probe
         (curl(), None, ok("200")),
     ]
     res, r, _ = go(script, plan)
@@ -345,7 +351,7 @@ def test_drain_stops_waiting_when_unit_goes_inactive_then_starts():
 
 def test_graceful_runs_cmd_as_ssh_user_and_needs_no_new_pid():
     plan = PickupPlan(UNIT, "graceful", ("kill", "-HUP", "134"), None, None, "graceful")
-    script = [((["kill", "-HUP", "134"]), None, ok()), *probe_calls(), (curl(), None, ok("200"))]
+    script = [(["kill", "-HUP", "134"], None, ok()), *probe_calls() * 2, (curl(), None, ok("200"))]
     res, r, _ = go(script, plan)
     r.assert_done()
     assert res.ok and r.calls[0].as_user is None and r.calls[0].timeout == 120
@@ -353,7 +359,7 @@ def test_graceful_runs_cmd_as_ssh_user_and_needs_no_new_pid():
 
 def test_reload_calls_systemctl_reload():
     plan = PickupPlan(UNIT, "reload", None, None, None, "reload")
-    script = [(RELOAD, None, ok()), *probe_calls(), (curl(), None, ok("200"))]
+    script = [(RELOAD, None, ok()), *probe_calls() * 2, (curl(), None, ok("200"))]
     res, r, _ = go(script, plan)
     r.assert_done()
     assert res.ok
@@ -420,6 +426,7 @@ def test_ports_unknown_before_is_not_all_ran():
         (PRECHECK_ARGV, OWNER, ok()),
         (RESTART, None, ok()),
         *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=200, mono=2000),  # settle re-probe
         (curl(), None, ok("200")),
     ]
     res, r, _ = go(script, RPLAN, before=before)
@@ -432,6 +439,7 @@ def test_health_unreachable_is_not_all_ran():
         (PRECHECK_ARGV, OWNER, ok()),
         (RESTART, None, ok()),
         *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=200, mono=2000),  # settle re-probe
         (curl(), None, TargetUnreachable("h", "x")),
     ]
     res, r, _ = go(script, RPLAN)
@@ -464,3 +472,140 @@ def test_drain_start_rc_nonzero_skips_verify():
     res, r, _ = go(script, plan)
     r.assert_done()
     assert not res.ok and res.acted and not res.all_checks_ran
+
+
+# --- fix round 1 ---------------------------------------------------------
+
+DPLAN = PickupPlan(UNIT, "drain", None, 3, tuple(PRECHECK_ARGV), "drain")
+
+
+def test_drain_probe_failure_mid_wait_still_starts_the_unit():
+    script = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (KILL, None, ok()),
+        (SHOW, None, TargetUnreachable("h", "x")),  # cgroup vanished / probe failed
+        *probe_calls(active="inactive", pid=0, mono=0),
+        (START, None, ok()),
+        *probe_calls(pid=301, mono=3001),
+        *probe_calls(pid=301, mono=3001),  # settle re-probe
+        (curl(), None, ok("200")),
+    ]
+    res, r, _ = go(script, DPLAN)
+    r.assert_done()
+    assert START in [c.argv for c in r.calls]
+    assert any(s.name == "drain kill" and s.ok for s in res.steps)
+    assert res.ok and res.acted
+
+
+def test_drain_probe_failing_all_wait_still_starts_then_verifies():
+    script = [(PRECHECK_ARGV, OWNER, ok()), (KILL, None, ok())]
+    script += [(SHOW, None, TargetUnreachable("h", "x"))] * 4
+    script += [(START, None, ok()), (SHOW, None, TargetUnreachable("h", "x"))]
+    res, r, _ = go(script, DPLAN)
+    r.assert_done()
+    assert START in [c.argv for c in r.calls]
+    assert any(s.name == "drain kill" and s.ok for s in res.steps)
+    assert not res.ok and res.acted and not res.all_checks_ran
+
+
+def test_drain_kill_rc_nonzero_sends_no_start():
+    script = [(PRECHECK_ARGV, OWNER, ok()), (KILL, None, Result(1, b"", b"no such unit"))]
+    res, r, _ = go(script, DPLAN)
+    r.assert_done()
+    assert START not in [c.argv for c in r.calls]
+    assert not res.ok and res.acted
+
+
+@pytest.mark.parametrize("action,secs", [("restart", None), ("drain", 5)])
+def test_hand_built_restart_or_drain_without_precheck_is_refused_without_a_call(action, secs):
+    plan = PickupPlan(UNIT, action, None, secs, None, "hand built")
+    res, r, _ = go([], plan)
+    assert r.calls == []
+    assert not res.ok and not res.acted and not res.all_checks_ran
+    assert "0016" in res.steps[-1].detail
+
+
+def test_unit_that_dies_after_settle_is_not_ok():
+    script = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (RESTART, None, ok()),
+        *probe_calls(pid=200, mono=2000),
+        *probe_calls(active="failed", pid=0, mono=0),
+        (curl(), None, ok("200")),
+    ]
+    res, r, c = go(script, RPLAN)
+    r.assert_done()
+    assert not res.ok and res.all_checks_ran
+    assert any("did not stay up" in s.detail for s in res.steps if not s.ok)
+    assert 5.0 in c.sleeps
+
+
+def test_unit_restarted_by_systemd_during_settle_is_not_ok():
+    script = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (RESTART, None, ok()),
+        *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=250, mono=2600),  # crashed and Restart=always brought it back
+        (curl(), None, ok("200")),
+    ]
+    res, r, _ = go(script, RPLAN)
+    r.assert_done()
+    assert not res.ok and any("did not stay up" in s.detail for s in res.steps)
+
+
+def test_stable_unit_passes_settle():
+    script = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (RESTART, None, ok()),
+        *probe_calls(pid=200, mono=2000),
+        *probe_calls(pid=200, mono=2000),
+        (curl(), None, ok("200")),
+    ]
+    res, r, c = go(script, RPLAN)
+    r.assert_done()
+    assert res.ok and c.sleeps == [5.0]
+
+
+def test_failed_state_after_restart_is_not_ok_immediately():
+    script = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (RESTART, None, ok()),
+        *probe_calls(active="failed", pid=0, mono=0),
+    ]
+    res, r, c = go(script, RPLAN, health=())
+    r.assert_done()
+    assert not res.ok and res.all_checks_ran and c.sleeps == []
+    assert any("failed" in s.detail for s in res.steps if not s.ok)
+
+
+@pytest.mark.parametrize(
+    "argv,server",
+    [
+        (("/usr/bin/python3", "/app/run.py", "-m", "foo"), "run"),
+        (("/usr/bin/python", "/srv/exampleapp/venv/bin/gunicorn", "app:app"), "gunicorn"),
+        (("/usr/bin/env", "FOO=1", "gunicorn", "app:app"), "gunicorn"),
+        (("env", "A=1", "B=2", "/srv/exampleapp/venv/bin/gunicorn"), "gunicorn"),
+        (("/usr/bin/python3.13t", "-m", "uvicorn", "app:app"), "uvicorn"),
+        (("/usr/bin/python3", "-u", "-m", "uvicorn.main"), "uvicorn"),
+    ],
+)
+def test_server_package_rule_shapes(argv, server):
+    p = plan_pickup(GRACEFUL, state(*argv), frozenset({server}))
+    assert p.action == "restart" and f"server package {server} changed" in p.reason
+
+
+def test_python_script_args_after_the_script_are_not_options():
+    st = state("/usr/bin/python3", "/app/run.py", "-m", "foo")
+    assert plan_pickup(GRACEFUL, st, frozenset({"foo"})).action == "graceful"
+
+
+def test_drain_kill_timed_out_still_attempts_start_and_records_kill_once():
+    script = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (KILL, None, Result(-1, b"", b"timeout", True)),
+        (START, None, ok()),
+    ]
+    res, r, _ = go(script, DPLAN)
+    r.assert_done()
+    assert not res.ok and res.acted and not res.all_checks_ran
+    assert [s.name for s in res.steps] == ["precheck", "drain kill", "start"]

@@ -32,12 +32,18 @@ from autohotfix.versions.pep440 import normalize_name
 
 Action = Literal["graceful", "reload", "restart", "drain", "none"]
 
-_PYTHON_RE = re.compile(r"python(3(\.\d+)?)?")
+_PYTHON_RE = re.compile(r"python(3(\.\d+t?)?)?")
+_ENV_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+# Interpreter options whose value is the NEXT argument (so it is not the script path).
+_PY_OPT_WITH_VALUE = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 _CMD_TIMEOUT = 120.0
 _SYSTEMCTL_TIMEOUT = 60.0
 _VERIFY_DEADLINE = 30.0
 _ACTION_STEPS = frozenset({"graceful", "reload", "restart", "drain kill", "start"})
 _EVERY = 1.0
+# After the first all-good probe of an acted unit, wait this long and probe again: a worker
+# that dies a second after start must not pass (decision 0019).
+SETTLE_S = 5.0
 
 
 class PickupRefused(Exception):
@@ -78,22 +84,46 @@ def _split(unit: str, what: str, text: str) -> tuple[str, ...]:
 
 
 def _server_package(exec_argv: tuple[str, ...]) -> str | None:
-    """The normalised package name of the unit's server program, if it can be told."""
-    if not exec_argv:
+    """The normalised package name of the unit's server program, if it can be told.
+
+    A leading ``env`` and its ``VAR=val`` arguments are skipped. For a Python interpreter
+    (python, python3, python3.N, python3.Nt) the server is the top-level module after
+    ``-m``, or else the basename of the script (``.py`` dropped); interpreter options are
+    scanned only up to the first argument that is not an option.
+    """
+    argv = list(exec_argv)
+    if argv and posixpath.basename(argv[0]) == "env":
+        argv = argv[1:]
+        while argv and _ENV_ASSIGN_RE.fullmatch(argv[0]):
+            argv = argv[1:]
+    if not argv:
         return None
-    name = posixpath.basename(exec_argv[0])
+    name = posixpath.basename(argv[0])
     if _PYTHON_RE.fullmatch(name):
-        module = None
-        for i, arg in enumerate(exec_argv[1:], start=1):
-            if arg == "-m" and i + 1 < len(exec_argv):
-                module = exec_argv[i + 1]
+        found = None
+        i = 1
+        while i < len(argv):
+            arg = argv[i]
+            if arg == "-m":
+                found = argv[i + 1].split(".", 1)[0] if i + 1 < len(argv) else None
                 break
-            if arg.startswith("-m") and len(arg) > 2:
-                module = arg[2:]
+            if arg.startswith("-m") and not arg.startswith("--"):
+                found = arg[2:].split(".", 1)[0]
                 break
-        if module is None:
+            if arg == "-c" or (arg.startswith("-c") and not arg.startswith("--")):
+                return None
+            if arg in _PY_OPT_WITH_VALUE:
+                i += 2
+                continue
+            if arg.startswith("-"):
+                i += 1
+                continue
+            script = posixpath.basename(arg)
+            found = script.removesuffix(".py")
+            break
+        if not found:
             return None
-        name = module.split(".", 1)[0]
+        name = found
     try:
         return normalize_name(name)
     except ValueError:
@@ -146,9 +176,11 @@ def plan_pickup(unit: Unit, state: UnitState, changed: frozenset[str]) -> Pickup
 class _Abort(Exception):
     """A step after the action could not run; carries the step that says why."""
 
-    def __init__(self, step: Step) -> None:
+    def __init__(self, step: Step, recorded: bool = False) -> None:
         super().__init__(step.detail)
         self.step = step
+        # True when the step is already in the caller's step list.
+        self.recorded = recorded
 
 
 def _send(runner: Runner, name: str, argv: list[str], timeout: float) -> Step:
@@ -177,33 +209,75 @@ def _drain(
     runner: Runner,
     plan: PickupPlan,
     before: UnitState,
+    steps: list[Step],
     sleep: Callable[[float], None],
     clock: Callable[[], float],
-) -> list[Step]:
+) -> None:
+    """Appends to ``steps`` as it goes. Once the kill was sent, ``systemctl start`` is
+    ALWAYS attempted, so a unit without Restart=always is never left down by an abort."""
     unit = plan.unit
-    steps = [
-        _send(
-            runner,
-            "drain kill",
-            ["systemctl", "kill", "--kill-whom=main", "--signal=SIGTERM", "--", unit],
-            _SYSTEMCTL_TIMEOUT,
-        )
-    ]
-    if not steps[0].ok:
-        return steps
+    kill = ["systemctl", "kill", "--kill-whom=main", "--signal=SIGTERM", "--", unit]
+    start_argv = ["systemctl", "start", "--", unit]
+    try:
+        step = _send(runner, "drain kill", kill, _SYSTEMCTL_TIMEOUT)
+    except _Abort as e:
+        # The kill may have partly run: still try to start (a no-op if it is running).
+        steps.append(e.step)
+        try:
+            steps.append(_send(runner, "start", start_argv, _SYSTEMCTL_TIMEOUT))
+        except _Abort as e2:
+            steps.append(e2.step)
+        raise _Abort(e.step, recorded=True) from e
+    steps.append(step)
+    if not step.ok:
+        return  # the kill was refused: nothing was stopped, nothing to start
     secs = float(plan.secs or 0)
-    start = clock()
+    t0 = clock()
+    failed_probes = 0
+    last_err = ""
     while True:
-        st = _probe(runner, unit)
-        if st.active != "active" or st.main_pid != before.main_pid:
-            steps.append(Step("drain wait", True, f"old process gone ({st.active})"))
+        try:
+            st = probe_unit(runner, unit)
+        except Exception as e:  # noqa: BLE001 - a failed wait probe is recorded, not fatal
+            failed_probes += 1
+            last_err = e.reason if isinstance(e, ProbeFailed) else type(e).__name__
+            st = None
+        note = f" ({failed_probes} probe(s) could not run: {last_err})" if failed_probes else ""
+        if st is not None and (st.active != "active" or st.main_pid != before.main_pid):
+            steps.append(Step("drain wait", True, f"old process gone ({st.active}){note}"))
             break
-        if clock() - start + _EVERY > secs:
-            steps.append(Step("drain wait", False, f"old process still running after {secs:g}s"))
+        if clock() - t0 + _EVERY > secs:
+            what = "still running" if st is not None else "not seen gone"
+            steps.append(Step("drain wait", False, f"old process {what} after {secs:g}s{note}"))
             break
         sleep(_EVERY)
-    steps.append(_send(runner, "start", ["systemctl", "start", "--", unit], _SYSTEMCTL_TIMEOUT))
-    return steps
+    steps.append(_send(runner, "start", start_argv, _SYSTEMCTL_TIMEOUT))
+
+
+def _settle(
+    runner: Runner,
+    unit: str,
+    first: UnitState,
+    before: UnitState,
+    want_ports: bool,
+    sleep: Callable[[float], None],
+) -> Step:
+    sleep(SETTLE_S)
+    st = _probe(runner, unit)
+    problems: list[str] = []
+    if st.active != "active":
+        problems.append(f"ActiveState={st.active}")
+    elif st.main_pid != first.main_pid:
+        problems.append(f"MainPID changed {first.main_pid} -> {st.main_pid}")
+    if want_ports and st.active == "active":
+        if not st.ports_known:
+            raise _Abort(Step("ports", False, "could not run: listener owners unknown"))
+        missing = sorted(before.ports - st.ports)
+        if missing:
+            problems.append("ports not listening: " + ",".join(map(str, missing)))
+    if problems:
+        return Step("unit", False, f"unit did not stay up {SETTLE_S:g}s: " + "; ".join(problems))
+    return Step("unit", True, f"active, MainPID {st.main_pid}, stable {SETTLE_S:g}s")
 
 
 def _verify(
@@ -213,6 +287,7 @@ def _verify(
     health: tuple[Health, ...],
     sleep: Callable[[float], None],
     clock: Callable[[], float],
+    acted: bool,
 ) -> tuple[list[Step], bool]:
     """Returns (steps, all_checks_ran). Raises _Abort when a probe cannot run."""
     if plan.action == "none" and before.active != "active":
@@ -241,9 +316,13 @@ def _verify(
             if missing:
                 problems.append("ports not listening: " + ",".join(map(str, missing)))
         if not problems:
-            steps.append(Step("unit", True, f"active, MainPID {st.main_pid}"))
+            steps.append(
+                _settle(runner, plan.unit, st, before, want_ports, sleep)
+                if acted
+                else Step("unit", True, f"active, MainPID {st.main_pid}")
+            )
             break
-        if clock() - start + _EVERY > _VERIFY_DEADLINE:
+        if st.active == "failed" or clock() - start + _EVERY > _VERIFY_DEADLINE:
             steps.append(Step("unit", False, "; ".join(problems)))
             break
         sleep(_EVERY)
@@ -264,7 +343,21 @@ def run_pickup(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> PickupResult:
+    """Precheck, act, verify. Never raises.
+
+    - precheck rc != 0: ok=False, acted=False, all_checks_ran=True (decision 0016: a
+      determined refusal; nothing was sent).
+    - precheck unreachable / timed out / error, or a restart/drain plan with no precheck:
+      ok=False, acted=False, all_checks_ran=False.
+    - an action command rc != 0: ok=False, acted=True, all_checks_ran=False (verify was not
+      run). The caller tells these apart by ``acted`` and ``all_checks_ran``.
+    - anything that could not run after the action was sent: ok=False, acted=True,
+      all_checks_ran=False.
+    """
     steps: list[Step] = []
+    if plan.action in ("restart", "drain") and plan.precheck is None:
+        steps.append(Step("precheck", False, f"{plan.unit} has no precheck (decision 0016)"))
+        return PickupResult(False, False, False, tuple(steps))
     # 1. precheck, as the tree owner. Nothing has been sent yet.
     if plan.precheck is not None:
         try:
@@ -296,16 +389,17 @@ def run_pickup(
             argv = ["systemctl", "restart", "--", unit]
             steps.append(_send(runner, "restart", argv, _SYSTEMCTL_TIMEOUT))
         elif plan.action == "drain":
-            steps.extend(_drain(runner, plan, before, sleep, clock))
+            _drain(runner, plan, before, steps, sleep, clock)
         if any(not s.ok for s in steps if s.name in _ACTION_STEPS):
             # A command of the action itself failed: verify was not run. (A drain whose
             # old process outlived `secs` is not this: verify runs and names it.)
             return PickupResult(False, False, acted, tuple(steps))
         # 3. verify (decision 0019).
-        vsteps, ran = _verify(runner, plan, before, health, sleep, clock)
+        vsteps, ran = _verify(runner, plan, before, health, sleep, clock, acted)
         steps.extend(vsteps)
     except _Abort as e:
-        steps.append(e.step)
+        if not e.recorded:
+            steps.append(e.step)
         return PickupResult(False, False, acted, tuple(steps))
     except Exception as e:  # noqa: BLE001 - never raise; report did-not-run
         steps.append(Step(plan.action, False, f"unexpected error: {type(e).__name__}"))
