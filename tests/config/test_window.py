@@ -1,0 +1,111 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from autohotfix.config.model import Windows
+from autohotfix.config.window import in_window, next_window_start
+
+LA = ZoneInfo("America/Los_Angeles")
+TZ = "America/Los_Angeles"
+
+
+def w(deploy=(), reboot=()):
+    return Windows(deploy=tuple(deploy), reboot=tuple(reboot), tz=TZ)
+
+
+def at(y, mo, d, h, mi, fold=0):
+    return datetime(y, mo, d, h, mi, tzinfo=LA, fold=fold)
+
+
+def test_simple_window():
+    ws = w([("01:00", "05:00")])
+    assert in_window(ws, "deploy", at(2026, 6, 1, 2, 0))
+    assert not in_window(ws, "deploy", at(2026, 6, 1, 5, 0))
+    assert not in_window(ws, "deploy", at(2026, 6, 1, 0, 59))
+    assert in_window(ws, "deploy", at(2026, 6, 1, 1, 0))
+
+
+def test_cross_midnight():
+    ws = w([("22:00", "04:00")])
+    assert in_window(ws, "deploy", at(2026, 6, 1, 23, 30))
+    assert in_window(ws, "deploy", at(2026, 6, 1, 1, 0))
+    assert not in_window(ws, "deploy", at(2026, 6, 1, 4, 0))
+    assert not in_window(ws, "deploy", at(2026, 6, 1, 12, 0))
+
+
+def test_empty_means_never():
+    ws = w()
+    assert not in_window(ws, "deploy", at(2026, 6, 1, 2, 0))
+    assert next_window_start(ws, "reboot", at(2026, 6, 1, 2, 0)) is None
+
+
+def test_kinds_are_independent():
+    ws = w(deploy=[("01:00", "05:00")], reboot=[("20:00", "21:00")])
+    assert in_window(ws, "deploy", at(2026, 6, 1, 2, 0))
+    assert not in_window(ws, "reboot", at(2026, 6, 1, 2, 0))
+    assert in_window(ws, "reboot", at(2026, 6, 1, 20, 30))
+
+
+def test_other_tz_now_is_converted():
+    ws = w([("01:00", "05:00")])
+    utc = ZoneInfo("UTC")
+    # 09:00 UTC in June = 02:00 PDT
+    assert in_window(ws, "deploy", datetime(2026, 6, 1, 9, 0, tzinfo=utc))
+    assert not in_window(ws, "deploy", datetime(2026, 6, 1, 2, 0, tzinfo=utc))
+
+
+def test_dst_fall_back():
+    ws = w([("01:00", "02:00")])
+    first = at(2026, 11, 1, 1, 30, fold=0)  # PDT
+    second = at(2026, 11, 1, 1, 30, fold=1)  # PST
+    assert first.utcoffset() != second.utcoffset()
+    assert in_window(ws, "deploy", first)
+    assert in_window(ws, "deploy", second)
+    nxt = next_window_start(ws, "deploy", at(2026, 11, 1, 0, 0))
+    assert nxt == first.replace(hour=1, minute=0)
+    assert nxt.utcoffset() == first.utcoffset()  # PDT, the first occurrence
+
+
+def test_dst_spring_forward():
+    ws = w([("02:00", "03:00")])
+    nxt = next_window_start(ws, "deploy", at(2026, 3, 8, 0, 0))
+    assert nxt is not None
+    assert (nxt.hour, nxt.minute) == (3, 0)
+    assert nxt.utcoffset().total_seconds() == -7 * 3600  # PDT
+    assert not in_window(ws, "deploy", nxt)
+
+
+def test_next_start_after_now_and_next_day():
+    ws = w([("01:00", "05:00")])
+    assert next_window_start(ws, "deploy", at(2026, 6, 1, 2, 0)) == at(2026, 6, 2, 1, 0)
+    assert next_window_start(ws, "deploy", at(2026, 6, 1, 0, 30)) == at(2026, 6, 1, 1, 0)
+
+
+def test_next_start_cross_midnight_and_tz():
+    ws = w([("22:00", "04:00")])
+    nxt = next_window_start(ws, "deploy", at(2026, 6, 1, 23, 0))
+    assert nxt == at(2026, 6, 2, 22, 0)
+    assert nxt.tzinfo == LA
+
+
+def test_naive_now_raises():
+    ws = w([("01:00", "05:00")])
+    with pytest.raises(ValueError):
+        in_window(ws, "deploy", datetime(2026, 6, 1, 2, 0))
+    with pytest.raises(ValueError):
+        next_window_start(ws, "deploy", datetime(2026, 6, 1, 2, 0))
+
+
+def test_unknown_kind_raises():
+    with pytest.raises(ValueError):
+        in_window(w([("01:00", "05:00")]), "bogus", at(2026, 6, 1, 2, 0))  # type: ignore[arg-type]
+
+
+def test_multiple_windows():
+    ws = w([("01:00", "02:00"), ("13:00", "14:00")])
+    assert in_window(ws, "deploy", at(2026, 6, 1, 13, 30))
+    assert not in_window(ws, "deploy", at(2026, 6, 1, 7, 0))
+    assert next_window_start(ws, "deploy", at(2026, 6, 1, 7, 0)) == at(2026, 6, 1, 13, 0)
