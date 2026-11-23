@@ -2,8 +2,8 @@
 # Copyright (C) 2026 GIGDATA LLC
 """Host holds in the ledger (decision 0026).
 
-A hold is opened by a `host_hold` row, or by a `change_pip` row whose payload says
-`host_hold: true`. The second kind is a backstop for when the `host_hold` append itself
+A hold is opened by a `host_hold` row, or by any change row (a kind starting with
+`change_`, e.g. `change_pip`) whose payload says `host_hold: true`. The second kind is a backstop for when the `host_hold` append itself
 failed. A later `host_hold_release` row for the same host closes it. "Later" is by ledger
 row id, never by timestamp.
 
@@ -22,7 +22,7 @@ from autohotfix.state.store import LedgerRow, Store
 
 HOLD = "host_hold"
 RELEASE = "host_hold_release"
-CHANGE = "change_pip"
+CHANGE_PREFIX = "change_"
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ def _opening(row: LedgerRow) -> Hold | None:
     p = row.payload if isinstance(row.payload, dict) else {}
     if row.kind == HOLD:
         reason = p.get("reason")
-    elif row.kind == CHANGE and p.get("host_hold") is True:
+    elif row.kind.startswith(CHANGE_PREFIX) and p.get("host_hold") is True:
         reason = p.get("hold_reason")
     else:
         return None
