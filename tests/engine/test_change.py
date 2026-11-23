@@ -579,3 +579,25 @@ def test_preview_that_changed_the_target_is_failed_not_a_refusal():
     assert res.lane is not None and res.lane.outcome == "failed"
     assert res.rollback == "not_needed" and res.host_hold is False
     assert _writes(r) == []
+
+
+def test_error_in_forward_outside_the_pickup_rolls_back_and_is_not_all_ran(monkeypatch):
+    """Final review M2: `_forward` raising outside run_pickup (here the re-plan after the
+    install) is `crashed`: rolled back (the unit only verified: nothing acted), and the
+    result never claims all checks ran."""
+    real = change_mod.plan_pickup
+    calls = []
+
+    def plan(u, st, changed):
+        calls.append(changed)
+        if len(calls) > 1:
+            raise RuntimeError("planner blew up")
+        return real(u, st, changed)
+
+    monkeypatch.setattr(change_mod, "plan_pickup", plan)
+    res, r = go([*preflight(), *probe(), *preview(), *lane(), *rollback(), *verify_only()])
+    assert res.outcome == "failed" and res.all_checks_ran is False
+    assert res.rollback == "ok" and res.host_hold is False
+    assert res.pickups == () and _restarts(r) == []
+    (cause,) = [s for s in res.rollback_steps if s.name == "cause"]
+    assert "unexpected error: RuntimeError: planner blew up" in cause.detail
