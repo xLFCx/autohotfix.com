@@ -55,3 +55,12 @@ def mark_seen(
             )
         }
     return out
+
+
+def seen_keys(store: Store, host_id: str) -> set[Key]:
+    """The host's stored keys (read-only). The run carries forward the keys of a tree or
+    package it could not read this time, so a transient failure does not reset the 72 h
+    clock of decision 0030."""
+    with store.transaction() as c:
+        found = c.execute("SELECT tree, name FROM row_seen WHERE host_id = ?", (host_id,))
+        return {(host_id, t, n) for t, n in found.fetchall()}

@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""One host of `run` (engine/run.py): key check, the host lock, and INSIDE the lock the
+pause/hold/needs-human reads, the plan (`_run_plan`), `mark_seen`, `place`, and the changes.
+
+- Key `D/<host_id>`: a regular file, mode 0600, owned by the running user; otherwise the
+  host is did_not_run and no runner is made (decision 0044).
+- Inside the lock the kill switch is read again: set mid-run, it stops this and every
+  later host (decision 0034).
+- The lock (decision 0032) is taken before the hold check, so a hold opened by another
+  writer is seen. A busy lock is `lock_busy`: nothing is read from or written to the host.
+- The changes: `_run_change.run_changes`.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+from contextlib import ExitStack
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+from autohotfix.config.model import Config, Host
+from autohotfix.engine._run_change import WAIVERS, RunState, run_changes, unstarted
+from autohotfix.engine._run_plan import HostPlan, plan_host
+from autohotfix.engine.record import record_result
+from autohotfix.engine.schedule import RowPlan, Status, place
+from autohotfix.state.controls import kill_switch, paused
+from autohotfix.state.holds import open_holds
+from autohotfix.state.lock import LockTimeout, host_lock
+from autohotfix.state.needs_human import open_needs_human
+from autohotfix.state.seen import mark_seen, seen_keys
+from autohotfix.state.store import Store
+
+
+def _exc(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"[:300]
+
+
+def host_row(host: str, status: Status, why: str) -> RowPlan:
+    return RowPlan(host, "", "", None, None, status, why, None)
+
+
+def key_problem(path: Path) -> str:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return "missing"
+    except OSError as e:
+        return f"cannot stat: {e.strerror}"
+    if not stat.S_ISREG(st.st_mode):
+        return "not a regular file"
+    if stat.S_IMODE(st.st_mode) != 0o600:
+        return f"mode {stat.S_IMODE(st.st_mode):04o} is not 0600"
+    if st.st_uid != os.getuid():
+        return f"owned by uid {st.st_uid}, not the running user"
+    return ""
+
+
+def run_host(ctx, cfg: Config, host: Host, store: Store, st: RunState) -> list[RowPlan]:
+    if st.stop is not None:
+        return [host_row(host.id, *st.stop)]
+    key = Path(ctx.keys_dir) / host.id
+    if bad := key_problem(key):
+        return [host_row(host.id, "did_not_run", f"key file {key}: {bad} (decision 0044)")]
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(
+                host_lock(ctx.state, host.id, ctx.lock_timeout_s, ctx.sleep, ctx.clock)
+            )
+        except LockTimeout:
+            why = f"host lock busy: another writer is running on {host.id} (decision 0032)"
+            return [host_row(host.id, "lock_busy", why)]
+        except (OSError, ValueError) as e:
+            return [host_row(host.id, "did_not_run", f"host lock: {_exc(e)}")]
+        started = len(st.changes)
+        try:
+            return _locked(ctx, cfg, host, store, st, key)
+        except Exception as e:  # noqa: BLE001 - never a traceback; after a change: failed
+            why = f"unexpected error: {_exc(e)}"
+            if len(st.changes) > started:
+                st.failed.append(f"{host.id}: {why}")
+                return [host_row(host.id, "refused", f"{why} after a change ran")]
+            return [host_row(host.id, "did_not_run", why)]
+
+
+def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path):
+    now = ctx.now()
+    try:
+        kill = kill_switch(store)  # an operator may set it while the run is going
+        pause = paused(cfg, store, host.id, now)
+        hold = open_holds(store).get(host.id)
+        nh = [n for n in open_needs_human(store) if n.host == host.id]
+    except Exception as e:  # noqa: BLE001 - cannot prove nothing is set: no more writes
+        st.stop = ("did_not_run", f"cannot read the controls mid-run: {_exc(e)}")
+        return [host_row(host.id, *st.stop)]
+    if kill is not None:
+        why = f"kill switch set since {kill.since} by {kill.by}: {kill.reason} (decision 0034)"
+        st.stop = ("kill_switch", why)
+        st.kill_switch = {"since": kill.since, "by": kill.by, "reason": kill.reason}
+        return [host_row(host.id, *st.stop)]
+    if pause:
+        return [host_row(host.id, "paused", f"{pause} (decision 0033)")]
+    if hold is not None:
+        why = f"host held since {hold.since}: {hold.reason} (decision 0026)"
+        return [host_row(host.id, "held", why)]
+    blocked = {
+        n.tree: f"open needs-human result {n.tag} since {n.at}: ack it first (decision 0023)"
+        for n in reversed(nh)
+    }
+    try:
+        runner = ctx.make_runner(host, key, ctx.known_hosts)
+    except Exception as e:  # noqa: BLE001
+        return [host_row(host.id, "did_not_run", f"cannot make the runner: {_exc(e)}")]
+    plan = plan_host(ctx, cfg, host, runner, blocked, now)
+    st.failed.extend(plan.failed)
+    for kind, payload in plan.evidence:  # 0040: keep what the preview did
+        try:
+            record_result(store, kind, host.id, payload | {"waivers": WAIVERS})
+        except Exception as e:  # noqa: BLE001
+            st.failed.append(f"{host.id}: preview evidence not recorded: {_exc(e)}")
+    placed = _place(store, host, plan, now)
+    if plan.failed:  # the host's state is suspect: start nothing on it
+        why = "not started: a preview on this host changed the target (decision 0015)"
+        placed = [unstarted(r, "did_not_run", why) for r in placed]
+    done = run_changes(ctx, cfg, host, store, st, runner, plan, placed)
+    return plan.rows + done
+
+
+def _place(store: Store, host: Host, plan: HostPlan, now: datetime) -> list[RowPlan]:
+    try:
+        stored = seen_keys(store, host.id)
+        keep = {k for k in stored if k[1] in plan.carry_trees or k in plan.carry_keys}
+        seen = mark_seen(store, host.id, [*plan.keys, *sorted(keep)], now)
+    except Exception as e:  # noqa: BLE001 - no queue position: start nothing
+        why = f"cannot record the candidates (decision 0030): {_exc(e)}"
+        return [replace(r, status="did_not_run", why=why) for r, _ in plan.admissible]
+    rows = [(r, d, seen[(host.id, r.tree, r.name)]) for r, d in plan.admissible]
+    out = []
+    for r in place(host, rows, now):
+        note = plan.notes.get((host.id, r.tree, r.name))
+        out.append(replace(r, why=f"{r.why}; {note}") if note else r)
+    return out
