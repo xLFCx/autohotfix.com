@@ -7,7 +7,8 @@ Order: preflight of the verify tools; a probe of every unit of the tree (LoadSta
 `loaded`); `lane.preview` (verdict must be `apply`); `plan_pickup` for every unit with the
 lane's changed names (decision 0016) and `plan_web` for the tree (decisions 0017, 0043);
 every root-run command (graceful pickups, each web plan's configtest and reload) checked by
-`check_root_cmd`; every web plan's configtest (decision 0017: a config already broken is
+`check_root_argvs` (argv0 and every absolute-path argument; env, shells and inline
+interpreter code refused); every web plan's configtest (decision 0017: a config already broken is
 never blamed on the update, and a rollback never runs for it); then a re-probe of every unit
 (a unit in motion is refused). Nothing here writes.
 """
@@ -23,7 +24,7 @@ from autohotfix.config.model import Unit
 from autohotfix.engine._rollback_flow import Ctx
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.lanes.result import LaneResult, Outcome
-from autohotfix.pickup.cmdsafety import check_root_cmd
+from autohotfix.pickup.cmdsafety import check_root_argvs
 from autohotfix.pickup.probe import ProbeFailed, UnitState, preflight, probe_unit
 from autohotfix.pickup.run import PickupPlan, PickupRefused
 from autohotfix.pickup.web import WebPlan, plan_web, run_configtest
@@ -103,21 +104,20 @@ def before_any_write(
         web = plan_web(ctx.host, ctx.tree)
     except PickupRefused as e:
         return refused(f"{e.unit}: {e.reason}", True, pre)
-    argv0s = [p.cmd[0] for p in plans if p.action == "graceful" and p.cmd]
-    argv0s += [a for w in web for a in (w.configtest[0], w.reload[0])]
-    bad = root_cmds(r, argv0s, pre) or _configtests(r, web, pre)
+    argvs = [list(p.cmd) for p in plans if p.action == "graceful" and p.cmd]
+    argvs += [list(c) for w in web for c in (w.configtest, w.reload)]
+    bad = root_cmds(r, argvs, pre) or _configtests(r, web, pre)
     if bad is not None:
         return bad
     return _reprobe(r, units, states, web, pre)
 
 
-def root_cmds(r: Runner, argv0s: list[str], lane: LaneResult) -> Stop | None:
+def root_cmds(r: Runner, argvs: list[list[str]], lane: LaneResult) -> Stop | None:
     """Commands that run as root (a graceful pickup, a web configtest/reload) must be root's
     alone. Unsafe: refused, all checks ran. Could not check: refused, they did not."""
-    for argv0 in dict.fromkeys(argv0s):
-        why = check_root_cmd(r, argv0)
-        if why is not None:
-            return refused(why, not why.startswith("cannot check "), lane)
+    why = check_root_argvs(r, argvs)
+    if why is not None:
+        return refused(why, not why.startswith("cannot check "), lane)
     return None
 
 

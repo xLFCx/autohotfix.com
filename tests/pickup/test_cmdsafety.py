@@ -5,7 +5,9 @@ FakeRunner-scripted; nothing touches a real host."""
 
 from __future__ import annotations
 
-from autohotfix.pickup.cmdsafety import check_root_cmd
+import pytest
+
+from autohotfix.pickup.cmdsafety import check_root_argvs, check_root_cmd
 from autohotfix.target.runner import FakeRunner, Result, TargetUnreachable
 
 
@@ -194,3 +196,96 @@ def test_overflowing_output_is_cannot_check():
     script = [(["sh", "-c", 'command -v "$1"', "sh", "apachectl"], None, big)]
     why = run(script, "apachectl")
     assert why is not None and why.startswith("cannot check") and "cap" in why
+
+
+# ---------------------------------------------- every absolute argument too (final review I4)
+
+PY = "/usr/bin/python3"
+PY_OK = [
+    (stat_argv(PY, "/usr/bin", "/usr", "/"), None, ok(lines((0, "755", PY), (0, "755", "/usr/bin"), (0, "755", "/usr"), (0, "755", "/")))),
+    (readlink_argv(PY), None, ok(PY + "\n")),
+]  # fmt: skip
+
+
+def run_argvs(script, *argvs):
+    r = FakeRunner(script)
+    res = check_root_argvs(r, list(argvs))
+    r.assert_done()
+    return res
+
+
+def test_interpreter_running_an_app_owned_script_is_refused_naming_the_script():
+    """Final review I4: root runs /usr/bin/python3 (root's) on a script appowner can edit."""
+    p = "/srv/app/reload.py"
+    paths = (p, "/srv/app", "/srv", "/")
+    out = lines((1001, "644", p), (1001, "755", "/srv/app"), (0, "755", "/srv"), (0, "755", "/"))
+    script = [*PY_OK, (stat_argv(*paths), None, ok(out))]
+    why = run_argvs(script, [PY, p])
+    assert why == f"{p} is writable by a non-root user; it runs as root"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/usr/bin/env", "/srv/x/reload"],
+        ["env", "FOO=1", "/usr/sbin/apachectl"],
+        ["sh", "-c", "/usr/sbin/apachectl -k graceful"],
+        ["/bin/bash", "/usr/local/sbin/reload"],
+        ["dash", "-c", "x"],
+        ["ash", "-c", "x"],
+        ["zsh", "-c", "x"],
+    ],
+)
+def test_env_or_a_shell_as_argv0_is_refused_without_any_runner_call(argv):
+    """Final review I4: env / a shell runs whatever its arguments say as root."""
+    why = run_argvs([], argv)
+    assert why is not None and argv[0] in why and "runs another program" in why
+
+
+@pytest.mark.parametrize(
+    "argv", [[PY], [PY, "-c", "import os"], ["perl", "-e", "1"], ["node", "-e", "1"]]
+)
+def test_interpreter_without_a_script_file_is_refused(argv):
+    """Final review I4: an interpreter needs an absolute script path that passes the check;
+    inline code is never root-safe."""
+    why = run_argvs([], argv)
+    assert why is not None and argv[0] in why
+
+
+def test_interpreter_with_inline_code_and_a_file_is_still_refused():
+    why = run_argvs([], [PY, "-c", "import x", "/usr/local/sbin/reload.py"])
+    assert why is not None and "inline" in why
+
+
+def test_plain_root_owned_command_is_still_allowed_and_each_path_checked_once():
+    script = [
+        (stat_argv(*GOOD_PATHS), None, ok(GOOD)),
+        (readlink_argv(APACHECTL), None, ok(APACHECTL + "\n")),
+    ]
+    assert run_argvs(script, [APACHECTL, "-t"], [APACHECTL, "-k", "graceful"]) is None
+
+
+def test_every_absolute_argument_is_checked():
+    """A root-owned command handed an app-owned config file is refused, naming the file."""
+    conf = "/srv/app/site.conf"
+    paths = (conf, "/srv/app", "/srv", "/")
+    out = lines((1001, "644", conf), (1001, "755", "/srv/app"), (0, "755", "/srv"), (0, "755", "/"))
+    script = [
+        (stat_argv(*GOOD_PATHS), None, ok(GOOD)),
+        (readlink_argv(APACHECTL), None, ok(APACHECTL + "\n")),
+        (stat_argv(*paths), None, ok(out)),
+    ]
+    why = run_argvs(script, [APACHECTL, "-f", conf, "-t"])
+    assert why is not None and conf in why
+
+
+def test_unchecked_absolute_argument_is_cannot_check():
+    conf = "/etc/apache2/x.conf"
+    paths = (conf, "/etc/apache2", "/etc", "/")
+    script = [
+        (stat_argv(*GOOD_PATHS), None, ok(GOOD)),
+        (readlink_argv(APACHECTL), None, ok(APACHECTL + "\n")),
+        (stat_argv(*paths), None, ok("", rc=1)),
+    ]
+    why = run_argvs(script, [APACHECTL, "-f", conf])
+    assert why is not None and why.startswith("cannot check ")

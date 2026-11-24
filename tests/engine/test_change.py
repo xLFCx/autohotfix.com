@@ -741,6 +741,22 @@ def test_graceful_cmd_that_cannot_be_checked_is_refused_and_not_all_checks_ran()
     assert _writes(r) == []
 
 
+def test_graceful_interpreter_on_an_app_owned_script_is_refused_before_any_write():
+    """Final review I4: `python3 <script>` where appowner can edit the script."""
+    cfg = mk_cfg([mk_unit(kind="graceful", cmd=f"/usr/bin/python3 {GRACEFUL}")])
+    script = [*preflight(), *probe(), *preview(), *root_ok("/usr/bin/python3"), *_stat_calls(1001, readlink=False)]  # fmt: skip
+    res, r = _go_with_start(script, None, cfg=cfg)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.refused is not None and GRACEFUL in res.refused and _writes(r) == []
+
+
+def test_graceful_through_env_is_refused_before_any_write():
+    cfg = mk_cfg([mk_unit(kind="graceful", cmd=f"/usr/bin/env {GRACEFUL}")])
+    res, r = _go_with_start([*preflight(), *probe(), *preview()], None, cfg=cfg)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.refused is not None and "/usr/bin/env" in res.refused and _writes(r) == []
+
+
 def test_run_change_refuses_a_tree_of_another_kind_before_any_runner_call():
     """Plan 4 task 5: a lane only runs on a tree of its own kind; a mismatch is a caller
     error (ValueError) raised before the runner sees a single command."""
