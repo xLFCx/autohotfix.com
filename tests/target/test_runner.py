@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Runner tests: no network; subprocess.run is monkeypatched."""
+"""Runner tests: no network; subprocess.Popen is monkeypatched or a local command is run."""
 
 from __future__ import annotations
 
+import io
 import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -36,22 +38,55 @@ def keys(tmp_path):
     return k, kh
 
 
+class _Stdin:
+    def __init__(self, cap):
+        self.cap = cap
+
+    def write(self, data):
+        self.cap.input = (self.cap.input or b"") + data
+
+    def close(self):
+        pass
+
+
 class Capture:
+    """Stands in for subprocess.Popen: records the call, serves scripted pipes."""
+
     def __init__(self, result=None, exc=None):
         self.calls = []
         self.result = result or subprocess.CompletedProcess([], 0, b"out", b"err")
         self.exc = exc
+        self.input = None
 
     def __call__(self, args, **kw):
         self.calls.append((args, kw))
-        if self.exc:
-            raise self.exc
-        return self.result
+        cap = self
+        res = self.result
+        if self.exc is not None:
+            res = subprocess.CompletedProcess([], -9, self.exc.output or b"", b"")
+
+        class Proc:
+            returncode = res.returncode
+            stdout = io.BytesIO(res.stdout)
+            stderr = io.BytesIO(res.stderr)
+            stdin = _Stdin(cap)
+            killed = False
+
+            def wait(self, timeout=None):
+                kw["wait_timeout"] = kw.get("wait_timeout", timeout)
+                if cap.exc is not None and not self.killed:
+                    raise cap.exc
+                return self.returncode
+
+            def kill(self):
+                self.killed = True
+
+        return Proc()
 
 
 def patch(monkeypatch, **kw) -> Capture:
     cap = Capture(**kw)
-    monkeypatch.setattr(subprocess, "run", cap)
+    monkeypatch.setattr(subprocess, "Popen", cap)
     return cap
 
 
@@ -74,7 +109,7 @@ def test_root_as_user_exact_argv(monkeypatch, keys):
     remote = shlex.join(["env", "-i", PATHV, "LANG=C.UTF-8", *TW,
                          "runuser", "-u", "appowner", "--", "pip", "list"])  # fmt: skip
     assert args == [*prefix(keys), remote]
-    assert kw["capture_output"] is True
+    assert kw["stdout"] == subprocess.PIPE and kw["stderr"] == subprocess.PIPE
     assert kw["env"] == {"PATH": kw["env"]["PATH"]} and kw["env"]["PATH"]
     assert r == Result(0, b"out", b"err", False)
 
@@ -136,13 +171,13 @@ def test_stdin_devnull_when_no_input(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host(), *keys).run(["id"])
     assert cap.calls[0][1]["stdin"] == subprocess.DEVNULL
-    assert "input" not in cap.calls[0][1]
+    assert cap.input is None
 
 
 def test_local_timeout_has_margin_and_remote_timeout_exit(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host(), *keys).run(["id"], timeout=30)
-    assert cap.calls[0][1]["timeout"] == 30 + 10 + 5 + 10
+    assert cap.calls[0][1]["wait_timeout"] == 30 + 10 + 5 + 10
     assert shlex.split(cap.calls[0][0][-1])[4:9] == [
         "sh",
         "-c",
@@ -249,7 +284,7 @@ def test_timeout_result(monkeypatch, keys):
 def test_timeout_and_input_passed(monkeypatch, keys):
     cap = patch(monkeypatch)
     SshRunner(make_host(), *keys).run(["cat"], input=b"data", timeout=7.5)
-    assert cap.calls[0][1]["timeout"] == 7.5 + 10 + 5 + 10 and cap.calls[0][1]["input"] == b"data"
+    assert cap.calls[0][1]["wait_timeout"] == 7.5 + 10 + 5 + 10 and cap.input == b"data"
 
 
 def test_local_env_is_path_only(monkeypatch, keys):
@@ -445,3 +480,77 @@ def test_bool_timeout_rejected(monkeypatch, keys):
     patch(monkeypatch)
     with pytest.raises(ValueError):
         SshRunner(make_host(), *keys).run(["id"], timeout=True)
+
+
+# ---- bounded output ----
+
+
+class LocalRunner(SshRunner):
+    """Runs a local python instead of ssh; only the executed argv is replaced."""
+
+    code = ""
+
+    def _local_argv(self, cmd):
+        return [sys.executable, "-c", self.code]
+
+
+def local(keys, code, **kw) -> LocalRunner:
+    r = LocalRunner(make_host(), *keys, **kw)
+    r.code = code
+    return r
+
+
+def test_output_over_cap_is_truncated_and_flagged(keys):
+    r = local(keys, "print('x'*5000000)", max_output=1000).run(["id"])
+    assert r.rc == 0 and len(r.stdout) == 1000 and r.overflow is True
+    assert r.timed_out is False
+
+
+def test_stderr_over_cap_is_flagged_too(keys):
+    code = "import sys; sys.stderr.write('e'*50000)"
+    r = local(keys, code, max_output=100).run(["id"])
+    assert r.rc == 0 and len(r.stderr) == 100 and r.overflow is True and r.stdout == b""
+
+
+def test_output_at_cap_is_not_overflow(keys):
+    r = local(keys, "import sys; sys.stdout.write('x'*1000)", max_output=1000).run(["id"])
+    assert len(r.stdout) == 1000 and r.overflow is False
+
+
+def test_default_cap_is_32_mib(keys):
+    assert SshRunner(make_host(), *keys).max_output == 32 * 1024 * 1024
+
+
+@pytest.mark.parametrize("bad", [-1, True, 1.5, "9"])
+def test_bad_max_output(keys, bad):
+    with pytest.raises(ValueError):
+        SshRunner(make_host(), *keys, max_output=bad)
+
+
+def test_input_reaches_stdin_while_output_is_large(keys):
+    code = (
+        "import sys; d=sys.stdin.buffer.read(); sys.stdout.buffer.write(d[::-1]); "
+        "sys.stdout.buffer.write(b'y'*200000)"
+    )
+    data = b"abc" * 400000  # larger than a pipe buffer
+    r = local(keys, code, max_output=1 << 21).run(["cat"], input=data)
+    assert r.rc == 0 and r.stdout.startswith(data[::-1]) and len(r.stdout) == len(data) + 200000
+    assert r.overflow is False
+
+
+def test_local_timeout_kills_and_keeps_capped_partial(keys, monkeypatch):
+    monkeypatch.setattr("autohotfix.target.runner._JOIN_S", 1.0)
+    code = "import sys,time; sys.stdout.write('p'*5000); sys.stdout.flush(); time.sleep(60)"
+    run = local(keys, code, max_output=100, connect_timeout=0)
+    monkeypatch.setattr(subprocess.Popen, "wait", _wait_short(subprocess.Popen.wait), raising=True)
+    t0 = time.monotonic()
+    r = run.run(["id"], timeout=1)
+    assert time.monotonic() - t0 < 20
+    assert r.timed_out and r.rc == -1 and len(r.stdout) == 100 and r.overflow is True
+
+
+def _wait_short(orig):
+    def wait(self, timeout=None):
+        return orig(self, timeout=0.5 if timeout and timeout > 5 else timeout)
+
+    return wait

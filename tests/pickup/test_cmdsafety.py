@@ -184,3 +184,13 @@ def test_dotdot_segments_are_statted_lexically_and_terminate():
     out = lines(*[(0, "755", x) for x in paths])
     script = [(stat_argv(*paths), None, ok(out)), (readlink_argv(p), None, ok(p + "\n"))]
     assert run(script, p) is None
+
+
+def test_overflowing_output_is_cannot_check():
+    """decision 0021: output past the runner's cap is a check that could not run."""
+    big = Result(0, b"x", b"", False, True)
+    why = run([(stat_argv(*GOOD_PATHS), None, big)])
+    assert why is not None and why.startswith("cannot check") and "cap" in why
+    script = [(["sh", "-c", 'command -v "$1"', "sh", "apachectl"], None, big)]
+    why = run(script, "apachectl")
+    assert why is not None and why.startswith("cannot check") and "cap" in why

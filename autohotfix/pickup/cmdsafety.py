@@ -36,6 +36,8 @@ def _run(runner: Runner, argv: list[str]) -> str:
         raise _Cannot(f"{argv[0]}: target unreachable ({e})") from e
     if res.timed_out:
         raise _Cannot(f"{argv[0]} timed out")
+    if res.overflow:
+        raise _Cannot(f"{argv[0]} output larger than the cap")
     if res.rc != 0:
         raise _Cannot(f"{argv[0]} exited {res.rc}")
     return res.stdout.decode("utf-8", "replace")
@@ -79,6 +81,8 @@ def _resolve(runner: Runner, argv0: str) -> str:
         res = runner.run(["sh", "-c", 'command -v "$1"', "sh", argv0], timeout=_TIMEOUT)
     except TargetUnreachable as e:
         raise _Cannot(f"target unreachable ({e})") from e
+    if res.overflow:
+        raise _Cannot("command -v output larger than the cap")
     if res.timed_out or res.rc not in (0, 1):
         raise _Cannot(f"command -v exited {res.rc}")
     out = res.stdout.decode("utf-8", "replace").strip()

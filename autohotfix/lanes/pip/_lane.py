@@ -106,6 +106,9 @@ class _Lane:
         if res.timed_out:
             fail(name, "timed out (may have partly run)")
             return None
+        if res.overflow:
+            fail(name, "output larger than the cap")
+            return None
         return res
 
     def owner_ok(self) -> bool:
@@ -120,7 +123,7 @@ class _Lane:
         uid: str | None = None
         try:
             res = self.r.run(["id", "-u", "--", owner], as_user=None, timeout=_T_SHORT)
-            if not res.timed_out and res.rc == 0:
+            if not res.timed_out and not res.overflow and res.rc == 0:
                 uid = res.stdout.decode("ascii").strip()
         except Exception:  # noqa: BLE001 - unreachable, refused or anything else: unresolved
             uid = None

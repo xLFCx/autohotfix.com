@@ -16,10 +16,11 @@ import re
 import shlex
 import stat
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol
 
 from autohotfix.config.model import Host
 
@@ -38,6 +39,8 @@ _SSH_PRESESSION_STATIC = (
     "kex_exchange_identification:",
     "Host key verification failed.",
 )
+DEFAULT_MAX_OUTPUT = 32 * 1024 * 1024
+_JOIN_S = 5.0  # bound on joining a reader/writer thread, so no call can hang on a held pipe
 REMOTE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -49,6 +52,9 @@ class Result:
     timed_out: bool = False
     # timed_out=True means the command MAY HAVE PARTLY RUN: never treat it as
     # "did not happen".
+    # overflow=True means a stream held more than the runner's max_output bytes and the
+    # rest was dropped: a caller that reads output treats it as a check that could not run.
+    overflow: bool = False
 
 
 class TargetUnreachable(Exception):
@@ -76,6 +82,40 @@ class Runner(Protocol):
         timeout: float = 120.0,
         home: str | None = None,
     ) -> Result: ...
+
+
+class _Capture:
+    """Drains one pipe on a thread, keeping at most ``cap`` bytes and counting the overflow."""
+
+    def __init__(self, stream: IO[bytes], cap: int) -> None:
+        self.buf = bytearray()
+        self.overflow = False
+        self._stream, self._cap = stream, cap
+        self.thread = threading.Thread(target=self._drain, daemon=True)
+        self.thread.start()
+
+    def _drain(self) -> None:
+        read = getattr(self._stream, "read1", self._stream.read)
+        try:
+            while chunk := read(65536):
+                room = self._cap - len(self.buf)
+                if len(chunk) > room:
+                    self.overflow = True
+                self.buf += chunk[: max(room, 0)]
+        except (OSError, ValueError):
+            pass
+
+    def finish(self) -> bytes:
+        self.thread.join(_JOIN_S)
+        return bytes(self.buf)
+
+
+def _feed(stream: IO[bytes], data: bytes) -> None:
+    try:
+        stream.write(data)
+        stream.close()
+    except (OSError, ValueError):  # the process went away before reading its input
+        pass
 
 
 def _check(argv: object, as_user: str | None, home: str | None) -> list[str]:
@@ -122,8 +162,16 @@ class SshRunner:
     """
 
     def __init__(
-        self, host: Host, key_path: Path, known_hosts: Path, connect_timeout: int = 10
+        self,
+        host: Host,
+        key_path: Path,
+        known_hosts: Path,
+        connect_timeout: int = 10,
+        max_output: int = DEFAULT_MAX_OUTPUT,
     ) -> None:
+        if isinstance(max_output, bool) or not isinstance(max_output, int) or max_output < 0:
+            raise ValueError(f"max_output must be an int >= 0: {max_output!r}")
+        self.max_output = max_output
         for p in (key_path, known_hosts):
             if str(p).startswith("~") or _BAD_PATH_CHARS.search(str(p)):
                 raise ValueError(f"unsafe character in path: {str(p)!r}")
@@ -203,29 +251,50 @@ class SshRunner:
             "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
             "-l", self.host.ssh_user, "--", self.host.addr, remote,
         ]  # fmt: skip
-        kw: dict = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
         t0 = time.monotonic()
+        proc = subprocess.Popen(
+            self._local_argv(cmd),
+            stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        )
+        out_c = _Capture(proc.stdout, self.max_output)
+        err_c = _Capture(proc.stderr, self.max_output)
+        writer = None
+        if input is not None:
+            writer = threading.Thread(target=_feed, args=(proc.stdin, input), daemon=True)
+            writer.start()
         try:
-            cp = subprocess.run(
-                cmd,
-                check=False,
-                capture_output=True,
-                timeout=timeout + self.connect_timeout + 5 + 10,
-                **kw,
-                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
-            )
-        except subprocess.TimeoutExpired as e:
-            out = e.stdout if isinstance(e.stdout, bytes) else b""
-            return Result(-1, out, b"timeout", True)
-        if cp.returncode in _REMOTE_TIMEOUT_RCS:
-            return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
-        err = cp.stderr.decode("utf-8", "replace")
+            proc.wait(timeout=timeout + self.connect_timeout + 5 + 10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(_JOIN_S)
+            except subprocess.TimeoutExpired:
+                pass
+            out = out_c.finish()
+            err_c.finish()
+            return Result(-1, out, b"timeout", True, out_c.overflow or err_c.overflow)
+        finally:
+            if writer is not None:
+                writer.join(_JOIN_S)
+        rc = proc.returncode
+        stdout, stderr = out_c.finish(), err_c.finish()
+        over = out_c.overflow or err_c.overflow
+        if rc in _REMOTE_TIMEOUT_RCS:
+            return Result(-1, stdout, stderr or b"timeout", True, over)
+        err = stderr.decode("utf-8", "replace")
         late = time.monotonic() - t0 >= timeout
-        if cp.returncode == 255 and late and not self._pre_session(cp.stdout, err):
-            return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
-        if cp.returncode == 255:
+        if rc == 255 and late and not self._pre_session(stdout, err):
+            return Result(-1, stdout, stderr or b"timeout", True, over)
+        if rc == 255:
             raise TargetUnreachable(self.host.id, err)
-        return Result(cp.returncode, cp.stdout, cp.stderr, False)
+        return Result(rc, stdout, stderr, False, over)
+
+    def _local_argv(self, cmd: list[str]) -> list[str]:
+        """The argv actually executed locally. A test seam: a subclass swaps in a local command."""
+        return cmd
 
 
 @dataclass(frozen=True)

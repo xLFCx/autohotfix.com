@@ -65,6 +65,8 @@ def _run(runner: Runner, unit: str, argv: list[str], what: str, timeout: float =
         raise ProbeFailed(unit, f"{what}: unreachable") from e
     if res.timed_out:
         raise ProbeFailed(unit, f"{what}: timed out")
+    if res.overflow:
+        raise ProbeFailed(unit, f"{what}: output larger than the cap")
     if res.rc != 0:
         raise ProbeFailed(unit, f"{what}: rc {res.rc}")
     return res.stdout.decode("utf-8", "replace")
@@ -213,6 +215,8 @@ def check_health(
         out = res.stdout.decode("ascii", "replace").strip()
         if res.timed_out:
             last, ran = "curl timed out", False
+        elif res.overflow:
+            last, ran = "output larger than the cap", False
         elif res.rc in _CURL_NO_RUN:
             last, ran = f"could not run: curl rc {res.rc}", False
         elif res.rc != 0:
@@ -239,6 +243,8 @@ def preflight(runner: Runner) -> tuple[str, ...]:
             raise ProbeFailed("preflight", f"{tool}: unreachable") from e
         if res.timed_out:
             raise ProbeFailed("preflight", f"{tool}: timed out")
+        if res.overflow:
+            raise ProbeFailed("preflight", f"{tool}: output larger than the cap")
         if res.rc == 0:
             continue
         if res.rc in (1, 127):

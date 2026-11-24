@@ -397,3 +397,29 @@ def test_cgroup_find_that_fails_raises(res, reason):
         probe_unit(r, UNIT)
     assert ei.value.reason == reason
     r.assert_done()
+
+
+# --- output cap (decision 0021) ------------------------------------------
+
+BIG = Result(0, b"x", b"", False, True)
+
+
+def test_overflowing_show_raises_probe_failed():
+    with pytest.raises(ProbeFailed, match="larger than the cap"):
+        probe_unit(FakeRunner([(SHOW, None, BIG)]), UNIT)
+
+
+def test_overflowing_ss_raises_probe_failed():
+    r = FakeRunner([(SHOW, None, ok(show_text())), (PROCS, None, ok("1\n")), (SS, None, BIG)])
+    with pytest.raises(ProbeFailed, match="larger than the cap"):
+        probe_unit(r, UNIT)
+
+
+def test_health_overflow_is_could_not_run():
+    step, ran = _ran([(curl(), None, BIG)] * 5, deadline_s=2.0)
+    assert not step.ok and ran is False and "larger than the cap" in step.detail
+
+
+def test_preflight_overflow_raises_probe_failed():
+    with pytest.raises(ProbeFailed, match="larger than the cap"):
+        preflight(FakeRunner([(probe_tool("systemctl"), None, BIG)]))
