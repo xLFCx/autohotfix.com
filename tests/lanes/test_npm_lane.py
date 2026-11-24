@@ -543,8 +543,8 @@ def test_npm_lane_protocol_and_changed_names():
     )
     assert lane.changed_names(d) == frozenset({"a", "@s/b", "new"})
     assert lane.changed_names(None) == frozenset()
-    with pytest.raises(NotImplementedError):
-        lane.rollback(FakeRunner([]), mk_tree(), LaneResult("failed", True, None, (), (), ()))
+    rb = lane.rollback(FakeRunner([]), mk_tree(), LaneResult("failed", True, None, (), (), ()))
+    assert rb.ok and rb.steps[0].detail == "nothing to roll back"  # task 9: implemented
 
 
 def test_apply_rejects_wrong_tree_kind_and_bad_tag():

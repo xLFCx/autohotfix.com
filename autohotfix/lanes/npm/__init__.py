@@ -6,10 +6,11 @@
 Category rule (decision 0021): until the first backup is sent, any failure is did_not_run
 (or a refuse/hold decision); from then on every failure is `failed`. A preview proven to
 have changed the tree is `failed` (0015). All npm and node commands run as the tree owner
-with the owner's home (0012). Rollback of node_modules is a later task.
+with the owner's home (0012). Rollback (0022): `_rollback`.
 
 Layout: `_preview` (home, fingerprints, temp resolve, lock diff, facts, decide), `_write`
-(backups, writes, install, verify, restore), `_probe` (home, fingerprint, temp dir
+(backups, writes, install, verify, restore), `_rollback` (manifests back in place, `npm ci`,
+old versions verified), `_probe` (home, fingerprint, temp dir
 reads), `_deps` (`npm ls` problems, 0020), `_manifest`
 (package.json spec edit and lock diff, pure). `NPM_LANE` is this lane behind the lane
 protocol (`lanes.protocol.Lane`).
@@ -25,13 +26,14 @@ from autohotfix.engine.decide import Decision, Row, Waivers
 from autohotfix.lanes._common import _Lane
 from autohotfix.lanes.npm._preview import decide_phase
 from autohotfix.lanes.npm._probe import package_name
+from autohotfix.lanes.npm._rollback import rollback_npm
 from autohotfix.lanes.npm._write import write
 from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.registry import Fetcher
 from autohotfix.target.runner import Runner
 from autohotfix.versions.scheme import NPM, Scheme
 
-__all__ = ["NPM_LANE", "apply_npm", "preview_npm"]
+__all__ = ["NPM_LANE", "apply_npm", "preview_npm", "rollback_npm"]
 
 _TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
 
@@ -119,7 +121,7 @@ class _NpmLane:
         return apply_npm(runner, tree, row, fetcher, now, min_age_h, waivers, tag)
 
     def rollback(self, runner: Runner, tree: Tree, res: LaneResult) -> RollbackResult:
-        raise NotImplementedError("npm rollback is not implemented yet")
+        return rollback_npm(runner, tree, res)
 
     def changed_names(self, decision: Decision | None) -> frozenset[str]:
         """Package names (last lock-path segment) of the real (non-no-op) changes."""

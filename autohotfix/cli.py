@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Command line: run ONE lane change (`lane pip`; `lane npm` is parsed but not available
-yet) for one tree on one host and record it in the ledger; list and release host holds.
+"""Command line: run ONE lane change (`lane pip` / `lane npm`) for one tree on one host and
+record it in the ledger; list and release host holds.
 
-Apply mode runs the lane's change (`run_pip_change` for pip: refusals, preview, install,
+Apply mode runs the lane's change (`run_change(lane, ...)`: refusals, preview, install,
 pickup, verify, rollback) and records a `change_started` row {host, tag, tree, lane}
 immediately before the first write (if that append fails, nothing is written: did_not_run)
 and a `change_<lane>` row at the end; preview mode (--plan-only) runs the lane's preview
@@ -15,7 +15,7 @@ only and records `lane_<lane>_plan`. A rollback that is not proven also appends 
 
 Exit codes (decision 0021): 0 passed (or a successful --plan-only), 1 failed, 2 did_not_run.
 Any problem with arguments, config, host state or an unexpected exception is did_not_run
-(2) with the reason on stderr: a traceback exit 1 would read as "failed". run_pip_change
+(2) with the reason on stderr: a traceback exit 1 would read as "failed". run_change
 never raises (it reports its own errors in its result); if it did, that is did_not_run.
 --plan-only runs the lane preview (preview + registry + decide, never writes): exit 0 when
 the preview ran and the verdict is apply/wait/refuse/hold (the verdict is in the JSON), 2 when
@@ -24,7 +24,7 @@ Stdout carries exactly one JSON object and nothing else.
 After an apply whose outcome is not did_not_run (something may have been written), a failure
 to serialise, record in the ledger or print the result exits 1 with the reason on stderr,
 never 2 (decisions 0021, 0040). In preview mode such a failure is still 2. The same holds
-when building the result fails after run_pip_change returned: the ledger row then carries
+when building the result fails after run_change returned: the ledger row then carries
 its `outcome`, a `payload_error` and the salvaged rollback facts. The `host_hold` row is
 written on its own before the change row, so no later failure can lose it.
 """
@@ -46,19 +46,22 @@ from autohotfix.config import ConfigError, load_live
 from autohotfix.config.access import is_paused
 from autohotfix.config.model import Host
 from autohotfix.engine._rollback_flow import hold_reason
-from autohotfix.engine.change import ChangeResult, run_change, run_pip_change
+from autohotfix.engine.change import ChangeResult, run_change
 from autohotfix.engine.decide import Row, Waivers
+from autohotfix.lanes.npm import NPM_LANE
 from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.lanes.protocol import Lane
 from autohotfix.lanes.result import LaneResult
-from autohotfix.registry import Fetcher, UrllibFetcher
+from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
 from autohotfix.state.holds import HOLD, RELEASE, STARTED, open_holds
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Runner, SshRunner
 from autohotfix.versions import InvalidVersion, Version, normalize_name
+from autohotfix.versions.semver import SemVer, npm_package_name
 
 _EXIT = {"passed": 0, "failed": 1, "did_not_run": 2}
-_LANES: dict[str, Lane] = {"pip": PIP_LANE}  # npm: Task 9
+_LANES: dict[str, Lane] = {"pip": PIP_LANE, "npm": NPM_LANE}
+_FETCH_CAP = {"npm": NPM_FETCH_MAX_BYTES}  # packuments are large; pip keeps the default
 
 
 class _Parser(argparse.ArgumentParser):
@@ -71,8 +74,8 @@ def _make_runner(host: Host, key: Path, known_hosts: Path) -> Runner:
     return SshRunner(host, key, known_hosts)
 
 
-def _make_fetcher() -> Fetcher:
-    return UrllibFetcher()
+def _make_fetcher(max_bytes: int | None = None) -> Fetcher:
+    return UrllibFetcher() if max_bytes is None else UrllibFetcher(max_bytes=max_bytes)
 
 
 def _now() -> datetime:
@@ -99,6 +102,19 @@ def _pkg(value: str) -> tuple[str, str]:
     return norm, ver
 
 
+def _npm_pkg(value: str) -> tuple[str, str]:
+    """`name@version`, split on the LAST `@` (`@s/x@1.2.3` -> `@s/x`, `1.2.3`)."""
+    name, sep, ver = value.rpartition("@")
+    try:
+        if not sep or not name:
+            raise ValueError("must look like name@version")
+        npm_package_name(name)
+        SemVer.parse(ver)
+    except (ValueError, InvalidVersion) as e:
+        raise argparse.ArgumentTypeError(f"bad --pkg {value!r}: {e}") from None
+    return name, ver
+
+
 def _parser() -> argparse.ArgumentParser:
     p = _Parser(prog="autohotfix")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
@@ -110,11 +126,15 @@ def _parser() -> argparse.ArgumentParser:
         lp.add_argument("--state", required=True, type=Path)
         lp.add_argument("--host", required=True)
         lp.add_argument("--tree", required=True)
-        lp.add_argument("--pkg", required=True, action="append", type=_pkg)
+        pkg = _pkg if name == "pip" else _npm_pkg
+        lp.add_argument("--pkg", required=True, action="append", type=pkg)
         lp.add_argument("--key", required=True, type=Path)
         lp.add_argument("--known-hosts", required=True, type=Path)
         lp.add_argument("--plan-only", action="store_true")
         lp.add_argument("--tag", default=None)
+        if name == "npm":  # the operator's waivers, per run (pip: none on the CLI)
+            lp.add_argument("--allow-new", action="store_true")
+            lp.add_argument("--allow-major", action="store_true")
     hold = sub.add_parser("hold", help="list or release host holds (decision 0026)")
     hsub = hold.add_subparsers(dest="hold", required=True, parser_class=_Parser)
     hl = hsub.add_parser("list", help="open holds as JSON")
@@ -191,8 +211,8 @@ def _refusal(detail: str, kind: str = "lane_pip_plan") -> dict:
 
 
 def _change_fn(lane: Lane):
-    """The change entry point for ``lane``: pip keeps its named one (looked up when called)."""
-    return run_pip_change if lane.kind == "pip" else partial(run_change, lane)
+    """The change entry point for ``lane`` (`run_change` looked up when called)."""
+    return partial(run_change, lane)
 
 
 def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str | None]:
@@ -230,12 +250,14 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
         return 2, _refusal(why, kind) | {"_kind": kind}, why
     assert host is not None and tree is not None
     row = Row(host.id, tree.path, tuple(a.pkg))
+    waivers = Waivers(getattr(a, "allow_new", False), getattr(a, "allow_major", False))
+    cap = _FETCH_CAP.get(lane.kind)
     try:
         runner = _make_runner(host, a.key, a.known_hosts)
+        fetcher = _make_fetcher() if cap is None else _make_fetcher(cap)
         if a.plan_only:
-            res = lane.preview(
-                runner, tree, row, _make_fetcher(), now, cfg.global_.min_release_age_h, Waivers()
-            )
+            min_age = cfg.global_.min_release_age_h
+            res = lane.preview(runner, tree, row, fetcher, now, min_age, waivers)
             payload = _payload(res) | {"mode": "preview"}
             d = res.decision
             if d is not None and d.verdict != "did_not_run" and res.outcome != "failed":
@@ -246,7 +268,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
             return code, payload, None
         else:
             res = _change_fn(lane)(
-                runner, cfg, host, tree, row, _make_fetcher(), now, Waivers(), tag,
+                runner, cfg, host, tree, row, fetcher, now, waivers, tag,
                 sleep=_sleep, clock=_clock,
                 on_write_start=lambda: _record_start(a.state, host.id, tag, tree.path, lane.kind),
             )  # fmt: skip
@@ -450,10 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     if a.cmd == "hold":
         return _hold_cmd(a)
-    lane = _LANES.get(a.lane)
-    if lane is None:  # parsed, not wired yet (npm: Task 9): one line, nothing runs
-        sys.stderr.write(f"autohotfix: lane {a.lane} is not available yet\n")
-        return 2
+    lane = _LANES[a.lane]
     try:
         code, payload, err = _run_lane(a, lane)
     except Exception as e:  # noqa: BLE001

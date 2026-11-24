@@ -125,10 +125,14 @@ def _write_files(lane: _Lane, live: tuple[str, str], data: tuple[bytes, bytes]) 
     return True
 
 
+def ci_argv(tree_path: str) -> list[str]:
+    """The one `npm ci` argv (apply and rollback): run as the owner with the owner's home."""
+    return ["npm", "ci", "--prefix", tree_path, *_NPM_QUIET]
+
+
 def _install(lane: _Lane, plan: _Plan) -> bool:
-    argv = ["npm", "ci", "--prefix", lane.tree.path, *_NPM_QUIET]
     lane.install_sent = True  # from here the install may have run, whatever comes back
-    res = lane.call("install", argv, timeout=_T_CI, check=False, home=plan.home)
+    res = lane.call("install", ci_argv(lane.tree.path), timeout=_T_CI, check=False, home=plan.home)
     sent_ok = res is not None and res.rc == 0
     if res is not None:
         lane.step("install", sent_ok, "npm ci" if sent_ok else f"npm ci exited {res.rc}")
@@ -138,13 +142,30 @@ def _install(lane: _Lane, plan: _Plan) -> bool:
 def _verify(lane: _Lane, plan: _Plan) -> bool:
     """0020: each changed path at its new version, each removed path absent."""
     paths = sorted([c.name for c in plan.changes] + list(plan.removed))
-    argv = ["node", "-e", NODE_VERSIONS_SNIPPET, lane.tree.path, json.dumps(paths)]
-    res = lane.call("verify_install", argv, timeout=_T_NODE, home=plan.home)
+    got = read_versions(lane, "verify_install", paths, plan.home)
+    if got is None:
+        return False
+    lane.after = {p: v for p, v in sorted(got.items()) if v is not None}
+    problems = [
+        f"{c.name} is {got[c.name]}, expected {c.new}" for c in plan.changes if got[c.name] != c.new
+    ]
+    problems += [f"{p} is {got[p]}, expected absent" for p in plan.removed if got[p] is not None]
+    lane.step("verify_install", not problems, "; ".join(problems)[:500] or "all at target")
+    return not problems
+
+
+def read_versions(
+    lane: _Lane, name: str, paths: list[str], home: str
+) -> dict[str, str | None] | None:
+    """Lock path -> installed version (None = absent) for exactly ``paths``, read by the
+    owner's node. None = no verdict (recorded as a miss)."""
+    argv = ["node", "-e", NODE_VERSIONS_SNIPPET, lane.tree.path, json.dumps(sorted(paths))]
+    res = lane.call(name, argv, timeout=_T_NODE, home=home)
     if res is None:
-        return False
+        return None
     if res.rc != 0:
-        lane.miss("verify_install", f"version read exited {res.rc}: {_short(res.stderr)}")
-        return False
+        lane.miss(name, f"version read exited {res.rc}: {_short(res.stderr)}")
+        return None
     try:
         got = json.loads(res.stdout)
     except ValueError:
@@ -154,15 +175,9 @@ def _verify(lane: _Lane, plan: _Plan) -> bool:
         or set(got) != set(paths)
         or not all(v is None or isinstance(v, str) for v in got.values())
     ):
-        lane.miss("verify_install", "version read unreadable")
-        return False
-    lane.after = {p: v for p, v in sorted(got.items()) if v is not None}
-    problems = [
-        f"{c.name} is {got[c.name]}, expected {c.new}" for c in plan.changes if got[c.name] != c.new
-    ]
-    problems += [f"{p} is {got[p]}, expected absent" for p in plan.removed if got[p] is not None]
-    lane.step("verify_install", not problems, "; ".join(problems)[:500] or "all at target")
-    return not problems
+        lane.miss(name, "version read unreadable")
+        return None
+    return got
 
 
 def _restore(lane: _Lane, live: tuple[str, str], baks: tuple[str, str], saved: list[bytes]) -> None:

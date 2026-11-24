@@ -7,6 +7,7 @@ sleeps for real."""
 from __future__ import annotations
 
 import dataclasses
+import json
 from functools import partial
 
 import pytest
@@ -734,3 +735,90 @@ def test_run_change_refuses_a_tree_of_another_kind_before_any_runner_call():
             PIP_LANE, r, config, host, npm_tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG
         )
     assert r.calls == []
+
+
+# ------------------------------------------------------------- npm (plan 4 task 9)
+
+
+def _npm():
+    from tests.lanes import test_npm_lane as npm_t
+
+    return npm_t
+
+
+def mk_npm_cfg(units=None):
+    config, host, tree = mk_cfg(units)
+    npm_tree = dataclasses.replace(tree, kind="npm", manifest="package.json")
+    npm_host = dataclasses.replace(host, trees=(npm_tree,))
+    return dataclasses.replace(config, hosts=(npm_host,)), npm_host, npm_tree
+
+
+def npm_rollback(ci_rc=0, installed="1.2.0"):
+    """The npm rollback after a lane that did not restore the manifests itself."""
+    t = _npm()
+    out = [(["id", "-u", "--", t.OWNER], None, ok("1001\n"))]
+    for live, bak, data in ((t.MAN, t.MAN_BAK, t.PKG_OLD), (t.LOCK, t.LOCK_BAK, t.LOCK_OLD)):
+        out += [
+            (["cat", "--", bak], t.OWNER, ok(data)),
+            (["tee", "--", live], t.OWNER, ok(data), data),
+            (["cat", "--", live], t.OWNER, ok(data)),
+        ]
+    got = {"node_modules/examplepkg": installed}
+    out += [
+        (["getent", "passwd", "--", t.OWNER], None, ok(t.PASSWD)),
+        (t.ci_argv(), t.OWNER, ok(rc=ci_rc)),
+        (t.versions_argv(list(got)), t.OWNER, ok(json.dumps(got))),
+    ]
+    return out
+
+
+def npm_change(tail):
+    t = _npm()
+    pre = [e for _, e in t.Script().preview_only().items]
+    return [*preflight(), *probe(), *pre, *probe(), *(e for _, e in t.Script().items), *tail]
+
+
+def go_npm(script):
+    from autohotfix.lanes.npm import NPM_LANE
+
+    config, host, tree = mk_npm_cfg()
+    r = FakeRunner(script)
+    c = Clock()
+    res = change_mod.run_change(
+        NPM_LANE, r, config, host, tree, _npm().mk_row(), _npm().good_fetcher(), _npm().NOW,
+        Waivers(), TAG, sleep=c.sleep, clock=c.now,
+    )  # fmt: skip
+    r.assert_done()
+    for st in _all_steps(res):
+        assert "AssertionError" not in st.detail, st
+    return res, r
+
+
+def test_npm_change_with_a_restart_unit_passes():
+    """Plan 4 task 9: an npm change end to end: preview, apply, precheck, restart, verify."""
+    res, r = go_npm(npm_change(restart()))
+    assert res.outcome == "passed" and res.all_checks_ran is True
+    assert res.rollback == "not_needed" and res.host_hold is False
+    assert len(_restarts(r)) == 1
+    assert res.lane is not None and res.lane.install_sent is True
+
+
+def test_npm_precheck_fails_after_install_rolls_back_and_reverifies():
+    """0016, 0022: no restart on a failed precheck; npm rollback, then the unit verified on
+    the old code; proven, so no hold."""
+    res, r = go_npm(npm_change([*restart(precheck_rc=1), *npm_rollback(), *verify_only()]))
+    assert res.outcome == "failed" and res.rollback == "ok" and res.host_hold is False
+    assert res.all_checks_ran is True
+    assert _restarts(r) == []
+    names = [s.name for s in res.rollback_steps]
+    assert "rollback_install" in names and "rollback_verify" in names
+    cis = [c for c in r.calls if c.argv[:2] == ["npm", "ci"]]
+    assert len(cis) == 2  # the apply, then the rollback
+
+
+def test_npm_rollback_ci_fails_holds_the_host():
+    """0026: npm ci on the old lock failed and the old version is not back: host held."""
+    tail = [*restart(precheck_rc=1), *npm_rollback(ci_rc=1, installed="1.2.3"), *verify_only()]
+    res, _ = go_npm(npm_change(tail))
+    assert res.outcome == "failed" and res.rollback == "failed" and res.host_hold is True
+    assert any(s.name == "rollback_install" and not s.ok for s in res.rollback_steps)

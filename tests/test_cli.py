@@ -487,7 +487,7 @@ def test_unexpected_exception_is_exit_2_not_a_traceback(env, capsys, monkeypatch
     def boom(*a, **k):
         raise RuntimeError("kaboom")
 
-    monkeypatch.setattr(cli, "run_pip_change", boom)
+    monkeypatch.setattr(cli, "run_change", boom)
     code, out, err = _run(env, capsys)
     assert code == 2 and "kaboom" in err and "Traceback" not in err
     assert json.loads(out)["outcome"] == "did_not_run"
@@ -912,18 +912,18 @@ def test_change_started_row_precedes_the_change_row_and_holds_nothing(env, capsy
 def test_process_dying_mid_change_holds_the_host(env, capsys, monkeypatch):
     """Final review I5: the process stops after the start was recorded and before the
     change row: the next run is refused until a person releases the host."""
-    real = cli.run_pip_change
+    real = cli.run_change
 
     def dies(*a, **k):
         k["on_write_start"]()
         raise KeyboardInterrupt  # SIGINT / the process killed mid-change
 
-    monkeypatch.setattr(cli, "run_pip_change", dies)
+    monkeypatch.setattr(cli, "run_change", dies)
     with pytest.raises(KeyboardInterrupt):
         cli.main(env.argv())
     capsys.readouterr()
     assert env.rows() == []
-    monkeypatch.setattr(cli, "run_pip_change", real)
+    monkeypatch.setattr(cli, "run_change", real)
     env.use([])
     code, _, err = _run(env, capsys)
     assert code == 2 and "change run-7 started and never finished" in err
@@ -970,7 +970,7 @@ def test_pickup_unit_comes_from_the_pickup_result_not_the_position(env, capsys, 
 
     p = PickupResult("site.service", True, True, False, (Step("verify", True, "x"),))
     fake = ChangeResult("passed", True, None, (p,), "not_needed", (), None, False)
-    monkeypatch.setattr(cli, "run_pip_change", lambda *a, **k: fake)
+    monkeypatch.setattr(cli, "run_change", lambda *a, **k: fake)
     env.use([])
     code, out, _ = _run(env, capsys)
     assert code == 0
@@ -978,20 +978,150 @@ def test_pickup_unit_comes_from_the_pickup_result_not_the_position(env, capsys, 
     assert got["unit"] == "site.service"
 
 
-def test_npm_lane_is_parsed_but_not_available_yet(env, capsys):
-    """Plan 4 task 5: `lane npm` exists in the parser; until the npm lane is wired it is a
-    clear one-line refusal (exit 2), never a traceback, and nothing runs or is recorded."""
-    argv = env.argv()
+def _npm_doc():
+    doc = _doc()
+    doc["hosts"][0]["trees"][0].update(kind="npm", manifest="package.json")
+    return doc
+
+
+def _npm_argv(env, *extra, pkg=("examplepkg@1.2.3",)):
+    argv = env.argv(*extra, pkg=())
     argv[1] = "npm"
-    code, out, err = _run_argv(argv, capsys)
-    assert code == 2 and out == ""
-    assert "lane npm is not available yet" in err and "Traceback" not in err
-    assert len(err.strip().splitlines()) == 1
+    for p in pkg:
+        argv += ["--pkg", p]
+    return argv
+
+
+def _npm_change(tail):
+    from tests.engine.test_change import npm_change
+
+    return npm_change(tail)
+
+
+@pytest.fixture
+def npm_env(env, monkeypatch):
+    from tests.lanes.test_npm_lane import good_fetcher as npm_fetcher
+
+    env.reconfig(_npm_doc())
+    env.fetcher = npm_fetcher()
+    pip_use = env.use
+
+    def use(script):  # npm passes the fetch cap to _make_fetcher
+        pip_use(script)
+        monkeypatch.setattr(cli, "_make_fetcher", lambda *cap: env.fetcher)
+
+    env.use = use
+    env.use(_npm_change(restart()))
+    return env
+
+
+def test_npm_change_passes_and_is_recorded_as_change_npm(npm_env, capsys):
+    """Plan 4 task 9: `lane npm` end to end: same JSON, exit codes and ledger as pip, with
+    kind change_npm and a change_started row naming the npm lane."""
+    code, out, _ = _run_argv(_npm_argv(npm_env), capsys)
+    doc = json.loads(out)
+    assert code == 0 and doc["outcome"] == "passed" and doc["mode"] == "apply"
+    assert doc["rollback"] == "not_needed" and doc["host_hold"] is False
+    npm_env.runner.assert_done()
+    (started,) = _ledger(npm_env, "change_started")
+    assert started.payload == {"host": "web1", "tag": "run-7", "tree": TREE, "lane": "npm"}
+    (row,) = _ledger(npm_env, "change_npm")
+    assert row.payload["outcome"] == "passed"
+    assert _ledger(npm_env, "change_pip") == []
+
+
+def test_npm_failed_rollback_holds_the_host_and_next_npm_run_exits_2(npm_env, capsys):
+    """0026: npm ci on the old lock fails: host_hold; the next `lane npm` on that host is
+    refused before any command ("host held")."""
+    from tests.engine.test_change import npm_rollback
+
+    tail = [*restart(precheck_rc=1), *npm_rollback(ci_rc=1, installed="1.2.3"), *verify_only()]
+    npm_env.use(_npm_change(tail))
+    code, out, _ = _run_argv(_npm_argv(npm_env), capsys)
+    doc = json.loads(out)
+    assert code == 1 and doc["host_hold"] is True and doc["rollback"] == "failed"
+    npm_env.runner.assert_done()
+    (hold,) = _ledger(npm_env, "host_hold")
+    assert "rollback_install" in hold.payload["reason"]
+    npm_env.use([])
+    code, out, err = _run_argv(_npm_argv(npm_env), capsys)
+    assert code == 2 and f"host held since {hold.at}" in err
+    assert npm_env.runner.calls == []
+
+
+def test_npm_scoped_pkg_splits_on_the_last_at(env):
+    a = cli._parser().parse_args(_npm_argv(env, pkg=("@s/x@1.2.3", "examplepkg@2.0.0-rc.1")))
+    assert a.pkg == [("@s/x", "1.2.3"), ("examplepkg", "2.0.0-rc.1")]
+    assert a.allow_new is False and a.allow_major is False
+
+
+@pytest.mark.parametrize(
+    "bad", ["x", "x@", "@s/x", "@1.2.3", "x@1.2", "x==1.2.3", "x@^1.2.3", "a b@1.2.3", "x@1.2.3@4"]
+)
+def test_npm_bad_pkg_exits_2_one_line(env, capsys, bad):
+    with pytest.raises(SystemExit) as ei:
+        cli.main(_npm_argv(env, pkg=(bad,)))
+    assert ei.value.code == 2
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1 and "Traceback" not in err
     assert env.runner.calls == []
-    assert env.rows() == [] and _ledger(env, "change_started") == []
+
+
+def test_pip_keeps_pep440_pkg_and_has_no_npm_waivers(env, capsys):
+    for argv in (env.argv(pkg=("examplepkg@1.2.3",)), env.argv("--allow-new")):
+        with pytest.raises(SystemExit) as ei:
+            cli.main(argv)
+        assert ei.value.code == 2
+        capsys.readouterr()
+
+
+def test_npm_waivers_and_fetcher_cap_reach_the_change(npm_env, capsys, monkeypatch):
+    """Ruling 3: npm builds UrllibFetcher(max_bytes=NPM_FETCH_MAX_BYTES); pip the default.
+    --allow-new / --allow-major become the change's Waivers."""
+    from autohotfix.engine.change import ChangeResult
+    from autohotfix.engine.decide import Waivers
+    from autohotfix.lanes.npm import NPM_LANE
+    from autohotfix.registry import NPM_FETCH_MAX_BYTES
+
+    made, seen = [], {}
+
+    class Rec:
+        def __init__(self, **kw):
+            made.append(kw)
+
+    def fake(*a, **k):
+        seen["lane"], seen["fetcher"], seen["waivers"] = a[0], a[6], a[8]
+        return ChangeResult("passed", True, None, (), "not_needed", (), None, False)
+
+    npm_env.use([])
+    monkeypatch.setattr(cli, "UrllibFetcher", Rec)
+    monkeypatch.setattr(cli, "_make_fetcher", _real_make_fetcher)  # undo the env's fake
+    monkeypatch.setattr(cli, "run_change", fake)
+    code, _, _ = _run_argv(_npm_argv(npm_env, "--allow-new", "--allow-major"), capsys)
+    assert code == 0
+    assert seen["lane"] is NPM_LANE and seen["waivers"] == Waivers(True, True)
+    assert made == [{"max_bytes": NPM_FETCH_MAX_BYTES}] and isinstance(seen["fetcher"], Rec)
+    made.clear()
+    _real_make_fetcher()  # what the pip lane calls: the default cap
+    assert made == [{}]
+
+
+_real_make_fetcher = cli._make_fetcher
 
 
 def _run_argv(argv, capsys):
     code = cli.main(argv)
     out, err = capsys.readouterr()
     return code, out, err
+
+
+def test_npm_plan_only_records_lane_npm_plan_and_writes_nothing(npm_env, capsys):
+    from tests.lanes.test_npm_lane import Script as NpmScript
+
+    npm_env.use([e for _, e in NpmScript().preview_only().items])
+    code, out, _ = _run_argv(_npm_argv(npm_env, "--plan-only"), capsys)
+    doc = json.loads(out)
+    assert code == 0 and doc["mode"] == "preview" and doc["decision"]["verdict"] == "apply"
+    npm_env.runner.assert_done()
+    assert len(_ledger(npm_env, "lane_npm_plan")) == 1
+    assert _ledger(npm_env, "change_started") == []
