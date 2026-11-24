@@ -19,6 +19,11 @@ from autohotfix.lanes.protocol import InventoryFailed
 from autohotfix.target.runner import Runner
 from autohotfix.versions import normalize_name
 
+_OPTION = re.compile(
+    r"(?:-i|--index-url|--extra-index-url|-f|--find-links|--no-binary|--only-binary"
+    r"|--prefer-binary|--trusted-host|--use-feature)(?:[=\s]\s*\S.*)?"
+    r"|(?:--pre|--require-hashes)"
+)
 _AFTER_NAME = re.compile(r"(?:$|[=<>!~;@#])")
 
 
@@ -31,8 +36,12 @@ def manifest_names(text: str) -> set[str]:
     names: set[str] = set()
     for line in _logical_lines(text.removeprefix("\ufeff")):
         body = re.split(r"(?:^|\s)#", line, maxsplit=1)[0].strip()
-        if not body or body.startswith("-"):
-            continue  # blank, comment-only or an option line (--index-url ...)
+        if not body:
+            continue  # blank or comment-only
+        if body.startswith("-"):
+            if _OPTION.fullmatch(body) is None:
+                raise InventoryFailed(f"manifest line not understood: {body[:80]}")
+            continue  # a known option line that names no package
         m = _REQ_RE.fullmatch(body)
         if m is None or _AFTER_NAME.match(m[2]) is None:
             raise InventoryFailed(f"manifest line not understood: {body[:80]}")

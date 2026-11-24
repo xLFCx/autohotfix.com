@@ -67,6 +67,37 @@ def test_include_line_fails(line):
         run(script(manifest=f"examplepkg==1\n{line}\n".encode()))
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "-e .",
+        "-e git+https://example.invalid/x.git#egg=x",
+        "--editable=.",
+        "--unknown-flag",
+        "--pre=1",
+    ],
+)
+def test_editable_and_unknown_option_lines_fail(line):
+    with pytest.raises(InventoryFailed, match="manifest line not understood: " + line[:4]):
+        run(script(manifest=f"examplepkg==1.0.0\n{line}\n".encode()))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "--index-url https://example.invalid/simple",
+        "--pre",
+        "-i=https://example.invalid/s",
+        "--extra-index-url=https://example.invalid/s",
+        "--only-binary :all:",
+        "--require-hashes",
+    ],
+)
+def test_known_option_lines_are_skipped(line):
+    _, got = run(script(manifest=f"{line}\nexamplepkg==1.0.0\n".encode()))
+    assert got == {"examplepkg": "1.0.0"}
+
+
 def test_unreadable_requirement_line_fails():
     with pytest.raises(InventoryFailed, match="not understood"):
         run(script(manifest=b"git+https://git.example.lan/x.git\n"))
