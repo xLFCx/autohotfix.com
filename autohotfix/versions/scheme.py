@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from autohotfix.versions import semver
 from autohotfix.versions.pep440 import Version, is_major_bump, normalize_name
 
 
@@ -26,3 +27,4 @@ class Scheme:
 
 
 PEP440 = Scheme("pep440", Version.parse, is_major_bump, normalize_name)
+NPM = Scheme("semver", semver.SemVer.parse, semver.is_major_bump, semver.npm_normalize)
