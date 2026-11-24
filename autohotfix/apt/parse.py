@@ -10,7 +10,7 @@ value that reaches a command line has been through here first.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]+$")
 VERSION_RE = re.compile(r"^[A-Za-z0-9.+~:-]+$")
@@ -20,7 +20,7 @@ _INST = re.compile(
     r"^Inst (?P<name>\S+)(?: \[(?P<old>[^\]]+)\])? "
     r"\((?P<new>\S+) (?P<origin>.+) \[(?P<arch>[^\]]+)\]\)(?: \[[^\]]*\])?$"
 )
-_REMV = re.compile(r"^Remv (?P<name>\S+)(?: \[[^\]]+\])*$")
+_REMV = re.compile(r"^(?:Remv|Purg) (?P<name>\S+)(?: \[[^\]]+\])*$")
 _SERVICE = re.compile(r"^/(?:usr/)?lib/systemd/system/[^/]+\.service$")
 _HEADERS = {
     "The following packages have been kept back:": "held_back",
@@ -34,11 +34,19 @@ class AptParseError(ValueError):
 
 @dataclass(frozen=True)
 class AptUpgrade:
+    """`name` is the bare package name; `token` is the name as apt printed it."""
+
     name: str
     old: str
     new: str
     arch: str
     origin: str
+    token: str = field(default="", compare=False)
+
+    @property
+    def qualified(self) -> str:
+        """`name`, or `name:arch` when apt printed the architecture (multiarch)."""
+        return self.token or self.name
 
 
 @dataclass(frozen=True)
@@ -56,14 +64,23 @@ def _check(rx: re.Pattern[str], value: str, what: str, line: str) -> str:
     return value
 
 
+def _token(token: str, line: str) -> tuple[str, str | None]:
+    """Split `name` or `name:arch`, validating both parts."""
+    name, sep, arch = token.partition(":")
+    _check(NAME_RE, name, "package name", line)
+    if sep:
+        _check(ARCH_RE, arch, "architecture", line)
+    return name, (arch if sep else None)
+
+
 def _inst(m: re.Match[str], line: str) -> tuple[str, AptUpgrade | None]:
-    name = _check(NAME_RE, m["name"], "package name", line)
+    name, _ = _token(m["name"], line)
     new = _check(VERSION_RE, m["new"], "version", line)
     arch = _check(ARCH_RE, m["arch"], "architecture", line)
     if m["old"] is None:
-        return name, None
+        return m["name"], None
     old = _check(VERSION_RE, m["old"], "version", line)
-    return name, AptUpgrade(name, old, new, arch, m["origin"].strip())
+    return m["name"], AptUpgrade(name, old, new, arch, m["origin"].strip(), m["name"])
 
 
 def parse_simulate(text: str) -> SimResult:
@@ -74,12 +91,14 @@ def parse_simulate(text: str) -> SimResult:
     for line in text.splitlines():
         if section and line.startswith(" "):
             for tok in line.split():
-                lists[section].append(_check(NAME_RE, tok, "package name", line))
+                _token(tok, line)
+                lists[section].append(tok)
             continue
         section = _HEADERS.get(line.strip())
         if section:
             continue
-        if line.startswith("Inst "):
+        verb = line.split(None, 1)[0] if line.strip() else ""
+        if verb == "Inst":
             m = _INST.match(line)
             if not m:
                 raise AptParseError(line)
@@ -88,11 +107,12 @@ def parse_simulate(text: str) -> SimResult:
                 lists["new"].append(name)
             else:
                 upgrades.append(up)
-        elif line.startswith("Remv"):
+        elif verb in ("Remv", "Purg"):
             m = _REMV.match(line)
             if not m:
                 raise AptParseError(line)
-            lists["removed"].append(_check(NAME_RE, m["name"], "package name", line))
+            _token(m["name"], line)
+            lists["removed"].append(m["name"])
     return SimResult(
         tuple(upgrades),
         tuple(lists["held_back"]),
@@ -103,7 +123,11 @@ def parse_simulate(text: str) -> SimResult:
 
 
 def parse_dpkg_query(text: str) -> dict[str, str]:
-    """`dpkg-query -W -f '${Package}\\t${Version}\\t${db:Status-Abbrev}\\n'` -> name: version.
+    """`dpkg-query -W -f '${binary:Package}\\t${Version}\\t${db:Status-Abbrev}\\n'` -> key: version.
+
+    The key is the exact `binary:Package` string (`name`, or `name:arch` for a
+    multiarch package); a repeated key is an error. Callers query exactly the
+    names they need, so every row must be `ii`.
 
     Only fully installed (`ii`) rows are returned; any other status is an error,
     because a half-configured package has no trustworthy "current version".
@@ -115,7 +139,10 @@ def parse_dpkg_query(text: str) -> dict[str, str]:
         parts = line.split("\t")
         if len(parts) != 3:
             raise AptParseError(line)
-        name = _check(NAME_RE, parts[0], "package name", line)
+        _token(parts[0], line)
+        name = parts[0]
+        if name in out:
+            raise AptParseError(f"{line!r}: duplicate package {name!r}")
         version = _check(VERSION_RE, parts[1], "version", line)
         if parts[2].strip() != "ii":
             raise AptParseError(f"{line!r}: status {parts[2].strip()!r} is not 'ii'")

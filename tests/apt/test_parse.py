@@ -125,3 +125,50 @@ def test_parse_dpkg_query_other_status_is_an_error():
         parse_dpkg_query("curl\t7.88.1-10\tii \nexamplepkg\t1.0-1\tiU \n")
     with pytest.raises(AptParseError):
         parse_dpkg_query("garbage line\n")
+
+
+MULTIARCH = """\
+The following packages have been kept back:
+  libfoo:i386 plainpkg
+Inst libc6:i386 [2.36-9] (2.36-9+deb12u4 Debian-Security:12/stable-security [i386])
+Inst libnewbit:i386 (1.0-1 Debian:12/stable [i386])
+Remv libold:i386 [1.0-1]
+Purg gonepkg [1.0-1]
+"""
+
+
+def test_multiarch_tokens_parse():
+    r = parse_simulate(MULTIARCH)
+    (up,) = r.upgrades
+    assert (up.name, up.arch, up.qualified) == ("libc6", "i386", "libc6:i386")
+    assert r.held_back == ("libfoo:i386", "plainpkg")
+    assert r.new == ("libnewbit:i386",)
+    assert r.removed == ("libold:i386", "gonepkg")
+    plain = parse_simulate("Inst curl [1-1] (1-2 Debian [amd64])\n").upgrades[0]
+    assert plain.qualified == "curl"
+
+
+@pytest.mark.parametrize("tok", ["name:ba d", "name:", "name:AMD"])
+def test_bad_arch_tokens_raise(tok):
+    with pytest.raises(AptParseError):
+        parse_simulate(f"Inst {tok} [1-1] (1-2 Debian [amd64])\n")
+    with pytest.raises(AptParseError):
+        parse_simulate(f"The following packages have been kept back:\n  {tok}\n")
+    with pytest.raises(AptParseError):
+        parse_simulate(f"Remv {tok} [1-1]\n")
+
+
+@pytest.mark.parametrize("line", ["Inst", "Remv", "Purg", "Purg bad$name [1]"])
+def test_bare_or_bad_verb_lines_raise(line):
+    with pytest.raises(AptParseError):
+        parse_simulate(line + "\n")
+
+
+def test_dpkg_query_keys_on_binary_package():
+    out = parse_dpkg_query("libc6:amd64\t2.36-9\tii \nlibc6:i386\t2.36-8\tii \ncurl\t1-1\tii \n")
+    assert out == {"libc6:amd64": "2.36-9", "libc6:i386": "2.36-8", "curl": "1-1"}
+
+
+def test_dpkg_query_duplicate_key_raises():
+    with pytest.raises(AptParseError):
+        parse_dpkg_query("libc6\t2.36-9\tii \nlibc6\t2.36-8\tii \n")
