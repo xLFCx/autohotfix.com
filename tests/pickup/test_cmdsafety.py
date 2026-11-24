@@ -258,7 +258,7 @@ def test_interpreter_without_a_script_file_is_refused(argv):
 
 def test_interpreter_with_inline_code_and_a_file_is_still_refused():
     why = run_argvs([], [PY, "-c", "import x", "/usr/local/sbin/reload.py"])
-    assert why is not None and "inline" in why
+    assert why is not None and "only `/usr/bin/python3 /absolute/script [args]`" in why
 
 
 def test_plain_root_owned_command_is_still_allowed_and_each_path_checked_once():
@@ -377,7 +377,7 @@ def test_a_link_to_an_interpreter_needs_a_script_like_the_interpreter_itself():
         (st2, None, out2),
     ]
     why = run_argvs(script, [link, "-c", "x"])
-    assert why is not None and "inline" in why
+    assert why is not None and "only `" in why and "/absolute/script" in why
 
 
 @pytest.mark.parametrize(
@@ -390,13 +390,12 @@ def test_a_link_to_an_interpreter_needs_a_script_like_the_interpreter_itself():
         ["/usr/bin/node", "--print", "1", "/usr/bin/true"],
         ["/usr/bin/php", "--exec=1", "/usr/bin/true"],
         ["/usr/bin/lua5.4", "-e", "x", "/usr/bin/true"],
-        ["/usr/bin/gawk", "--command", "x", "/usr/bin/true"],
         ["/usr/bin/ruby3.2", "-r", "x", "/usr/bin/true"],
     ],
 )
 def test_inline_code_options_are_refused_without_a_runner_call(argv):
     why = run_argvs([], argv)
-    assert why is not None and "inline code" in why
+    assert why is not None and ("inline code" in why or "only `" in why)
 
 
 def test_interpreter_options_after_the_script_are_the_scripts_own():
@@ -407,7 +406,7 @@ def test_interpreter_options_after_the_script_are_the_scripts_own():
         (st, None, out),
         (readlink_argv("/usr/local/sbin/reload.py"), None, ok("/usr/local/sbin/reload.py\n")),
     ]
-    assert run_argvs(script, [PY, "-I", "/usr/local/sbin/reload.py", "-c", "x"]) is None
+    assert run_argvs(script, [PY, "/usr/local/sbin/reload.py", "-c", "x"]) is None
 
 
 def test_opt_equals_path_values_are_chain_checked():
@@ -438,3 +437,48 @@ def test_plain_root_command_with_a_non_path_equals_is_still_allowed():
         (readlink_argv(APACHECTL), None, ok(APACHECTL + "\n")),
     ]
     assert run_argvs(script, [APACHECTL, "-D", "FOO=bar"]) is None
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/usr/bin/perl", "-I", "/usr/lib/perl5", "-e", "system('x')"],
+        ["/usr/bin/ruby", "-I", "/usr/lib/ruby", "-e", "system('x')"],
+        ["/usr/bin/node", "--require", "/x.js", "-e", "1"],
+        ["/usr/bin/php", "-d", "/x", "-r", "system('x');"],
+        ["/usr/bin/python3", "rel.py", "/usr/bin/true"],
+        ["/usr/bin/python3", "-u", "/usr/local/sbin/reload.py"],
+    ],
+)
+def test_interpreter_must_be_followed_by_an_absolute_script(argv):
+    """Review I1/I2: argv[1] must be the absolute script; nothing may precede it."""
+    why = run_argvs([], argv)
+    assert why == (
+        f"{argv[0]}: only `{argv[0]} /absolute/script [args]` is allowed; "
+        "wrap other forms in a root-owned script"
+    )
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/usr/bin/awk", 'BEGIN{system("x")}', "/usr/share/x.txt"],
+        ["/usr/bin/awk", "-f", "/usr/local/lib/x.awk"],
+        ["gawk", "-f", "/x.awk"],
+        ["/usr/bin/mawk", "-f", "/x.awk"],
+    ],
+)
+def test_awk_is_a_launcher(argv):
+    why = run_argvs([], argv)
+    assert why == f"{argv[0]} runs another command; point the config at that command"
+
+
+def test_interpreter_with_a_root_owned_script_first_allows_args_after_it():
+    script_path = "/usr/local/sbin/reload.py"
+    st, out = good_for(script_path)
+    script = [
+        *PY_OK,
+        (st, None, out),
+        (readlink_argv(script_path), None, ok(script_path + "\n")),
+    ]
+    assert run_argvs(script, [PY, script_path, "-c", "x"]) is None

@@ -14,9 +14,8 @@ the caller treats as did_not_run with all_checks_ran False; this module never ra
 ``check_root_argvs`` checks whole commands (final review I4): argv0 and EVERY absolute-path
 argument (and the ``/path`` of every ``--opt=/path`` value) must pass ``check_root_cmd`` (each
 path once). Launchers (env, the shells, sudo, timeout, xargs, ...) run whatever their arguments
-say, so they are refused as argv0 outright; an interpreter (python, perl, node, ruby, php, lua,
-awk, ...) needs at least one absolute-path argument (its script) and no inline-code option before
-it. The same rules apply to the RESOLVED basename of argv0, so a root-owned link to a shell is
+say, so they are refused as argv0 outright; awk is one too; an interpreter (python, perl, node, ruby, php,
+lua, tclsh) is allowed only as ``<interp> /absolute/script [args]`` (no option before the script). The same rules apply to the RESOLVED basename of argv0, so a root-owned link to a shell is
 refused. Shape refusals of the given name are verdicts made before any runner call.
 """
 
@@ -32,6 +31,9 @@ _TIMEOUT = 30.0
 _LAUNCHERS = frozenset(
     [
         "env",
+        "awk",
+        "gawk",
+        "mawk",
         "sh",
         "bash",
         "dash",
@@ -62,8 +64,7 @@ _LAUNCHERS = frozenset(
         "unbuffer",
     ]
 )
-_INTERP_RE = re.compile(r"(python|perl|ruby|php|lua|tclsh)[0-9.]*|node|nodejs|awk|gawk|mawk")
-_INLINE_CLUSTER_RE = re.compile(r"-[A-Za-z]*[ceEprm]")  # a short cluster holding a code option
+_INTERP_RE = re.compile(r"(python|perl|ruby|php|lua|tclsh)[0-9.]*|node|nodejs")
 _INLINE_LONG = ("--eval", "--print", "--exec", "--command")
 
 
@@ -161,19 +162,6 @@ def check_root_cmd(runner: Runner, argv0: str, names: list[str] | None = None) -
         return f"cannot check {argv0}: {e}"
 
 
-def _inline_code(args: Sequence[str]) -> bool:
-    """An option that makes an interpreter run code from its command line: a long form
-    anywhere, or a short cluster before the first absolute-path argument (the script)."""
-    if any(a.startswith(_INLINE_LONG) for a in args):
-        return True
-    for a in args:
-        if a.startswith("/"):
-            return False
-        if not a.startswith("--") and _INLINE_CLUSTER_RE.match(a):
-            return True
-    return False
-
-
 def _shape(argv: Sequence[str], resolved: Sequence[str] = ()) -> str | None:
     """A refusal by the command's shape alone, or None. ``resolved`` are basenames argv0
     resolved to (empty before any lookup, so the given name alone is judged)."""
@@ -183,10 +171,13 @@ def _shape(argv: Sequence[str], resolved: Sequence[str] = ()) -> str | None:
     if any(n in _LAUNCHERS for n in names):
         return f"{argv[0]} runs another command; point the config at that command"
     if any(_INTERP_RE.fullmatch(n) for n in names):
-        if _inline_code(argv[1:]):
+        if any(a.startswith(_INLINE_LONG) for a in argv[1:]):
             return f"{argv[0]} runs inline code as root; name a root-owned script file"
-        if not any(a.startswith("/") for a in argv[1:]):
-            return f"{argv[0]} runs as root without a script path; name a root-owned script file"
+        if len(argv) < 2 or not argv[1].startswith("/"):
+            return (
+                f"{argv[0]}: only `{argv[0]} /absolute/script [args]` is allowed; "
+                "wrap other forms in a root-owned script"
+            )
     return None
 
 
