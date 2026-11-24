@@ -14,8 +14,10 @@ from autohotfix.lanes._common import _Lane, _short, _Stop
 from autohotfix.lanes.npm._consts import _T_LS
 
 
-def _ls_problems(lane: _Lane, name: str, home: str) -> tuple[str, ...] | None:
-    argv = ["npm", "ls", "--all", "--json", "--prefix", lane.tree.path]
+def _ls_problems(
+    lane: _Lane, name: str, home: str, extra: tuple[str, ...] = ()
+) -> tuple[str, ...] | None:
+    argv = ["npm", "ls", "--all", "--json", "--prefix", lane.tree.path, *extra]
     res = lane.call(name, argv, timeout=_T_LS, home=home)
     if res is None:
         return None
@@ -35,9 +37,10 @@ def _ls_problems(lane: _Lane, name: str, home: str) -> tuple[str, ...] | None:
     return tuple(problems)
 
 
-def baseline(lane: _Lane, home: str) -> tuple[str, ...]:
-    """0020: the problems `npm ls` reports before anything is installed."""
-    found = _ls_problems(lane, "dependency_baseline", home)
+def baseline(lane: _Lane, home: str, extra: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """0020: the problems `npm ls` reports before anything is installed. ``extra``: the
+    preview's temp cache/logs flags (final review I3)."""
+    found = _ls_problems(lane, "dependency_baseline", home, extra)
     if found is None:
         raise _Stop("did_not_run")
     n = len(found)

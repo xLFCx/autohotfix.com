@@ -4,6 +4,10 @@
 (decision 0015) and the temp dir. None of them writes to the tree.
 
 `rm_tmp` is best effort: it records a step and never changes an outcome or a verdict.
+`tmp_dirs` keeps npm's cache and logs inside the temp dir (final review I3: an owner whose
+home is the tree must not get them written by a write-free preview; npm >= 9 has
+`--cache`, `--logs-dir` and `--logs-max`). `copy_npmrc` brings the tree's `.npmrc` into the
+temp dir so npm resolves with the tree's registry settings (final review I2a).
 """
 
 from __future__ import annotations
@@ -111,3 +115,26 @@ def rm_tmp(lane: _Lane, tmp: str) -> None:
     except Exception as e:  # noqa: BLE001 - best effort: only recorded
         good, detail = False, f"temp dir may be left behind: {tmp}: {_exc(e)}"
     lane.steps.append(Step("temp_cleanup", good, detail))
+
+
+def tmp_dirs(tmp: str) -> tuple[str, ...]:
+    """npm flags that keep the cache and the logs of one call inside ``tmp``."""
+    cache, logs = posixpath.join(tmp, "cache"), posixpath.join(tmp, "logs")
+    return ("--cache", cache, "--logs-dir", logs, "--logs-max=0")
+
+
+def copy_npmrc(lane: _Lane, tmp: str) -> None:
+    """The tree's `.npmrc`, when there is one, copied into ``tmp`` with `cp -p` as the owner.
+    Absent is fine; a check or copy that fails raises _Stop("did_not_run") (recorded)."""
+    npmrc = posixpath.join(lane.tree.path, ".npmrc")
+    res = lane.call("npmrc", ["test", "-e", npmrc])
+    if res is None:
+        raise _Stop("did_not_run")
+    if res.rc == 1:
+        lane.step("npmrc", True, "no .npmrc in the tree")
+        return
+    if res.rc != 0:
+        lane.miss("npmrc", f"test -e exited {res.rc}: {_short(res.stderr)}")
+        raise _Stop("did_not_run")
+    ran(lane, "npmrc", lane.call("npmrc", ["cp", "-p", "--", npmrc, tmp]), "cp")
+    lane.step("npmrc", True, f"{npmrc} copied into the temp dir")

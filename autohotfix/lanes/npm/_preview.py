@@ -4,7 +4,8 @@
 facts, decide, `npm ls` baseline.
 
 Nothing here writes to the tree (decision 0015): npm resolves `--package-lock-only
---ignore-scripts` inside a `mktemp -d` copy of package.json and the lock. The temp dir is
+--ignore-scripts` inside a `mktemp -d` copy of package.json, the lock and the tree's
+`.npmrc` (if any), with npm's cache and logs in that temp dir too (final review I2a, I3). The temp dir is
 removed on every path once it exists, and the real files are fingerprinted again afterwards;
 a difference is `failed`. Every other failure is did_not_run.
 """
@@ -29,6 +30,7 @@ from autohotfix.lanes.npm._manifest import (
 )
 from autohotfix.lanes.npm._probe import (
     Fingerprint,
+    copy_npmrc,
     fingerprint,
     lock_path,
     mktemp,
@@ -37,11 +39,14 @@ from autohotfix.lanes.npm._probe import (
     ran,
     read,
     rm_tmp,
+    tmp_dirs,
 )
 from autohotfix.lanes.pins import PinSyncRefused
 from autohotfix.lanes.result import LaneResult
 from autohotfix.registry import Fetcher, LookupFailed, ReleaseInfo, npm_release
 from autohotfix.versions.scheme import NPM
+
+_REASON_MAX = 250
 
 
 @dataclass(frozen=True)
@@ -67,6 +72,19 @@ def _facts(fetcher: Fetcher, changes: tuple[Change, ...]) -> dict:
     return facts
 
 
+def _eresolve(stderr: bytes) -> str | None:
+    """None unless npm said ERESOLVE; then the line that names the blocker ("Could not
+    resolve dependency", else "While resolving", else the first ERESOLVE line), bounded."""
+    lines = [ln.strip() for ln in stderr.decode("utf-8", "replace").splitlines()]
+    if not any("ERESOLVE" in ln for ln in lines):
+        return None
+    for key in ("Could not resolve dependency", "While resolving", "ERESOLVE"):
+        found = next((ln for ln in lines if key in ln), None)
+        if found is not None:
+            return found[:_REASON_MAX]
+    return None
+
+
 def _resolve(
     lane: _Lane, tmp: str, row: Row, fetcher: Fetcher, now: datetime, min_age_h: int,
     waivers: Waivers, home: str, before: Fingerprint,
@@ -74,6 +92,7 @@ def _resolve(
     tpkg, tlock = posixpath.join(tmp, "package.json"), posixpath.join(tmp, LOCK)
     res = lane.call("temp_copy", ["cp", "-p", "--", lane.man, lock_path(lane), tmp])
     ran(lane, "temp_copy", res, "cp")
+    copy_npmrc(lane, tmp)
     old_pkg = read(lane, "temp_read", tpkg)
     old_lock = read(lane, "temp_read", tlock)
     prow = Row(row.host_id, row.tree, tuple((f"node_modules/{n}", v) for n, v in row.named))
@@ -88,10 +107,10 @@ def _resolve(
     lane.step("pin_sync", True, "package.json specs synced in the temp copy")
     ran(lane, "temp_write", lane.call("temp_write", ["tee", "--", tpkg], input=new_pkg), "tee")
     argv = ["npm", "install", "--prefix", tmp, "--package-lock-only", "--ignore-scripts"]
-    res = lane.call("resolve", [*argv, *_NPM_QUIET], timeout=_T_RESOLVE, home=home)
+    argv += [*_NPM_QUIET, *tmp_dirs(tmp)]
+    res = lane.call("resolve", argv, timeout=_T_RESOLVE, home=home)
     if res is not None and res.rc != 0:
-        err = res.stderr.decode("utf-8", "replace").splitlines()
-        line = next((ln.strip() for ln in err if "ERESOLVE" in ln), None)
+        line = _eresolve(res.stderr)
         if line is not None:  # 0009: another package's range blocks the target
             lane.step("resolve", False, line)
             d = decide(prow, (), {}, now, min_age_h, waivers, blocked_by=line, scheme=NPM)
@@ -120,7 +139,7 @@ def _resolve(
     decision = decide(prow, changes, facts, now, min_age_h, waivers, scheme=NPM)
     if decision.verdict != "apply":
         return None, decision
-    base = _deps.baseline(lane, home)
+    base = _deps.baseline(lane, home, tmp_dirs(tmp))
     return _Plan(home, before, new_pkg, new_lock, changes, removed, base), decision
 
 

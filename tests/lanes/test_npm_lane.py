@@ -81,15 +81,22 @@ def fingerprint_argv():
     return ["node", "-e", NODE_FINGERPRINT_SNIPPET, MAN, LOCK, HIDDEN]
 
 
+# final review I3: every npm call of the preview keeps its cache and logs in the temp dir
+TMP_DIRS = ["--cache", f"{TMP}/cache", "--logs-dir", f"{TMP}/logs", "--logs-max=0"]
+
+
 def resolve_argv():
     return [
         "npm", "install", "--prefix", TMP, "--package-lock-only", "--ignore-scripts",
-        "--no-audit", "--no-fund", "--no-update-notifier",
+        "--no-audit", "--no-fund", "--no-update-notifier", *TMP_DIRS,
     ]  # fmt: skip
 
 
-def ls_argv():
-    return ["npm", "ls", "--all", "--json", "--prefix", TREE]
+def ls_argv(preview=False):
+    return ["npm", "ls", "--all", "--json", "--prefix", TREE, *(TMP_DIRS if preview else ())]
+
+
+NPMRC = f"{TREE}/.npmrc"
 
 
 def ci_argv():
@@ -138,12 +145,13 @@ class Script:
             ("fp_before", (fingerprint_argv(), OWNER, fp())),
             ("mktemp", (["mktemp", "-d"], OWNER, ok(TMP.encode() + b"\n"))),
             ("temp_copy", (["cp", "-p", "--", MAN, LOCK, TMP], OWNER, ok())),
+            ("npmrc_check", (["test", "-e", NPMRC], OWNER, ok(rc=1))),
             ("temp_read", (["cat", "--", f"{TMP}/package.json"], OWNER, ok(PKG_OLD))),
             ("temp_lock_old", (["cat", "--", f"{TMP}/package-lock.json"], OWNER, ok(LOCK_OLD))),
             ("temp_write", (["tee", "--", f"{TMP}/package.json"], OWNER, ok(PKG_NEW), PKG_NEW)),
             ("resolve", (resolve_argv(), OWNER, ok())),
             ("temp_lock_new", (["cat", "--", f"{TMP}/package-lock.json"], OWNER, ok(new_lock))),
-            ("ls_before", (ls_argv(), OWNER, ok(b"{}"))),
+            ("ls_before", (ls_argv(preview=True), OWNER, ok(b"{}"))),
             ("rm_tmp", (["rm", "-rf", "--", TMP], OWNER, ok())),
             ("fp_after", (fingerprint_argv(), OWNER, fp())),
             ("bak_check_man", (["test", "-e", MAN_BAK], OWNER, ok(rc=1))),
@@ -300,6 +308,68 @@ def test_eresolve_is_hold_blocked_by_first_eresolve_line():
     assert res.decision is not None and res.decision.verdict == "hold"
     assert res.decision.reason == "blocked by npm error code ERESOLVE"
     assert ["rm", "-rf", "--", TMP] in [c.argv for c in r.calls]
+
+
+def test_eresolve_reason_prefers_the_could_not_resolve_line_bounded():
+    """Final review M4: the hold reason names the blocking package when npm says so."""
+    long = "x" * 1000
+    err = (
+        b"npm error code ERESOLVE\nnpm error ERESOLVE unable to resolve dependency tree\n"
+        b"npm error While resolving: exampleapp@1.0.0\n"
+        b'npm error Could not resolve dependency: peer examplepkg@"^1.0.0" from other@2.0.0 '
+        + long.encode()
+        + b"\n"
+    )
+    s = Script().preview_only().result("resolve", ok(rc=1, stderr=err))
+    s.drop("temp_lock_new", "ls_before")
+    res, _ = do_preview(s)
+    assert res.decision is not None and res.decision.verdict == "hold"
+    reason = res.decision.reason
+    assert 'Could not resolve dependency: peer examplepkg@"^1.0.0" from other@2.0.0' in reason
+    assert len(reason) <= 300
+
+
+def test_eresolve_reason_falls_back_to_while_resolving():
+    err = b"npm error code ERESOLVE\nnpm error While resolving: exampleapp@1.0.0\n"
+    s = Script().preview_only().result("resolve", ok(rc=1, stderr=err))
+    s.drop("temp_lock_new", "ls_before")
+    res, _ = do_preview(s)
+    assert res.decision.reason == "blocked by npm error While resolving: exampleapp@1.0.0"
+
+
+def test_preview_npm_calls_keep_cache_and_logs_out_of_home():
+    """Final review I3 / 0015: an owner whose home is the tree must not get npm's cache or
+    logs written by a write-free preview: every npm call of the preview names temp dirs."""
+    res, r = do_preview(Script().preview_only())
+    assert res.outcome == "passed"
+    npm = [c.argv for c in r.calls if c.argv[0] == "npm"]
+    assert len(npm) == 2
+    for argv in npm:
+        assert argv[-5:] == TMP_DIRS, argv
+
+
+def test_tree_npmrc_is_copied_into_the_temp_dir_as_the_owner():
+    """Final review I2a: npm resolves with the tree's own .npmrc (registry, auth)."""
+    s = Script().preview_only().result("npmrc_check", ok())
+    s.insert_after("npmrc_check", "npmrc_copy", (["cp", "-p", "--", NPMRC, TMP], OWNER, ok()))
+    res, _ = do_preview(s)
+    assert res.outcome == "passed" and step(res, "npmrc").ok
+
+
+@pytest.mark.parametrize("which", ["check", "copy"])
+def test_npmrc_check_or_copy_failure_is_did_not_run_and_temp_removed(which):
+    s = Script().preview_only()
+    if which == "check":
+        s.result("npmrc_check", ok(rc=2))
+    else:
+        s.result("npmrc_check", ok())
+        s.insert_after("npmrc_check", "npmrc_copy", (["cp", "-p", "--", NPMRC, TMP], OWNER, ok(rc=1)))  # fmt: skip
+    keep = s.keys().index("npmrc_copy" if which == "copy" else "npmrc_check")
+    s.items = s.items[: keep + 1] + [i for i in s.items if i[0] in ("rm_tmp", "fp_after")]
+    res, r = do_preview(s)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert ["rm", "-rf", "--", TMP] in [c.argv for c in r.calls]
+    assert not any(c.argv[:2] == ["npm", "install"] for c in r.calls)
 
 
 def test_other_resolve_failure_is_did_not_run_and_temp_removed():
