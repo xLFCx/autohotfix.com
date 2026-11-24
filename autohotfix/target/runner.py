@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Protocol
 
 from autohotfix.config.model import Host
+from autohotfix.target._capture import collect
 
 # Same shape as the config loader's ssh_user rule (autohotfix.config._validate._USER_RE).
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
@@ -38,6 +39,7 @@ _SSH_PRESESSION_STATIC = (
     "kex_exchange_identification:",
     "Host key verification failed.",
 )
+DEFAULT_MAX_OUTPUT = 32 * 1024 * 1024
 REMOTE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -49,6 +51,9 @@ class Result:
     timed_out: bool = False
     # timed_out=True means the command MAY HAVE PARTLY RUN: never treat it as
     # "did not happen".
+    # overflow=True means a stream held more than the runner's max_output bytes and the
+    # rest was dropped: a caller that reads output treats it as a check that could not run.
+    overflow: bool = False
 
 
 class TargetUnreachable(Exception):
@@ -122,8 +127,16 @@ class SshRunner:
     """
 
     def __init__(
-        self, host: Host, key_path: Path, known_hosts: Path, connect_timeout: int = 10
+        self,
+        host: Host,
+        key_path: Path,
+        known_hosts: Path,
+        connect_timeout: int = 10,
+        max_output: int = DEFAULT_MAX_OUTPUT,
     ) -> None:
+        if isinstance(max_output, bool) or not isinstance(max_output, int) or max_output < 0:
+            raise ValueError(f"max_output must be an int >= 0: {max_output!r}")
+        self.max_output = max_output
         for p in (key_path, known_hosts):
             if str(p).startswith("~") or _BAD_PATH_CHARS.search(str(p)):
                 raise ValueError(f"unsafe character in path: {str(p)!r}")
@@ -203,29 +216,31 @@ class SshRunner:
             "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
             "-l", self.host.ssh_user, "--", self.host.addr, remote,
         ]  # fmt: skip
-        kw: dict = {"stdin": subprocess.DEVNULL} if input is None else {"input": input}
         t0 = time.monotonic()
-        try:
-            cp = subprocess.run(
-                cmd,
-                check=False,
-                capture_output=True,
-                timeout=timeout + self.connect_timeout + 5 + 10,
-                **kw,
-                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
-            )
-        except subprocess.TimeoutExpired as e:
-            out = e.stdout if isinstance(e.stdout, bytes) else b""
-            return Result(-1, out, b"timeout", True)
-        if cp.returncode in _REMOTE_TIMEOUT_RCS:
-            return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
-        err = cp.stderr.decode("utf-8", "replace")
+        with subprocess.Popen(
+            self._local_argv(cmd),
+            stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        ) as proc:
+            got = collect(proc, input, self.max_output, timeout + self.connect_timeout + 5 + 10)
+        if got.timed_out:
+            return Result(-1, got.stdout, b"timeout", True, got.overflow)
+        rc, stdout, stderr, over = got.rc, got.stdout, got.stderr, got.overflow
+        if rc in _REMOTE_TIMEOUT_RCS:
+            return Result(-1, stdout, stderr or b"timeout", True, over)
+        err = stderr.decode("utf-8", "replace")
         late = time.monotonic() - t0 >= timeout
-        if cp.returncode == 255 and late and not self._pre_session(cp.stdout, err):
-            return Result(-1, cp.stdout, cp.stderr or b"timeout", True)
-        if cp.returncode == 255:
+        if rc == 255 and late and not self._pre_session(stdout, err):
+            return Result(-1, stdout, stderr or b"timeout", True, over)
+        if rc == 255:
             raise TargetUnreachable(self.host.id, err)
-        return Result(cp.returncode, cp.stdout, cp.stderr, False)
+        return Result(rc, stdout, stderr, False, over)
+
+    def _local_argv(self, cmd: list[str]) -> list[str]:
+        """The argv actually executed locally. A test seam: a subclass swaps in a local command."""
+        return cmd
 
 
 @dataclass(frozen=True)

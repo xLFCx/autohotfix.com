@@ -21,7 +21,7 @@ import re
 import shlex
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from autohotfix.config.model import Health, Unit
@@ -187,11 +187,14 @@ def plan_pickup(unit: Unit, state: UnitState, changed: frozenset[str]) -> Pickup
     p = unit.pickup
     if p.kind == "never":
         return PickupPlan(name, "none", None, None, None, "pickup is never for this unit")
-    if state.active != "active":
+    if state.active in ("inactive", "failed"):
         # Final review I4: a reload of a stopped unit fails, a restart starts a unit someone
         # stopped on purpose. It runs no code from the tree, so there is nothing to pick up
         # (and verify does not require it to be active: it was not serving).
         return PickupPlan(name, "none", None, None, None, "unit not running: nothing to pick up")
+    if state.active != "active":
+        # A unit that is settling (decision 0019): acting now races systemd's own transition.
+        raise PickupRefused(name, f"{name} is {state.active}: refused until it settles")
     precheck = _split(name, "precheck", unit.precheck) if unit.precheck is not None else None
     action: Action = p.kind
     reason = f"configured pickup {p.kind}"
@@ -335,6 +338,7 @@ def _verify(
     clock: Callable[[], float],
     acted: bool,
     check_ports: bool = False,
+    no_port_check: bool = False,
 ) -> tuple[list[Step], bool]:
     """Returns (steps, all_checks_ran). Raises _Abort when a probe cannot run.
 
@@ -343,7 +347,7 @@ def _verify(
     if plan.action == "none" and before.active != "active":
         return [Step("verify", True, "unit was not active before; nothing to check")], True
     new_proc = plan.action in ("restart", "drain")
-    want_ports = plan.action != "none" or check_ports
+    want_ports = (plan.action != "none" or check_ports) and not no_port_check
     ran = True
     steps: list[Step] = []
     if want_ports and not before.ports_known:
@@ -377,9 +381,8 @@ def _verify(
             break
         sleep(_EVERY)
     for h in health:
-        step = check_health(runner, h, sleep=sleep, clock=clock)
-        if step.detail == "unreachable":
-            ran = False
+        step, h_ran = check_health(runner, h, sleep=sleep, clock=clock)
+        ran = ran and h_ran
         steps.append(step)
     return steps, ran
 
@@ -393,9 +396,11 @@ def run_pickup(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     check_ports: bool = False,
+    ports: tuple[int, ...] | None = None,
 ) -> PickupResult:
     """Precheck, act, verify. Never raises.
 
+    ``ports``: the unit's allowlist (None = the pre-change listeners, () = no port check).
     ``check_ports``: a `none` plan also requires ``before.ports`` to be listening (used by
     the rollback's verify-only path; an action always requires them).
 
@@ -409,6 +414,8 @@ def run_pickup(
       all_checks_ran=False.
     """
     steps: list[Step] = []
+    if ports is not None:  # the unit's allowlist replaces the pre-change listeners
+        before = replace(before, ports=frozenset(ports))
     if plan.action in ("restart", "drain") and plan.precheck is None:
         steps.append(Step("precheck", False, f"{plan.unit} has no precheck (decision 0016)"))
         return PickupResult(plan.unit, False, False, False, tuple(steps))
@@ -449,7 +456,18 @@ def run_pickup(
             # old process outlived `secs` is not this: verify runs and names it.)
             return PickupResult(plan.unit, False, False, acted, tuple(steps))
         # 3. verify (decision 0019).
-        vsteps, ran = _verify(runner, plan, before, health, sleep, clock, acted, check_ports)
+        # ports == () is the operator saying "no port check": ports_known is then irrelevant.
+        vsteps, ran = _verify(
+            runner,
+            plan,
+            before,
+            health,
+            sleep,
+            clock,
+            acted,
+            check_ports,
+            no_port_check=ports == (),
+        )
         steps.extend(vsteps)
     except _Abort as e:
         if not e.recorded:

@@ -3,14 +3,17 @@
 """Registry facts for the release-age floor; a failed lookup is did-not-run, never a pass."""
 
 from autohotfix.registry.fetch import Fetcher, FetchError, NotFound, UrllibFetcher
+from autohotfix.registry.npm import NPM_FETCH_MAX_BYTES, npm_release
 from autohotfix.registry.pypi import LookupFailed, ReleaseInfo, pypi_release
 
 __all__ = [
+    "NPM_FETCH_MAX_BYTES",
     "FetchError",
     "Fetcher",
     "LookupFailed",
     "NotFound",
     "ReleaseInfo",
     "UrllibFetcher",
+    "npm_release",
     "pypi_release",
 ]

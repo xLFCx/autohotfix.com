@@ -1588,3 +1588,40 @@ def test_unreadable_proof_after_a_failed_read_is_did_not_run():
     res, _ = run(s)
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is False
+
+
+# ---------------------------------------------------------------- plan 4 task 4: output cap
+
+BIG = Result(0, b"x", b"", False, True)
+
+
+def test_overflowing_manifest_read_is_did_not_run():
+    """0021: output past the runner's cap is a check that could not run, never a truncated read."""
+    from autohotfix.lanes._common import _Lane
+
+    r = FakeRunner([(["cat", "--", f"{TREE_PATH}/requirements.txt"], OWNER, BIG)])
+    lane = _Lane(r, mk_tree())
+    assert lane.read("manifest", lane.man) is None
+    r.assert_done()
+    assert lane.incomplete is True
+    assert lane.steps[-1].name == "manifest" and not lane.steps[-1].ok
+    assert lane.steps[-1].detail == "output larger than the cap"
+
+
+def test_overflowing_check_false_call_is_a_failed_step_not_a_miss():
+    from autohotfix.lanes._common import _Lane
+
+    r = FakeRunner([(["true"], OWNER, BIG)])
+    lane = _Lane(r, mk_tree())
+    assert lane.call("x", ["true"], check=False) is None
+    assert lane.incomplete is False and lane.failed is True
+    assert lane.steps[-1].detail == "output larger than the cap"
+
+
+def test_overflowing_uid_lookup_is_an_unresolved_owner():
+    from autohotfix.lanes._common import _Lane
+
+    r = FakeRunner([(["id", "-u", "--", OWNER], None, Result(0, b"1001\n", b"", False, True))])
+    lane = _Lane(r, mk_tree())
+    assert lane.owner_ok() is False
+    assert lane.steps[-1].detail == CANNOT

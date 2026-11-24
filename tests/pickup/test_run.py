@@ -5,6 +5,8 @@ sleeps for real."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from autohotfix.config.model import Health, Pickup, Unit
@@ -111,10 +113,10 @@ def state(*argv):
     return UnitState("loaded", "active", 134, 1000, tuple(argv), frozenset({8080}))
 
 
-def go(script, plan, before=BEFORE, health=(H,)):
+def go(script, plan, before=BEFORE, health=(H,), **kw):
     c = Clock()
     r = FakeRunner(script)
-    res = run_pickup(r, plan, OWNER, before, health, sleep=c.sleep, clock=c.now)
+    res = run_pickup(r, plan, OWNER, before, health, sleep=c.sleep, clock=c.now, **kw)
     # run_pickup never raises, so a FakeRunner script mismatch would hide as "not ok".
     assert not any("AssertionError" in s.detail for s in res.steps), res.steps
     return res, r, c
@@ -194,6 +196,33 @@ def test_restart_or_drain_without_precheck_is_refused(kind, secs):
 def test_unsplittable_or_empty_cmd_or_precheck_is_refused(u):
     with pytest.raises(PickupRefused):
         plan_pickup(u, BEFORE, frozenset())
+
+
+def _st(active):
+    return UnitState("loaded", active, 134, 1000, ("/usr/bin/exampleapp",), frozenset({8080}))
+
+
+@pytest.mark.parametrize(
+    "active", ["activating", "reloading", "deactivating", "maintenance", "refreshing", "weird"]
+)
+def test_transitional_unit_is_refused_naming_the_state(active):
+    """decisions 0019, 0021: a unit that is settling is neither picked up nor skipped."""
+    with pytest.raises(PickupRefused) as e:
+        plan_pickup(unit("restart"), _st(active), frozenset())
+    assert e.value.reason == f"{UNIT} is {active}: refused until it settles"
+
+
+@pytest.mark.parametrize("active", ["inactive", "failed"])
+def test_inactive_or_failed_unit_is_none(active):
+    """decision 0019: a unit that is not running has nothing to pick up."""
+    p = plan_pickup(unit("restart"), _st(active), frozenset())
+    assert p.action == "none" and p.reason == "unit not running: nothing to pick up"
+
+
+def test_never_wins_over_a_transitional_state():
+    """decision 0018: `never` is decided first."""
+    p = plan_pickup(unit("never"), _st("reloading"), frozenset())
+    assert p.action == "none"
 
 
 def test_never_is_none_without_precheck():
@@ -693,3 +722,85 @@ def test_server_package_unknown_for_split_string_or_odd_env(argv):
     from autohotfix.pickup.run import _server_package
 
     assert _server_package(argv) is None
+
+
+def _restart_script(ports, unknown=False, n=2):
+    return [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (RESTART, None, ok()),
+        *probe_calls(pid=200, mono=2000, ports=ports, unknown=unknown) * n,
+        (curl(), None, ok("200")),
+    ]
+
+
+def test_health_that_could_not_run_is_not_all_ran():
+    """decision 0021: curl missing after the restart is did-not-run, not a pass."""
+    script = _restart_script((8080,))[:-1] + [(curl(), None, Result(127, b"", b"not found"))] * 40
+    res, _r, _c = go(script, RPLAN)
+    assert not res.ok and not res.all_checks_ran and res.acted
+
+
+def test_health_refused_to_the_deadline_is_a_verdict_all_ran():
+    """decision 0021: connection refused to the deadline ran and failed."""
+    refused = Result(7, b"000", b"curl: (7) Failed to connect")
+    script = _restart_script((8080,))[:-1] + [(curl(), None, refused)] * 40
+    res, _r, _c = go(script, RPLAN)
+    assert not res.ok and res.all_checks_ran
+
+
+def test_ports_allowlist_replaces_the_pre_change_listeners():
+    """decision 0019: ports [8080] passes though 41234 also listened before the change."""
+    before = UnitState("loaded", "active", 134, 1000, (), frozenset({8080, 41234}))
+    res, r, _ = go(_restart_script((8080,)), RPLAN, before=before, ports=(8080,))
+    r.assert_done()
+    assert res.ok and res.all_checks_ran
+
+
+def test_without_an_allowlist_the_ephemeral_port_would_fail():
+    before = UnitState("loaded", "active", 134, 1000, (), frozenset({8080, 41234}))
+    script = _restart_script((8080,), n=31)
+    res, _r, _ = go(script, RPLAN, before=before)
+    assert not res.ok and any("41234" in s.detail for s in res.steps if not s.ok)
+
+
+def test_allowlist_names_a_missing_listed_port():
+    res, _r, _ = go(_restart_script((8080,), n=31), RPLAN, ports=(9090,))
+    assert not res.ok and any("9090" in s.detail for s in res.steps if not s.ok)
+
+
+def test_empty_allowlist_is_no_port_check():
+    """decision 0019: ports [] means no port step, even with no listener at all."""
+    res, r, _ = go(_restart_script((), n=2), RPLAN, ports=())
+    r.assert_done()
+    assert res.ok and res.all_checks_ran and not any(s.name == "ports" for s in res.steps)
+
+
+def test_ports_unknown_stays_could_not_run_with_an_allowlist():
+    """decision 0021: unknown listener owners cannot be satisfied by an allowlist."""
+    res, _r, _ = go(_restart_script((8080,), unknown=True, n=1), RPLAN, ports=(8080,))
+    assert not res.ok and not res.all_checks_ran
+
+
+def test_before_ports_unknown_with_an_allowlist_is_could_not_run():
+    """decision 0021: a non-empty allowlist does not cure unknown listener owners before."""
+    before = replace(BEFORE, ports_known=False)
+    res, _r, _ = go(_restart_script((8080,)), RPLAN, before=before, ports=(8080,))
+    assert not res.ok and not res.all_checks_ran and res.acted
+    assert any(s.name == "ports" and not s.ok for s in res.steps)
+
+
+def test_rollback_verify_only_ports_unknown_with_an_allowlist_is_could_not_run():
+    """decision 0021: the verify-only (check_ports) path behaves the same."""
+    plan = PickupPlan(UNIT, "none", None, None, None, "verify on the old code")
+    script = [*probe_calls(), (curl(), None, ok("200"))]
+    before = replace(BEFORE, ports_known=False)
+    res, _r, _ = go(script, plan, before=before, ports=(8080,), check_ports=True)
+    assert not res.ok and not res.all_checks_ran
+
+
+def test_empty_allowlist_ignores_ports_unknown_before():
+    """decision 0019: ports [] = no port check, so unknown owners before do not matter."""
+    before = replace(BEFORE, ports_known=False)
+    res, r, _ = go(_restart_script((), n=2), RPLAN, before=before, ports=())
+    r.assert_done()
+    assert res.ok and res.all_checks_ran and not any(s.name == "ports" for s in res.steps)

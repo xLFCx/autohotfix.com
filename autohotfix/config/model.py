@@ -77,6 +77,8 @@ class Unit:
     pickup: Pickup
     precheck: str | None
     health: tuple[Health, ...]
+    # None: require the pre-change listeners; a tuple: require exactly these; () = no check.
+    ports: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)

@@ -2,8 +2,9 @@
 # Copyright (C) 2026 GIGDATA LLC
 """The rollback path of one change (decision 0022): old version and manifest back, then the
 SAME pickup on the old code for every unit whose pickup acted (precheck included), and a
-verify-only check for every unit that did not act. Proven only when all of it is ok
-(decision 0026).
+verify-only check for every unit that did not act. Then each web plan: one that acted runs
+again on the old code (configtest + reload + health, decision 0017); one that did not act
+gets its health check only. Proven only when all of it is ok (decision 0026).
 
 What the old code must restore comes from the PRE-CHANGE probe (final review I3): the
 listeners it had, and whether it was active. The re-pickup's `before` is a fresh probe
@@ -21,10 +22,11 @@ from dataclasses import dataclass, replace
 
 from autohotfix.config.access import health_for
 from autohotfix.config.model import Config, Host, Tree, Unit
-from autohotfix.lanes.pip import RollbackResult, rollback_pip
-from autohotfix.lanes.result import LaneResult, Step
+from autohotfix.lanes.protocol import Lane
+from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.pickup.probe import ProbeFailed, UnitState, probe_unit
 from autohotfix.pickup.run import PickupPlan, PickupResult, run_pickup
+from autohotfix.pickup.web import WebPlan, run_web
 from autohotfix.target.runner import Runner
 
 CAUSE = "cause"
@@ -38,6 +40,7 @@ class Ctx:
     tree: Tree
     sleep: Callable[[float], None]
     clock: Callable[[], float]
+    lane: Lane
 
 
 def _exc(e: BaseException) -> str:
@@ -52,12 +55,15 @@ def rollback_and_reverify(
     plans: list[PickupPlan],
     pickups: list[PickupResult],
     cause: str,
+    web: tuple[WebPlan, ...] = (),
+    webs: list[PickupResult] | None = None,
 ) -> tuple[bool, bool, tuple[Step, ...]]:
-    """Returns (proven ok, all checks ran, steps)."""
+    """Returns (proven ok, all checks ran, steps). ``webs``: the forward results of ``web``,
+    in order (a plan with no result never ran)."""
     steps = [Step(CAUSE, False, cause)]
     try:
-        rb = rollback_pip(ctx.runner, ctx.tree, res)
-    except Exception as e:  # noqa: BLE001 - rollback_pip never raises; belt and braces
+        rb = ctx.lane.rollback(ctx.runner, ctx.tree, res)
+    except Exception as e:  # noqa: BLE001 - a lane rollback never raises; belt and braces
         rb = RollbackResult(False, False, (Step("rollback", False, _exc(e)),))
     steps += rb.steps
     ok, ran = rb.ok, rb.all_checks_ran
@@ -68,6 +74,13 @@ def rollback_and_reverify(
         except Exception as e:  # noqa: BLE001 - recorded as a check that could not run
             p = PickupResult(u.name, False, False, False, (Step("verify", False, _exc(e)),))
         steps += [Step(f"{u.name}: {s.name}", s.ok, s.detail) for s in p.steps]
+        ok = ok and p.ok
+        ran = ran and p.all_checks_ran
+    done = webs or []
+    for i, w in enumerate(web):
+        again = w if i < len(done) and done[i].acted else replace(w, reload_needed=False)
+        p = run_web(ctx.runner, again, ctx.sleep, ctx.clock)  # never raises
+        steps += [Step(f"{p.unit}: {s.name}", s.ok, s.detail) for s in p.steps]
         ok = ok and p.ok
         ran = ran and p.all_checks_ran
     return ok, ran, tuple(steps)
@@ -82,16 +95,26 @@ def _repickup(ctx: Ctx, u: Unit, plan: PickupPlan, pre: UnitState) -> PickupResu
         )
     before = replace(fresh, ports=pre.ports, ports_known=pre.ports_known)
     health = health_for(ctx.cfg, ctx.host.id, u.name)
-    return run_pickup(ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock)
+    return run_pickup(
+        ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock, ports=u.ports
+    )
 
 
 def _verify_only(ctx: Ctx, u: Unit, before: UnitState) -> PickupResult:
     """Nothing was restarted for this unit: if it was active before the change, it must be
-    active, listening on its pre-change ports, and pass its health checks."""
+    active, listening on its pre-change ports (or its `ports` allowlist), and pass its health checks."""
     plan = PickupPlan(u.name, "none", None, None, None, "verify on the old code")
     health = health_for(ctx.cfg, ctx.host.id, u.name)
     return run_pickup(
-        ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock, check_ports=True
+        ctx.runner,
+        plan,
+        ctx.tree.owner,
+        before,
+        health,
+        ctx.sleep,
+        ctx.clock,
+        check_ports=True,
+        ports=u.ports,
     )
 
 

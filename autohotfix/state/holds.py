@@ -13,8 +13,10 @@ timestamp.
 One release closes EVERY hold open on that host at that moment. This is intended: a release
 is a person confirming the host as a whole is in a known state (decision 0011 records who
 and why). `since`, `reason` and `tag` come from the first opening row after the host's last
-release that is still open. Runs are refused while a host is held, so later opening rows on
-the same host are the same incident, recorded twice.
+release that is still open, except that when a start row and a real hold (a `host_hold` row,
+or a change row with `host_hold: true`) are both open, `reason` and `tag` are the first real
+hold's: it says why, the start only that a run stopped. Runs are refused while a host is held,
+so later opening rows on the same host are the same incident, recorded twice.
 """
 
 from __future__ import annotations
@@ -79,5 +81,13 @@ def open_holds(store: Store) -> dict[str, Hold]:
         hold = _opening(row, p)
         if hold is not None:
             open_.setdefault(row.host_id, []).append((row.kind == STARTED, hold))
-    first = {host: held[0][1] for host, held in open_.items() if held}
+    first = {host: _report(held) for host, held in open_.items() if held}
     return dict(sorted(first.items(), key=lambda kv: kv[1].row_id))
+
+
+def _report(held: list[tuple[bool, Hold]]) -> Hold:
+    """The first opening row, but with the reason (and tag) of the first open hold that is
+    not a start row when there is one: a start only says a run stopped, a hold says why."""
+    first = held[0][1]
+    why = next((h for st, h in held if not st), first)
+    return Hold(first.host, first.since, why.reason, why.tag, first.row_id)

@@ -219,7 +219,8 @@ class Clock:
 def run_health(script, **kw):
     c = Clock()
     r = FakeRunner(script)
-    step = check_health(r, H, sleep=c.sleep, clock=c.now, **kw)
+    step, ran = check_health(r, H, sleep=c.sleep, clock=c.now, **kw)
+    assert isinstance(ran, bool)
     return step, r, c
 
 
@@ -266,7 +267,48 @@ def test_health_expect_matches_non_200():
     h = Health("http://127.0.0.1:1/x", 204)
     c = Clock()
     r = FakeRunner([(curl(h.url), None, ok("204"))])
-    assert check_health(r, h, sleep=c.sleep, clock=c.now).ok
+    assert check_health(r, h, sleep=c.sleep, clock=c.now) == (
+        Step("health", True, f"{h.url} returned 204"),
+        True,
+    )
+
+
+def _ran(script, **kw):
+    c = Clock()
+    return check_health(FakeRunner(script), H, sleep=c.sleep, clock=c.now, **kw)
+
+
+def test_health_curl_rc127_is_could_not_run():
+    """decision 0021: curl missing is not a verdict."""
+    step, ran = _ran([(curl(), None, Result(127, b"", b"curl: not found"))] * 5, deadline_s=2.0)
+    assert not step.ok and ran is False
+
+
+@pytest.mark.parametrize("rc", [2, 126, 127])
+def test_health_usage_or_exec_errors_are_could_not_run(rc):
+    _, ran = _ran([(curl(), None, Result(rc, b"", b""))] * 5, deadline_s=2.0)
+    assert ran is False
+
+
+def test_health_refused_until_deadline_is_a_verdict():
+    """decision 0021: rc 7 until the deadline means the app is down: ran=True, not ok."""
+    refused = Result(7, b"000", b"curl: (7) Failed to connect")
+    step, ran = _ran([(curl(), None, refused)] * 5, deadline_s=2.0)
+    assert not step.ok and ran is True
+
+
+def test_health_wrong_code_is_a_verdict_and_pass_is_ran():
+    assert _ran([(curl(), None, ok("503"))] * 5, deadline_s=2.0)[1] is True
+    assert _ran([(curl(), None, ok("200"))])[1] is True
+
+
+def test_health_runner_timeout_or_garbage_on_last_try_is_could_not_run():
+    assert _ran([(curl(), None, Result(0, b"", b"", True))] * 5, deadline_s=2.0)[1] is False
+    assert _ran([(curl(), None, ok("<html>"))] * 5, deadline_s=2.0)[1] is False
+
+
+def test_health_unreachable_is_could_not_run():
+    assert _ran([(curl(), None, TargetUnreachable("h", "down"))])[1] is False
 
 
 # --- preflight ----------------------------------------------------------
@@ -355,3 +397,29 @@ def test_cgroup_find_that_fails_raises(res, reason):
         probe_unit(r, UNIT)
     assert ei.value.reason == reason
     r.assert_done()
+
+
+# --- output cap (decision 0021) ------------------------------------------
+
+BIG = Result(0, b"x", b"", False, True)
+
+
+def test_overflowing_show_raises_probe_failed():
+    with pytest.raises(ProbeFailed, match="larger than the cap"):
+        probe_unit(FakeRunner([(SHOW, None, BIG)]), UNIT)
+
+
+def test_overflowing_ss_raises_probe_failed():
+    r = FakeRunner([(SHOW, None, ok(show_text())), (PROCS, None, ok("1\n")), (SS, None, BIG)])
+    with pytest.raises(ProbeFailed, match="larger than the cap"):
+        probe_unit(r, UNIT)
+
+
+def test_health_overflow_is_could_not_run():
+    step, ran = _ran([(curl(), None, BIG)] * 5, deadline_s=2.0)
+    assert not step.ok and ran is False and "larger than the cap" in step.detail
+
+
+def test_preflight_overflow_raises_probe_failed():
+    with pytest.raises(ProbeFailed, match="larger than the cap"):
+        preflight(FakeRunner([(probe_tool("systemctl"), None, BIG)]))

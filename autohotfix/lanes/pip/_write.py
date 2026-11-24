@@ -15,22 +15,13 @@ import posixpath
 from datetime import UTC, datetime
 
 from autohotfix.engine.decide import Change, Decision
+from autohotfix.lanes._common import _exc, _Lane, _short
 from autohotfix.lanes._pipparse import pin_check, verify_install
 from autohotfix.lanes.pins import PinSyncRefused, sync_requirements
+from autohotfix.lanes.pip._consts import _LEFT_AT_NEW, _PIP_QUIET, _T_INSTALL
 from autohotfix.lanes.pip._deps import dependency_check
-from autohotfix.lanes.pip._lane import (
-    _DRIFT_CAP,
-    _LEFT_AT_NEW,
-    _PIP_QUIET,
-    _T_FIND,
-    _T_INSTALL,
-    _T_SHORT,
-    _exc,
-    _Lane,
-    _short,
-)
 from autohotfix.lanes.pip._preview import _Plan, fingerprint
-from autohotfix.lanes.result import LaneResult, Outcome, Step
+from autohotfix.lanes.result import LaneResult, Outcome
 
 
 def write(lane: _Lane, plan: _Plan, decision: Decision, now: datetime, tag: str) -> LaneResult:
@@ -42,7 +33,7 @@ def write(lane: _Lane, plan: _Plan, decision: Decision, now: datetime, tag: str)
         lane.incomplete = True
         lane.step("unexpected_error", False, _exc(e))
         if lane.marker_sent:
-            _cleanup(lane, marker)
+            lane.cleanup(marker)
         outcome: Outcome = "failed" if lane.backups else "did_not_run"
         return lane.result(outcome, False, decision)
 
@@ -82,7 +73,7 @@ def _write(lane: _Lane, plan: _Plan, decision: Decision, bak: str, marker: str) 
     if res is None or res.rc != 0:
         if res is not None:
             lane.step("marker", False, f"touch exited {res.rc}: {_short(res.stderr)}")
-        _cleanup(lane, marker)
+        lane.cleanup(marker)
         return stop()
     lane.step("marker", True, marker)
 
@@ -93,8 +84,8 @@ def _write(lane: _Lane, plan: _Plan, decision: Decision, bak: str, marker: str) 
         ok = _pin_sync(lane, decision, bak, bak_bytes)
     else:
         _restore(lane, bak, bak_bytes)
-    _root_drift(lane, marker)
-    _cleanup(lane, marker)
+    lane.root_drift(marker)
+    lane.cleanup(marker)
     if lane.failed:
         return lane.result("failed", not lane.incomplete, decision)
     return lane.result("passed", not lane.incomplete, decision)
@@ -165,52 +156,18 @@ def _pin_verify(lane: _Lane, text: str, changes: tuple[Change, ...]) -> bool:
 
 def _restore(lane: _Lane, bak: str, bak_bytes: bytes) -> None:
     lane.manifest_restored = False  # attempted; True only once verified below
-    res = lane.call("restore_manifest", ["cp", "-p", "--", bak, lane.man], check=False)
+    argv = ["cp", "-p", "--", bak, lane.man]
+    res = lane.call("restore_manifest", argv, check=False, note=_LEFT_AT_NEW)
     if res is None:
-        lane.steps[-1] = Step("restore_manifest", False, f"{lane.steps[-1].detail}; {_LEFT_AT_NEW}")
         return
     if res.rc != 0:
         lane.step("restore_manifest", False, f"cp exited {res.rc}; {_LEFT_AT_NEW}")
         return
-    got = lane.read("restore_manifest", lane.man)
+    got = lane.read("restore_manifest", lane.man, note=_LEFT_AT_NEW)
     if got is None:
-        lane.steps[-1] = Step("restore_manifest", False, f"{lane.steps[-1].detail}; {_LEFT_AT_NEW}")
         return
     if got == bak_bytes:
         lane.manifest_restored = True
         lane.step("restore_manifest", True, f"restore verified; {_LEFT_AT_NEW}")
     else:
         lane.step("restore_manifest", False, f"restore NOT verified; {_LEFT_AT_NEW}")
-
-
-def _root_drift(lane: _Lane, marker: str) -> None:
-    argv = ["find", lane.tree.path, "-xdev", "-newer", marker, "-user", "root", "-print0"]
-    res = lane.call("root_drift", argv, owner=False, timeout=_T_FIND)
-    if res is None:
-        return
-    paths = [p.decode("utf-8", "replace") for p in res.stdout.split(b"\0") if p]
-    lane.drift = tuple(paths[:_DRIFT_CAP])
-    if res.rc != 0:
-        lane.miss("root_drift", f"find exited {res.rc}: {_short(res.stderr)}")
-        return
-    if paths:
-        shown = f" (showing {_DRIFT_CAP})" if len(paths) > _DRIFT_CAP else ""
-        lane.step(
-            "root_drift",
-            False,
-            f"{len(paths)} root-owned paths modified since the marker{shown}",
-        )
-    else:
-        lane.step("root_drift", True, "none")
-
-
-def _cleanup(lane: _Lane, marker: str) -> None:
-    """Best effort: recorded, but never changes the outcome or all_checks_ran."""
-    try:
-        res = lane.r.run(["rm", "-f", "--", marker], as_user=lane.tree.owner, timeout=_T_SHORT)
-    except Exception as e:  # noqa: BLE001 - best effort: only recorded
-        lane.steps.append(Step("marker_cleanup", False, f"marker left behind: {_exc(e)}"))
-        return
-    good = not res.timed_out and res.rc == 0
-    detail = "removed" if good else f"marker may be left behind: {marker}"
-    lane.steps.append(Step("marker_cleanup", good, detail))

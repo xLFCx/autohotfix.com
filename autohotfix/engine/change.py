@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""One pip change end-to-end: refusals -> preview -> install -> pickup -> verify, and on any
-failure after the install: rollback + the same pickup on the old code + verify again.
+"""One change end-to-end through a lane (`lanes.protocol.Lane`): refusals -> preview ->
+install -> pickup -> verify, and on any failure after the install: rollback + the same pickup
+on the old code + verify again. `run_pip_change` is `run_change(PIP_LANE, ...)`.
 
-Order before any write (decision 0024; each failure is did_not_run with `refused` set):
-preflight of the verify tools, a probe of every unit of the tree (LoadState must be
-`loaded`), `preview_pip` (verdict must be `apply`), and `plan_pickup` for every unit with the
-preview's real changes (decision 0016: a restart without a precheck is refused here).
+Before any write: the gates in `_prewrite` (decision 0024; each failure is did_not_run with
+`refused` set): preflight, unit probes, `lane.preview`, `plan_pickup` and `plan_web`, the
+root-run command check, every web plan's configtest (decision 0017), a re-probe.
 
-After `apply_pip`: lane did_not_run is returned as is; lane failed before the install needs
-no rollback; lane failed after the install, a refused re-plan, or a pickup that is not ok
+After `lane.apply`: lane did_not_run is returned as is; lane failed before the install needs
+no rollback, unless a manifest write may have happened and its restore is not proven
+(`write_sent`, `manifest_restored` not True: final review I1), which takes the rollback path; lane failed after the install, a refused re-plan, or a pickup that is not ok
 goes to the rollback path (decision 0022, `_rollback_flow`). That path always ends
-`failed`; a rollback that is not proven sets `host_hold` (decision 0026).
+`failed`; a rollback that is not proven sets `host_hold` (decision 0026). After the unit
+pickups pass, each web plan runs in config order (`run_web`: configtest, graceful reload,
+vhost health); one that is not ok also goes to the rollback path.
 
-Never raises: an unexpected error before `apply_pip` returned is did_not_run (apply_pip
+Never raises, except a ValueError before any runner call when the tree is not of the lane's
+kind (a caller error). An unexpected error before `lane.apply` returned is did_not_run (apply
 catches everything from its first write on, so an exception from it means nothing was
 written); after it returned with `install_sent`, the rollback path.
 """
@@ -26,18 +30,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from autohotfix.config.access import health_for, units_for
-from autohotfix.config.model import Config, Host, Tree, Unit
+from autohotfix.config.access import health_for
+from autohotfix.config.model import Config, Host, Tree
+from autohotfix.engine._prewrite import Ready, Stop, before_any_write
 from autohotfix.engine._rollback_flow import Ctx, rollback_and_reverify
-from autohotfix.engine.decide import Decision, Row, Waivers
-from autohotfix.lanes.pip import apply_pip, preview_pip
-from autohotfix.lanes.pip._deps import real_changes
+from autohotfix.engine.decide import Row, Waivers
+from autohotfix.lanes.pip import PIP_LANE
+from autohotfix.lanes.protocol import Lane
 from autohotfix.lanes.result import LaneResult, Outcome, Step
-from autohotfix.pickup.probe import ProbeFailed, UnitState, preflight, probe_unit
 from autohotfix.pickup.run import PickupPlan, PickupRefused, PickupResult, plan_pickup, run_pickup
+from autohotfix.pickup.web import run_web
 from autohotfix.registry import Fetcher
 from autohotfix.target.runner import Runner
-from autohotfix.versions.pep440 import normalize_name
 
 Rollback = Literal["not_needed", "ok", "failed"]
 
@@ -64,64 +68,10 @@ def _refused(why: str, ran: bool, lane: LaneResult | None = None) -> ChangeResul
     return ChangeResult("did_not_run", ran, lane, (), "not_needed", (), why, False)
 
 
-def _changed(decision: Decision | None) -> frozenset[str]:
-    """Normalised names of the real (non-no-op) changes."""
-    out: set[str] = set()
-    for c in real_changes(decision.changes if decision is not None else ()):
-        try:
-            out.add(normalize_name(c.name))
-        except ValueError:
-            out.add(c.name)
-    return frozenset(out)
-
-
-@dataclass(frozen=True)
-class _Ready:
-    units: tuple[Unit, ...]
-    states: tuple[UnitState, ...]
-
-
-def _before_any_write(
-    ctx: Ctx, row: Row, fetcher: Fetcher, now: datetime, waivers: Waivers
-) -> _Ready | ChangeResult:
-    r = ctx.runner
-    try:
-        missing = preflight(r)
-    except ProbeFailed as e:
-        return _refused(f"preflight could not run: {e.reason}", False)
-    if missing:
-        return _refused("missing tools on host: " + ", ".join(missing), True)
-    units = units_for(ctx.cfg, ctx.host.id, ctx.tree.path)
-    states: list[UnitState] = []
-    for u in units:
-        try:
-            st = probe_unit(r, u.name)
-        except ProbeFailed as e:
-            return _refused(f"unit {u.name}: could not probe: {e.reason}", False)
-        if st.load != "loaded":
-            return _refused(f"unit {u.name} not found on host (LoadState={st.load})", True)
-        states.append(st)
-    pre = preview_pip(r, ctx.tree, row, fetcher, now, ctx.cfg.global_.min_release_age_h, waivers)
-    d = pre.decision
-    if pre.outcome != "passed" or d is None or d.verdict != "apply":
-        verdict = d.verdict if d is not None else "none"
-        if pre.outcome == "failed":
-            # decision 0015: the preview changed the target. A failure, not a refusal: the
-            # lane's steps say what happened (final review M1).
-            return ChangeResult(
-                "failed", pre.all_checks_ran, pre, (), "not_needed", (), None, False
-            )
-        why = f"preview did not reach apply (verdict {verdict})"
-        return ChangeResult(
-            "did_not_run", pre.all_checks_ran, pre, (), "not_needed", (), why, False
-        )
-    changed = _changed(d)
-    for u, st in zip(units, states, strict=True):
-        try:
-            plan_pickup(u, st, changed)
-        except PickupRefused as e:
-            return _refused(f"unit {e.unit}: {e.reason}", True, pre)
-    return _Ready(tuple(units), tuple(states))
+def _stopped(st: Stop) -> ChangeResult:
+    return ChangeResult(
+        st.outcome, st.all_checks_ran, st.lane, (), "not_needed", (), st.refused, False
+    )
 
 
 def run_pip_change(
@@ -138,15 +88,41 @@ def run_pip_change(
     clock: Callable[[], float] = time.monotonic,
     on_write_start: Callable[[], None] | None = None,
 ) -> ChangeResult:
-    """``on_write_start`` is called once, immediately before ``apply_pip`` (the first
+    """One pip change: `run_change(PIP_LANE, ...)`."""
+    return run_change(
+        PIP_LANE, runner, cfg, host, tree, row, fetcher, now, waivers, tag,
+        sleep=sleep, clock=clock, on_write_start=on_write_start,
+    )  # fmt: skip
+
+
+def run_change(
+    lane: Lane,
+    runner: Runner,
+    cfg: Config,
+    host: Host,
+    tree: Tree,
+    row: Row,
+    fetcher: Fetcher,
+    now: datetime,
+    waivers: Waivers,
+    tag: str,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    on_write_start: Callable[[], None] | None = None,
+) -> ChangeResult:
+    """``on_write_start`` is called once, immediately before ``lane.apply`` (the first
     write). The CLI records a `change_started` row there, so a process that dies mid-change
     leaves a trace that holds the host (final review I5). If it raises, nothing is written:
-    did_not_run."""
-    ctx = Ctx(runner, cfg, host, tree, sleep, clock)
+    did_not_run. A tree of another kind than the lane's is a ValueError, before any runner
+    call."""
+    if tree.kind != lane.kind:
+        raise ValueError(f"tree {tree.path} is of kind {tree.kind!r}, not {lane.kind!r}")
+    ctx = Ctx(runner, cfg, host, tree, sleep, clock, lane)
     try:
-        ready = _before_any_write(ctx, row, fetcher, now, waivers)
-        if isinstance(ready, ChangeResult):
-            return ready
+        # plan_pickup is looked up here, at call time (tests replace it on this module).
+        ready = before_any_write(ctx, row, fetcher, now, waivers, plan_pickup)
+        if isinstance(ready, Stop):
+            return _stopped(ready)
     except Exception as e:  # noqa: BLE001 - nothing was written yet
         return _refused(f"unexpected error before any write: {_exc(e)}", False)
     if on_write_start is not None:
@@ -156,20 +132,21 @@ def run_pip_change(
             return _refused(f"could not record the change start: {_exc(e)}", False)
     try:
         min_age = cfg.global_.min_release_age_h
-        res = apply_pip(runner, tree, row, fetcher, now, min_age, waivers, tag)
+        res = lane.apply(runner, tree, row, fetcher, now, min_age, waivers, tag)
     except Exception as e:  # noqa: BLE001 - nothing was written yet
         return _refused(f"unexpected error before any write: {_exc(e)}", False)
     if res.outcome == "did_not_run":
         return ChangeResult(
             "did_not_run", res.all_checks_ran, res, (), "not_needed", (), None, False
         )
-    if res.outcome == "failed" and not res.install_sent:
+    if res.outcome == "failed" and not res.install_sent and not _unrestored_write(res):
         return ChangeResult("failed", res.all_checks_ran, res, (), "not_needed", (), None, False)
     plans: list[PickupPlan] = []
     pickups: list[PickupResult] = []
+    webs: list[PickupResult] = []
     crashed = False
     try:
-        cause = _forward(ctx, res, ready, plans, pickups)
+        cause = _forward(ctx, res, ready, plans, pickups, webs)
     except Exception as e:  # noqa: BLE001 - after the install: roll back, never raise
         cause, crashed = f"unexpected error: {_exc(e)}", True
     if cause is None:
@@ -177,7 +154,7 @@ def run_pip_change(
         return ChangeResult("passed", ran, res, tuple(pickups), "not_needed", (), None, False)
     try:
         ok, ran, steps = rollback_and_reverify(
-            ctx, res, ready.units, ready.states, plans, pickups, cause
+            ctx, res, ready.units, ready.states, plans, pickups, cause, ready.web, webs
         )
     except Exception as e:  # noqa: BLE001 - never raises; an unproven rollback holds (0026)
         ok, ran, steps = False, False, (Step("rollback", False, _exc(e)),)
@@ -187,15 +164,28 @@ def run_pip_change(
     )
 
 
+def _unrestored_write(res: LaneResult) -> bool:
+    """A manifest write may have happened and the lane did not prove it undone (I1)."""
+    return res.write_sent and res.manifest_restored is not True
+
+
 def _forward(
-    ctx: Ctx, res: LaneResult, ready: _Ready, plans: list[PickupPlan], pickups: list[PickupResult]
+    ctx: Ctx,
+    res: LaneResult,
+    ready: Ready,
+    plans: list[PickupPlan],
+    pickups: list[PickupResult],
+    webs: list[PickupResult],
 ) -> str | None:
-    """Re-plan with the lane's own changes, then pick up each unit in config order, stopping
-    at the first that is not ok. Appends to ``plans``/``pickups``. Returns why a rollback is
-    needed, or None when everything passed."""
+    """Re-plan with the lane's own changes, then pick up each unit in config order, then
+    each web plan in config order (decision 0017), stopping at the first that is not ok.
+    Appends to ``plans``/``pickups`` (web results also to ``webs``). Returns why a rollback
+    is needed, or None when everything passed."""
     if res.outcome != "passed":
+        if not res.install_sent:
+            return "the lane failed after a manifest write it did not prove undone"
         return "the lane failed after the install"
-    changed = _changed(res.decision)
+    changed = ctx.lane.changed_names(res.decision)
     for u, st in zip(ready.units, ready.states, strict=True):
         try:
             plans.append(plan_pickup(u, st, changed))
@@ -208,7 +198,9 @@ def _forward(
     for u, plan, st in zip(ready.units, plans, ready.states, strict=True):
         try:
             health = health_for(ctx.cfg, ctx.host.id, u.name)
-            p = run_pickup(ctx.runner, plan, ctx.tree.owner, st, health, ctx.sleep, ctx.clock)
+            p = run_pickup(
+                ctx.runner, plan, ctx.tree.owner, st, health, ctx.sleep, ctx.clock, ports=u.ports
+            )
         except Exception as e:  # noqa: BLE001 - it may have acted: re-run on the old code
             why = f"unexpected error: {_exc(e)} (may have acted)"
             pickups.append(PickupResult(u.name, False, False, True, (Step("pickup", False, why),)))
@@ -216,4 +208,10 @@ def _forward(
         pickups.append(p)
         if not p.ok:
             return f"pickup of {u.name} not ok"
+    for w in ready.web:
+        p = run_web(ctx.runner, w, ctx.sleep, ctx.clock)  # never raises
+        pickups.append(p)
+        webs.append(p)
+        if not p.ok:
+            return f"pickup of {p.unit} not ok"
     return None

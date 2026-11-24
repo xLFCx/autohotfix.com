@@ -38,7 +38,20 @@ class LaneResult:
     manifest_restored: bool | None = None
     # normalised name -> download URL from pip's dry-run report (string URLs only).
     artifacts: dict[str, str] = field(default_factory=dict)
+    # A write to the tree's manifests may have happened before the install (npm writes
+    # package.json and the lock first). With install_sent False and manifest_restored not
+    # True, the caller still rolls back (final review I1). pip never sets it.
+    write_sent: bool = False
 
     # Holds dicts, so it can never be hashed. Said explicitly: a frozen dataclass would
     # otherwise generate a __hash__ that only fails when called.
     __hash__ = None  # type: ignore[assignment]
+
+
+@dataclass(frozen=True)
+class RollbackResult:
+    """A lane's rollback (decision 0022): ok only when proven (0026)."""
+
+    ok: bool
+    all_checks_ran: bool
+    steps: tuple[Step, ...]

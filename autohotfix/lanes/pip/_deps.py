@@ -11,9 +11,10 @@ from __future__ import annotations
 import json
 
 from autohotfix.engine.decide import Change
+from autohotfix.lanes._common import _Lane, _short, _Stop
 from autohotfix.lanes._pipparse import parse_dependents, pip_check_lines, same_version
 from autohotfix.lanes._snippets import DEPENDENTS_SNIPPET
-from autohotfix.lanes.pip._lane import _T_FP, _Lane, _short, _Stop
+from autohotfix.lanes.pip._consts import _T_FP
 
 
 def real_changes(changes: tuple[Change, ...]) -> list[Change]:
