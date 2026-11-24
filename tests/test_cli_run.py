@@ -33,6 +33,7 @@ def env(tmp_path, monkeypatch):
             lanes={"pip": e.lane},
             change=e._change,
             probe=e.ctx().probe,
+            apt=e.ctx().apt,
             lock_timeout_s=0.0,
         )
 

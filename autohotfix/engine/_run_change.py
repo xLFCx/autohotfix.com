@@ -17,6 +17,9 @@ gets `may_disrupt` (decision 0029, final review I1): False for an `apply_now` ro
 the `apply_in_window` row the deploy window read again right before it; a change refused
 for a restart outside the window becomes `outside_window` with the next window start.
 Tags are `run-<UTC stamp>-<pid>-<n>`, n unique in the process (final review M3).
+After the pip/npm rows, the OS groups (`_run_apt`: the apt batch, then its window row) run
+through the same stops; once one is not passed + all_checks_ran, no later apt/stale change
+starts on the host this run (halt on failure). The rows are written by `settle`.
 """
 
 from __future__ import annotations
@@ -82,35 +85,44 @@ def unstarted(r: RowPlan, status: Status, why: str) -> RowPlan:
 
 
 def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, placed):
+    """pip/npm rows (apply_now, then the window row), then the OS groups (`_run_apt`)."""
+    from autohotfix.engine._run_apt import OS_TREES, os_groups, run_os_group  # no cycle
+
     order = {"apply_now": 0, "apply_in_window": 1}
-    todo = sorted(
-        (r for r in placed if r.status in order), key=lambda r: order[r.status]
-    )  # stable: apply_now rows keep their order
+    mine = [r for r in placed if r.status in order and r.tree not in OS_TREES]
+    todo = [[r] for r in sorted(mine, key=lambda r: order[r.status])]  # stable sort
+    todo += os_groups(placed)
     out = [r for r in placed if r.status not in order]
     held = ""
     stopped: tuple[Status, str] | None = None  # this host only: paused or held meanwhile
-    trees: dict[str, str] = {}
-    for r in todo:
+    trees: dict[str, tuple[Status, str]] = {}  # tree -> why its later rows do not start
+    for group in todo:
+        tree = group[0].tree
         if st.stop is None:  # another writer may have tripped or set them meanwhile
             check_stops(store, cfg, ctx.now(), st, "before the next change")
         if st.stop is None and stopped is None:
             stopped = host_stop(store, cfg, host.id, ctx.now(), st)
-        if st.stop is not None:
-            out.append(unstarted(r, *st.stop))
-        elif stopped is not None:
-            out.append(unstarted(r, *stopped))
-        elif held:
-            out.append(unstarted(r, "held", held))
-        elif r.tree in trees:
-            out.append(unstarted(r, "needs_human", trees[r.tree]))
+        halt = trees.get(tree) or (trees.get(OS_TREES[0]) if tree in OS_TREES else None)
+        if (why := st.stop or stopped or (("held", held) if held else None) or halt) is not None:
+            out.extend(unstarted(r, *why) for r in group)
+            continue
+        if tree in OS_TREES:
+            rows, outcome, tag, hold = run_os_group(ctx, cfg, host, store, st, runner, plan, group)
         else:
-            row, outcome, tag, hold = _one(ctx, cfg, host, store, st, runner, plan, r)
-            out.append(row)
-            if outcome != "did_not_run" and (outcome != "passed" or not _ran(st)):
-                trees[r.tree] = f"change {tag} on this tree needs a person (decision 0023)"
-            if hold:
-                held = f"change {tag} left the host held: {hold} (decision 0026)"
-            check_stops(store, cfg, ctx.now(), st, f"after change {tag}")
+            row, outcome, tag, hold = _one(ctx, cfg, host, store, st, runner, plan, group[0])
+            rows = [row]
+        out.extend(rows)
+        if tag is None:  # not started (the window closed): nothing to halt on
+            continue
+        bad = outcome != "passed" or not _ran(st)
+        if bad and outcome != "did_not_run":
+            needs = f"change {tag} on this tree needs a person (decision 0023)"
+            trees[tree] = ("needs_human", needs)
+        elif bad and tree in OS_TREES:  # halt on failure: no later apt/stale change this run
+            trees[tree] = ("did_not_run", f"not started: change {tag} on this host did not pass")
+        if hold:
+            held = f"change {tag} left the host held: {hold} (decision 0026)"
+        check_stops(store, cfg, ctx.now(), st, f"after change {tag}")
     return out
 
 
@@ -134,10 +146,14 @@ def _ran(st: RunState) -> bool:
     return st.changes[-1].all_checks_ran
 
 
+def next_tag(st: RunState) -> str:
+    st.n += 1
+    return f"{st.tag_base}-{next(_SEQ)}"
+
+
 def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan):
     tree, lane = plan.trees[r.tree]
-    st.n += 1
-    tag = f"{st.tag_base}-{next(_SEQ)}"
+    tag = next_tag(st)
     # decision 0029, final review I1: an apply_now row never restarts; the window row only
     # while the deploy window is still open, read again right before this change.
     may_disrupt = r.status == "apply_in_window" and in_window(host.windows, "deploy", ctx.now())
@@ -149,39 +165,16 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
         wrote.append(True)
 
     row = Row(host.id, tree.path, ((r.name, str(r.target)),))
-    res = None
-    try:
-        res = ctx.change(
+
+    def change():
+        return ctx.change(
             lane, runner, cfg, host, tree, row, ctx.fetchers[lane.kind], ctx.now(), Waivers(),
             tag, sleep=ctx.sleep, clock=ctx.clock, on_write_start=on_start,
             may_disrupt=may_disrupt,
         )  # fmt: skip
-        p = apply_payload(res, tree.path, tag, host.id)
-    except Exception as e:  # noqa: BLE001 - run_change never raises; the payload might
-        if res is None and not wrote:  # nothing was written
-            p = refusal(_exc(e), kind) | {"mode": "apply", "tree": tree.path, "tag": tag}
-        else:  # 0021/0040: record its own outcome, salvage the rollback facts
-            p = broken_payload(res or object(), kind, _exc(e), host.id, tag)[1]
-            p.pop("_kind", None)
-            p["tree"] = tree.path
-            if res is None:  # raised after its start: rollback state unknown (0026)
-                why = f"change {tag} raised after it started: {_exc(e)}; rollback state unknown"
-                p["host_hold"] = True
-                p["hold_reason"] = why
-                p["_hold"] = {"host": host.id, "tag": tag, "reason": why}
-    p["waivers"] = WAIVERS
-    hold = p.pop("_hold", None)
-    outcome = p.get("outcome", "failed")
-    if hold is not None and not record_hold(lambda: Store(ctx.state), host.id, hold, ctx.sleep):
-        st.failed.append(f"{host.id} {tag}: hold row not recorded")
-    try:
-        record_result(store, kind, host.id, p)
-    except Exception as e:  # noqa: BLE001 - 0021/0040: after a possible write, failed
-        if outcome != "did_not_run":
-            outcome = "failed"
-            st.failed.append(f"{host.id} {tag}: change row not recorded: {_exc(e)}")
-    ran = p.get("all_checks_ran") is True
-    st.changes.append(RunChange(host.id, tree.path, r.name, tag, outcome, ran))
+
+    outcome, p, hold_why = settle(ctx, store, st, host.id, kind, tree.path, r.name, tag, change,
+                                  wrote)  # fmt: skip
     if outcome == "did_not_run":
         refused_why = p.get("refused") or "see the change row"
         why = f"change {tag} did not run: {refused_why}"
@@ -190,10 +183,45 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
             when = None if nxt is None else nxt.astimezone(UTC).isoformat(timespec="seconds")
             return replace(r, status="outside_window", why=why, when=when), outcome, tag, None
         return replace(r, status="did_not_run", why=why, when=None), outcome, tag, None
-    if outcome == "passed" and not ran:  # 0021: a check that could not run is never a pass
-        st.failed.append(f"{host.id} {tag}: passed without every check run (needs a person)")
-    hold_why = hold.get("reason") if hold is not None else None
     return replace(r, why=f"{r.why}; change {tag} {outcome}"), outcome, tag, hold_why
+
+
+def settle(ctx, store, st: RunState, host_id, kind, tree, name, tag, change, wrote):
+    """Run ``change()`` (a ChangeResult), then write exactly the rows `lane` writes: the hold
+    row first when the rollback is not proven (0026), then the `kind` row. A raise after the
+    start row holds the host (rollback state unknown). Returns (outcome, payload, hold why)."""
+    res = None
+    try:
+        res = change()
+        p = apply_payload(res, tree, tag, host_id)
+    except Exception as e:  # noqa: BLE001 - run_change never raises; the payload might
+        if res is None and not wrote:  # nothing was written
+            p = refusal(_exc(e), kind) | {"mode": "apply", "tree": tree, "tag": tag}
+        else:  # 0021/0040: record its own outcome, salvage the rollback facts
+            p = broken_payload(res or object(), kind, _exc(e), host_id, tag)[1]
+            p.pop("_kind", None)
+            p["tree"] = tree
+            if res is None:  # raised after its start: rollback state unknown (0026)
+                why = f"change {tag} raised after it started: {_exc(e)}; rollback state unknown"
+                p["host_hold"] = True
+                p["hold_reason"] = why
+                p["_hold"] = {"host": host_id, "tag": tag, "reason": why}
+    p["waivers"] = WAIVERS
+    hold = p.pop("_hold", None)
+    outcome = p.get("outcome", "failed")
+    if hold is not None and not record_hold(lambda: Store(ctx.state), host_id, hold, ctx.sleep):
+        st.failed.append(f"{host_id} {tag}: hold row not recorded")
+    try:
+        record_result(store, kind, host_id, p)
+    except Exception as e:  # noqa: BLE001 - 0021/0040: after a possible write, failed
+        if outcome != "did_not_run":
+            outcome = "failed"
+            st.failed.append(f"{host_id} {tag}: change row not recorded: {_exc(e)}")
+    ran = p.get("all_checks_ran") is True
+    st.changes.append(RunChange(host_id, tree, name, tag, outcome, ran))
+    if outcome == "passed" and not ran:  # 0021: a check that could not run is never a pass
+        st.failed.append(f"{host_id} {tag}: passed without every check run (needs a person)")
+    return outcome, p, hold.get("reason") if hold is not None else None
 
 
 def check_stops(store: Store, cfg: Config, now: datetime, st: RunState, when: str) -> None:

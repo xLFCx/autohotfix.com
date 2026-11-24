@@ -70,6 +70,7 @@ def _config(root: Path, now: datetime, *, covering: bool) -> tuple[Path, Path, P
     h = doc["hosts"][0]
     h.update(id="lab", addr=os.environ["AHF_LAB_HOST"], ssh_user="root", sudo=False)
     h.update(approved=True, paused_until=None, hypervisor=None, web=[])
+    h["apt"] = {"enabled": False}  # this file proves the pip/npm run; apt is not its scope
     h["windows"] = {"deploy": _windows(now, covering=covering), "reboot": [], "tz": TZ}
     unit, npm = os.environ["AHF_LAB_NPM_UNIT"], os.environ["AHF_LAB_NPM_TREE"]
     h["units"] = [

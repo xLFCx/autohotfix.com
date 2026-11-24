@@ -9,6 +9,8 @@ pause/hold/needs-human reads, the plan (`_run_plan`), `mark_seen`, `place`, and 
   (by this run or another writer), they stop this and every later host (0025, 0034).
 - The lock (decision 0032) is taken before the hold check, so a hold opened by another
   writer is seen. A busy lock is `lock_busy`: nothing is read from or written to the host.
+- apt (`_run_apt.plan_into`) joins the plan after pip/npm, so every disruptive row of the
+  host goes into ONE `place()` call (decision 0030, ruling R2).
 - The changes: `_run_change.run_changes`.
 """
 
@@ -22,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 from autohotfix.config.model import Config, Host
+from autohotfix.engine._run_apt import plan_into
 from autohotfix.engine._run_change import WAIVERS, RunState, check_stops, run_changes, unstarted
 from autohotfix.engine._run_plan import HostPlan, plan_host
 from autohotfix.engine.record import record_result
@@ -111,6 +114,7 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
     except Exception as e:  # noqa: BLE001
         return [host_row(host.id, "did_not_run", f"cannot make the runner: {_exc(e)}")]
     plan = plan_host(ctx, cfg, host, runner, blocked, now)
+    plan_into(ctx, cfg, host, store, st, runner, now, plan)  # apt, into the same place()
     st.failed.extend(plan.failed)
     for kind, payload in plan.evidence:  # 0040: keep what the preview did
         try:

@@ -9,8 +9,9 @@ Order (each step's refusal is did_not_run with its reason; decision 0039 for eve
    failure: did_not_run, no host contacted. Kill switch set or breaker tripped: did_not_run,
    one row per approved host (a tripped breaker is recorded as `breaker_tripped` first).
 3. Each approved host, sorted by id, one at a time (`_run_host`): key check, the host lock
-   (0032), and inside it pause / hold / needs-human, the plan, `mark_seen`, `place` (0029,
-   0030) and the changes.
+   (0032), and inside it pause / hold / needs-human, the plan (pip/npm, then apt:
+   `_run_apt`), `mark_seen`, ONE `place` per host (0029, 0030) and the changes.
+   `needs_you` and `reboot_work` rows are not did_not_run.
 4. One `run_summary` row (host_id None): {outcome, reason, kill_switch, breaker, rows,
    changes}.
 
@@ -30,6 +31,7 @@ from pathlib import Path
 
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
+from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_change import RunChange, RunState, tag_base
 from autohotfix.engine._run_host import host_row, run_host
 from autohotfix.engine.change import ChangeResult
@@ -80,6 +82,7 @@ class RunCtx:
     releases: Mapping[str, Callable] = field(default_factory=lambda: dict(RELEASES))
     change: Callable[..., ChangeResult] = _run_change
     probe: Callable = _probe
+    apt: AptFns = field(default_factory=AptFns)  # plan / apply / rollback (engine/_run_apt.py)
     lock_timeout_s: float = 60.0
 
 

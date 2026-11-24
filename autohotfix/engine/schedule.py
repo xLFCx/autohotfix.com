@@ -27,6 +27,8 @@ Status = Literal[
     "held",
     "paused",
     "needs_human",
+    "needs_you",  # a person must act; why says what (neither of these two is did_not_run)
+    "reboot_work",  # left for the reboot plan (decision 0035)
     "lock_busy",
     "kill_switch",
     "breaker",

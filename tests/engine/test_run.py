@@ -15,12 +15,14 @@ from pathlib import Path
 import pytest
 
 from autohotfix.approve import bootstrap
+from autohotfix.apt.preview import AptPlan
+from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
 from autohotfix.engine.run import SUMMARY, RunCtx, exit_code, run_once
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.lanes.protocol import InventoryFailed
-from autohotfix.lanes.result import LaneResult
+from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.pickup.probe import UnitState
 from autohotfix.state.controls import KILL_SET, PAUSE
 from autohotfix.state.holds import HOLD, open_holds
@@ -131,6 +133,10 @@ class R:
         self.host = host
 
 
+def _no_apt(runner, host):
+    return AptPlan((), Step("apt-get update", True, ""), False)
+
+
 def _lane_res(name, new):
     d = Decision("apply", "all checks passed", None, (Change(name, "1.0.0", new),))
     return LaneResult("passed", True, d, (), (), ())
@@ -200,6 +206,7 @@ class Env:
             "change": self._change,
             "probe": lambda runner, unit: UnitState("loaded", "active", 7, 1, (), frozenset()),
             "lock_timeout_s": 0.0,
+            "apt": AptFns(plan=_no_apt),  # apt has its own tests (test_run_apt.py)
         }
         return RunCtx(**(base | kw))
 
