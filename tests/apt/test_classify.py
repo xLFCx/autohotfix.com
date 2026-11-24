@@ -109,3 +109,10 @@ def test_0036_risky_names(name):
 @pytest.mark.parametrize("name", ["curl", "openssh-client", "libcurl4", "examplepkg", "libc6-dev"])
 def test_0036_ordinary_names_are_not_risky(name):
     assert not is_risky_name(name)
+
+
+def test_origins_off_matches_each_label_of_a_real_multi_origin():
+    origin = "Debian-Security:13/stable-security, Debian:13.8/stable"
+    assert cl("x-app", origins_off=("Debian",), origin=origin) == "origin_off"
+    assert cl("x-app", origins_off=("Debian-Security",), origin=origin) == "origin_off"
+    assert cl("x-app", origins_off=("Other",), origin=origin) == "auto"

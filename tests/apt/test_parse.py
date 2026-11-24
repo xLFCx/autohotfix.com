@@ -172,3 +172,28 @@ def test_dpkg_query_keys_on_binary_package():
 def test_dpkg_query_duplicate_key_raises():
     with pytest.raises(AptParseError):
         parse_dpkg_query("libc6\t2.36-9\tii \nlibc6\t2.36-8\tii \n")
+
+
+def test_real_debian13_simulate_with_trailing_dependency_groups():
+    """Real apt output: trailing ` [pkg on pkg]` groups after the version parenthesis."""
+    from pathlib import Path
+
+    text = (Path(__file__).parent / "fixtures" / "simulate_debian13_real.txt").read_text()
+    r = parse_simulate(text)
+    assert [(u.name, u.old, u.new, u.arch, u.origin) for u in r.upgrades] == [
+        ("bash", "5.2.37-2+b9", "5.2.37-2+b10", "amd64", "Debian:13.8/stable"),
+        (
+            "libsmartcols1",
+            "2.41-5",
+            "2.41.5-0+deb13u1",
+            "amd64",
+            "Debian-Security:13/stable-security, Debian:13.8/stable",
+        ),
+        ("examplelib", "1.0", "1.1", "all", "examplerepo:lab"),
+    ]
+    assert (r.held_back, r.deferred, r.new, r.removed) == ((), (), (), ())
+
+
+def test_junk_after_trailing_groups_still_raises():
+    with pytest.raises(AptParseError):
+        parse_simulate("Inst curl [1-1] (1-2 Debian [amd64]) [a on b] junk\n")

@@ -18,7 +18,7 @@ ARCH_RE = re.compile(r"^[a-z0-9-]+$")
 
 _INST = re.compile(
     r"^Inst (?P<name>\S+)(?: \[(?P<old>[^\]]+)\])? "
-    r"\((?P<new>\S+) (?P<origin>.+) \[(?P<arch>[^\]]+)\]\)(?: \[[^\]]*\])?$"
+    r"\((?P<new>\S+) (?P<origin>.+) \[(?P<arch>[^\]]+)\]\)(?: \[[^\]]*\])*$"
 )
 _REMV = re.compile(r"^(?:Remv|Purg) (?P<name>\S+)(?: \[[^\]]+\])*$")
 _SERVICE = re.compile(r"^/(?:usr/)?lib/systemd/system/[^/]+\.service$")
