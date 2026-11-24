@@ -4,15 +4,18 @@
 
 Everything after the recorded index refresh is read-only, except that a missing rollback
 copy may be downloaded into the 0700 save directory (decision 0028). Nothing is installed.
+Each candidate's Origin/Label comes from `apt.policy`; each change's closure from
+`apt.closure` (C1): rows apt upgrades together form one change set.
 `AptBusy` / `AptProbeFailed` propagate unchanged: the caller reports did_not_run for apt.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from autohotfix.apt.classify import classify, is_risky_name
+from autohotfix.apt.closure import change_sets, outside, simulate_install
 from autohotfix.apt.parse import AptUpgrade
 from autohotfix.apt.policy import candidate_origins
 from autohotfix.apt.probe import pve_node, refresh_index, rollback_copy, ships_services, simulate
@@ -22,8 +25,9 @@ from autohotfix.target.runner import Runner
 
 Status = Literal[
     "auto", "risky", "reboot_work", "excluded", "origin_off", "origin_unknown", "held_back",
-    "deferred", "new",
+    "deferred", "new", "pulls_in",
 ]  # fmt: skip
+_CANDIDATE = ("auto", "risky")
 
 _WHY = {
     "reboot_work": "kernel/bootloader/microcode: reboot work, not automatic",
@@ -38,6 +42,9 @@ class AptRow:
     status: Status
     why: str
     rollback_deb: str | None = None
+    # A risky change set of several packages (C1): every member's token, sorted; they are
+    # applied together as ONE window change. () = the row is its own change.
+    group: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -104,4 +111,60 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
         AptRow(_bare(n), "deferred", "phased update not offered to this host yet")
         for n in sim.deferred
     ]
-    return AptPlan(tuple(rows), refreshed, node)
+    return AptPlan(tuple(_closures(runner, rows)), refreshed, node)
+
+
+def _spec(r: AptRow) -> str:
+    return f"{r.up.qualified}={r.up.new}"
+
+
+def _problems(members: frozenset[str], pulled, by_tok) -> list[str]:
+    """Why a change set cannot be automatic: it pulls in something that is not a candidate."""
+    out = []
+    for m in sorted(members):
+        for p in pulled.get(m, ()):
+            if p.endswith((" newly installed", " removed")):
+                out.append(f"upgrading {m} also: {p}")
+            elif p not in by_tok:
+                out.append(f"upgrading {m} also upgrades {p} (not in the upgrade list)")
+            elif by_tok[p].status not in _CANDIDATE:
+                out.append(f"upgrading {m} also upgrades {p} ({by_tok[p].status})")
+    return out
+
+
+def _closures(runner: Runner, rows: list[AptRow]) -> list[AptRow]:
+    """C1: simulate the auto batch and each risky row exactly as the apply will (read-only),
+    join the rows that pull each other in, and re-mark each set: one that pulls in a
+    non-candidate is `pulls_in` (a person decides); one with a risky member is ONE risky
+    window change (`group`); an all-auto set stays in the any-hour batch."""
+    autos = [r for r in rows if r.status == "auto"]
+    sims = []
+    if autos:
+        batch = simulate_install(runner, [_spec(r) for r in autos])
+        if outside(batch, {r.up.qualified: r.up.new for r in autos}):
+            sims += [(r.up.qualified, simulate_install(runner, [_spec(r)])) for r in autos]
+    sims += [(r.up.qualified, simulate_install(runner, [_spec(r)]))
+             for r in rows if r.status == "risky"]  # fmt: skip
+    sets, pulled = change_sets(sims)
+    by_tok = {r.up.qualified: r for r in rows}
+    out = []
+    for r in rows:
+        members = sets.get(r.up.qualified, frozenset())
+        if r.status not in _CANDIDATE or (len(members) < 2 and not pulled.get(r.up.qualified)):
+            out.append(r)
+            continue
+        cands = tuple(sorted(m for m in members if by_tok.get(m) and by_tok[m].status
+                             in _CANDIDATE))  # fmt: skip
+        risky = sorted(m for m in cands if by_tok[m].status == "risky")
+        if bad := _problems(members, pulled, by_tok):
+            more = f" (+{len(bad) - 3} more)" if len(bad) > 3 else ""
+            out.append(replace(r, status="pulls_in", why="; ".join(bad[:3]) + more))
+        elif risky:
+            why = (
+                r.why if r.status == "risky" else f"apt upgrades it with {', '.join(risky)} (risky)"
+            )
+            why = f"{why}; one change with {', '.join(c for c in cands if c != r.up.qualified)}"
+            out.append(replace(r, status="risky", why=why, group=cands))
+        else:
+            out.append(r)
+    return out

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from autohotfix.apt.preview import apt_plan
-from autohotfix.apt.probe import ARCHIVES, ENV, SAVE_DIR, AptBusy
+from autohotfix.apt.probe import ARCHIVES, ENV, SAVE_DIR, AptBusy, AptProbeFailed
 from autohotfix.config.model import Apt
 from autohotfix.target.runner import FakeRunner, Result
 
@@ -66,6 +66,18 @@ def policy(*names, src=None, new="1.0-2"):
     ]
 
 
+CLOSURE = [
+    "apt-get", "--simulate", "-q", "-o", "APT::Get::Show-Versions=1",
+    "install", "--only-upgrade", "--no-remove", "--no-install-recommends", "--",
+]  # fmt: skip
+
+
+def closure(names, changes=None, rc=0):
+    """One exact-change simulate of ``names`` (all 1.0-2); ``changes`` = what apt would do."""
+    out = "".join(inst(n) for n in (changes if changes is not None else names))
+    return step(CLOSURE + [f"{n}=1.0-2" for n in names], res(rc, out))
+
+
 def deb(name, old="1.0-1"):
     return f"{ARCHIVES}/{name}_{old}_amd64.deb"
 
@@ -111,6 +123,8 @@ def test_mixed_plan():
         + [dpkg_l("curl"), dpkg_l("examplesvc", True), dpkg_l("libc6"), dpkg_l("exampleorphan")]
         + [have("curl"), have("examplesvc"), have("libc6")]
         + no_copy("exampleorphan")
+        + [closure(["curl"]), closure(["examplesvc"]), closure(["libc6"])]
+        + [closure(["exampleorphan"])]
     )
     plan = apt_plan(r, host(exclude=["examplebanned"]))
     r.assert_done()
@@ -157,7 +171,7 @@ def test_origins_off_matches_the_origin_of_a_repo_with_no_label():
         head(sim)
         + policy("exampletool", "examplebare", "curl", src={"exampletool": VENDOR,
                                                            "examplebare": NOREL})
-        + [dpkg_l("curl"), have("curl")]
+        + [dpkg_l("curl"), have("curl"), closure(["curl"])]
     )  # fmt: skip
     h = SimpleNamespace(apt=Apt(True, (), ("examplevendor",)))
     plan = apt_plan(r, h)
@@ -168,3 +182,92 @@ def test_origins_off_matches_the_origin_of_a_repo_with_no_label():
     assert got["examplebare"].status == "origin_unknown"
     assert "origin unknown" in got["examplebare"].why
     assert got["curl"].status == "auto"
+
+
+def _plan(sim, names, probes, closures):
+    r = FakeRunner(head(sim) + policy(*names) + probes + closures)
+    plan = apt_plan(r, host())
+    r.assert_done()
+    return {row.up.qualified: row for row in plan.rows}
+
+
+def test_auto_row_pulling_a_risky_dependency_leaves_the_batch():
+    """C1 (decisions 0029, 0036): libc6-dev pulls libc6 in; the pair is ONE risky window
+    change, never an any-hour batch member."""
+    names = ["libc6-dev", "libc6"]
+    got = _plan(
+        inst("libc6-dev") + inst("libc6"),
+        names,
+        [dpkg_l("libc6-dev"), dpkg_l("libc6"), have("libc6-dev"), have("libc6")],
+        [
+            closure(["libc6-dev"], ["libc6-dev", "libc6"]),  # the batch pulls libc6
+            closure(["libc6-dev"], ["libc6-dev", "libc6"]),  # per auto row: who pulls it
+            closure(["libc6"]),
+        ],
+    )
+    assert got["libc6-dev"].status == "risky" and got["libc6"].status == "risky"
+    assert got["libc6-dev"].group == got["libc6"].group == ("libc6", "libc6-dev")
+    assert "apt upgrades it with libc6 (risky)" in got["libc6-dev"].why
+
+
+def test_lockstep_risky_pair_is_one_window_change():
+    """C1: nginx and nginx-common upgrade together: one change, both rows in its group."""
+    names = ["nginx", "nginx-common"]
+    got = _plan(
+        inst("nginx") + inst("nginx-common"),
+        names,
+        [dpkg_l("nginx"), dpkg_l("nginx-common"), have("nginx"), have("nginx-common")],
+        [closure(["nginx"], names), closure(["nginx-common"], names)],
+    )
+    assert {r.status for r in got.values()} == {"risky"}
+    assert got["nginx"].group == got["nginx-common"].group == ("nginx", "nginx-common")
+
+
+def test_auto_row_pulling_a_non_candidate_is_needs_you_naming_it():
+    """C1 (decision 0035): a set that pulls in reboot work, or a package outside the upgrade
+    list, is a person's call; the why names what apt would also change."""
+    sim = inst("examplepkg") + inst("linux-image-6.1.0-28-amd64") + inst("exampleother")
+    names = ["examplepkg", "linux-image-6.1.0-28-amd64", "exampleother"]
+    got = _plan(
+        sim,
+        names,
+        [dpkg_l("examplepkg"), dpkg_l("exampleother"), have("examplepkg"), have("exampleother")],
+        [
+            closure(["examplepkg", "exampleother"],
+                    ["examplepkg", "exampleother", "linux-image-6.1.0-28-amd64", "examplex"]),
+            closure(["examplepkg"], ["examplepkg", "linux-image-6.1.0-28-amd64"]),
+            closure(["exampleother"], ["exampleother", "examplex"]),
+        ],
+    )  # fmt: skip
+    assert got["examplepkg"].status == "pulls_in"
+    assert got["examplepkg"].why == (
+        "upgrading examplepkg also upgrades linux-image-6.1.0-28-amd64 (reboot_work)"
+    )
+    assert got["exampleother"].status == "pulls_in"
+    assert (
+        "exampleother also upgrades examplex (not in the upgrade list)" in got["exampleother"].why
+    )
+    assert got["linux-image-6.1.0-28-amd64"].status == "reboot_work"
+
+
+def test_clean_batch_needs_no_per_row_simulate():
+    """C1: when the batch changes exactly itself, the auto rows stay in the batch."""
+    names = ["curl", "examplepkg"]
+    got = _plan(
+        inst("curl") + inst("examplepkg"),
+        names,
+        [dpkg_l("curl"), dpkg_l("examplepkg"), have("curl"), have("examplepkg")],
+        [closure(names)],
+    )
+    assert {r.status for r in got.values()} == {"auto"}
+    assert all(r.group == () for r in got.values())
+
+
+def test_closure_simulate_that_fails_is_a_probe_failure():
+    """C1 (decision 0021): a closure that cannot be read is did_not_run for apt."""
+    r = FakeRunner(
+        head(inst("curl")) + policy("curl") + [dpkg_l("curl"), have("curl")]
+        + [closure(["curl"], rc=100)]
+    )  # fmt: skip
+    with pytest.raises(AptProbeFailed, match="simulate install"):
+        apt_plan(r, host())

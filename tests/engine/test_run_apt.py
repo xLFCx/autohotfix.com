@@ -389,3 +389,42 @@ def test_batch_with_a_non_auto_row_raises_before_any_write():
     bad = RowPlan("web1", "apt", "examplesvc", "1.0-1", "1.0-2", "apply_now", "", None)
     with pytest.raises(ValueError, match="examplesvc"):
         batch_rows(plan, [ok, bad])
+
+
+def _set(names, deb=True):
+    grp = tuple(sorted(names))
+    return [AptRow(_up(n), "risky", f"{n} is in the risky package class",
+                   DEB.format(n, "1.0-1") if deb or n != names[-1] else None, grp)
+            for n in names]  # fmt: skip
+
+
+def test_lockstep_risky_set_is_one_window_change_with_every_member(mk):
+    """C1 (decisions 0029, 0030, 0036): a risky change set takes ONE disruptive slot and is
+    applied as one change with every member (each member's .deb goes to the rollback)."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt(_set(["nginx", "nginx-common"]))
+    rep = env.run(apt=apt.fns())
+    assert [n for n, _ in apt.applied] == [("nginx", "nginx-common")]
+    assert _apt_rows(rep) == [("nginx nginx-common", "apply_in_window")]
+    r = _row(rep, "nginx nginx-common")
+    assert (r.installed, r.target) == ("1.0-1 1.0-1", "1.0-2 1.0-2")
+    (ch,) = env.rows("change_apt")
+    assert [c["name"] for c in ch.payload["changes"]] == ["nginx", "nginx-common"]
+
+
+def test_risky_set_with_a_member_without_rollback_copy_is_needs_you(mk):
+    """C1 (decision 0028): every member needs a way back, else the whole set waits on a person."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt(_set(["nginx", "nginx-common"], deb=False))
+    rep = env.run(apt=apt.fns())
+    assert _apt_rows(rep) == [("nginx nginx-common", "needs_you")]
+    assert "no way back" in _row(rep, "nginx nginx-common").why and apt.applied == []
+
+
+def test_pulls_in_row_is_needs_you_with_its_why(mk):
+    """C1: a change set that pulls in a non-candidate is a person's call."""
+    env = mk(_apt_doc(hv="none"))
+    why = "upgrading examplepkg also upgrades linux-image-amd64 (reboot_work)"
+    rep = env.run(apt=FakeApt([AptRow(_up("examplepkg"), "pulls_in", why)]).fns())
+    r = _row(rep, "examplepkg")
+    assert (r.status, r.why) == ("needs_you", why) and exit_code(rep) == 0

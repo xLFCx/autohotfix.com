@@ -10,9 +10,12 @@ ones go into the host's ONE `place()` call (ruling R2), so a risky row shares th
 one-disruptive-change-per-run cap with pip/npm restarts (decisions 0029, 0030):
 - auto: admissible, not disruptive; all of them are ONE change (one `change_apt` row);
 - risky (0036): admissible and disruptive only with `hypervisor.pre_risky: "none"` and a
-  rollback copy (0028); otherwise needs_you with why;
+  rollback copy (0028); otherwise needs_you with why. A risky change set (`AptRow.group`,
+  rows apt upgrades together, C1) is ONE row (names space-joined) and ONE slot, and every
+  member needs a rollback copy;
 - reboot_work (0035), refused (excluded, origin switched off), needs_you (held back, new or
-  removed packages), wait (phased update): final rows.
+  removed packages, a change set pulling in a non-candidate: pulls_in), wait (phased
+  update): final rows.
 An open needs-human result on (host, "apt") makes the candidates needs_human (0023).
 
 `run_apt_group` (through `_run_os`, after the pip/npm changes): the apply_now batch, then
@@ -69,16 +72,27 @@ def _row(host: str, a: AptRow, status: Status, why: str) -> RowPlan:
                    None)  # fmt: skip
 
 
-def _risky(host: Host, a: AptRow) -> tuple[Status, str]:
+def _set_row(host: str, members: list[AptRow], status: Status, why: str) -> RowPlan:
+    """One row for a change set (C1): the names, installed and target versions space-joined."""
+    if len(members) == 1:
+        return _row(host, members[0], status, why)
+    return RowPlan(host, APT, " ".join(a.up.qualified for a in members),
+                   " ".join(a.up.old for a in members), " ".join(a.up.new for a in members),
+                   status, why, None)  # fmt: skip
+
+
+def _risky(host: Host, members: list[AptRow]) -> tuple[Status, str]:
     """(apply_in_window, why) when risky work may be automatic, else (needs_you, why)."""
     hv = host.hypervisor
+    why = "; ".join(dict.fromkeys(a.why for a in members))[:300]
     if hv is None:
-        return "needs_you", f"{a.why}; {NO_NET} (decision 0036)"
+        return "needs_you", f"{why}; {NO_NET} (decision 0036)"
     if hv.pre_risky != "none":
-        return "needs_you", f"{a.why}; safety net {hv.pre_risky} is not built yet (plan 7)"
-    if not a.rollback_deb:
-        return "needs_you", f"{a.why}; no way back without a rollback copy (decision 0028)"
-    return "apply_in_window", a.why
+        return "needs_you", f"{why}; safety net {hv.pre_risky} is not built yet (plan 7)"
+    if bare := [a.up.qualified for a in members if not a.rollback_deb]:
+        return "needs_you", (f"{why}; no way back without a rollback copy of "
+                             f"{', '.join(bare)} (decision 0028)")  # fmt: skip
+    return "apply_in_window", why
 
 
 def plan_apt(
@@ -107,17 +121,24 @@ def plan_apt(
     )
     rows: list[RowPlan] = []
     admissible: list[tuple[RowPlan, bool]] = []
+    by_tok = {a.up.qualified: a for a in plan.rows}
+    done: set[tuple[str, ...]] = set()
     for a in plan.rows:
         if a.status in ("auto", "risky") and blocked:
             rows.append(_row(host.id, a, "needs_human", blocked))
         elif a.status == "auto":
             admissible.append((_row(host.id, a, "apply_now", "no restart needed"), False))
-        elif a.status == "risky":
-            status, why = _risky(host, a)
+        elif a.status == "risky":  # a change set (C1) is ONE row and ONE disruptive slot
+            if a.group:
+                if a.group in done:
+                    continue
+                done.add(a.group)
+            members = [by_tok[t] for t in a.group] if a.group else [a]
+            status, why = _risky(host, members)
             if status == "apply_in_window":
-                admissible.append((_row(host.id, a, status, why), True))
+                admissible.append((_set_row(host.id, members, status, why), True))
             else:
-                rows.append(_row(host.id, a, status, why))
+                rows.append(_set_row(host.id, members, status, why))
         elif a.status == "reboot_work":
             rows.append(_row(host.id, a, "reboot_work", f"{a.why} (decision 0035)"))
         elif a.status in ("excluded", "origin_off"):

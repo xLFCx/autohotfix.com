@@ -11,9 +11,10 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 
+from autohotfix.apt.closure import outside, simulate_install
 from autohotfix.apt.parse import VERSION_RE
 from autohotfix.apt.preview import AptRow
-from autohotfix.apt.probe import ENV, AptProbeFailed, dpkg_audit, installed
+from autohotfix.apt.probe import ENV, AptBusy, AptProbeFailed, dpkg_audit, installed
 from autohotfix.apt.snapshot import describe, diff, skip_names, snapshot
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.target.runner import Runner, TargetUnreachable
@@ -80,6 +81,22 @@ def _gate(rows: Sequence[AptRow]) -> str | None:
     return None
 
 
+def _closure(runner: Runner, rows: Sequence[AptRow], steps: list[Step]) -> bool | None:
+    """C1: simulate the exact install; None when apt would change exactly the set, else
+    all_checks_ran for the did_not_run (False: the simulate could not run)."""
+    try:
+        sim = simulate_install(runner, [f"{r.up.qualified}={r.up.new}" for r in rows])
+    except (AptBusy, AptProbeFailed, ValueError) as e:
+        steps.append(Step("change closure", False, f"could not run: {e}"))
+        return False
+    extra = outside(sim, {r.up.qualified: r.up.new for r in rows})
+    if extra:
+        steps.append(Step("change closure", False, "apt would also change: " + "; ".join(extra)))
+        return True
+    steps.append(Step("change closure", True, "apt changes exactly this set"))
+    return None
+
+
 def apply_apt(
     runner: Runner, rows: Sequence[AptRow], tag: str, on_write_start: Callable[[], None]
 ) -> LaneResult:
@@ -109,6 +126,8 @@ def apply_apt(
         steps.append(Step("package snapshot", False, str(e)))
         return _result("did_not_run", False, steps, rows, before)
     steps.append(Step("package snapshot", True, f"{len(snap)} packages"))
+    if (why := _closure(runner, rows, steps)) is not None:
+        return _result("did_not_run", why, steps, rows, before, pkg_snap=snap)
 
     try:
         on_write_start()
