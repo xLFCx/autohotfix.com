@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""apt rollback from the saved .deb copies (decisions 0028, 0020, 0026).
+
+Order: `dpkg --configure -a` (finish an interrupted install), then install the saved
+packages with downgrades allowed, then prove the versions equal `before` and the dpkg
+audit is clean. `ok` only when all of that is verified; a step that could not run makes
+`all_checks_ran` False (the run then holds the host).
+"""
+
+from __future__ import annotations
+
+import re
+
+from autohotfix.apt.probe import ENV, AptProbeFailed, dpkg_audit, installed
+from autohotfix.lanes.result import LaneResult, RollbackResult, Step
+from autohotfix.target.runner import Result, Runner, TargetUnreachable
+
+_TIMEOUT = 1800.0
+_DEB_RE = re.compile(r"^/[A-Za-z0-9._+%~:/-]+\.deb$")
+_INSTALL = [
+    "apt-get",
+    "install",
+    "-q",
+    "-y",
+    "--allow-downgrades",
+    "-o",
+    "Dpkg::Options::=--force-confold",
+    "--",
+]
+
+
+def _cmd(runner: Runner, name: str, argv: list[str], steps: list[Step]) -> bool | None:
+    """Run one command; True/False = rc 0 or not, None = could not run (recorded)."""
+    try:
+        res: Result = runner.run(ENV + argv, timeout=_TIMEOUT)
+    except TargetUnreachable as e:
+        steps.append(Step(name, False, f"unreachable: {e}"))
+        return None
+    if res.timed_out or res.overflow:
+        steps.append(Step(name, False, "timed out" if res.timed_out else "output over the cap"))
+        return None
+    tail = res.stderr.decode("utf-8", "replace").strip()[-300:]
+    steps.append(Step(name, res.rc == 0, "" if res.rc == 0 else f"rc {res.rc}: {tail}"))
+    return res.rc == 0
+
+
+def rollback_apt(runner: Runner, res: LaneResult) -> RollbackResult:
+    steps: list[Step] = []
+    debs = list(res.backups)
+    bad = [d for d in debs if not _DEB_RE.fullmatch(d)]
+    if not debs or not res.before or bad:
+        why = f"unusable rollback copy {bad[0]!r}" if bad else "no rollback copies or versions"
+        return RollbackResult(False, False, (Step("rollback precheck", False, why),))
+    ran = True
+    ok = True
+    for name, argv in (
+        ("dpkg --configure -a", ["dpkg", "--configure", "-a"]),
+        ("apt-get install saved packages", _INSTALL + debs),
+    ):
+        got = _cmd(runner, name, argv, steps)
+        ran = ran and got is not None
+        ok = ok and bool(got)
+    try:
+        now = installed(runner, list(res.before))
+        wrong = [f"{n} is {now[n]}, want {v}" for n, v in res.before.items() if now[n] != v]
+        steps.append(Step("versions restored", not wrong, "; ".join(wrong)))
+        ok = ok and not wrong
+    except (AptProbeFailed, ValueError) as e:
+        steps.append(Step("versions restored", False, f"could not read: {e}"))
+        ran = ok = False
+    try:
+        audit = dpkg_audit(runner)
+        steps.append(audit)
+        ok = ok and audit.ok
+    except AptProbeFailed as e:
+        steps.append(Step("dpkg audit", False, f"could not run: {e}"))
+        ran = ok = False
+    return RollbackResult(ok and ran, ran, tuple(steps))
