@@ -15,8 +15,8 @@ one-disruptive-change-per-run cap with pip/npm restarts (decisions 0029, 0030):
   removed packages), wait (phased update): final rows.
 An open needs-human result on (host, "apt") makes the candidates needs_human (0023).
 
-`run_os_group` (from `_run_change.run_changes`, after the pip/npm changes): the apply_now
-batch, then the window row with the deploy window read again right before it. Each change
+`run_apt_group` (through `_run_os`, after the pip/npm changes): the apply_now batch, then
+the window row with the deploy window read again right before it (`_run_os`). Each change
 writes exactly the rows `lane` writes (`settle`): `change_started` immediately before the
 first write, the hold row first when the rollback is not proven (0026), then `change_apt`.
 A failed apply is rolled back from the saved packages (`rollback_apt`, decision 0028).
@@ -26,14 +26,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 
 from autohotfix.apt.apply import apply_apt
 from autohotfix.apt.preview import AptPlan, AptRow, apt_plan
 from autohotfix.apt.probe import AptBusy, AptProbeFailed
 from autohotfix.apt.rollback import rollback_apt
 from autohotfix.config.model import Config, Host
-from autohotfix.config.window import in_window, next_window_start
 from autohotfix.engine._run_change import WAIVERS, RunState, next_tag, settle
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
@@ -44,7 +43,6 @@ from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.store import Store
 
 APT = "apt"
-OS_TREES = (APT, "stale")  # halt on failure covers both (scope note); stale joins in Task 7
 BUSY = "apt is busy (another package manager is running)"
 NO_NET = "risky apt change needs a safety net; set hypervisor.pre_risky"
 
@@ -60,10 +58,6 @@ class AptFns:
 
 def _exc(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"[:300]
-
-
-def _iso(dt: datetime | None) -> str | None:
-    return None if dt is None else dt.astimezone(UTC).isoformat(timespec="seconds")
 
 
 def _host_row(host: str, status: Status, why: str) -> RowPlan:
@@ -157,24 +151,16 @@ def plan_into(ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, 
                                                 "pve_node": plan.apt.pve_node}))  # fmt: skip
 
 
-def os_groups(placed: list[RowPlan]) -> list[list[RowPlan]]:
+def apt_groups(placed: list[RowPlan]) -> list[list[RowPlan]]:
     """The apt changes in run order: the apply_now batch (one change), then the window row."""
     now_rows = [r for r in placed if r.tree == APT and r.status == "apply_now"]
     window = [[r] for r in placed if r.tree == APT and r.status == "apply_in_window"]
     return ([now_rows] if now_rows else []) + window
 
 
-def run_os_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan, group):
-    """One apt change: (rows, outcome, tag or None when not started, hold why)."""
-    if group[0].status == "apply_in_window" and not in_window(host.windows, "deploy", ctx.now()):
-        when = _iso(next_window_start(host.windows, "deploy", ctx.now()))
-        why = "the deploy window closed before this change (decision 0029)"
-        return (
-            [replace(r, status="outside_window", why=why, when=when) for r in group],
-            "",
-            None,
-            None,
-        )
+def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan, group):
+    """One apt change (the window was read again by `_run_os.run_os_group`):
+    (rows, outcome, tag, hold why)."""
     by_name = {a.up.qualified: a for a in plan.apt.rows}
     rows = [by_name[r.name] for r in group]
     tag = next_tag(st)

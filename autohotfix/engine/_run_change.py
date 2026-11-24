@@ -17,9 +17,9 @@ gets `may_disrupt` (decision 0029, final review I1): False for an `apply_now` ro
 the `apply_in_window` row the deploy window read again right before it; a change refused
 for a restart outside the window becomes `outside_window` with the next window start.
 Tags are `run-<UTC stamp>-<pid>-<n>`, n unique in the process (final review M3).
-After the pip/npm rows, the OS groups (`_run_apt`: the apt batch, then its window row) run
-through the same stops; once one is not passed + all_checks_ran, no later apt/stale change
-starts on the host this run (halt on failure). The rows are written by `settle`.
+After the pip/npm rows, the OS groups (`_run_os`: the apt batch, its window row, the stale
+window row) run through the same stops; once one is not passed + all_checks_ran, no later
+apt/stale change starts on the host this run (halt on failure). Rows are written by `settle`.
 """
 
 from __future__ import annotations
@@ -84,30 +84,29 @@ def unstarted(r: RowPlan, status: Status, why: str) -> RowPlan:
     return r
 
 
-def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, placed):
-    """pip/npm rows (apply_now, then the window row), then the OS groups (`_run_apt`)."""
-    from autohotfix.engine._run_apt import OS_TREES, os_groups, run_os_group  # no cycle
-
+def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, placed, os_ops):
+    """pip/npm rows (apply_now, then the window row), then `_run_os.OS` groups (handed in)."""
     order = {"apply_now": 0, "apply_in_window": 1}
-    mine = [r for r in placed if r.status in order and r.tree not in OS_TREES]
+    mine = [r for r in placed if r.status in order and r.tree not in os_ops.trees]
     todo = [[r] for r in sorted(mine, key=lambda r: order[r.status])]  # stable sort
-    todo += os_groups(placed)
+    todo += os_ops.groups(placed)
     out = [r for r in placed if r.status not in order]
     held = ""
     stopped: tuple[Status, str] | None = None  # this host only: paused or held meanwhile
     trees: dict[str, tuple[Status, str]] = {}  # tree -> why its later rows do not start
+    os_halt: tuple[Status, str] | None = None  # an OS change did not pass: no later one
     for group in todo:
         tree = group[0].tree
         if st.stop is None:  # another writer may have tripped or set them meanwhile
             check_stops(store, cfg, ctx.now(), st, "before the next change")
         if st.stop is None and stopped is None:
             stopped = host_stop(store, cfg, host.id, ctx.now(), st)
-        halt = trees.get(tree) or (trees.get(OS_TREES[0]) if tree in OS_TREES else None)
+        halt = trees.get(tree) or (os_halt if tree in os_ops.trees else None)
         if (why := st.stop or stopped or (("held", held) if held else None) or halt) is not None:
             out.extend(unstarted(r, *why) for r in group)
             continue
-        if tree in OS_TREES:
-            rows, outcome, tag, hold = run_os_group(ctx, cfg, host, store, st, runner, plan, group)
+        if tree in os_ops.trees:
+            rows, outcome, tag, hold = os_ops.run(ctx, cfg, host, store, st, runner, plan, group)
         else:
             row, outcome, tag, hold = _one(ctx, cfg, host, store, st, runner, plan, group[0])
             rows = [row]
@@ -118,8 +117,8 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
         if bad and outcome != "did_not_run":
             needs = f"change {tag} on this tree needs a person (decision 0023)"
             trees[tree] = ("needs_human", needs)
-        elif bad and tree in OS_TREES:  # halt on failure: no later apt/stale change this run
-            trees[tree] = ("did_not_run", f"not started: change {tag} on this host did not pass")
+        if bad and tree in os_ops.trees:  # halt on failure: no later apt/stale change this run
+            os_halt = ("did_not_run", f"not started: change {tag} on this host did not pass")
         if hold:
             held = f"change {tag} left the host held: {hold} (decision 0026)"
         check_stops(store, cfg, ctx.now(), st, f"after change {tag}")
@@ -186,10 +185,11 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
     return replace(r, why=f"{r.why}; change {tag} {outcome}"), outcome, tag, hold_why
 
 
-def settle(ctx, store, st: RunState, host_id, kind, tree, name, tag, change, wrote):
+def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_why=lambda: None):
     """Run ``change()`` (a ChangeResult), then write exactly the rows `lane` writes: the hold
-    row first when the rollback is not proven (0026), then the `kind` row. A raise after the
-    start row holds the host (rollback state unknown). Returns (outcome, payload, hold why)."""
+    row first when the rollback is not proven (0026; ``hold_why()`` names it for a change with
+    no rollback), then the `kind` row. A raise after the start row holds the host (rollback
+    state unknown). Returns (outcome, payload, hold why)."""
     res = None
     try:
         res = change()
@@ -208,6 +208,8 @@ def settle(ctx, store, st: RunState, host_id, kind, tree, name, tag, change, wro
                 p["_hold"] = {"host": host_id, "tag": tag, "reason": why}
     p["waivers"] = WAIVERS
     hold = p.pop("_hold", None)
+    if hold is not None and res is not None and (why := hold_why()):
+        hold["reason"] = p["hold_reason"] = why
     outcome = p.get("outcome", "failed")
     if hold is not None and not record_hold(lambda: Store(ctx.state), host_id, hold, ctx.sleep):
         st.failed.append(f"{host_id} {tag}: hold row not recorded")

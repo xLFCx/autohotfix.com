@@ -34,6 +34,7 @@ def env(tmp_path, monkeypatch):
             change=e._change,
             probe=e.ctx().probe,
             apt=e.ctx().apt,
+            stale=e.ctx().stale,
             lock_timeout_s=0.0,
         )
 
