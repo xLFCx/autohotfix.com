@@ -66,3 +66,18 @@ def test_released_after_exception_and_on_exit(tmp_path):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if still held
     finally:
         os.close(fd)
+
+
+def test_a_symlink_to_the_same_state_db_takes_the_same_lock(tmp_path):
+    """Final review I3: the lock is keyed on the resolved state path, not the path as typed."""
+    real = tmp_path / "data" / "state.db"
+    real.parent.mkdir()
+    real.write_bytes(b"")
+    link = tmp_path / "link.db"
+    link.symlink_to(real)
+    dir_link = tmp_path / "datalink"
+    dir_link.symlink_to(real.parent)
+    for other in (link, dir_link / "state.db", tmp_path / "data" / ".." / "data" / "state.db"):
+        with host_lock(real, "web1"), pytest.raises(LockTimeout), host_lock(other, "web1", 0):
+            pytest.fail("must not enter")
+    assert not (tmp_path / "link.db.locks").exists()

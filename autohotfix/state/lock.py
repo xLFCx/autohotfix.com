@@ -2,7 +2,8 @@
 # Copyright (C) 2026 GIGDATA LLC
 """Per-host writer lock (decision 0032: one writer per host).
 
-`host_lock(state, host_id)` takes an exclusive `flock` on `<state>.locks/<host_id>.lock`,
+`host_lock(state, host_id)` takes an exclusive `flock` on `<state>.locks/<host_id>.lock`
+(``state`` resolved first, symlinks included, so every spelling of one DB shares the lock),
 polling every 0.5 s until ``timeout_s``. The kernel drops the lock when the process dies,
 so a crashed run never leaves a stale lock. The directory is 0700 and the file 0600.
 """
@@ -35,7 +36,8 @@ def host_lock(
 ) -> Iterator[None]:
     if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
         raise ValueError(f"invalid host id for a lock: {host_id!r}")
-    d = Path(f"{state}.locks")
+    # keyed on the resolved path: a symlink or `..` to the same DB is the same lock (I3)
+    d = Path(f"{Path(state).resolve()}.locks")
     d.mkdir(mode=0o700, exist_ok=True)
     d.chmod(0o700)
     fd = os.open(d / f"{host_id}.lock", os.O_RDWR | os.O_CREAT, 0o600)
