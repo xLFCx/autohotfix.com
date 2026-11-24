@@ -5,6 +5,8 @@ sleeps for real."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from autohotfix.config.model import Health, Pickup, Unit
@@ -777,3 +779,28 @@ def test_ports_unknown_stays_could_not_run_with_an_allowlist():
     """decision 0021: unknown listener owners cannot be satisfied by an allowlist."""
     res, _r, _ = go(_restart_script((8080,), unknown=True, n=1), RPLAN, ports=(8080,))
     assert not res.ok and not res.all_checks_ran
+
+
+def test_before_ports_unknown_with_an_allowlist_is_could_not_run():
+    """decision 0021: a non-empty allowlist does not cure unknown listener owners before."""
+    before = replace(BEFORE, ports_known=False)
+    res, _r, _ = go(_restart_script((8080,)), RPLAN, before=before, ports=(8080,))
+    assert not res.ok and not res.all_checks_ran and res.acted
+    assert any(s.name == "ports" and not s.ok for s in res.steps)
+
+
+def test_rollback_verify_only_ports_unknown_with_an_allowlist_is_could_not_run():
+    """decision 0021: the verify-only (check_ports) path behaves the same."""
+    plan = PickupPlan(UNIT, "none", None, None, None, "verify on the old code")
+    script = [*probe_calls(), (curl(), None, ok("200"))]
+    before = replace(BEFORE, ports_known=False)
+    res, _r, _ = go(script, plan, before=before, ports=(8080,), check_ports=True)
+    assert not res.ok and not res.all_checks_ran
+
+
+def test_empty_allowlist_ignores_ports_unknown_before():
+    """decision 0019: ports [] = no port check, so unknown owners before do not matter."""
+    before = replace(BEFORE, ports_known=False)
+    res, r, _ = go(_restart_script((), n=2), RPLAN, before=before, ports=())
+    r.assert_done()
+    assert res.ok and res.all_checks_ran and not any(s.name == "ports" for s in res.steps)

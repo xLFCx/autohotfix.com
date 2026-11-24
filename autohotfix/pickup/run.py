@@ -456,8 +456,17 @@ def run_pickup(
             # old process outlived `secs` is not this: verify runs and names it.)
             return PickupResult(plan.unit, False, False, acted, tuple(steps))
         # 3. verify (decision 0019).
+        # ports == () is the operator saying "no port check": ports_known is then irrelevant.
         vsteps, ran = _verify(
-            runner, plan, before, health, sleep, clock, acted, check_ports, ports == ()
+            runner,
+            plan,
+            before,
+            health,
+            sleep,
+            clock,
+            acted,
+            check_ports,
+            no_port_check=ports == (),
         )
         steps.extend(vsteps)
     except _Abort as e:
