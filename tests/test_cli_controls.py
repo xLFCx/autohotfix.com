@@ -18,7 +18,7 @@ CTRL = ("kill_switch_set", "kill_switch_clear", "host_pause", "host_pause_releas
 
 
 def _ctl(env, capsys, *args):  # noqa: F811
-    extra = ["--config-dir", str(env.cfg)] if args[:1] == ("pause",) and args[1] != "set" else []
+    extra = ["--config-dir", str(env.cfg)] if args[:1] == ("pause",) else []
     code = cli.main([*args[:2], "--state", str(env.state), *extra, *args[2:]])
     out, err = capsys.readouterr()
     return code, out, err
@@ -119,7 +119,7 @@ def test_unreadable_control_row_refuses_the_write(env, capsys):  # noqa: F811
     s = Store(env.state)
     s.ledger_append(c.PAUSE, "web1", {"by": "op", "reason": "r", "until": "soon"})
     s.close()
-    code, _, err = _ctl(env, capsys, "pause", "set", "--host", "web2", "--for", "2h", *WHO)
+    code, _, err = _ctl(env, capsys, "pause", "set", "--host", "web1", "--for", "2h", *WHO)
     assert code == 2 and "ControlUnreadable" in err
     assert len(_rows(env)) == 1
 
@@ -165,3 +165,59 @@ def test_lane_row_has_no_kill_switch_when_clear(env, capsys):  # noqa: F811
     _run(env, capsys)
     (row,) = env.rows()
     assert "kill_switch" not in row.payload
+
+
+# ---- final review I5 / M2: pause set needs the config, never shortens, knows its hosts
+
+
+def test_pause_set_without_config_dir_is_exit_2_no_row(env, capsys):  # noqa: F811
+    with pytest.raises(SystemExit) as e:
+        cli.main(["pause", "set", "--state", str(env.state), "--host", "web1", "--for", "2h", *WHO])
+    assert e.value.code == 2
+    assert _rows(env) == []
+
+
+@pytest.mark.parametrize("action", ["set", "list", "release"])
+def test_pause_unknown_host_is_exit_2_no_row(env, capsys, action):  # noqa: F811
+    extra = ("--for", "2h") if action == "set" else ()
+    code, out, err = _ctl(env, capsys, "pause", action, "--host", "ghost", *extra, *WHO)
+    assert code == 2 and "unknown host ghost" in err and out == ""
+    assert _rows(env) == []
+
+
+def test_pause_set_never_shortens_an_open_pause(env, capsys):  # noqa: F811
+    assert _ctl(env, capsys, "pause", "set", "--host", "web1", "--for", "2d", *WHO)[0] == 0
+    until = (NOW + timedelta(days=2)).isoformat()
+    code, _, err = _ctl(env, capsys, "pause", "set", "--host", "web1", "--for", "2h", *WHO)
+    assert code == 2
+    assert f"host already paused until {until} by op; release it first to shorten" in err
+    assert len(_rows(env)) == 1
+
+
+def test_pause_set_may_extend_an_open_pause(env, capsys):  # noqa: F811
+    assert _ctl(env, capsys, "pause", "set", "--host", "web1", "--for", "2h", *WHO)[0] == 0
+    code, out, _ = _ctl(env, capsys, "pause", "set", "--host", "web1", "--for", "3d", *WHO)
+    assert code == 0 and json.loads(out)["until"] == (NOW + timedelta(days=3)).isoformat()
+    assert len(_rows(env)) == 2
+
+
+def test_host_id_with_a_trailing_newline_is_refused(env, capsys):  # noqa: F811
+    with pytest.raises(SystemExit) as e:
+        cli.main(
+            ["pause", "set", "--state", str(env.state), "--config-dir", str(env.cfg),
+             "--host", "web1\n", "--for", "2h", *WHO]
+        )  # fmt: skip
+    assert e.value.code == 2
+    assert _rows(env) == []
+
+
+def test_host_id_shape_refuses_a_trailing_newline():
+    import argparse
+
+    from autohotfix._cli_controls import host_id
+    from autohotfix._ids import HOST_ID_RE
+
+    assert HOST_ID_RE.match("web1\n") is None
+    with pytest.raises(argparse.ArgumentTypeError):
+        host_id("web1\n")
+    assert host_id("web1") == "web1"

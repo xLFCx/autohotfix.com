@@ -6,4 +6,5 @@ from __future__ import annotations
 
 import re
 
-HOST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+# \Z, not $: `$` also matches before a trailing newline, so `.match("web1\n")` passed (M2).
+HOST_ID_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")

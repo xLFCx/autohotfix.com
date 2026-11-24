@@ -38,7 +38,7 @@ def duration(value: str) -> timedelta:
 
 
 def host_id(value: str) -> str:
-    if not HOST_ID_RE.match(value):
+    if not HOST_ID_RE.fullmatch(value):
         raise argparse.ArgumentTypeError(f"bad --host {value!r}")
     return value
 
@@ -59,8 +59,8 @@ def add_parsers(sub, parser_class) -> None:
         p = psub.add_parser(name)
         common(p)
         p.add_argument("--host", type=host_id, default=None)
-        if name != "set":  # decision 0045: the view reads the config pause too
-            p.add_argument("--config-dir", required=True, type=Path)
+        # decision 0045: the view reads the config pause too; set checks the host (I5)
+        p.add_argument("--config-dir", required=True, type=Path)
         if name == "set":
             p.add_argument("--for", dest="for_", type=duration, default=None)
 
@@ -90,15 +90,23 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | Non
             return 2, f"kill switch is already {'set' if flag else 'clear'}"
         store.ledger_append(c.KILL_SET if a.action == "set" else c.KILL_CLEAR, None, who)
         return 0, _flag_json(c.kill_switch(store))
+    assert cfg is not None
+    if a.host is not None and all(h.id != a.host for h in cfg.hosts):
+        return 2, f"unknown host {a.host}"
     if a.action == "list":
-        assert cfg is not None
         return 0, pause_list(cfg, store, now, a.host)
     if a.action == "set":
-        c.pauses(store, now)  # an unreadable control row refuses the write (fail closed)
-        until = (now + a.for_).astimezone(UTC).isoformat()
+        # an unreadable control row refuses the write (fail closed)
+        open_ = c.pauses(store, now).get(a.host)
+        until_dt = (now + a.for_).astimezone(UTC)
+        if open_ is not None and until_dt < open_.until:  # final review I5: never shorten
+            return 2, (
+                f"host already paused until {open_.until.isoformat()} by {open_.by}; "
+                "release it first to shorten"
+            )
+        until = until_dt.isoformat()
         store.ledger_append(c.PAUSE, a.host, who | {"until": until})
         return 0, {"host": a.host, "until": until}
-    assert cfg is not None
     live = c.pause_sources(cfg, store, a.host, now)
     ledger = next((s for s in live if s.source == "ledger"), None)
     cfg_src = next((s for s in live if s.source == "config"), None)
