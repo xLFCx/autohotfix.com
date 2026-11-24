@@ -236,3 +236,24 @@ def test_every_argv_is_a_list_of_strings():
     r = FakeRunner([step(SIM_ARGV, res(0, SIM))])
     simulate(r)
     assert all(isinstance(a, str) for c in r.calls for a in c.argv)
+
+
+def _inst_script(out):
+    fmt = "${binary:Package}\\t${Version}\\t${db:Status-Abbrev}\\n"
+    return FakeRunner([step(["dpkg-query", "-W", "-f", fmt, "--", "libc6"], res(0, out))])
+
+
+def test_installed_bare_request_matches_single_native_multiarch_row():
+    r = _inst_script("libc6:amd64\t2.36-9\tii \n")
+    assert installed(r, ["libc6"], {"libc6": "amd64"}) == {"libc6": "2.36-9"}
+
+
+def test_installed_picks_the_requested_arch():
+    out = "libc6:amd64\t2.36-9\tii \nlibc6:i386\t2.36-9\tii \n"
+    assert installed(_inst_script(out), ["libc6"], {"libc6": "i386"}) == {"libc6": "2.36-9"}
+
+
+def test_installed_ambiguous_without_arch():
+    out = "libc6:amd64\t2.36-9\tii \nlibc6:i386\t2.36-9\tii \n"
+    with pytest.raises(AptProbeFailed, match="ambiguous"):
+        installed(_inst_script(out), ["libc6"])

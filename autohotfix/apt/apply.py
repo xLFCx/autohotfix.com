@@ -14,7 +14,7 @@ from collections.abc import Callable, Sequence
 from autohotfix.apt.parse import VERSION_RE
 from autohotfix.apt.preview import AptRow
 from autohotfix.apt.probe import ENV, AptProbeFailed, dpkg_audit, installed
-from autohotfix.apt.snapshot import describe, diff, snapshot
+from autohotfix.apt.snapshot import describe, diff, skip_names, snapshot
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.target.runner import Runner, TargetUnreachable
 
@@ -44,7 +44,7 @@ def _detail(b: bytes, n: int = 300) -> str:
 
 
 def _result(
-    outcome, all_ran, steps, rows, before, *, sent=False, after=None, snap=None
+    outcome, all_ran, steps, rows, before, *, sent=False, after=None, pkg_snap=None
 ) -> LaneResult:
     return LaneResult(
         outcome=outcome,
@@ -57,8 +57,12 @@ def _result(
         before=dict(before),
         after=after,
         write_sent=sent,
-        artifacts=dict(snap or {}),
+        pkg_snapshot=dict(pkg_snap or {}),
     )
+
+
+def _archs(rows: Sequence[AptRow]) -> dict[str, str]:
+    return {r.up.qualified: r.up.arch for r in rows}
 
 
 def _gate(rows: Sequence[AptRow]) -> str | None:
@@ -86,7 +90,7 @@ def apply_apt(
         steps.append(Step("precheck", False, why))
         return _result("did_not_run", False, steps, rows, {})
     try:
-        before = installed(runner, names)
+        before = installed(runner, names, _archs(rows))
     except (AptProbeFailed, ValueError) as e:
         steps.append(Step("installed versions", False, str(e)))
         return _result("did_not_run", False, steps, rows, {})
@@ -110,12 +114,12 @@ def apply_apt(
         on_write_start()
     except Exception as e:  # noqa: BLE001 - nothing has been sent yet
         steps.append(Step("write start", False, f"{type(e).__name__}: {e}"))
-        return _result("did_not_run", False, steps, rows, before, snap=snap)
+        return _result("did_not_run", False, steps, rows, before, pkg_snap=snap)
     try:
         return _write(runner, rows, names, before, snap, steps)
     except Exception as e:  # noqa: BLE001 - a write may have happened: never escape
-        steps.append(Step("apt-get install", False, f"{type(e).__name__}: {e}"))
-        return _result("failed", False, steps, rows, before, sent=True, snap=snap)
+        steps.append(Step("after write", False, f"{type(e).__name__}: {e}"))
+        return _result("failed", False, steps, rows, before, sent=True, pkg_snap=snap)
 
 
 def _write(runner, rows, names, before, snap, steps) -> LaneResult:
@@ -124,11 +128,11 @@ def _write(runner, rows, names, before, snap, steps) -> LaneResult:
         res = runner.run(argv, timeout=INSTALL_TIMEOUT)
     except TargetUnreachable as e:
         steps.append(Step("apt-get install", False, f"unreachable: {e}"))
-        return _result("failed", False, steps, rows, before, sent=True, snap=snap)
+        return _result("failed", False, steps, rows, before, sent=True, pkg_snap=snap)
     if res.timed_out or res.overflow:
         why = "timed out" if res.timed_out else "output larger than the cap"
         steps.append(Step("apt-get install", False, why))
-        return _result("failed", False, steps, rows, before, sent=True, snap=snap)
+        return _result("failed", False, steps, rows, before, sent=True, pkg_snap=snap)
     low = (res.stderr + b"\n" + res.stdout).decode("utf-8", "replace").lower()
     if (
         res.rc != 0
@@ -147,17 +151,17 @@ def _lock(runner, rows, names, before, snap, steps) -> LaneResult:
     """A lock error: did_not_run only when the host is provably untouched."""
     steps.append(Step("apt-get install", False, "the apt/dpkg lock is held"))
     try:
-        now = installed(runner, names)
+        now = installed(runner, names, _archs(rows))
         audit = dpkg_audit(runner)
     except (AptProbeFailed, ValueError) as e:
         steps.append(Step("untouched check", False, f"could not read: {e}"))
-        return _result("failed", False, steps, rows, before, sent=True, snap=snap)
+        return _result("failed", False, steps, rows, before, sent=True, pkg_snap=snap)
     steps.append(audit)
     if now == before and audit.ok:
         steps.append(Step("untouched check", True, "versions unchanged, dpkg audit clean"))
-        return _result("did_not_run", True, steps, rows, before, snap=snap)
+        return _result("did_not_run", True, steps, rows, before, pkg_snap=snap)
     steps.append(Step("untouched check", False, "versions or dpkg state changed"))
-    return _result("failed", True, steps, rows, before, sent=True, after=now, snap=snap)
+    return _result("failed", True, steps, rows, before, sent=True, after=now, pkg_snap=snap)
 
 
 def _verify(runner, rows, names, before, snap, steps, install_ok) -> LaneResult:
@@ -165,7 +169,7 @@ def _verify(runner, rows, names, before, snap, steps, install_ok) -> LaneResult:
     ran = True
     ok = install_ok
     try:
-        after = installed(runner, names)
+        after = installed(runner, names, _archs(rows))
         wrong = [
             f"{r.up.qualified} is {after[r.up.qualified]}, want {r.up.new}"
             for r in rows
@@ -184,11 +188,11 @@ def _verify(runner, rows, names, before, snap, steps, install_ok) -> LaneResult:
         steps.append(Step("dpkg audit", False, f"could not run: {e}"))
         ran = ok = False
     try:
-        extra = diff(snap, snapshot(runner), names)
+        extra = diff(snap, snapshot(runner), skip_names((r.up.qualified, r.up.arch) for r in rows))
         steps.append(Step("package set unchanged", not extra, describe(extra)))
         ok = ok and not extra
     except AptProbeFailed as e:
         steps.append(Step("package set unchanged", False, f"could not read: {e}"))
         ran = ok = False
     outcome = "passed" if ok else "failed"
-    return _result(outcome, ran, steps, rows, before, sent=True, after=after, snap=snap)
+    return _result(outcome, ran, steps, rows, before, sent=True, after=after, pkg_snap=snap)

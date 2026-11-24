@@ -8,7 +8,7 @@ import pytest
 
 from autohotfix.apt.apply import _INSTALL, WRITE_ENV, apply_apt
 from autohotfix.target.runner import FakeRunner, TargetUnreachable
-from tests.apt._helpers import DEB, query, res, row, snap, step, ver
+from tests.apt._helpers import DEB, SNAP_ARGV, query, res, row, snap, step, ver
 
 INSTALL = _INSTALL + ["examplepkg=1.0-2"]
 
@@ -216,20 +216,46 @@ def test_unrelated_version_change_is_failed():
 
 def test_snapshot_before_write_failing_is_did_not_run():
     r, out, started = run(
-        [
-            step(query("examplepkg"), ver("examplepkg", "1.0-1")),
-            step(
-                [
-                    "dpkg-query",
-                    "-W",
-                    "-f",
-                    "${binary:Package}\\t${Version}\\t${db:Status-Abbrev}\\n",
-                ],
-                res(1),
-            ),
-        ]
+        [step(query("examplepkg"), ver("examplepkg", "1.0-1")), step(SNAP_ARGV, res(1))]
     )
-    assert out.outcome == "did_not_run" and not started and r.calls[-1:] != []
+    r.assert_done()
+    assert out.outcome == "did_not_run" and not started and not out.install_sent
+    assert not any("install" in c.argv for c in r.calls)
+
+
+def test_not_installed_row_appearing_is_ignored():
+    _, out, _ = run(_verify_script(snap("1.0-2", extra="libssl3\t\tun \n")))
+    assert out.outcome == "passed"
+
+
+def test_ii_to_rc_change_is_caught():
+    post = res(0, "examplepkg\t1.0-2\tii \notherpkg\t2.0-1\trc \nlibother1\t3.1-1\tii \n")
+    _, out, _ = run(_verify_script(step(SNAP_ARGV, post)))
+    assert out.outcome == "failed" and "otherpkg changed" in out.steps[-1].detail
+
+
+def test_failure_detail_lists_every_package_uncapped():
+    extra = "".join(f"newdep{i}\t1\tii \n" for i in range(12))
+    _, out, _ = run(_verify_script(snap("1.0-2", extra=extra)))
+    assert out.steps[-1].detail.count("newly installed") == 12
+
+
+def test_snapshot_not_in_artifacts():
+    _, out, _ = run(_verify_script(snap("1.0-2")))
+    assert out.artifacts == {} and out.pkg_snapshot["otherpkg"] == "2.0-1\tii"
+
+
+def test_bare_multiarch_upgrade_native_name_is_inside_the_set():
+    up = row(name="libc6", old="2.36-8", new="2.36-9")
+    pre = res(0, "libc6:amd64\t2.36-8\tii \n")
+    post = res(0, "libc6:amd64\t2.36-9\tii \n")
+    base = "otherpkg\t2.0-1\tii \n"
+    s1 = step(SNAP_ARGV, res(0, "libc6:amd64\t2.36-8\tii \n" + base))
+    s2 = step(SNAP_ARGV, res(0, "libc6:amd64\t2.36-9\tii \n" + base))
+    q = step(query("libc6"), pre)
+    inst_ = (WRITE_ENV + _INSTALL + ["libc6=2.36-9"], None, res(0))
+    _, out, _ = run([q, s1, inst_, step(query("libc6"), post), audit(), s2], [up])
+    assert out.outcome == "passed" and out.after == {"libc6": "2.36-9"}
 
 
 def test_install_argv_has_no_remove_and_needrestart_suspended():
@@ -260,4 +286,5 @@ def test_oserror_after_install_is_failed_with_facts():
         ]
     )
     assert out.outcome == "failed" and not out.all_checks_ran and out.write_sent
+    assert out.steps[-1].name == "after write"
     assert out.before == {"examplepkg": "1.0-1"} and out.backups == (DEB,)

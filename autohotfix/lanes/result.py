@@ -42,6 +42,9 @@ class LaneResult:
     # package.json and the lock first). With install_sent False and manifest_restored not
     # True, the caller still rolls back (final review I1). pip never sets it.
     write_sent: bool = False
+    # apt: the whole-system package snapshot taken before the write (name -> 'version\tstatus').
+    # Rollback compares against it; the ledger records only its count and digest.
+    pkg_snapshot: dict[str, str] = field(default_factory=dict, repr=False)
 
     # Holds dicts, so it can never be hashed. Said explicitly: a frozen dataclass would
     # otherwise generate a __hash__ that only fails when called.

@@ -12,8 +12,6 @@ from collections.abc import Collection
 
 from autohotfix.apt.probe import _QUERY_FORMAT, AptProbeFailed, _run, _text
 
-_SHOWN = 8
-
 
 def snapshot(runner) -> dict[str, str]:
     """name -> 'version<TAB>status' for every package dpkg knows (any status, compared as text)."""
@@ -27,7 +25,10 @@ def snapshot(runner) -> dict[str, str]:
         parts = line.split("\t")
         if len(parts) != 3 or not parts[0] or parts[0] in out:
             raise AptProbeFailed(f"dpkg-query (all packages): unreadable row {line!r}")
-        out[parts[0]] = f"{parts[1]}\t{parts[2].strip()}"
+        status = parts[2].strip()
+        if status[1:2] == "n":  # not-installed (un, pn, ...): dpkg adds/drops these freely
+            continue
+        out[parts[0]] = f"{parts[1]}\t{status}"
     if not out:
         raise AptProbeFailed("dpkg-query (all packages): empty listing")
     return out
@@ -48,5 +49,15 @@ def diff(before: dict[str, str], after: dict[str, str], skip: Collection[str]) -
 
 
 def describe(found: list[str]) -> str:
-    more = f" (+{len(found) - _SHOWN} more)" if len(found) > _SHOWN else ""
-    return "; ".join(found[:_SHOWN]) + more
+    return "; ".join(found)
+
+
+def skip_names(pairs) -> set[str]:
+    """Names a change set may legitimately move: bare, and native multiarch `name:arch`."""
+    out: set[str] = set()
+    for name, arch in pairs:
+        bare = name.partition(":")[0]
+        out |= {name, bare}
+        if arch:
+            out.add(f"{bare}:{arch}")
+    return out

@@ -9,6 +9,8 @@ raises: "could not look" is never reported as a state.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from autohotfix.apt.parse import (
     ARCH_RE,
     NAME_RE,
@@ -105,8 +107,28 @@ def pve_node(runner: Runner) -> bool:
     return res.rc == 0
 
 
-def installed(runner: Runner, names: list[str]) -> dict[str, str]:
-    """Installed version of each name (qualified as apt printed it); a missing one is a failure."""
+def _pick(found: dict[str, str], name: str, arch: str | None) -> str | None:
+    """The row for a requested token: exact, else the native-multiarch `name:arch` row."""
+    if name in found:
+        return name
+    if ":" in name:
+        return None
+    cands = [k for k in found if k.startswith(name + ":")]
+    if arch and f"{name}:{arch}" in cands:
+        return f"{name}:{arch}"
+    if len(cands) > 1:
+        raise AptParseError(f"ambiguous: {', '.join(sorted(cands))} for {name!r}")
+    return cands[0] if cands else None
+
+
+def installed(
+    runner: Runner, names: list[str], archs: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Installed version of each requested token, keyed by that token; a missing one is a failure.
+
+    dpkg prints a Multi-Arch: same package as `name:arch` while apt printed the bare name, so
+    `name:<arch>` satisfies a bare request when it is the only such row or matches `archs[name]`.
+    """
     wanted = [_spec(n) for n in names]
     if not wanted:
         return {}
@@ -114,14 +136,21 @@ def installed(runner: Runner, names: list[str]) -> dict[str, str]:
     res = _run(runner, argv, "dpkg-query")
     if res.rc != 0:
         raise AptProbeFailed(f"dpkg-query: rc {res.rc}")
+    out: dict[str, str] = {}
+    missing = []
     try:
         found = parse_dpkg_query(_text(res.stdout))
+        for n in wanted:
+            key = _pick(found, n, (archs or {}).get(n))
+            if key is None:
+                missing.append(n)
+            else:
+                out[n] = found[key]
     except AptParseError as e:
         raise AptProbeFailed(f"dpkg-query: unreadable output: {e}") from e
-    missing = [n for n in wanted if n not in found]
     if missing:
         raise AptProbeFailed(f"dpkg-query: no installed version for {', '.join(missing)}")
-    return {n: found[n] for n in wanted}
+    return out
 
 
 def ships_services(runner: Runner, names: list[str]) -> dict[str, bool]:

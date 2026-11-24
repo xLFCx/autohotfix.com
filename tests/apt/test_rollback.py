@@ -31,7 +31,7 @@ def failed_run(**kw):
         "root_drift": (),
         "install_sent": True,
         "before": {"examplepkg": "1.0-1"},
-        "artifacts": dict(_PRE),
+        "pkg_snapshot": dict(_PRE),
     }
     base.update(kw)
     return LaneResult(**base)
@@ -122,5 +122,21 @@ def test_extra_new_package_and_unrelated_change_not_ok():
 def test_no_pre_write_snapshot_cannot_verify():
     s = script()
     del s[3]
-    out = rollback_apt(FakeRunner(s), failed_run(artifacts={}))
+    out = rollback_apt(FakeRunner(s), failed_run(pkg_snapshot={}))
     assert not out.ok and not out.all_checks_ran
+
+
+def test_rollback_multiarch_native_names_inside_set():
+    deb = "/var/cache/apt/archives/libc6_2.36-8_amd64.deb"
+    pre = {"libc6:amd64": "2.36-8\tii", "otherpkg": "2.0-1\tii"}
+    run_ = failed_run(backups=(deb,), before={"libc6": "2.36-8"}, pkg_snapshot=pre)
+    fmt = "${binary:Package}\\t${Version}\\t${db:Status-Abbrev}\\n"
+    s = [
+        step_w(CONFIGURE, res(0)),
+        step_w(_INSTALL + [deb], res(0)),
+        step(["dpkg-query", "-W", "-f", fmt, "--", "libc6"], res(0, "libc6:amd64\t2.36-8\tii \n")),
+        step(SNAP_ARGV, res(0, "libc6:amd64\t2.36-8\tii \notherpkg\t2.0-1\tii \n")),
+        step(["dpkg", "--audit"], res(0)),
+    ]
+    out = rollback_apt(FakeRunner(s), run_)
+    assert out.ok and out.all_checks_ran

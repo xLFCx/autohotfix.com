@@ -14,7 +14,7 @@ import re
 
 from autohotfix.apt.apply import WRITE_ENV
 from autohotfix.apt.probe import AptProbeFailed, dpkg_audit, installed
-from autohotfix.apt.snapshot import describe, diff, snapshot
+from autohotfix.apt.snapshot import describe, diff, skip_names, snapshot
 from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
 
@@ -51,6 +51,18 @@ def _cmd(runner: Runner, name: str, argv: list[str], steps: list[Step]) -> bool 
     return res.rc == 0
 
 
+def _deb_archs(debs: list[str], tokens) -> dict[str, str]:
+    """requested token -> arch, read from `<name>_<version>_<arch>.deb` file names."""
+    out: dict[str, str] = {}
+    for d in debs:
+        parts = d.rsplit("/", 1)[-1][: -len(".deb")].split("_")
+        if len(parts) == 3:
+            for tok in tokens:
+                if tok.partition(":")[0] == parts[0]:
+                    out[tok] = parts[2]
+    return out
+
+
 def rollback_apt(runner: Runner, res: LaneResult) -> RollbackResult:
     steps: list[Step] = []
     debs = list(res.backups)
@@ -58,6 +70,7 @@ def rollback_apt(runner: Runner, res: LaneResult) -> RollbackResult:
     if not debs or not res.before or bad:
         why = f"unusable rollback copy {bad[0]!r}" if bad else "no rollback copies or versions"
         return RollbackResult(False, False, (Step("rollback precheck", False, why),))
+    archs = _deb_archs(debs, res.before)
     ran = True
     ok = True
     for name, argv in (
@@ -71,7 +84,7 @@ def rollback_apt(runner: Runner, res: LaneResult) -> RollbackResult:
         ran = ran and got is not None
         ok = ok and bool(got)
     try:
-        now = installed(runner, list(res.before))
+        now = installed(runner, list(res.before), archs)
         wrong = [f"{n} is {now[n]}, want {v}" for n, v in res.before.items() if now[n] != v]
         steps.append(Step("versions restored", not wrong, "; ".join(wrong)))
         ok = ok and not wrong
@@ -79,9 +92,10 @@ def rollback_apt(runner: Runner, res: LaneResult) -> RollbackResult:
         steps.append(Step("versions restored", False, f"could not read: {e}"))
         ran = ok = False
     try:
-        if not res.artifacts:
+        if not res.pkg_snapshot:
             raise AptProbeFailed("no pre-write package snapshot to compare with")
-        extra = diff(res.artifacts, snapshot(runner), res.before)
+        skip = skip_names((n, archs.get(n, "")) for n in res.before)
+        extra = diff(res.pkg_snapshot, snapshot(runner), skip)
         steps.append(Step("package set restored", not extra, describe(extra)))
         ok = ok and not extra
     except AptProbeFailed as e:
