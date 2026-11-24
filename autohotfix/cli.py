@@ -35,15 +35,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
 import time
 from contextlib import ExitStack
-from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from urllib.parse import quote
 
 from autohotfix._cli_args import (
     add_waiver_args,
@@ -57,15 +54,18 @@ from autohotfix._cli_controls import add_parsers, kill_record, paused_reason, ru
 from autohotfix._cli_review import add_review_parsers, run_review
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
-from autohotfix.engine._rollback_flow import hold_reason
-from autohotfix.engine.change import ChangeResult, run_change
+from autohotfix.engine.change import run_change
 from autohotfix.engine.decide import Row
+from autohotfix.engine.payload import apply_payload
+from autohotfix.engine.payload import broken_payload as _broken_payload
+from autohotfix.engine.payload import payload as _payload
+from autohotfix.engine.payload import refusal as _refusal
 from autohotfix.engine.record import record_hold, record_result, record_start
 from autohotfix.lanes.npm import NPM_LANE
 from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.lanes.protocol import Lane
-from autohotfix.lanes.result import LaneResult
 from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
+from autohotfix.state.check import check_state as _check_state
 from autohotfix.state.holds import RELEASE, open_holds
 from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.store import Store
@@ -134,71 +134,6 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
-def _lane_payload(res: LaneResult) -> dict:
-    d = res.decision
-    return {
-        "outcome": res.outcome,
-        "all_checks_ran": res.all_checks_ran,
-        "decision": None
-        if d is None
-        else {
-            "verdict": d.verdict,
-            "reason": d.reason,
-            "eligible_at": d.eligible_at.isoformat() if d.eligible_at else None,
-        },
-        "changes": [asdict(c) for c in (d.changes if d else ())],
-        "steps": [asdict(s) for s in res.steps],
-        "backups": list(res.backups),
-        "root_drift": list(res.root_drift),
-        "install_sent": res.install_sent,
-        "write_sent": res.write_sent,
-        "before": dict(res.before),
-        "after": None if res.after is None else dict(res.after),
-        "manifest_restored": res.manifest_restored,
-        "artifacts": dict(res.artifacts),
-    }
-
-
-def _payload(res: LaneResult | ChangeResult) -> dict:
-    if isinstance(res, LaneResult):
-        return _lane_payload(res)
-    base = _lane_payload(res.lane) if res.lane is not None else _refusal(res.refused or "")
-    return base | {
-        "outcome": res.outcome,
-        "all_checks_ran": res.all_checks_ran,
-        "pickups": [asdict(p) | {"unit": p.unit or None} for p in res.pickups],
-        "rollback": res.rollback,
-        "rollback_steps": [asdict(s) for s in res.rollback_steps],
-        "refused": res.refused,
-        "host_hold": res.host_hold,
-    }
-
-
-def _refusal(detail: str, kind: str = "lane_pip_plan") -> dict:
-    change = {
-        "pickups": [],
-        "rollback": "not_needed",
-        "rollback_steps": [],
-        "refused": detail,
-        "host_hold": False,
-    }
-    return (change if kind.startswith("change_") else {}) | {
-        "outcome": "did_not_run",
-        "all_checks_ran": False,
-        "decision": None,
-        "changes": [],
-        "steps": [{"name": "precondition", "ok": False, "detail": detail}],
-        "backups": [],
-        "root_drift": [],
-        "install_sent": False,
-        "write_sent": False,
-        "before": {},
-        "after": None,
-        "manifest_restored": None,
-        "artifacts": {},
-    }
-
-
 def _change_fn(lane: Lane):
     """The change entry point for ``lane`` (`run_change` looked up when called)."""
     return partial(run_change, lane)
@@ -262,12 +197,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
         msg = f"{type(e).__name__}: {e}"
         return 2, _refusal(msg, kind) | {"_kind": kind}, msg
     try:
-        payload = _payload(res) | {"mode": "apply", "tree": tree.path}
-        payload["tag"] = tag
-        if res.host_hold:
-            why = hold_reason(res.rollback_steps)
-            payload["hold_reason"] = why  # the change row is also a hold (state/holds.py)
-            payload["_hold"] = {"host": host.id, "tag": tag, "reason": why}
+        payload = apply_payload(res, tree.path, tag, host.id, build=_payload)
     except Exception as e:  # noqa: BLE001 - the change returned: something may have been written
         broken = _broken_payload(res, kind, f"{type(e).__name__}: {e}", host.id, tag)
         return broken[0], broken[1] | {"tree": tree.path}, broken[2]
@@ -297,100 +227,6 @@ def _held(state: Path, host_id: str) -> str:
     if hold is None:
         return ""
     return f"host held since {hold.since}: {hold.reason}"
-
-
-def _check_state(state: Path) -> str:
-    """'' when ``state`` is a bootstrapped state DB, else a one-line refusal. A mistyped
-    path must not become a fresh empty DB with no holds (it is never created here).
-
-    The file is first opened READ-ONLY (final review I2): opening a Store on someone else's
-    file would chmod it 600, create our tables and switch it to WAL before the refusal. Only
-    a file with a `ledger` table that holds a `config_bootstrap` row is then opened as a
-    Store. Any SQLite error on the read-only probe is a refusal."""
-    if not state.is_file():
-        return f"state DB {state} not found (wrong --state?)"
-    try:
-        con = sqlite3.connect(f"file:{quote(str(state.resolve()))}?mode=ro", uri=True)
-        try:
-            has_ledger = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger'"
-            ).fetchone()
-            boot = has_ledger is not None and (
-                con.execute(
-                    "SELECT 1 FROM ledger WHERE kind = 'config_bootstrap' LIMIT 1"
-                ).fetchone()
-                is not None
-            )
-        finally:
-            con.close()
-    except sqlite3.Error as e:
-        return f"cannot read state DB {state}: {type(e).__name__}: {e}"
-    if not boot:
-        return f"state DB {state} has no config_bootstrap row (wrong --state?)"
-    try:
-        store = Store(state)
-        try:
-            boot = any(r.kind == "config_bootstrap" for r in store.ledger())
-        finally:
-            store.close()
-    except Exception as e:  # noqa: BLE001 - cannot read it: do not run
-        return f"cannot read state DB {state}: {type(e).__name__}: {e}"
-    if not boot:
-        return f"state DB {state} has no config_bootstrap row (wrong --state?)"
-    return ""
-
-
-def _get(fn, default):
-    try:
-        return fn()
-    except Exception:  # noqa: BLE001 - best-effort salvage, each field on its own
-        return default
-
-
-def _broken_payload(
-    res: object, kind: str, msg: str, host_id: str | None = None, tag: str | None = None
-) -> tuple[int, dict, str]:
-    """0021/0040: the change ran but its result could not be built. Record its own outcome
-    with the error and salvage the rollback facts, each on its own (Task 2 carry-forward):
-    install_sent and write_sent (assumed True when unreadable: they may have run), backups, before, and
-    host_hold. Exit 1 unless the outcome is did_not_run (nothing was written)."""
-    outcome = _get(lambda: res.outcome, "failed")  # type: ignore[attr-defined]
-    if outcome not in ("passed", "failed", "did_not_run"):
-        outcome = "failed"
-    lane = _get(lambda: res.lane if isinstance(res, ChangeResult) else res, None)
-    lane_ok = _get(lambda: isinstance(res, ChangeResult) or hasattr(res, "install_sent"), False)
-
-    def _flag(name: str) -> bool:
-        if not lane_ok:
-            return True
-        if lane is None:
-            return False  # refused before the lane ran
-        val = _get(lambda: getattr(lane, name), True)
-        return val if isinstance(val, bool) else True
-
-    sent, wrote = _flag("install_sent"), _flag("write_sent")
-    payload = {
-        "outcome": outcome,
-        "all_checks_ran": _get(lambda: res.all_checks_ran, False) is True,  # type: ignore[attr-defined]
-        "mode": "apply",
-        "payload_error": msg,
-        "install_sent": sent,
-        "write_sent": wrote,
-        "backups": _get(lambda: [str(b) for b in lane.backups], []) if lane else [],
-        "before": _get(lambda: {str(k): str(v) for k, v in lane.before.items()}, {})
-        if lane
-        else {},
-        "_kind": kind,
-    }
-    hold = _get(lambda: res.host_hold, None)  # type: ignore[attr-defined]
-    if isinstance(hold, bool):
-        payload["host_hold"] = hold
-    payload["tag"] = tag
-    if hold is True and host_id is not None:
-        why = _get(lambda: hold_reason(res.rollback_steps), "rollback not proven")  # type: ignore[attr-defined]
-        payload["hold_reason"] = why
-        payload["_hold"] = {"host": host_id, "tag": tag, "reason": why}
-    return (2 if outcome == "did_not_run" else 1), payload, f"cannot build the result: {msg}"
 
 
 def _hold_cmd(a: argparse.Namespace) -> int:
