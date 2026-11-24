@@ -143,24 +143,31 @@ def _have(runner: Runner, path: str) -> bool:
 
 
 def rollback_copy(runner: Runner, name: str, old: str, arch: str) -> str | None:
-    """Path of a .deb of the installed version `old`, or None when none can be had (decision 0028)."""
-    _spec(name)
-    fname = deb_filename(name, old, arch)  # validates name, version and arch
+    """Path of a .deb of the installed version `old`, or None when none can be had (decision 0028).
+
+    Callers pass the BARE package name and the architecture separately; a qualified
+    `name:arch` raises ValueError. The download names the package's own architecture
+    (`name:arch=old`; bare `name=old` for `all`), so a foreign-arch package gets its own .deb.
+    """
+    fname = deb_filename(name, old, arch)  # validates name (bare), version and arch
     cached = f"{ARCHIVES}/{fname}"
     if _have(runner, cached):
         return cached
+    saved = f"{SAVE_DIR}/{fname}"
+    if _have(runner, saved):
+        return saved
     made = _run(runner, ["install", "-d", "-m", "0700", "--", SAVE_DIR], "install -d")
     if made.rc != 0:
         return None
+    spec = f"{name}={old}" if arch == "all" else f"{name}:{arch}={old}"
     dl = _run(
         runner,
-        ["env", "-C", SAVE_DIR, "apt-get", "download", "-q", "--", f"{name}={old}"],
+        ["env", "-C", SAVE_DIR, "apt-get", "download", "-q", "--", spec],
         f"apt-get download {name}",
         timeout=300.0,
     )
     if dl.rc != 0:
         return None
-    saved = f"{SAVE_DIR}/{fname}"
     return saved if _have(runner, saved) else None
 
 

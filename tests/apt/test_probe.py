@@ -144,22 +144,21 @@ def test_rollback_copy_found_in_archives():
     r.assert_done()
 
 
+DLDIR = "/var/cache/autohotfix/debs"
+MKDIR = step(["install", "-d", "-m", "0700", "--", DLDIR], res(0))
+
+
+def dl_argv(spec):
+    return ["env", "-C", DLDIR, "apt-get", "download", "-q", "--", spec]
+
+
 def test_rollback_copy_downloads():
-    dl = [
-        "env",
-        "-C",
-        "/var/cache/autohotfix/debs",
-        "apt-get",
-        "download",
-        "-q",
-        "--",
-        "examplepkg=1:1.0-1",
-    ]
     r = FakeRunner(
         [
             step(["test", "-f", CACHED], res(1)),
-            step(["install", "-d", "-m", "0700", "--", "/var/cache/autohotfix/debs"], res(0)),
-            step(dl, res(0)),
+            step(["test", "-f", SAVED], res(1)),
+            MKDIR,
+            step(dl_argv("examplepkg:amd64=1:1.0-1"), res(0)),
             step(["test", "-f", SAVED], res(0)),
         ]
     )
@@ -167,28 +166,48 @@ def test_rollback_copy_downloads():
     r.assert_done()
 
 
-def test_rollback_copy_download_fails_or_file_absent():
-    dl = [
-        "env",
-        "-C",
-        "/var/cache/autohotfix/debs",
-        "apt-get",
-        "download",
-        "-q",
-        "--",
-        "examplepkg=1:1.0-1",
-    ]
-    mk = step(["install", "-d", "-m", "0700", "--", "/var/cache/autohotfix/debs"], res(0))
-    r = FakeRunner([step(["test", "-f", CACHED], res(1)), mk, step(dl, res(100, err="E: no"))])
-    assert rollback_copy(r, "examplepkg", "1:1.0-1", "amd64") is None
+def test_rollback_copy_foreign_arch():
+    f = "libexamplelib1_2.3-4_i386.deb"
     r = FakeRunner(
         [
-            step(["test", "-f", CACHED], res(1)),
-            mk,
-            step(dl, res(0)),
-            step(["test", "-f", SAVED], res(1)),
+            step(["test", "-f", f"/var/cache/apt/archives/{f}"], res(1)),
+            step(["test", "-f", f"{DLDIR}/{f}"], res(1)),
+            MKDIR,
+            step(dl_argv("libexamplelib1:i386=2.3-4"), res(0)),
+            step(["test", "-f", f"{DLDIR}/{f}"], res(0)),
         ]
     )
+    assert rollback_copy(r, "libexamplelib1", "2.3-4", "i386") == f"{DLDIR}/{f}"
+    r.assert_done()
+
+
+def test_rollback_copy_arch_all_uses_bare_spec():
+    f = "exampledata_1.0-1_all.deb"
+    r = FakeRunner(
+        [
+            step(["test", "-f", f"/var/cache/apt/archives/{f}"], res(1)),
+            step(["test", "-f", f"{DLDIR}/{f}"], res(1)),
+            MKDIR,
+            step(dl_argv("exampledata=1.0-1"), res(0)),
+            step(["test", "-f", f"{DLDIR}/{f}"], res(0)),
+        ]
+    )
+    assert rollback_copy(r, "exampledata", "1.0-1", "all") == f"{DLDIR}/{f}"
+    r.assert_done()
+
+
+def test_rollback_copy_already_saved_no_download():
+    r = FakeRunner([step(["test", "-f", CACHED], res(1)), step(["test", "-f", SAVED], res(0))])
+    assert rollback_copy(r, "examplepkg", "1:1.0-1", "amd64") == SAVED
+    r.assert_done()
+
+
+def test_rollback_copy_download_fails_or_file_absent():
+    miss = [step(["test", "-f", CACHED], res(1)), step(["test", "-f", SAVED], res(1)), MKDIR]
+    dl = step(dl_argv("examplepkg:amd64=1:1.0-1"), res(100, err="E: no"))
+    assert rollback_copy(FakeRunner(miss + [dl]), "examplepkg", "1:1.0-1", "amd64") is None
+    ok_dl = step(dl_argv("examplepkg:amd64=1:1.0-1"), res(0))
+    r = FakeRunner(miss + [ok_dl, step(["test", "-f", SAVED], res(1))])
     assert rollback_copy(r, "examplepkg", "1:1.0-1", "amd64") is None
 
 
