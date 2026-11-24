@@ -22,6 +22,8 @@ _INST = re.compile(
 )
 _REMV = re.compile(r"^(?:Remv|Purg) (?P<name>\S+)(?: \[[^\]]+\])*$")
 _SERVICE = re.compile(r"^/(?:usr/)?lib/systemd/system/[^/]+\.service$")
+_VERSIONED = re.compile(r"^(?P<name>\S+) \((?P<old>\S+) => (?P<new>\S+)\)$")
+_SUMMARY = re.compile(r"^\d+ upgraded, .* and (?P<n>\d+) not upgraded\.$")
 _HEADERS = {
     "The following packages have been kept back:": "held_back",
     "The following upgrades have been deferred due to phasing:": "deferred",
@@ -83,17 +85,39 @@ def _inst(m: re.Match[str], line: str) -> tuple[str, AptUpgrade | None]:
     return m["name"], AptUpgrade(name, old, new, arch, m["origin"].strip(), m["name"])
 
 
-def parse_simulate(text: str) -> SimResult:
-    """Read the Inst/Remv lines and the kept-back / phased-deferral lists."""
+def _section_names(line: str) -> list[str]:
+    """Bare names (`  a b c`), or one `name (old => new)` entry (APT::Get::Show-Versions=1)."""
+    body = line.strip()
+    m = _VERSIONED.fullmatch(body)
+    if m:
+        _token(m["name"], line)
+        _check(VERSION_RE, m["old"], "version", line)
+        _check(VERSION_RE, m["new"], "version", line)
+        return [m["name"]]
+    toks = body.split()
+    for tok in toks:
+        _token(tok, line)
+    return toks
+
+
+def parse_simulate(text: str, *, upgrade: bool = True) -> SimResult:
+    """Read the Inst/Remv lines and the kept-back / phased-deferral lists.
+
+    For an `upgrade` simulate with apt's summary line, its "N not upgraded" must equal the
+    number of kept-back plus deferred names read: a list we could not see is never "nothing
+    held". An `install` simulate (``upgrade=False``) counts every other upgradable package
+    as not upgraded without listing them, so the check does not apply.
+    """
     upgrades: list[AptUpgrade] = []
     lists: dict[str, list[str]] = {"held_back": [], "deferred": [], "new": [], "removed": []}
     section: str | None = None
+    not_upgraded: int | None = None
     for line in text.splitlines():
         if section and line.startswith(" "):
-            for tok in line.split():
-                _token(tok, line)
-                lists[section].append(tok)
+            lists[section] += _section_names(line)
             continue
+        if m := _SUMMARY.match(line.strip()):
+            not_upgraded = int(m["n"])
         section = _HEADERS.get(line.strip())
         if section:
             continue
@@ -113,6 +137,9 @@ def parse_simulate(text: str) -> SimResult:
                 raise AptParseError(line)
             _token(m["name"], line)
             lists["removed"].append(m["name"])
+    listed = len(lists["held_back"]) + len(lists["deferred"])
+    if upgrade and not_upgraded is not None and not_upgraded != listed:
+        raise AptParseError(f"{not_upgraded} not upgraded, but {listed} kept back or deferred")
     return SimResult(
         tuple(upgrades),
         tuple(lists["held_back"]),

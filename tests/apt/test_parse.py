@@ -197,3 +197,68 @@ def test_real_debian13_simulate_with_trailing_dependency_groups():
 def test_junk_after_trailing_groups_still_raises():
     with pytest.raises(AptParseError):
         parse_simulate("Inst curl [1-1] (1-2 Debian [amd64]) [a on b] junk\n")
+
+
+SHOW_VERSIONS_KEPT = """\
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages have been kept back:
+   examplekept (1.0-1 => 1.0-2)
+   libexamplekept1:i386 (2:3.1-1 => 2:3.1-2)
+The following upgrades have been deferred due to phasing:
+   examplephased (0.9-1 => 0.9-1ubuntu1)
+The following packages will be upgraded:
+   curl (7.88.1-10+deb12u4 => 7.88.1-10+deb12u5)
+1 upgraded, 0 newly installed, 0 to remove and 3 not upgraded.
+Inst curl [7.88.1-10+deb12u4] (7.88.1-10+deb12u5 Debian-Security:12/stable-security [amd64])
+"""
+
+
+def test_show_versions_kept_back_and_phased_lines_parse():
+    """C2: with APT::Get::Show-Versions=1 apt prints `name (old => new)` under both headers."""
+    r = parse_simulate(SHOW_VERSIONS_KEPT)
+    assert r.held_back == ("examplekept", "libexamplekept1:i386")
+    assert r.deferred == ("examplephased",)
+    assert [u.name for u in r.upgrades] == ["curl"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "   examplekept (1.0-1 => )",
+        "   examplekept (1.0 1 => 1.0-2)",
+        "   examplekept (1.0-1 => 1.0-2) extra",
+        "   examplekept (1.0-1 -> 1.0-2)",
+        "   examplekept (1.0-1 => 1.0/2)",
+    ],
+)
+def test_bad_show_versions_entry_raises(line):
+    text = f"The following packages have been kept back:\n{line}\n"
+    with pytest.raises(AptParseError):
+        parse_simulate(text)
+
+
+def test_not_upgraded_count_must_match_listed_names():
+    """C2: kept back + deferred names must equal apt's own "N not upgraded" (decision 0021)."""
+    text = SHOW_VERSIONS_KEPT.replace("and 3 not upgraded", "and 4 not upgraded")
+    with pytest.raises(AptParseError, match="not upgraded"):
+        parse_simulate(text)
+
+
+def test_not_upgraded_count_without_summary_line_is_not_checked():
+    text = "The following packages have been kept back:\n   examplekept (1.0-1 => 1.0-2)\n"
+    assert parse_simulate(text).held_back == ("examplekept",)
+
+
+def test_install_simulate_skips_the_not_upgraded_check():
+    """An `install --only-upgrade` simulate counts every other upgradable package, unlisted."""
+    text = (
+        "1 upgraded, 0 newly installed, 0 to remove and 55 not upgraded.\n"
+        "Inst curl [7.88.1-10+deb12u4] (7.88.1-10+deb12u5 Debian-Security:12/stable-security"
+        " [amd64])\n"
+    )
+    assert [u.name for u in parse_simulate(text, upgrade=False).upgrades] == ["curl"]
+    with pytest.raises(AptParseError):
+        parse_simulate(text)
