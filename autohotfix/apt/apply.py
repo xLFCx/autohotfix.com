@@ -40,6 +40,16 @@ _INSTALL = [
 ]
 
 
+INSTALL_STEP = "apt-get install"
+
+
+def apt_exit_seen(res: LaneResult) -> bool:
+    """True when apt's install returned an exit code: the `apt-get install` step is ok or
+    records `rc N`. False (interrupted, or unknown) when it was unreachable, timed out,
+    over the cap, raised, or is missing: the rollback then finishes dpkg's work first (I3)."""
+    return any(s.name == INSTALL_STEP and (s.ok or s.detail.startswith("rc ")) for s in res.steps)
+
+
 def _detail(b: bytes, n: int = 300) -> str:
     return b.decode("utf-8", "replace").strip()[-n:]
 
@@ -146,11 +156,11 @@ def _write(runner, rows, names, before, snap, steps) -> LaneResult:
     try:
         res = runner.run(argv, timeout=INSTALL_TIMEOUT)
     except TargetUnreachable as e:
-        steps.append(Step("apt-get install", False, f"unreachable: {e}"))
+        steps.append(Step(INSTALL_STEP, False, f"unreachable: {e}"))
         return _result("failed", False, steps, rows, before, sent=True, pkg_snap=snap)
     if res.timed_out or res.overflow:
         why = "timed out" if res.timed_out else "output larger than the cap"
-        steps.append(Step("apt-get install", False, why))
+        steps.append(Step(INSTALL_STEP, False, why))
         return _result("failed", False, steps, rows, before, sent=True, pkg_snap=snap)
     low = (res.stderr + b"\n" + res.stdout).decode("utf-8", "replace").lower()
     if (
@@ -160,15 +170,15 @@ def _write(runner, rows, names, before, snap, steps) -> LaneResult:
     ):
         return _lock(runner, rows, names, before, snap, steps)
     if res.rc != 0:
-        steps.append(Step("apt-get install", False, f"rc {res.rc}: {_detail(res.stderr)}"))
+        steps.append(Step(INSTALL_STEP, False, f"rc {res.rc}: {_detail(res.stderr)}"))
     else:
-        steps.append(Step("apt-get install", True, ""))
+        steps.append(Step(INSTALL_STEP, True, ""))
     return _verify(runner, rows, names, before, snap, steps, res.rc == 0)
 
 
 def _lock(runner, rows, names, before, snap, steps) -> LaneResult:
     """A lock error: did_not_run only when the host is provably untouched."""
-    steps.append(Step("apt-get install", False, "the apt/dpkg lock is held"))
+    steps.append(Step(INSTALL_STEP, False, "the apt/dpkg lock is held"))
     try:
         now = installed(runner, names, _archs(rows))
         audit = dpkg_audit(runner)

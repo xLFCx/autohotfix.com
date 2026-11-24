@@ -367,3 +367,19 @@ def test_closure_simulate_hitting_the_lock_is_did_not_run_busy():
     )
     r.assert_done()
     assert out.outcome == "did_not_run" and not started and "lock is held" in out.steps[-1].detail
+
+
+def test_apt_exit_seen_tells_an_interrupted_install_from_one_that_returned():
+    """I3: the rollback runs configure -a first only when no exit code came back."""
+    from autohotfix.apt.apply import apt_exit_seen
+
+    q = step(query("examplepkg"), ver("examplepkg", "1.0-1"))
+    _, timed, _ = run([q, snap(), closure(), inst(res(timed_out=True))])
+    assert not apt_exit_seen(timed)
+    _, raised, _ = run([q, snap(), closure(), inst(OSError("pipe broke"))])
+    assert not apt_exit_seen(raised)
+    err = "E: Sub-process /usr/bin/dpkg returned an error code (1)"
+    _, rc100, _ = run(
+        [q, snap(), closure(), inst(res(100, err=err)), q, audit("x half-configured"), snap()]
+    )
+    assert apt_exit_seen(rc100) and rc100.outcome == "failed"
