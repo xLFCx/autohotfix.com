@@ -1,23 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Command line: run ONE pip change for one tree on one host and record it in the ledger;
-list and release host holds.
+"""Command line: run ONE lane change (`lane pip`; `lane npm` is parsed but not available
+yet) for one tree on one host and record it in the ledger; list and release host holds.
 
-Apply mode runs `run_pip_change` (refusals, preview, install, pickup, verify, rollback) and
-records a `change_started` row immediately before the first write (if that append fails,
-nothing is written: did_not_run) and a `change_pip` row at the end; preview mode (--plan-only) runs `preview_pip` only and records
-`lane_pip_plan`. A rollback that is not proven also appends a `host_hold` row (decision
-0026). Every `lane pip` run first checks for an open hold on the host (the latest
-`host_hold` row with no later `host_hold_release` row, by ledger id) and exits 2 "host held
-since <ts>: <reason>" without creating a runner. `hold list` prints the open holds as JSON;
+Apply mode runs the lane's change (`run_pip_change` for pip: refusals, preview, install,
+pickup, verify, rollback) and records a `change_started` row {host, tag, tree, lane}
+immediately before the first write (if that append fails, nothing is written: did_not_run)
+and a `change_<lane>` row at the end; preview mode (--plan-only) runs the lane's preview
+only and records `lane_<lane>_plan`. A rollback that is not proven also appends a
+`host_hold` row (decision 0026). Every lane run first checks for an open hold on the host
+(the latest `host_hold` row with no later `host_hold_release` row, by ledger id) and exits 2
+"host held since <ts>: <reason>" without creating a runner. `hold list` prints the open holds as JSON;
 `hold release` records who released a hold and why (decision 0011).
 
 Exit codes (decision 0021): 0 passed (or a successful --plan-only), 1 failed, 2 did_not_run.
 Any problem with arguments, config, host state or an unexpected exception is did_not_run
 (2) with the reason on stderr: a traceback exit 1 would read as "failed". run_pip_change
 never raises (it reports its own errors in its result); if it did, that is did_not_run.
---plan-only runs preview_pip (preview + registry + decide, never writes): exit 0 when the
-preview ran and the verdict is apply/wait/refuse/hold (the verdict is in the JSON), 2 when
+--plan-only runs the lane preview (preview + registry + decide, never writes): exit 0 when
+the preview ran and the verdict is apply/wait/refuse/hold (the verdict is in the JSON), 2 when
 the verdict or the preview is did_not_run, 1 when the preview itself changed the target.
 Stdout carries exactly one JSON object and nothing else.
 After an apply whose outcome is not did_not_run (something may have been written), a failure
@@ -37,6 +38,7 @@ import sys
 import time
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
@@ -44,9 +46,10 @@ from autohotfix.config import ConfigError, load_live
 from autohotfix.config.access import is_paused
 from autohotfix.config.model import Host
 from autohotfix.engine._rollback_flow import hold_reason
-from autohotfix.engine.change import ChangeResult, run_pip_change
+from autohotfix.engine.change import ChangeResult, run_change, run_pip_change
 from autohotfix.engine.decide import Row, Waivers
-from autohotfix.lanes.pip import preview_pip
+from autohotfix.lanes.pip import PIP_LANE
+from autohotfix.lanes.protocol import Lane
 from autohotfix.lanes.result import LaneResult
 from autohotfix.registry import Fetcher, UrllibFetcher
 from autohotfix.state.holds import HOLD, RELEASE, STARTED, open_holds
@@ -55,6 +58,7 @@ from autohotfix.target.runner import Runner, SshRunner
 from autohotfix.versions import InvalidVersion, Version, normalize_name
 
 _EXIT = {"passed": 0, "failed": 1, "did_not_run": 2}
+_LANES: dict[str, Lane] = {"pip": PIP_LANE}  # npm: Task 9
 
 
 class _Parser(argparse.ArgumentParser):
@@ -100,16 +104,17 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
     lane = sub.add_parser("lane", help="run one lane row")
     lsub = lane.add_subparsers(dest="lane", required=True, parser_class=_Parser)
-    pip = lsub.add_parser("pip", help="one pip row for one tree")
-    pip.add_argument("--config-dir", required=True, type=Path)
-    pip.add_argument("--state", required=True, type=Path)
-    pip.add_argument("--host", required=True)
-    pip.add_argument("--tree", required=True)
-    pip.add_argument("--pkg", required=True, action="append", type=_pkg)
-    pip.add_argument("--key", required=True, type=Path)
-    pip.add_argument("--known-hosts", required=True, type=Path)
-    pip.add_argument("--plan-only", action="store_true")
-    pip.add_argument("--tag", default=None)
+    for name in ("pip", "npm"):
+        lp = lsub.add_parser(name, help=f"one {name} row for one tree")
+        lp.add_argument("--config-dir", required=True, type=Path)
+        lp.add_argument("--state", required=True, type=Path)
+        lp.add_argument("--host", required=True)
+        lp.add_argument("--tree", required=True)
+        lp.add_argument("--pkg", required=True, action="append", type=_pkg)
+        lp.add_argument("--key", required=True, type=Path)
+        lp.add_argument("--known-hosts", required=True, type=Path)
+        lp.add_argument("--plan-only", action="store_true")
+        lp.add_argument("--tag", default=None)
     hold = sub.add_parser("hold", help="list or release host holds (decision 0026)")
     hsub = hold.add_subparsers(dest="hold", required=True, parser_class=_Parser)
     hl = hsub.add_parser("list", help="open holds as JSON")
@@ -169,7 +174,7 @@ def _refusal(detail: str, kind: str = "lane_pip_plan") -> dict:
         "refused": detail,
         "host_hold": False,
     }
-    return (change if kind == "change_pip" else {}) | {
+    return (change if kind.startswith("change_") else {}) | {
         "outcome": "did_not_run",
         "all_checks_ran": False,
         "decision": None,
@@ -185,7 +190,12 @@ def _refusal(detail: str, kind: str = "lane_pip_plan") -> dict:
     }
 
 
-def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
+def _change_fn(lane: Lane):
+    """The change entry point for ``lane``: pip keeps its named one (looked up when called)."""
+    return run_pip_change if lane.kind == "pip" else partial(run_change, lane)
+
+
+def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str | None]:
     """Returns (exit, payload, error). payload None = nothing to record (no config, or a
     state DB that is not ours: never write a row into it)."""
     bad_state = _check_state(a.state)
@@ -196,7 +206,7 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
         _, cfg = load_live(a.config_dir)
     except ConfigError as e:
         return 2, None, f"config: {e}"
-    kind = "lane_pip_plan" if a.plan_only else "change_pip"
+    kind = f"lane_{lane.kind}_plan" if a.plan_only else f"change_{lane.kind}"
     tag = a.tag or f"cli-{now:%Y%m%d%H%M%S}"
     hosts = [h for h in cfg.hosts if h.id == a.host]
     host = hosts[0] if hosts else None
@@ -212,8 +222,8 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
         why = f"host paused until {host.paused_until}"
     elif tree is None:
         why = f"unknown tree {a.tree!r} on host {host.id}"
-    elif tree.kind != "pip" or not tree.enabled:
-        why = f"tree {tree.path} is not an enabled pip tree"
+    elif tree.kind != lane.kind or not tree.enabled:
+        why = f"tree {tree.path} is not an enabled {lane.kind} tree"
     else:
         why = ""
     if why:
@@ -223,7 +233,7 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
     try:
         runner = _make_runner(host, a.key, a.known_hosts)
         if a.plan_only:
-            res = preview_pip(
+            res = lane.preview(
                 runner, tree, row, _make_fetcher(), now, cfg.global_.min_release_age_h, Waivers()
             )
             payload = _payload(res) | {"mode": "preview"}
@@ -235,10 +245,10 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
             payload["_kind"] = kind
             return code, payload, None
         else:
-            res = run_pip_change(
+            res = _change_fn(lane)(
                 runner, cfg, host, tree, row, _make_fetcher(), now, Waivers(), tag,
                 sleep=_sleep, clock=_clock,
-                on_write_start=lambda: _record_start(a.state, host.id, tag, tree.path),
+                on_write_start=lambda: _record_start(a.state, host.id, tag, tree.path, lane.kind),
             )  # fmt: skip
     except Exception as e:  # noqa: BLE001 - never a traceback exit 1
         msg = f"{type(e).__name__}: {e}"
@@ -256,14 +266,15 @@ def _run_pip(a: argparse.Namespace) -> tuple[int, dict | None, str | None]:
     return _EXIT[payload["outcome"]], payload, None
 
 
-def _record_start(state: Path, host_id: str, tag: str, tree: str) -> None:
+def _record_start(state: Path, host_id: str, tag: str, tree: str, lane: str) -> None:
     """Final review I5: the `change_started` row, appended immediately before the first
     write. Until the change row with the same host and tag follows, it holds the host
     (state/holds.py), so a process that dies mid-change leaves the host held. Raises when
     the row cannot be appended: the change then does not proceed."""
     store = Store(state)
     try:
-        store.ledger_append(STARTED, host_id, {"host": host_id, "tag": tag, "tree": tree})
+        payload = {"host": host_id, "tag": tag, "tree": tree, "lane": lane}
+        store.ledger_append(STARTED, host_id, payload)
     finally:
         store.close()
 
@@ -439,8 +450,12 @@ def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     if a.cmd == "hold":
         return _hold_cmd(a)
+    lane = _LANES.get(a.lane)
+    if lane is None:  # parsed, not wired yet (npm: Task 9): one line, nothing runs
+        sys.stderr.write(f"autohotfix: lane {a.lane} is not available yet\n")
+        return 2
     try:
-        code, payload, err = _run_pip(a)
+        code, payload, err = _run_lane(a, lane)
     except Exception as e:  # noqa: BLE001
         sys.stderr.write(f"autohotfix: {type(e).__name__}: {e}\n")
         return 2

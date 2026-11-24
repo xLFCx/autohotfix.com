@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Shared state of one pip lane run: the steps, the facts, and the one way to run a command.
+"""Shared state of one lane run (any lane): the steps, the facts, the one way to run a
+command, the owner check (0012), the root-drift check and the marker cleanup.
 
 Category rule (decision 0021): a check that could not produce a verdict is recorded with
 `miss` (all_checks_ran becomes False); any failed step makes the run fail from the backup on.
@@ -15,11 +16,9 @@ from autohotfix.engine.decide import Decision
 from autohotfix.lanes.result import LaneResult, Outcome, Step
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
 
-_PIP_QUIET = ("--no-input", "--disable-pip-version-check")
 _DRIFT_CAP = 50
-_T_SHORT, _T_FP, _T_PLAN, _T_INSTALL, _T_FIND = 60.0, 120.0, 600.0, 1800.0, 600.0
+_T_SHORT, _T_FIND = 60.0, 600.0
 _ROOT_OWNER = "tree owner is root: package work never runs as root (decision 0012)"
-_LEFT_AT_NEW = "the venv may be left at the new versions (package rollback is not done here)"
 
 
 class _Stop(Exception):
@@ -89,10 +88,16 @@ class _Lane:
         input: bytes | None = None,
         timeout: float = _T_SHORT,
         check: bool = True,
+        note: str = "",
     ) -> Result | None:
         """Run one command; on unreachable/timeout/permission record a failed step, return None.
-        For a check (check=True) that failure also means the check produced no verdict."""
-        fail = self.miss if check else (lambda n, d: self.step(n, False, d))
+        For a check (check=True) that failure also means the check produced no verdict.
+        ``note`` is appended to the detail of that failed step."""
+        record = self.miss if check else (lambda n, d: self.step(n, False, d))
+
+        def fail(n: str, d: str) -> None:
+            record(n, f"{d}; {note}" if note else d)
+
         try:
             res = self.r.run(
                 argv, as_user=self.tree.owner if owner else None, input=input, timeout=timeout
@@ -135,11 +140,44 @@ class _Lane:
             return False
         return True
 
-    def read(self, name: str, path: str) -> bytes | None:
-        res = self.call(name, ["cat", "--", path])
+    def read(self, name: str, path: str, note: str = "") -> bytes | None:
+        res = self.call(name, ["cat", "--", path], note=note)
         if res is None:
             return None
         if res.rc != 0:
-            self.miss(name, f"cat exited {res.rc}: {_short(res.stderr)}")
+            detail = f"cat exited {res.rc}: {_short(res.stderr)}"
+            self.miss(name, f"{detail}; {note}" if note else detail)
             return None
         return res.stdout
+
+    def root_drift(self, marker: str) -> None:
+        """Root-owned paths in the tree modified since ``marker`` (decision 0012)."""
+        argv = ["find", self.tree.path, "-xdev", "-newer", marker, "-user", "root", "-print0"]
+        res = self.call("root_drift", argv, owner=False, timeout=_T_FIND)
+        if res is None:
+            return
+        paths = [p.decode("utf-8", "replace") for p in res.stdout.split(b"\0") if p]
+        self.drift = tuple(paths[:_DRIFT_CAP])
+        if res.rc != 0:
+            self.miss("root_drift", f"find exited {res.rc}: {_short(res.stderr)}")
+            return
+        if paths:
+            shown = f" (showing {_DRIFT_CAP})" if len(paths) > _DRIFT_CAP else ""
+            self.step(
+                "root_drift",
+                False,
+                f"{len(paths)} root-owned paths modified since the marker{shown}",
+            )
+        else:
+            self.step("root_drift", True, "none")
+
+    def cleanup(self, marker: str) -> None:
+        """Best effort: recorded, but never changes the outcome or all_checks_ran."""
+        try:
+            res = self.r.run(["rm", "-f", "--", marker], as_user=self.tree.owner, timeout=_T_SHORT)
+        except Exception as e:  # noqa: BLE001 - best effort: only recorded
+            self.steps.append(Step("marker_cleanup", False, f"marker left behind: {_exc(e)}"))
+            return
+        good = not res.timed_out and res.rc == 0
+        detail = "removed" if good else f"marker may be left behind: {marker}"
+        self.steps.append(Step("marker_cleanup", good, detail))

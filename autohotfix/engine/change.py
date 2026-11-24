@@ -1,19 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""One pip change end-to-end: refusals -> preview -> install -> pickup -> verify, and on any
-failure after the install: rollback + the same pickup on the old code + verify again.
+"""One change end-to-end through a lane (`lanes.protocol.Lane`): refusals -> preview ->
+install -> pickup -> verify, and on any failure after the install: rollback + the same pickup
+on the old code + verify again. `run_pip_change` is `run_change(PIP_LANE, ...)`.
 
 Order before any write (decision 0024; each failure is did_not_run with `refused` set):
 preflight of the verify tools, a probe of every unit of the tree (LoadState must be
-`loaded`), `preview_pip` (verdict must be `apply`), and `plan_pickup` for every unit with the
-preview's real changes (decision 0016: a restart without a precheck is refused here).
+`loaded`), `lane.preview` (verdict must be `apply`), and `plan_pickup` for every unit with the
+lane's changed names (decision 0016: a restart without a precheck is refused here).
 
-After `apply_pip`: lane did_not_run is returned as is; lane failed before the install needs
+After `lane.apply`: lane did_not_run is returned as is; lane failed before the install needs
 no rollback; lane failed after the install, a refused re-plan, or a pickup that is not ok
 goes to the rollback path (decision 0022, `_rollback_flow`). That path always ends
 `failed`; a rollback that is not proven sets `host_hold` (decision 0026).
 
-Never raises: an unexpected error before `apply_pip` returned is did_not_run (apply_pip
+Never raises, except a ValueError before any runner call when the tree is not of the lane's
+kind (a caller error). An unexpected error before `lane.apply` returned is did_not_run (apply
 catches everything from its first write on, so an exception from it means nothing was
 written); after it returned with `install_sent`, the rollback path.
 """
@@ -29,16 +31,15 @@ from typing import Literal
 from autohotfix.config.access import health_for, units_for
 from autohotfix.config.model import Config, Host, Tree, Unit
 from autohotfix.engine._rollback_flow import Ctx, rollback_and_reverify
-from autohotfix.engine.decide import Decision, Row, Waivers
-from autohotfix.lanes.pip import apply_pip, preview_pip
-from autohotfix.lanes.pip._deps import real_changes
+from autohotfix.engine.decide import Row, Waivers
+from autohotfix.lanes.pip import PIP_LANE
+from autohotfix.lanes.protocol import Lane
 from autohotfix.lanes.result import LaneResult, Outcome, Step
 from autohotfix.pickup.cmdsafety import check_root_cmd
 from autohotfix.pickup.probe import ProbeFailed, UnitState, preflight, probe_unit
 from autohotfix.pickup.run import PickupPlan, PickupRefused, PickupResult, plan_pickup, run_pickup
 from autohotfix.registry import Fetcher
 from autohotfix.target.runner import Runner
-from autohotfix.versions.pep440 import normalize_name
 
 Rollback = Literal["not_needed", "ok", "failed"]
 
@@ -63,17 +64,6 @@ def _exc(e: BaseException) -> str:
 
 def _refused(why: str, ran: bool, lane: LaneResult | None = None) -> ChangeResult:
     return ChangeResult("did_not_run", ran, lane, (), "not_needed", (), why, False)
-
-
-def _changed(decision: Decision | None) -> frozenset[str]:
-    """Normalised names of the real (non-no-op) changes."""
-    out: set[str] = set()
-    for c in real_changes(decision.changes if decision is not None else ()):
-        try:
-            out.add(normalize_name(c.name))
-        except ValueError:
-            out.add(c.name)
-    return frozenset(out)
 
 
 @dataclass(frozen=True)
@@ -102,7 +92,8 @@ def _before_any_write(
         if st.load != "loaded":
             return _refused(f"unit {u.name} not found on host (LoadState={st.load})", True)
         states.append(st)
-    pre = preview_pip(r, ctx.tree, row, fetcher, now, ctx.cfg.global_.min_release_age_h, waivers)
+    min_age = ctx.cfg.global_.min_release_age_h
+    pre = ctx.lane.preview(r, ctx.tree, row, fetcher, now, min_age, waivers)
     d = pre.decision
     if pre.outcome != "passed" or d is None or d.verdict != "apply":
         verdict = d.verdict if d is not None else "none"
@@ -116,7 +107,7 @@ def _before_any_write(
         return ChangeResult(
             "did_not_run", pre.all_checks_ran, pre, (), "not_needed", (), why, False
         )
-    changed = _changed(d)
+    changed = ctx.lane.changed_names(d)
     plans: list[PickupPlan] = []
     for u, st in zip(units, states, strict=True):
         try:
@@ -167,11 +158,36 @@ def run_pip_change(
     clock: Callable[[], float] = time.monotonic,
     on_write_start: Callable[[], None] | None = None,
 ) -> ChangeResult:
-    """``on_write_start`` is called once, immediately before ``apply_pip`` (the first
+    """One pip change: `run_change(PIP_LANE, ...)`."""
+    return run_change(
+        PIP_LANE, runner, cfg, host, tree, row, fetcher, now, waivers, tag,
+        sleep=sleep, clock=clock, on_write_start=on_write_start,
+    )  # fmt: skip
+
+
+def run_change(
+    lane: Lane,
+    runner: Runner,
+    cfg: Config,
+    host: Host,
+    tree: Tree,
+    row: Row,
+    fetcher: Fetcher,
+    now: datetime,
+    waivers: Waivers,
+    tag: str,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    on_write_start: Callable[[], None] | None = None,
+) -> ChangeResult:
+    """``on_write_start`` is called once, immediately before ``lane.apply`` (the first
     write). The CLI records a `change_started` row there, so a process that dies mid-change
     leaves a trace that holds the host (final review I5). If it raises, nothing is written:
-    did_not_run."""
-    ctx = Ctx(runner, cfg, host, tree, sleep, clock)
+    did_not_run. A tree of another kind than the lane's is a ValueError, before any runner
+    call."""
+    if tree.kind != lane.kind:
+        raise ValueError(f"tree {tree.path} is of kind {tree.kind!r}, not {lane.kind!r}")
+    ctx = Ctx(runner, cfg, host, tree, sleep, clock, lane)
     try:
         ready = _before_any_write(ctx, row, fetcher, now, waivers)
         if isinstance(ready, ChangeResult):
@@ -185,7 +201,7 @@ def run_pip_change(
             return _refused(f"could not record the change start: {_exc(e)}", False)
     try:
         min_age = cfg.global_.min_release_age_h
-        res = apply_pip(runner, tree, row, fetcher, now, min_age, waivers, tag)
+        res = lane.apply(runner, tree, row, fetcher, now, min_age, waivers, tag)
     except Exception as e:  # noqa: BLE001 - nothing was written yet
         return _refused(f"unexpected error before any write: {_exc(e)}", False)
     if res.outcome == "did_not_run":
@@ -224,7 +240,7 @@ def _forward(
     needed, or None when everything passed."""
     if res.outcome != "passed":
         return "the lane failed after the install"
-    changed = _changed(res.decision)
+    changed = ctx.lane.changed_names(res.decision)
     for u, st in zip(ready.units, ready.states, strict=True):
         try:
             plans.append(plan_pickup(u, st, changed))

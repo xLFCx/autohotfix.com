@@ -7,6 +7,7 @@ sleeps for real."""
 from __future__ import annotations
 
 import dataclasses
+from functools import partial
 
 import pytest
 
@@ -25,6 +26,8 @@ from autohotfix.config.model import (
 from autohotfix.engine import change as change_mod
 from autohotfix.engine.change import ChangeResult, run_pip_change
 from autohotfix.engine.decide import Waivers
+from autohotfix.lanes import pip as pip_lane_mod
+from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.pickup.run import PickupRefused
 from autohotfix.target.runner import FakeRunner, Result
 from tests.lanes.test_pip_lane import (
@@ -190,11 +193,14 @@ class Clock:
         self.t += s
 
 
-def go(script, cfg=None, fetcher=None, tag=TAG) -> tuple[ChangeResult, FakeRunner]:
+def go(
+    script, cfg=None, fetcher=None, tag=TAG, via="run_pip_change"
+) -> tuple[ChangeResult, FakeRunner]:
     config, host, tree = cfg or mk_cfg()
     r = FakeRunner(script)
     c = Clock()
-    res = run_pip_change(
+    entry = run_pip_change if via == "run_pip_change" else partial(change_mod.run_change, PIP_LANE)
+    res = entry(
         r, config, host, tree, mk_row(), fetcher or good_fetcher(), NOW, Waivers(), tag,
         sleep=c.sleep, clock=c.now,
     )  # fmt: skip
@@ -231,9 +237,11 @@ def _restarts(r):
 # ----------------------------------------------------------------------------- tests
 
 
-def test_passed_with_one_restart_unit():
-    """decisions 0016, 0019, 0021: precheck, restart, verify; passed with all checks ran."""
-    res, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(), *restart()])
+@pytest.mark.parametrize("via", ["run_pip_change", "run_change"])
+def test_passed_with_one_restart_unit(via):
+    """decisions 0016, 0019, 0021: precheck, restart, verify; passed with all checks ran.
+    Plan 4 task 5: the same through the lane-generic run_change(PIP_LANE, ...)."""
+    res, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(), *restart()], via=via)
     assert res.outcome == "passed" and res.all_checks_ran is True
     assert res.rollback == "not_needed" and res.rollback_steps == ()
     assert res.refused is None and res.host_hold is False
@@ -460,7 +468,7 @@ def test_unexpected_exception_before_any_write_is_did_not_run(monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("kaboom")
 
-    monkeypatch.setattr(change_mod, "preview_pip", boom)
+    monkeypatch.setattr(pip_lane_mod, "preview_pip", boom)  # PIP_LANE.preview calls it
     res, r = go([*preflight(), *probe()])
     assert res.outcome == "did_not_run" and res.refused and "kaboom" in res.refused
     assert _writes(r) == []
@@ -713,3 +721,16 @@ def test_graceful_cmd_that_cannot_be_checked_is_refused_and_not_all_checks_ran()
     assert res.outcome == "did_not_run" and res.all_checks_ran is False
     assert res.refused is not None and res.refused.startswith("cannot check ")
     assert _writes(r) == []
+
+
+def test_run_change_refuses_a_tree_of_another_kind_before_any_runner_call():
+    """Plan 4 task 5: a lane only runs on a tree of its own kind; a mismatch is a caller
+    error (ValueError) raised before the runner sees a single command."""
+    config, host, tree = mk_cfg()
+    npm_tree = dataclasses.replace(tree, kind="npm", manifest="package.json")
+    r = FakeRunner([])
+    with pytest.raises(ValueError, match="npm"):
+        change_mod.run_change(
+            PIP_LANE, r, config, host, npm_tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG
+        )
+    assert r.calls == []

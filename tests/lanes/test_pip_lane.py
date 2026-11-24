@@ -1597,7 +1597,7 @@ BIG = Result(0, b"x", b"", False, True)
 
 def test_overflowing_manifest_read_is_did_not_run():
     """0021: output past the runner's cap is a check that could not run, never a truncated read."""
-    from autohotfix.lanes.pip._lane import _Lane
+    from autohotfix.lanes._common import _Lane
 
     r = FakeRunner([(["cat", "--", f"{TREE_PATH}/requirements.txt"], OWNER, BIG)])
     lane = _Lane(r, mk_tree())
@@ -1609,7 +1609,7 @@ def test_overflowing_manifest_read_is_did_not_run():
 
 
 def test_overflowing_check_false_call_is_a_failed_step_not_a_miss():
-    from autohotfix.lanes.pip._lane import _Lane
+    from autohotfix.lanes._common import _Lane
 
     r = FakeRunner([(["true"], OWNER, BIG)])
     lane = _Lane(r, mk_tree())
@@ -1619,7 +1619,7 @@ def test_overflowing_check_false_call_is_a_failed_step_not_a_miss():
 
 
 def test_overflowing_uid_lookup_is_an_unresolved_owner():
-    from autohotfix.lanes.pip._lane import _Lane
+    from autohotfix.lanes._common import _Lane
 
     r = FakeRunner([(["id", "-u", "--", OWNER], None, Result(0, b"1001\n", b"", False, True))])
     lane = _Lane(r, mk_tree())

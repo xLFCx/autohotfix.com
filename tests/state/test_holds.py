@@ -76,3 +76,14 @@ def test_result_row_closes_its_start_but_keeps_a_real_hold(store):
     store.ledger_append("change_pip", "web1", {"tag": "t1", "host_hold": True})
     (h,) = open_holds(store).values()
     assert h.reason == "rb" and h.tag == "t1"
+
+
+def test_open_start_and_host_hold_report_the_hold_reason(store):
+    """Parked from plan 3: a start row and a host_hold both open on one host: the reason is
+    the host_hold's (it says why); `since` is still the earliest."""
+    _started(store, tag="t1")
+    store.ledger_append("host_hold", "web1", {"host": "web1", "tag": "t2", "reason": "rb t2"})
+    rows = [r for r in store.ledger() if r.host_id == "web1"]
+    (h,) = open_holds(store).values()
+    assert h.reason == "rb t2"
+    assert h.since == rows[0].at

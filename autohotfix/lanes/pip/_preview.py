@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from autohotfix.engine.decide import Change, Decision, Row, Waivers, decide
+from autohotfix.lanes._common import _exc, _Lane, _short, _Stop
 from autohotfix.lanes._pipparse import (
     Fingerprint,
     no_wheel,
@@ -32,15 +33,7 @@ from autohotfix.lanes.pins import (
     sync_requirements,
 )
 from autohotfix.lanes.pip import _deps
-from autohotfix.lanes.pip._lane import (
-    _PIP_QUIET,
-    _T_FP,
-    _T_PLAN,
-    _exc,
-    _Lane,
-    _short,
-    _Stop,
-)
+from autohotfix.lanes.pip._consts import _PIP_QUIET, _T_FP, _T_PLAN
 from autohotfix.lanes.result import LaneResult
 from autohotfix.registry import Fetcher, FetchError, LookupFailed, ReleaseInfo, pypi_release
 from autohotfix.versions import normalize_name
@@ -53,6 +46,7 @@ class _Plan:
     changes: tuple[Change, ...]
     requires: dict[str, tuple[str, ...]] = field(default_factory=dict)  # new requires_dist
     baseline: tuple[str, ...] = ()  # `pip check` lines before install (0020)
+    pin_precheck: str | None = None  # why the pin pre-check (0010) refused; None = it did not
 
 
 def fingerprint(lane: _Lane, name: str, py: str) -> Fingerprint | None:
@@ -169,12 +163,12 @@ def _facts(fetcher: Fetcher, changes: tuple[Change, ...]) -> dict:
     return facts
 
 
-def _pin_precheck(lane: _Lane, decision: Decision) -> Decision:
+def _pin_precheck(lane: _Lane, decision: Decision) -> str | None:
     """0010: refuse before any write a manifest whose pins cannot be synced safely.
 
     Reads the manifest as the owner and dry-runs the sync in memory; the write phase reads it
-    again (the file may change in between) and keeps its own check. Returns the decision, or a
-    `refuse` carrying the same changes. Raises _Stop when the manifest could not be read.
+    again (the file may change in between) and keeps its own check. Returns None, or why the
+    sync is refused. Raises _Stop when the manifest could not be read.
     """
     raw = lane.read("pin_precheck", lane.man)
     if raw is None:
@@ -203,9 +197,9 @@ def _pin_precheck(lane: _Lane, decision: Decision) -> Decision:
                 break
     if reason is None:
         lane.step("pin_precheck", True, "manifest pins can be synced")
-        return decision
+        return None
     lane.step("pin_precheck", False, reason)
-    return Decision("refuse", reason, None, decision.changes)
+    return reason
 
 
 def _decide_phase(
@@ -239,13 +233,15 @@ def _decide_phase(
         decision = decide(row, p.changes, facts, now, min_age_h, waivers, blocked_by=blocked)
         if decision.verdict == "apply":
             lane.step("decide", True, f"apply: {decision.reason}")
-            decision = _pin_precheck(lane, decision)
+            p = replace(p, pin_precheck=_pin_precheck(lane, decision))
+            if p.pin_precheck is not None:
+                decision = Decision("refuse", p.pin_precheck, None, decision.changes)
     except _Stop as s:
         return lane.result(s.outcome, False, None)
     except Exception as e:  # noqa: BLE001 - nothing written yet: did_not_run, never escape
         lane.miss("unexpected_error", _exc(e))
         return lane.result("did_not_run", False, None)
-    if decision.verdict == "refuse" and lane.steps[-1].name == "pin_precheck":
+    if p.pin_precheck is not None:
         return lane.result("did_not_run", True, decision)  # the pre-check step carries the reason
     if decision.verdict != "apply":
         lane.step("decide", False, f"{decision.verdict}: {decision.reason}")

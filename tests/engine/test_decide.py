@@ -366,3 +366,49 @@ def test_non_bool_registry_flags_are_did_not_run(field, value):
     d = run([FOO], infos=[info])
     assert d.verdict == "did_not_run"
     assert d.reason == "registry facts malformed for foo-lib==1.2.3"
+
+
+# ------------------------------------------- plan 4 task 5: decide goes through a version scheme
+
+_REAL_DECIDE = decide
+
+
+@pytest.fixture(autouse=True)
+def _same_under_pep440(monkeypatch):
+    """Every test in this module also runs decide(..., scheme=PEP440) on the same inputs and
+    checks it equals the default: the pip behaviour is unchanged by the scheme argument."""
+    from autohotfix.versions.scheme import PEP440
+
+    def both(*a, **k):
+        if "scheme" in k:  # the test chose its own scheme
+            return _REAL_DECIDE(*a, **k)
+        try:
+            want = _REAL_DECIDE(*a, **k)
+        except Exception as e:
+            with pytest.raises(type(e)):
+                _REAL_DECIDE(*a, **k, scheme=PEP440)
+            raise
+        assert _REAL_DECIDE(*a, **k, scheme=PEP440) == want
+        return want
+
+    monkeypatch.setitem(globals(), "decide", both)
+
+
+def test_a_scheme_where_every_bump_is_major_refuses_major():
+    """decision 0007 through the scheme: the major test is the scheme's, not PEP 440's."""
+    from autohotfix.versions import Version, normalize_name
+    from autohotfix.versions.scheme import Scheme
+
+    every = Scheme("every-major", Version.parse, lambda old, new: True, normalize_name)
+    d = run([FOO], scheme=every)
+    assert (d.verdict, d.reason) == ("refuse", "major foo-lib")
+    assert run([FOO]).verdict == "apply"
+
+
+def test_scheme_parse_errors_are_value_errors():
+    """The interface: a scheme's parse errors are ValueError subclasses."""
+    from autohotfix.versions.scheme import PEP440
+
+    with pytest.raises(ValueError):
+        PEP440.parse("not a version")
+    assert PEP440.name == "pep440"

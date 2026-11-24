@@ -5,8 +5,11 @@
 No I/O and no clock reads: `now` is passed in.
 
 Facts contract: a mapping of (name, version) -> ReleaseInfo | LookupFailed. Keys are
-canonicalised (PEP 503 name, parsed version, so 1.2 == 1.2.0); a fact's own name/version must
-match its key; one change per package (duplicates are did_not_run).
+canonicalised (normalised name, parsed version, so 1.2 == 1.2.0); a fact's own name/version
+must match its key; one change per package (duplicates are did_not_run).
+
+Every parse, name normalisation and major test goes through `scheme` (default PEP 440, the
+pip lane); a scheme's parse errors are ValueError subclasses.
 """
 
 from __future__ import annotations
@@ -14,10 +17,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from autohotfix.registry.pypi import LookupFailed, ReleaseInfo
-from autohotfix.versions import InvalidVersion, Version, is_major_bump, normalize_name
+from autohotfix.versions.scheme import PEP440, Scheme
 
 Verdict = Literal["apply", "wait", "refuse", "hold", "did_not_run"]
 
@@ -54,30 +57,26 @@ class Decision:
 class _C:
     change: Change
     name: str  # normalised
-    old: Version | None
-    new: Version
-
-
-def _parse(v: str) -> Version:
-    return Version.parse(v)
+    old: Any  # a parsed version of the scheme, or None
+    new: Any
 
 
 def _prepare(
-    changes: tuple[Change, ...],
-) -> tuple[list[_C], list[str], list[Change], dict[str, list[str]], dict[str, Version]]:
+    changes: tuple[Change, ...], s: Scheme
+) -> tuple[list[_C], list[str], list[Change], dict[str, list[str]], dict[str, Any]]:
     """Returns (parsed non-no-op changes, unparseable messages, kept changes,
     conflicting versions per duplicated normalised name, no-op name -> version)."""
     good: list[_C] = []
     bad: list[str] = []
     kept: list[Change] = []
-    noops: dict[str, Version] = {}
+    noops: dict[str, Any] = {}
     seen: dict[str, list[str]] = {}
     for c in changes:
         try:
-            name = normalize_name(c.name)
-            new = _parse(c.new)
-            old = None if c.old is None else _parse(c.old)
-        except (ValueError, InvalidVersion, TypeError):
+            name = s.normalize_name(c.name)
+            new = s.parse(c.new)
+            old = None if c.old is None else s.parse(c.old)
+        except (ValueError, TypeError):
             bad.append(f"{c.name} ({c.old!r} -> {c.new!r})")
             kept.append(c)
             continue
@@ -91,9 +90,9 @@ def _prepare(
     return good, bad, kept, dups, noops
 
 
-def _sort_key(c: Change) -> str:
+def _sort_key(c: Change, s: Scheme) -> str:
     try:
-        return normalize_name(c.name)
+        return s.normalize_name(c.name)
     except ValueError:
         return c.name.lower()
 
@@ -111,6 +110,7 @@ def decide(
     waivers: Waivers,
     held: str | None = None,
     blocked_by: str | None = None,
+    scheme: Scheme = PEP440,
 ) -> Decision:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -122,8 +122,9 @@ def decide(
     ):
         raise ValueError("min_age_h must be an int in 1..8760")
 
-    good, bad, kept, dups, noops = _prepare(changes)
-    out = tuple(sorted(kept, key=lambda c: (_sort_key(c), c.new)))
+    s = scheme
+    good, bad, kept, dups, noops = _prepare(changes, s)
+    out = tuple(sorted(kept, key=lambda c: (_sort_key(c, s), c.new)))
 
     def d(verdict: Verdict, reason: str, eligible_at: datetime | None = None) -> Decision:
         return Decision(verdict, reason, eligible_at, out)
@@ -132,15 +133,15 @@ def decide(
         return d("hold", held or "held: (no reason given)")
     if blocked_by:
         return d("hold", f"blocked by {blocked_by}")
-    named: dict[str, Version] = {}
+    named: dict[str, Any] = {}
     try:
         clash: list[str] = []
         for n, v in row.named:
-            key = normalize_name(n)
+            key = s.normalize_name(n)
             if key in named:
                 clash.append(key)
-            named[key] = _parse(v)
-    except (ValueError, InvalidVersion, TypeError):
+            named[key] = s.parse(v)
+    except (ValueError, TypeError):
         return d("did_not_run", "unparseable version or name in the row's named packages")
     if clash:
         return d("did_not_run", f"conflicting named targets for {_names(sorted(set(clash)))}")
@@ -158,14 +159,14 @@ def decide(
     good.sort(key=lambda c: c.name)
 
     # Facts are canonicalised: key (normalised name, parsed version).
-    view: dict[tuple[str, Version], object] = {}
+    view: dict[tuple[str, Any], object] = {}
     try:
         for (fn, fv), fact in facts.items():
-            k = (normalize_name(fn), _parse(fv))
+            k = (s.normalize_name(fn), s.parse(fv))
             if k in view:
                 return d("did_not_run", f"conflicting registry facts for {k[0]}=={k[1]}")
             view[k] = fact
-    except (ValueError, InvalidVersion, TypeError):
+    except (ValueError, TypeError):
         return d("did_not_run", "unparseable key in registry facts")
 
     # 0004: every needed fact must be present and a real answer.
@@ -179,8 +180,8 @@ def decide(
             missing.append(f"{c.name}=={c.new}")
         elif isinstance(f, (ReleaseInfo, LookupFailed)):
             try:
-                same = normalize_name(f.name) == c.name and _parse(f.version) == c.new
-            except (ValueError, InvalidVersion, TypeError):
+                same = s.normalize_name(f.name) == c.name and s.parse(f.version) == c.new
+            except (ValueError, TypeError):
                 same = False
             if not same:
                 invalid.append(f"{c.name}=={c.new}")
@@ -243,7 +244,7 @@ def decide(
     majors = [
         c.name
         for c in good
-        if c.old is not None and c.name in named and is_major_bump(c.old, c.new)
+        if c.old is not None and c.name in named and s.is_major_bump(c.old, c.new)
     ]
     if majors and not waivers.allow_major:
         return d("refuse", f"major {_names(majors)}")
@@ -251,7 +252,7 @@ def decide(
     nested = [
         c.name
         for c in good
-        if c.old is not None and c.name not in named and is_major_bump(c.old, c.new)
+        if c.old is not None and c.name not in named and s.is_major_bump(c.old, c.new)
     ]
     if nested:
         return d("refuse", f"nested major {_names(nested)}")

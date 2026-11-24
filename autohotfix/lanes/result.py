@@ -42,3 +42,12 @@ class LaneResult:
     # Holds dicts, so it can never be hashed. Said explicitly: a frozen dataclass would
     # otherwise generate a __hash__ that only fails when called.
     __hash__ = None  # type: ignore[assignment]
+
+
+@dataclass(frozen=True)
+class RollbackResult:
+    """A lane's rollback (decision 0022): ok only when proven (0026)."""
+
+    ok: bool
+    all_checks_ran: bool
+    steps: tuple[Step, ...]

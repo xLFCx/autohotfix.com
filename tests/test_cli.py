@@ -902,7 +902,8 @@ def test_change_started_row_precedes_the_change_row_and_holds_nothing(env, capsy
         kinds = [(r.kind, r.payload) for r in s.ledger() if r.kind.startswith("change_")]
     finally:
         s.close()
-    assert kinds[0] == ("change_started", {"host": "web1", "tag": "run-7", "tree": TREE})
+    start = {"host": "web1", "tag": "run-7", "tree": TREE, "lane": "pip"}  # plan 4 task 5
+    assert kinds[0] == ("change_started", start)
     assert [k for k, _ in kinds] == ["change_started", "change_pip"]
     code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
     assert code == 0 and json.loads(out) == []
@@ -975,3 +976,22 @@ def test_pickup_unit_comes_from_the_pickup_result_not_the_position(env, capsys, 
     assert code == 0
     (got,) = json.loads(out)["pickups"]
     assert got["unit"] == "site.service"
+
+
+def test_npm_lane_is_parsed_but_not_available_yet(env, capsys):
+    """Plan 4 task 5: `lane npm` exists in the parser; until the npm lane is wired it is a
+    clear one-line refusal (exit 2), never a traceback, and nothing runs or is recorded."""
+    argv = env.argv()
+    argv[1] = "npm"
+    code, out, err = _run_argv(argv, capsys)
+    assert code == 2 and out == ""
+    assert "lane npm is not available yet" in err and "Traceback" not in err
+    assert len(err.strip().splitlines()) == 1
+    assert env.runner.calls == []
+    assert env.rows() == [] and _ledger(env, "change_started") == []
+
+
+def _run_argv(argv, capsys):
+    code = cli.main(argv)
+    out, err = capsys.readouterr()
+    return code, out, err

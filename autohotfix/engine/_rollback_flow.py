@@ -21,8 +21,8 @@ from dataclasses import dataclass, replace
 
 from autohotfix.config.access import health_for
 from autohotfix.config.model import Config, Host, Tree, Unit
-from autohotfix.lanes.pip import RollbackResult, rollback_pip
-from autohotfix.lanes.result import LaneResult, Step
+from autohotfix.lanes.protocol import Lane
+from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.pickup.probe import ProbeFailed, UnitState, probe_unit
 from autohotfix.pickup.run import PickupPlan, PickupResult, run_pickup
 from autohotfix.target.runner import Runner
@@ -38,6 +38,7 @@ class Ctx:
     tree: Tree
     sleep: Callable[[float], None]
     clock: Callable[[], float]
+    lane: Lane
 
 
 def _exc(e: BaseException) -> str:
@@ -56,8 +57,8 @@ def rollback_and_reverify(
     """Returns (proven ok, all checks ran, steps)."""
     steps = [Step(CAUSE, False, cause)]
     try:
-        rb = rollback_pip(ctx.runner, ctx.tree, res)
-    except Exception as e:  # noqa: BLE001 - rollback_pip never raises; belt and braces
+        rb = ctx.lane.rollback(ctx.runner, ctx.tree, res)
+    except Exception as e:  # noqa: BLE001 - a lane rollback never raises; belt and braces
         rb = RollbackResult(False, False, (Step("rollback", False, _exc(e)),))
     steps += rb.steps
     ok, ran = rb.ok, rb.all_checks_ran

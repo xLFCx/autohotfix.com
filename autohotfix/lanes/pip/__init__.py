@@ -14,6 +14,8 @@ An unexpected exception never escapes: did_not_run before the backup is sent, fa
 Layout: `_lane` (shared run state, `call`, steps), `_preview` (venv, fingerprints, plan,
 decide phase; writes nothing), `_write` (backup -> install -> verify -> dependency check ->
 pin sync -> drift), `_deps` (the range check of decision 0009 and `pip check`, decision 0020).
+The shared run state (`_Lane`) is `lanes._common`. `PIP_LANE` is this lane behind the lane
+protocol (`lanes.protocol.Lane`) that `engine.change.run_change` drives.
 """
 
 from __future__ import annotations
@@ -22,18 +24,21 @@ import re
 from datetime import datetime
 
 from autohotfix.config.model import Tree
-from autohotfix.engine.decide import Change, Row, Waivers
+from autohotfix.engine.decide import Change, Decision, Row, Waivers
+from autohotfix.lanes._common import _exc, _Lane, _Stop
 from autohotfix.lanes._snippets import FINGERPRINT_SNIPPET
-from autohotfix.lanes.pip._lane import _exc, _Lane, _Stop
+from autohotfix.lanes.pip._deps import real_changes
 from autohotfix.lanes.pip._preview import _decide_phase, plan
-from autohotfix.lanes.pip._rollback import RollbackResult, rollback_pip
+from autohotfix.lanes.pip._rollback import rollback_pip
 from autohotfix.lanes.pip._write import write
-from autohotfix.lanes.result import LaneResult
+from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.registry import Fetcher
 from autohotfix.target.runner import Runner
+from autohotfix.versions.scheme import PEP440, Scheme
 
 __all__ = [
     "FINGERPRINT_SNIPPET",
+    "PIP_LANE",
     "PlanFailed",
     "RollbackResult",
     "apply_pip",
@@ -49,7 +54,8 @@ class PlanFailed(Exception):
     """plan_pip could not produce a trustworthy plan; `.result` says why and how."""
 
     def __init__(self, result: LaneResult) -> None:
-        super().__init__(result.steps[-1].detail if result.steps else result.outcome)
+        failed = [s.detail for s in result.steps if not s.ok]
+        super().__init__(failed[-1] if failed else result.outcome)
         self.result = result
 
 
@@ -117,3 +123,54 @@ def apply_pip(
     if isinstance(out, LaneResult):
         return out
     return write(lane, out[0], out[1], now, tag)
+
+
+class _PipLane:
+    """The pip lane behind the lane protocol. Each method looks its function up in this
+    module when called, so the module-level names stay the one place to find (or replace)
+    them."""
+
+    kind = "pip"
+    scheme: Scheme = PEP440
+
+    def preview(
+        self,
+        runner: Runner,
+        tree: Tree,
+        row: Row,
+        fetcher: Fetcher,
+        now: datetime,
+        min_age_h: int,
+        waivers: Waivers,
+    ) -> LaneResult:
+        return preview_pip(runner, tree, row, fetcher, now, min_age_h, waivers)
+
+    def apply(
+        self,
+        runner: Runner,
+        tree: Tree,
+        row: Row,
+        fetcher: Fetcher,
+        now: datetime,
+        min_age_h: int,
+        waivers: Waivers,
+        tag: str,
+    ) -> LaneResult:
+        return apply_pip(runner, tree, row, fetcher, now, min_age_h, waivers, tag)
+
+    def rollback(self, runner: Runner, tree: Tree, res: LaneResult) -> RollbackResult:
+        return rollback_pip(runner, tree, res)
+
+    def changed_names(self, decision: Decision | None) -> frozenset[str]:
+        """PEP 503 names of the real (non-no-op) changes; a name that does not normalise is
+        kept as written."""
+        out: set[str] = set()
+        for c in real_changes(decision.changes if decision is not None else ()):
+            try:
+                out.add(self.scheme.normalize_name(c.name))
+            except ValueError:
+                out.add(c.name)
+        return frozenset(out)
+
+
+PIP_LANE = _PipLane()

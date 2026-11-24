@@ -15,24 +15,17 @@ even when no package changed (pin sync may have rewritten the manifest).
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
 
 from autohotfix.config.model import Tree
 from autohotfix.engine.decide import Change
+from autohotfix.lanes._common import _exc, _Lane, _short, _Stop
 from autohotfix.lanes._pipparse import same_version
-from autohotfix.lanes.pip._lane import _PIP_QUIET, _exc, _Lane, _short, _Stop
+from autohotfix.lanes.pip._consts import _PIP_QUIET
 from autohotfix.lanes.pip._preview import _venv, fingerprint
-from autohotfix.lanes.result import LaneResult, Step
+from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.target.runner import Runner
 
 _T_ROLLBACK = 600.0
-
-
-@dataclass(frozen=True)
-class RollbackResult:
-    ok: bool
-    all_checks_ran: bool
-    steps: tuple[Step, ...]
 
 
 def _real(changes: tuple[Change, ...]) -> list[Change]:
