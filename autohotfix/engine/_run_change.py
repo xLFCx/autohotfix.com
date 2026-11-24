@@ -10,25 +10,44 @@ then `change_<lane>` (engine/payload.py). After each change the breaker is read 
 tripped/set, or unreadable, stops every later change of the run. A change that
 leaves the host held stops the host's later changes; one that needs a person stops its
 tree's (decision 0023). A failure to record after a possible write is failed (0021, 0040).
+
+Before each change the host's pause (0033) and open hold (0026) are read again: paused or
+held stops that host's later rows; unreadable stops the run (final review I2). Each change
+gets `may_disrupt` (decision 0029, final review I1): False for an `apply_now` row, and for
+the `apply_in_window` row the deploy window read again right before it; a change refused
+for a restart outside the window becomes `outside_window` with the next window start.
+Tags are `run-<UTC stamp>-<pid>-<n>`, n unique in the process (final review M3).
 """
 
 from __future__ import annotations
 
+import itertools
+import os
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 
 from autohotfix.config.model import Config
+from autohotfix.config.window import in_window, next_window_start
+from autohotfix.engine._prewrite import OUTSIDE_WINDOW
 from autohotfix.engine._run_plan import HostPlan
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import apply_payload, broken_payload, refusal
 from autohotfix.engine.record import record_hold, record_result, record_start
 from autohotfix.engine.schedule import RowPlan, Status
-from autohotfix.state.controls import kill_switch
+from autohotfix.state.controls import kill_switch, paused
+from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import breaker, record_breaker_trip
 from autohotfix.state.store import Store
 
 # A scheduler run waives nothing (decision 0011): the same shape `lane` records.
 WAIVERS = {"allow_new": False, "allow_major": False, "by": None, "reason": None}
+# Change numbers are unique per process, so two runs in one second never share a tag (M3).
+_SEQ = itertools.count(1)
+
+
+def tag_base(now: datetime) -> str:
+    """`run-<UTC stamp>-<pid>`; `_one` appends `-<n>` (within the lanes' TAG_RE)."""
+    return f"run-{now.astimezone(UTC):%Y%m%d%H%M%S}-{os.getpid()}"
 
 
 @dataclass(frozen=True)
@@ -69,12 +88,17 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
     )  # stable: apply_now rows keep their order
     out = [r for r in placed if r.status not in order]
     held = ""
+    stopped: tuple[Status, str] | None = None  # this host only: paused or held meanwhile
     trees: dict[str, str] = {}
     for r in todo:
         if st.stop is None:  # another writer may have tripped or set them meanwhile
             check_stops(store, cfg, ctx.now(), st, "before the next change")
+        if st.stop is None and stopped is None:
+            stopped = host_stop(store, cfg, host.id, ctx.now(), st)
         if st.stop is not None:
             out.append(unstarted(r, *st.stop))
+        elif stopped is not None:
+            out.append(unstarted(r, *stopped))
         elif held:
             out.append(unstarted(r, "held", held))
         elif r.tree in trees:
@@ -90,6 +114,22 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
     return out
 
 
+def host_stop(store: Store, cfg: Config, host_id: str, now: datetime, st: RunState):
+    """The host's pause (0033) and open hold (0026), read again before each change (final
+    review I2). Unreadable: did_not_run for the whole run (st.stop), never "not set"."""
+    try:
+        pause = paused(cfg, store, host_id, now)
+        hold = open_holds(store).get(host_id)
+    except Exception as e:  # noqa: BLE001 - cannot prove nothing is set: stop writing
+        st.stop = ("did_not_run", f"cannot read the pause or hold before a change: {_exc(e)}")
+        return None
+    if pause:
+        return ("paused", f"{pause} (decision 0033)")
+    if hold is not None:
+        return ("held", f"host held since {hold.since}: {hold.reason} (decision 0026)")
+    return None
+
+
 def _ran(st: RunState) -> bool:
     return st.changes[-1].all_checks_ran
 
@@ -97,7 +137,10 @@ def _ran(st: RunState) -> bool:
 def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan):
     tree, lane = plan.trees[r.tree]
     st.n += 1
-    tag = f"{st.tag_base}-{st.n}"
+    tag = f"{st.tag_base}-{next(_SEQ)}"
+    # decision 0029, final review I1: an apply_now row never restarts; the window row only
+    # while the deploy window is still open, read again right before this change.
+    may_disrupt = r.status == "apply_in_window" and in_window(host.windows, "deploy", ctx.now())
     kind = f"change_{lane.kind}"
     wrote: list[bool] = []
 
@@ -111,6 +154,7 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
         res = ctx.change(
             lane, runner, cfg, host, tree, row, ctx.fetchers[lane.kind], ctx.now(), Waivers(),
             tag, sleep=ctx.sleep, clock=ctx.clock, on_write_start=on_start,
+            may_disrupt=may_disrupt,
         )  # fmt: skip
         p = apply_payload(res, tree.path, tag, host.id)
     except Exception as e:  # noqa: BLE001 - run_change never raises; the payload might
@@ -139,7 +183,12 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
     ran = p.get("all_checks_ran") is True
     st.changes.append(RunChange(host.id, tree.path, r.name, tag, outcome, ran))
     if outcome == "did_not_run":
-        why = f"change {tag} did not run: {p.get('refused') or 'see the change row'}"
+        refused_why = p.get("refused") or "see the change row"
+        why = f"change {tag} did not run: {refused_why}"
+        if not may_disrupt and str(refused_why).endswith(OUTSIDE_WINDOW):
+            nxt = next_window_start(host.windows, "deploy", ctx.now())
+            when = None if nxt is None else nxt.astimezone(UTC).isoformat(timespec="seconds")
+            return replace(r, status="outside_window", why=why, when=when), outcome, tag, None
         return replace(r, status="did_not_run", why=why, when=None), outcome, tag, None
     if outcome == "passed" and not ran:  # 0021: a check that could not run is never a pass
         st.failed.append(f"{host.id} {tag}: passed without every check run (needs a person)")

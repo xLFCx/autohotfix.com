@@ -1097,3 +1097,57 @@ def test_web_unsplittable_command_is_refused_before_any_write():
     assert res.outcome == "did_not_run" and res.all_checks_ran is True
     assert res.refused is not None and res.refused.startswith("web:apache: reload")
     assert _writes(r) == []
+
+
+# ---- final review I1: the deploy window is re-checked at the change (decision 0029)
+
+
+def test_restart_when_disruption_is_not_allowed_is_refused_before_any_write():
+    """Final review I1: a unit that came back active since the plan would be restarted;
+    with may_disrupt=False the change refuses before any write (self-closing did_not_run)."""
+    started: list[int] = []
+    config, host, tree = mk_cfg()
+    r = FakeRunner([*preflight(), *probe(), *preview()])
+    c = Clock()
+    res = run_pip_change(
+        r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
+        sleep=c.sleep, clock=c.now, on_write_start=lambda: started.append(1),
+        may_disrupt=False,
+    )  # fmt: skip
+    r.assert_done()
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.refused == f"would restart {UNIT} outside the deploy window (decision 0029)"
+    assert res.host_hold is False and res.rollback == "not_needed"
+    assert started == [] and _writes(r) == []
+
+
+def test_generic_run_change_honours_may_disrupt():
+    config, host, tree = mk_cfg()
+    r = FakeRunner([*preflight(), *probe(), *preview()])
+    c = Clock()
+    res = change_mod.run_change(
+        PIP_LANE, r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
+        sleep=c.sleep, clock=c.now, may_disrupt=False,
+    )  # fmt: skip
+    r.assert_done()
+    assert res.outcome == "did_not_run" and "outside the deploy window" in (res.refused or "")
+
+
+def test_no_restart_planned_still_runs_when_disruption_is_not_allowed():
+    """An inactive restart unit gets no pickup, so the change is not disruptive."""
+    config, host, tree = mk_cfg()
+    script = [
+        *preflight(),
+        *probe(active="inactive", pid=0),
+        *preview(),
+        *probe(active="inactive", pid=0),
+        *lane(),
+    ]
+    r = FakeRunner(script)
+    c = Clock()
+    res = run_pip_change(
+        r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
+        sleep=c.sleep, clock=c.now, may_disrupt=False,
+    )  # fmt: skip
+    r.assert_done()
+    assert res.outcome == "passed" and _restarts(r) == []

@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 
 from autohotfix.config.access import units_for
 from autohotfix.config.model import Config, Host, Tree
+from autohotfix.engine._prewrite import DISRUPTIVE
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import payload
 from autohotfix.engine.schedule import RowPlan, Status
@@ -27,8 +28,6 @@ from autohotfix.pickup.run import PickupRefused, plan_pickup
 from autohotfix.state.seen import Key
 from autohotfix.target.runner import Runner
 from autohotfix.versions.pick import pick_target
-
-DISRUPTIVE = frozenset({"restart", "drain"})
 
 
 @dataclass

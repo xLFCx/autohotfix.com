@@ -7,6 +7,8 @@ real config directory in tmp. Nothing contacts a host or the network."""
 from __future__ import annotations
 
 import json
+import os
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -16,6 +18,7 @@ from autohotfix.approve import bootstrap
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
 from autohotfix.engine.run import SUMMARY, RunCtx, exit_code, run_once
+from autohotfix.lanes._common import TAG_RE
 from autohotfix.lanes.protocol import InventoryFailed
 from autohotfix.lanes.result import LaneResult
 from autohotfix.pickup.probe import UnitState
@@ -369,7 +372,8 @@ def test_happy_path_one_non_disruptive_pip_row(mk):
     assert (row.status, row.target) == ("apply_now", "1.2.0")
     assert "no restart needed" in row.why and "newer 1.3.0 eligible at" in row.why
     tag = env.changes[0][4]
-    assert tag == "run-20261124120000-1"
+    assert re.fullmatch(rf"run-20261124120000-{os.getpid()}-[0-9]+", tag)
+    assert TAG_RE.fullmatch(tag)
     (start,) = env.rows("change_started")
     assert start.payload["tag"] == tag and start.payload["tree"] == APP
     (ch,) = env.rows("change_pip")
@@ -769,3 +773,119 @@ def test_kill_switch_set_mid_run_stops_the_later_hosts(mk):
     assert ("web2", "", "", "kill_switch") in _status(rep)
     assert rep.outcome == "did_not_run"
     assert _summary(env)["kill_switch"]["reason"] == "stop now"
+
+
+# ---- final review I1: may_disrupt at the change (decision 0029)
+
+
+def _window_doc():
+    return _doc([_host("web1", "192.0.2.10", [APP, SVC])])
+
+
+def _refusing_change(env, kws, clock=None, advance=None):
+    """A fake change that, like run_change, refuses a restart when may_disrupt is False."""
+    real = env._change
+
+    def change(lane, runner, cfg, host, tree, row, fetcher, now, waivers, tag, **kw):
+        kws.append((tree.path, kw.get("may_disrupt")))
+        if tree.path == SVC and kw.get("may_disrupt") is False:
+            why = f"would restart {UNIT} outside the deploy window (decision 0029)"
+            return ChangeResult("did_not_run", True, None, (), "not_needed", (), why, False)
+        res = real(lane, runner, cfg, host, tree, row, fetcher, now, waivers, tag, **kw)
+        if advance is not None:
+            clock[0] = advance
+        return res
+
+    return change
+
+
+def test_apply_now_rows_may_not_disrupt_and_the_window_row_may(mk):
+    env = mk(_window_doc())
+    _simple(env, ("alpha",), APP)
+    _simple(env, ("beta",), SVC)
+    kws: list = []
+    rep = env.run(change=_refusing_change(env, kws))
+    assert kws == [(APP, False), (SVC, True)]
+    assert ("web1", SVC, "beta", "apply_in_window") in _status(rep)
+
+
+def test_window_closing_before_the_disruptive_change_refuses_it(mk):
+    """Final review I1(b): the window is re-checked right before the apply_in_window change;
+    the apply_now change ran past 14:00, so the restart is refused and the row says when."""
+    env = mk(_window_doc())
+    _simple(env, ("alpha",), APP)
+    _simple(env, ("beta",), SVC)
+    clock = [NOW.replace(hour=13, minute=59)]
+    kws: list = []
+    change = _refusing_change(env, kws, clock, NOW.replace(hour=14, minute=10))
+    rep = env.run(change=change, now=lambda: clock[0])
+    assert kws == [(APP, False), (SVC, False)]
+    row = next(r for r in rep.rows if r.name == "beta")
+    assert row.status == "outside_window" and row.when == "2026-11-25T10:00:00+00:00"
+    assert "would restart" in row.why and "decision 0029" in row.why
+    (ch,) = [r for r in env.rows("change_pip") if r.payload["tree"] == SVC]
+    assert ch.payload["outcome"] == "did_not_run"
+    assert [r.payload["tree"] for r in env.rows("change_started")] == [APP]
+
+
+# ---- final review I2: a pause or hold set during a run stops that host's later changes
+
+
+def _then_append(env, kind, host, payload):
+    real = env._change
+
+    def change(*a, **k):
+        res = real(*a, **k)
+        env.append(kind, host, payload)
+        return res
+
+    return change
+
+
+def test_pause_set_between_two_changes_on_one_host_stops_the_second(mk):
+    """decision 0033: a pause read before each change, not only at the lock."""
+    env = mk()
+    _simple(env, ("alpha", "beta"))
+    until = (NOW + timedelta(hours=4)).isoformat()
+    change = _then_append(env, PAUSE, "web1", {"by": "op", "reason": "maint", "until": until})
+    rep = env.run(change=change)
+    assert [c[2] for c in env.changes] == ["alpha"]
+    row = next(r for r in rep.rows if r.name == "beta")
+    assert row.status == "paused" and "by op: maint" in row.why and "0033" in row.why
+
+
+def test_hold_set_between_two_changes_on_one_host_stops_the_second(mk):
+    """decision 0026: a hold opened by another writer mid-run is seen before each change."""
+    env = mk()
+    _simple(env, ("alpha", "beta"))
+    hold = {"host": "web1", "tag": "x", "reason": "rollback failed elsewhere"}
+    rep = env.run(change=_then_append(env, HOLD, "web1", hold))
+    assert [c[2] for c in env.changes] == ["alpha"]
+    row = next(r for r in rep.rows if r.name == "beta")
+    assert row.status == "held" and "rollback failed elsewhere" in row.why
+
+
+def test_unreadable_pause_between_two_changes_stops_the_run(mk):
+    """A control that cannot be read means do not write: did_not_run, nothing more starts."""
+    env = mk(_doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])]))
+    _simple(env, ("alpha", "beta"))
+    env.lane.inv[("web2", APP)] = {"alpha": "1.0.0"}
+    change = _then_append(env, PAUSE, "web1", {"by": "op", "reason": "r", "until": "soon"})
+    rep = env.run(change=change)
+    assert [c[2] for c in env.changes] == ["alpha"]
+    row = next(r for r in rep.rows if r.name == "beta")
+    assert row.status == "did_not_run" and "cannot read" in row.why
+    assert ("web2", "", "", "did_not_run") in _status(rep)
+
+
+# ---- final review M3: run tags never collide within one second
+
+
+def test_two_runs_in_the_same_second_use_different_tags(mk):
+    env = mk()
+    _simple(env)
+    env.run()
+    env.run()
+    tags = [c[4] for c in env.changes]
+    assert len(tags) == 2 and tags[0] != tags[1]
+    assert all(t.startswith(f"run-20261124120000-{os.getpid()}-") for t in tags)

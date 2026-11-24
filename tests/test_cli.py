@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -193,8 +194,9 @@ def test_passed_exits_0_with_one_json_object_and_a_ledger_row(env, capsys):
 
 
 def test_default_tag_is_cli_utc_timestamp(env, capsys):
-    """decision 0014: the backup name carries a tag; the default is cli-<UTC stamp>."""
-    tag = "cli-20261123120000"
+    """decision 0014: the backup name carries a tag; the default is cli-<UTC stamp>-<pid>
+    (final review M3: two runs in one second never share a tag)."""
+    tag = f"cli-20261123120000-{os.getpid()}"
     env.use(change(Script(Cmd(tag=tag))))
     a = env.argv()
     i = a.index("--tag")

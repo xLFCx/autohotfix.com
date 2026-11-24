@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from contextlib import ExitStack
@@ -153,7 +154,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
     except ConfigError as e:
         return 2, None, f"config: {e}"
     kind = f"lane_{lane.kind}_plan" if a.plan_only else f"change_{lane.kind}"
-    tag = a.tag or f"cli-{now:%Y%m%d%H%M%S}"
+    tag = a.tag or f"cli-{now:%Y%m%d%H%M%S}-{os.getpid()}"  # M3: unique per process
     hosts = [h for h in cfg.hosts if h.id == a.host]
     host = hosts[0] if hosts else None
     tree = next((t for t in host.trees if t.path == a.tree), None) if host else None

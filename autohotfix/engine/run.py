@@ -30,7 +30,7 @@ from pathlib import Path
 
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
-from autohotfix.engine._run_change import RunChange, RunState
+from autohotfix.engine._run_change import RunChange, RunState, tag_base
 from autohotfix.engine._run_host import host_row, run_host
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.schedule import RowPlan
@@ -114,7 +114,7 @@ def run_once(ctx: RunCtx) -> RunReport:
 
 def _run(ctx: RunCtx, store: Store) -> RunReport:
     now = ctx.now()
-    st = RunState(tag_base=f"run-{now:%Y%m%d%H%M%S}")
+    st = RunState(tag_base=tag_base(now))
     try:
         _, cfg = load_live(ctx.config_dir)
     except ConfigError as e:
