@@ -5,8 +5,8 @@ pause/hold/needs-human reads, the plan (`_run_plan`), `mark_seen`, `place`, and 
 
 - Key `D/<host_id>`: a regular file, mode 0600, owned by the running user; otherwise the
   host is did_not_run and no runner is made (decision 0044).
-- Inside the lock the kill switch is read again: set mid-run, it stops this and every
-  later host (decision 0034).
+- Inside the lock the kill switch and the breaker are read again: set or tripped mid-run
+  (by this run or another writer), they stop this and every later host (0025, 0034).
 - The lock (decision 0032) is taken before the hold check, so a hold opened by another
   writer is seen. A busy lock is `lock_busy`: nothing is read from or written to the host.
 - The changes: `_run_change.run_changes`.
@@ -22,11 +22,11 @@ from datetime import datetime
 from pathlib import Path
 
 from autohotfix.config.model import Config, Host
-from autohotfix.engine._run_change import WAIVERS, RunState, run_changes, unstarted
+from autohotfix.engine._run_change import WAIVERS, RunState, check_stops, run_changes, unstarted
 from autohotfix.engine._run_plan import HostPlan, plan_host
 from autohotfix.engine.record import record_result
 from autohotfix.engine.schedule import RowPlan, Status, place
-from autohotfix.state.controls import kill_switch, paused
+from autohotfix.state.controls import paused
 from autohotfix.state.holds import open_holds
 from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.needs_human import open_needs_human
@@ -87,18 +87,15 @@ def run_host(ctx, cfg: Config, host: Host, store: Store, st: RunState) -> list[R
 
 def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path):
     now = ctx.now()
+    check_stops(store, cfg, now, st, f"at the lock of {host.id}")
+    if st.stop is not None:
+        return [host_row(host.id, *st.stop)]
     try:
-        kill = kill_switch(store)  # an operator may set it while the run is going
         pause = paused(cfg, store, host.id, now)
         hold = open_holds(store).get(host.id)
         nh = [n for n in open_needs_human(store) if n.host == host.id]
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is set: no more writes
         st.stop = ("did_not_run", f"cannot read the controls mid-run: {_exc(e)}")
-        return [host_row(host.id, *st.stop)]
-    if kill is not None:
-        why = f"kill switch set since {kill.since} by {kill.by}: {kill.reason} (decision 0034)"
-        st.stop = ("kill_switch", why)
-        st.kill_switch = {"since": kill.since, "by": kill.by, "reason": kill.reason}
         return [host_row(host.id, *st.stop)]
     if pause:
         return [host_row(host.id, "paused", f"{pause} (decision 0033)")]

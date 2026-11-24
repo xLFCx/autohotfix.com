@@ -6,7 +6,8 @@ The `apply_now` rows, then the one `apply_in_window` row, each through the lane'
 (`run_change`) with exactly the ledger rows `lane` writes: `change_started` immediately
 before the first write, the hold row first when the rollback is not proven (decision 0026),
 then `change_<lane>` (engine/payload.py). After each change the breaker is read again
-(decision 0025): tripped, or unreadable, stops every later change of the run. A change that
+(decision 0025) and the kill switch (0034) are read again before and after each change:
+tripped/set, or unreadable, stops every later change of the run. A change that
 leaves the host held stops the host's later changes; one that needs a person stops its
 tree's (decision 0023). A failure to record after a possible write is failed (0021, 0040).
 """
@@ -22,6 +23,7 @@ from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import apply_payload, broken_payload, refusal
 from autohotfix.engine.record import record_hold, record_result, record_start
 from autohotfix.engine.schedule import RowPlan, Status
+from autohotfix.state.controls import kill_switch
 from autohotfix.state.needs_human import breaker, record_breaker_trip
 from autohotfix.state.store import Store
 
@@ -69,6 +71,8 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
     held = ""
     trees: dict[str, str] = {}
     for r in todo:
+        if st.stop is None:  # another writer may have tripped or set them meanwhile
+            check_stops(store, cfg, ctx.now(), st, "before the next change")
         if st.stop is not None:
             out.append(unstarted(r, *st.stop))
         elif held:
@@ -82,7 +86,7 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
                 trees[r.tree] = f"change {tag} on this tree needs a person (decision 0023)"
             if hold:
                 held = f"change {tag} left the host held: {hold} (decision 0026)"
-            _reread_breaker(store, cfg, ctx.now(), st, tag)
+            check_stops(store, cfg, ctx.now(), st, f"after change {tag}")
     return out
 
 
@@ -116,6 +120,11 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
             p = broken_payload(res or object(), kind, _exc(e), host.id, tag)[1]
             p.pop("_kind", None)
             p["tree"] = tree.path
+            if res is None:  # raised after its start: rollback state unknown (0026)
+                why = f"change {tag} raised after it started: {_exc(e)}; rollback state unknown"
+                p["host_hold"] = True
+                p["hold_reason"] = why
+                p["_hold"] = {"host": host.id, "tag": tag, "reason": why}
     p["waivers"] = WAIVERS
     hold = p.pop("_hold", None)
     outcome = p.get("outcome", "failed")
@@ -138,16 +147,25 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
     return replace(r, why=f"{r.why}; change {tag} {outcome}"), outcome, tag, hold_why
 
 
-def _reread_breaker(store: Store, cfg: Config, now: datetime, st: RunState, tag: str) -> None:
+def check_stops(store: Store, cfg: Config, now: datetime, st: RunState, when: str) -> None:
+    """Read the kill switch (0034) and the breaker (0025) again, failing closed: set or
+    tripped sets `st.stop` with that status, unreadable sets it to did_not_run. Either way
+    no further change starts in this run."""
     try:
+        kill = kill_switch(store)
         flag = breaker(store, cfg, now)
-    except Exception as e:  # noqa: BLE001 - cannot prove it is not tripped: stop writing
-        st.stop = ("did_not_run", f"cannot read the breaker after change {tag}: {_exc(e)}")
+    except Exception as e:  # noqa: BLE001 - cannot prove nothing is set: stop writing
+        st.stop = ("did_not_run", f"cannot read the kill switch or breaker {when}: {_exc(e)}")
+        return
+    if kill is not None:
+        st.kill_switch = {"since": kill.since, "by": kill.by, "reason": kill.reason}
+        why = f"kill switch set since {kill.since} by {kill.by}: {kill.reason} (decision 0034)"
+        st.stop = ("kill_switch", why)
         return
     if flag is None:
         return
     st.breaker = asdict(flag)
-    st.stop = ("breaker", f"breaker tripped after change {tag}: {flag.reason} (decision 0025)")
+    st.stop = ("breaker", f"breaker tripped {when}: {flag.reason} (decision 0025)")
     try:
         record_breaker_trip(store, cfg, now)
     except Exception as e:  # noqa: BLE001 - still stopped; the window keeps it tripped

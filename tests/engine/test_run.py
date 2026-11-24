@@ -20,7 +20,7 @@ from autohotfix.lanes.protocol import InventoryFailed
 from autohotfix.lanes.result import LaneResult
 from autohotfix.pickup.probe import UnitState
 from autohotfix.state.controls import KILL_SET, PAUSE
-from autohotfix.state.holds import HOLD
+from autohotfix.state.holds import HOLD, open_holds
 from autohotfix.state.lock import host_lock
 from autohotfix.state.store import Store
 from autohotfix.versions.scheme import PEP440
@@ -561,19 +561,100 @@ def test_host_hold_stops_the_rest_of_the_host(mk):
     assert kinds == [HOLD, "change_pip"] and exit_code(rep) == 1
 
 
-def test_change_that_raises_after_its_start_is_failed(mk):
-    """decision 0021: never did_not_run after a possible write."""
-    env = mk(_doc(breaker=LOOSE))
-    _simple(env)
+def test_change_that_raises_after_its_start_is_failed_and_holds_the_host(mk):
+    """decisions 0021, 0026: never did_not_run after a possible write; with no result the
+    rollback state is unknown, so the host is held (the hold row before the change row) and
+    no later change starts on it."""
+    env = mk(_doc([_host("web1", "192.0.2.10", [APP, OTHER])], LOOSE))
+    _simple(env, ("alpha",))
+    _simple(env, ("beta",), OTHER)
+    calls = []
 
     def change(lane, runner, cfg, host, tree, row, fetcher, now, waivers, tag, **kw):
+        calls.append(tag)
         kw["on_write_start"]()
         raise RuntimeError("boom")
 
     rep = env.run(change=change)
     assert rep.outcome == "failed" and exit_code(rep) == 1
+    assert len(calls) == 1
     (ch,) = env.rows("change_pip")
-    assert ch.payload["outcome"] == "failed" and "boom" in ch.payload["payload_error"]
+    p = ch.payload
+    assert p["outcome"] == "failed" and "boom" in p["payload_error"] and p["host_hold"] is True
+    kinds = [r.kind for r in env.rows() if r.kind in (HOLD, "change_pip")]
+    assert kinds == [HOLD, "change_pip"]
+    s = env.store()
+    try:
+        holds = open_holds(s)
+    finally:
+        s.close()
+    assert "raised after it started" in holds["web1"].reason
+    assert "rollback state unknown" in holds["web1"].reason
+    assert ("web1", OTHER, "beta", "held") in _status(rep)
+
+
+def test_breaker_tripped_by_another_writer_mid_run_stops_later_changes(mk):
+    """decision 0025, Review Focus 1/3: a needs-human result written by another writer while
+    this run is planning web2 trips the breaker; web2 starts no change."""
+    doc = _doc(
+        [_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])],
+        breaker={"needs_human": 1, "per_h": 24},
+    )
+    env = mk(doc)
+    _simple(env)
+    env.lane.inv[("web2", APP)] = {"examplepkg": "1.0.0"}
+    real = env.lane.direct_installed
+
+    def inventory(runner, tree):
+        if runner.host == "web2":  # another writer's failed change lands meanwhile
+            env.append("change_pip", "web9", {"outcome": "failed", "mode": "apply", "tag": "x"})
+        return real(runner, tree)
+
+    env.lane.direct_installed = inventory
+    rep = env.run()
+    assert [c[0] for c in env.changes] == ["web1"]
+    assert ("web2", APP, "examplepkg", "breaker") in _status(rep)
+    assert len(env.rows("breaker_tripped")) == 1
+
+
+def test_breaker_tripped_before_a_host_lock_stops_that_host(mk):
+    """decision 0025: the breaker is read inside each host's lock, before the runner is
+    made. web1 has nothing to change; the trip lands while it is inventoried."""
+    doc = _doc(
+        [_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])],
+        breaker={"needs_human": 1, "per_h": 24},
+    )
+    env = mk(doc)
+    _simple(env, versions={"1.0.0": OLD})  # web1 up to date
+    env.lane.inv[("web2", APP)] = {"examplepkg": "1.0.0"}
+    real = env.lane.direct_installed
+
+    def inventory(runner, tree):
+        if runner.host == "web1":
+            env.append("change_pip", "web9", {"outcome": "failed", "mode": "apply", "tag": "x"})
+        return real(runner, tree)
+
+    env.lane.direct_installed = inventory
+    rep = env.run()
+    assert env.changes == [] and env.made == ["web1"]
+    assert ("web2", "", "", "breaker") in _status(rep)
+
+
+def test_kill_switch_between_two_changes_on_one_host(mk):
+    """decision 0034: a kill switch set while a host's changes run stops the next change."""
+    env = mk()
+    _simple(env, ("alpha", "beta"))
+    real = env._change
+
+    def change(*a, **k):
+        res = real(*a, **k)
+        env.append(KILL_SET, None, {"by": "op", "reason": "stop now"})
+        return res
+
+    rep = env.run(change=change)
+    assert [c[2] for c in env.changes] == ["alpha"]
+    assert ("web1", APP, "beta", "kill_switch") in _status(rep)
+    assert _summary(env)["kill_switch"]["reason"] == "stop now"
 
 
 def test_every_row_has_a_why(mk):
@@ -631,8 +712,12 @@ def test_unreadable_breaker_after_a_change_stops_further_writes(mk, monkeypatch)
     _simple(env, ("alpha", "beta"))
     env.lane.inv[("web2", APP)] = {"alpha": "1.0.0"}
 
+    real = _run_change.breaker
+
     def unreadable(*a, **k):
-        raise RuntimeError("database is locked")
+        if env.changes:  # readable until the first change ran
+            raise RuntimeError("database is locked")
+        return real(*a, **k)
 
     monkeypatch.setattr(_run_change, "breaker", unreadable)
     rep = env.run()
