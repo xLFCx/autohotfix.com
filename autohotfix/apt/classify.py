@@ -9,7 +9,7 @@ from typing import Literal
 
 from autohotfix.apt.parse import AptUpgrade
 
-Verdict = Literal["auto", "reboot_work", "excluded", "origin_off"]
+Verdict = Literal["auto", "reboot_work", "excluded", "origin_off", "origin_unknown"]
 
 # Decision 0035: kernel, bootloader and microcode are reboot work, never automatic.
 REBOOT_WORK_PATTERNS: tuple[str, ...] = (
@@ -36,27 +36,27 @@ def is_risky_name(name: str) -> bool:
     return _matches(name, RISKY_NAMES)
 
 
-def _origin_labels(origin: str) -> set[str]:
-    """`Debian:12/stable, Docker CE:bookworm` -> {'Debian', 'Docker CE'}."""
-    return {part.strip().split(":", 1)[0] for part in origin.split(",") if part.strip()}
-
-
 def classify(
     up: AptUpgrade,
     *,
     exclude: tuple[str, ...],
     origins_off: tuple[str, ...],
     pve_node: bool,
+    origins: frozenset[str] | None,
 ) -> Verdict:
     """0035 first (a safety rule no config can lift), then config exclusions.
 
-    An upgrade offered by several origins is `origin_off` when ANY of them is
-    switched off: the person said not to take from that origin.
+    ``origins``: the apt Origin (``o=``) and Label (``l=``) of every package file offering
+    the new version (`apt.policy`), None when that could not be read: `origin_unknown`,
+    never automatic. An upgrade offered by several files is `origin_off` when ANY of their
+    Origins or Labels is switched off: the person said not to take from there.
     """
     if _matches(up.name, REBOOT_WORK_PATTERNS) or (pve_node and up.name in PVE_NODE_PACKAGES):
         return "reboot_work"
     if _matches(up.name, exclude):
         return "excluded"
-    if _origin_labels(up.origin) & set(origins_off):
+    if origins is None:
+        return "origin_unknown"
+    if origins & set(origins_off):
         return "origin_off"
     return "auto"

@@ -9,6 +9,19 @@ services left running on stale libraries, and kernel reboots.
 
 > Status: early. The code is being prepared for public release.
 
+## Configuration: apt
+
+Per host, the `apt` block:
+
+```json
+"apt": {"enabled": true, "exclude": ["examplepkg*"], "origins_off": ["examplevendor"]}
+```
+
+- `origins_off` lists apt **Origins or Labels**: the `o=` or `l=` value of a package
+  file in `apt-cache policy`. An upgrade offered by a file whose Origin or Label is
+  listed is never applied. An upgrade whose Origin and Label cannot be read is never
+  applied automatically either.
+
 ## License
 
 Copyright (C) 2026 GIGDATA LLC (d/b/a Lake Forest Computer)

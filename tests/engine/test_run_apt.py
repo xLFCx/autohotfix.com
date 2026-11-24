@@ -343,6 +343,7 @@ def test_final_row_statuses_from_the_plan(mk):
         AptRow(_up("examplehold", "", ""), "held_back", "held back by apt"),
         AptRow(_up("examplenew", "", ""), "new", "upgrade would install/remove packages: x"),
         AptRow(_up("examplephase", "", ""), "deferred", "phased update not offered yet"),
+        AptRow(_up("exampleunk"), "origin_unknown", "origin unknown: no Origin or Label"),
     ]
     rep = env.run(apt=FakeApt(rows).fns())
     assert _apt_rows(rep) == [
@@ -352,6 +353,7 @@ def test_final_row_statuses_from_the_plan(mk):
         ("examplehold", "needs_you"),
         ("examplenew", "needs_you"),
         ("examplephase", "wait"),
+        ("exampleunk", "needs_you"),
     ]
     assert _row(rep, "examplephase").why == "phased update not offered to this host yet"
     assert _row(rep, "examplehold").installed is None

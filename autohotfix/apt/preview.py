@@ -14,18 +14,21 @@ from typing import Literal
 
 from autohotfix.apt.classify import classify, is_risky_name
 from autohotfix.apt.parse import AptUpgrade
+from autohotfix.apt.policy import candidate_origins
 from autohotfix.apt.probe import pve_node, refresh_index, rollback_copy, ships_services, simulate
 from autohotfix.config.model import Host
 from autohotfix.lanes.result import Step
 from autohotfix.target.runner import Runner
 
 Status = Literal[
-    "auto", "risky", "reboot_work", "excluded", "origin_off", "held_back", "deferred", "new"
-]
+    "auto", "risky", "reboot_work", "excluded", "origin_off", "origin_unknown", "held_back",
+    "deferred", "new",
+]  # fmt: skip
 
 _WHY = {
     "reboot_work": "kernel/bootloader/microcode: reboot work, not automatic",
     "excluded": "excluded by config",
+    "origin_unknown": "origin unknown: apt-cache policy names no Origin or Label for it",
 }
 
 
@@ -71,17 +74,20 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
         ]
         return AptPlan(tuple(rows), refreshed, node)
 
+    origins = candidate_origins(runner, {u.qualified: u.new for u in sim.upgrades})
     verdicts = [
-        (u, classify(u, exclude=host.apt.exclude, origins_off=host.apt.origins_off, pve_node=node))
+        (u, classify(u, exclude=host.apt.exclude, origins_off=host.apt.origins_off,
+                     pve_node=node, origins=origins[u.qualified]))
         for u in sim.upgrades
-    ]
+    ]  # fmt: skip
     auto = [u for u, v in verdicts if v == "auto"]
     ships = ships_services(runner, [u.qualified for u in auto]) if auto else {}
 
     rows: list[AptRow] = []
     for up, verdict in verdicts:
         if verdict == "origin_off":
-            rows.append(AptRow(up, verdict, f"origin {up.origin} switched off"))
+            off = sorted((origins[up.qualified] or frozenset()) & set(host.apt.origins_off))
+            rows.append(AptRow(up, verdict, f"origin {', '.join(off)} switched off"))
         elif verdict != "auto":
             rows.append(AptRow(up, verdict, _WHY[verdict]))
         else:

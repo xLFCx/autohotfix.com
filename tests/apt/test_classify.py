@@ -10,12 +10,14 @@ from autohotfix.apt.classify import classify, is_risky_name
 from autohotfix.apt.parse import AptUpgrade
 
 
-def up(name: str, origin: str = "Debian:12/stable") -> AptUpgrade:
-    return AptUpgrade(name, "1.0-1", "1.0-2", "amd64", origin)
+def up(name: str) -> AptUpgrade:
+    return AptUpgrade(name, "1.0-1", "1.0-2", "amd64", "Debian:12/stable")
 
 
-def cl(name: str, *, exclude=(), origins_off=(), pve_node=False, origin="Debian:12/stable") -> str:
-    return classify(up(name, origin), exclude=exclude, origins_off=origins_off, pve_node=pve_node)
+def cl(name: str, *, exclude=(), origins_off=(), pve_node=False, origins=("Debian",)) -> str:
+    o = None if origins is None else frozenset(origins)
+    return classify(up(name), exclude=exclude, origins_off=origins_off, pve_node=pve_node,
+                    origins=o)  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -67,13 +69,20 @@ def test_exclude_globs_and_exact_names():
 
 
 def test_origins_off_matches_label_of_any_origin():
-    assert cl("x-app", origins_off=("Docker CE",), origin="Docker CE:bookworm") == "origin_off"
-    assert (
-        cl("x-app", origins_off=("Docker CE",), origin="Debian:12/stable, Docker CE:bookworm")
-        == "origin_off"
-    )
-    assert cl("x-app", origins_off=("Docker CE",), origin="Debian:12/stable") == "auto"
-    assert cl("x-app", origins_off=("Docker",), origin="Docker CE:bookworm") == "auto"
+    assert cl("x-app", origins_off=("Docker CE",), origins=("Docker CE",)) == "origin_off"
+    assert cl("x-app", origins_off=("Docker CE",), origins=("Debian", "Docker CE")) == "origin_off"
+    assert cl("x-app", origins_off=("Docker CE",), origins=("Debian",)) == "auto"
+    assert cl("x-app", origins_off=("Docker",), origins=("Docker CE",)) == "auto"
+
+
+def test_origins_off_matches_origin_or_label_and_unknown_is_never_auto():
+    """I2: a repo with no Label is switched off by its Origin (o=); one whose origin could
+    not be read is origin_unknown even with nothing switched off."""
+    assert cl("x-app", origins_off=("examplevendor",), origins=("examplevendor",)) == "origin_off"
+    assert cl("x-app", origins=None) == "origin_unknown"
+    assert cl("x-app", origins_off=("Debian",), origins=None) == "origin_unknown"
+    assert cl("linux-image-6.1", origins=None) == "reboot_work"
+    assert cl("x-app", exclude=("x-*",), origins=None) == "excluded"
 
 
 def test_exclude_wins_over_origin_off():
@@ -112,7 +121,7 @@ def test_0036_ordinary_names_are_not_risky(name):
 
 
 def test_origins_off_matches_each_label_of_a_real_multi_origin():
-    origin = "Debian-Security:13/stable-security, Debian:13.8/stable"
-    assert cl("x-app", origins_off=("Debian",), origin=origin) == "origin_off"
-    assert cl("x-app", origins_off=("Debian-Security",), origin=origin) == "origin_off"
-    assert cl("x-app", origins_off=("Other",), origin=origin) == "auto"
+    origins = ("Debian-Security", "Debian")
+    assert cl("x-app", origins_off=("Debian",), origins=origins) == "origin_off"
+    assert cl("x-app", origins_off=("Debian-Security",), origins=origins) == "origin_off"
+    assert cl("x-app", origins_off=("Other",), origins=origins) == "auto"

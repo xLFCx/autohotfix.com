@@ -41,6 +41,31 @@ def head(sim):
     ]
 
 
+SEC = "http://deb.example.org/debian-security trixie-security/main amd64 Packages"
+VENDOR = "https://pkg.example.com/repo any/main amd64 Packages"
+NOREL = "https://nolabel.example.com/repo stable/main amd64 Packages"
+FILES = (
+    "Package files:\n 100 /var/lib/dpkg/status\n     release a=now\n"
+    f" 500 {SEC}\n     release v=13,o=Debian,a=stable-security,l=Debian-Security,c=main\n"
+    f" 500 {VENDOR}\n     release o=examplevendor,n=any,c=main,b=amd64\n"
+    f" 500 {NOREL}\n     release a=stable,c=main\n"
+)
+
+
+def policy(*names, src=None, new="1.0-2"):
+    """The two `apt-cache policy` calls; every name offered from SEC unless ``src`` says."""
+    src = src or {}
+    blocks = "".join(
+        f"{n}:\n  Installed: 1.0-1\n  Candidate: {new}\n  Version table:\n     {new} 500\n"
+        f"        500 {src.get(n, SEC)}\n *** 1.0-1 100\n        100 /var/lib/dpkg/status\n"
+        for n in names
+    )
+    return [
+        step(["apt-cache", "policy"], res(0, FILES)),
+        step(["apt-cache", "policy", "--", *names], res(0, blocks)),
+    ]
+
+
 def deb(name, old="1.0-1"):
     return f"{ARCHIVES}/{name}_{old}_amd64.deb"
 
@@ -78,8 +103,11 @@ def test_mixed_plan():
         + "The following packages have been kept back:\n  examplekept\n"
         + "The following upgrades have been deferred due to phasing:\n  examplephased\n"
     )
+    names = ["curl", "examplesvc", "libc6", "linux-image-6.1.0-28-amd64", "exampleorphan",
+             "examplebanned"]  # fmt: skip
     r = FakeRunner(
         head(sim)
+        + policy(*names)
         + [dpkg_l("curl"), dpkg_l("examplesvc", True), dpkg_l("libc6"), dpkg_l("exampleorphan")]
         + [have("curl"), have("examplesvc"), have("libc6")]
         + no_copy("exampleorphan")
@@ -119,3 +147,24 @@ def test_refresh_busy_propagates():
     r = FakeRunner([step(["apt-get", "update", "-q"], err)])
     with pytest.raises(AptBusy):
         apt_plan(r, host())
+
+
+def test_origins_off_matches_the_origin_of_a_repo_with_no_label():
+    """I2: `origins_off` matches apt's Origin (o=) as well as its Label (l=); a candidate
+    whose policy block names neither is origin_unknown, never auto."""
+    sim = inst("exampletool") + inst("examplebare") + inst("curl")
+    r = FakeRunner(
+        head(sim)
+        + policy("exampletool", "examplebare", "curl", src={"exampletool": VENDOR,
+                                                           "examplebare": NOREL})
+        + [dpkg_l("curl"), have("curl")]
+    )  # fmt: skip
+    h = SimpleNamespace(apt=Apt(True, (), ("examplevendor",)))
+    plan = apt_plan(r, h)
+    r.assert_done()
+    got = {row.up.name: row for row in plan.rows}
+    assert got["exampletool"].status == "origin_off"
+    assert got["exampletool"].why == "origin examplevendor switched off"
+    assert got["examplebare"].status == "origin_unknown"
+    assert "origin unknown" in got["examplebare"].why
+    assert got["curl"].status == "auto"
