@@ -121,6 +121,20 @@ def _before_any_write(
             plan_pickup(u, st, changed)
         except PickupRefused as e:
             return _refused(f"unit {e.unit}: {e.reason}", True, pre)
+    return _reprobe(r, units, states)
+
+
+def _reprobe(r: Runner, units: list[Unit], states: list[UnitState]) -> _Ready | ChangeResult:
+    """After the preview and before the first write: a unit whose ActiveState moved while
+    the preview ran is a unit in motion (decision 0021: did_not_run, nothing written)."""
+    for u, first in zip(units, states, strict=True):
+        try:
+            now = probe_unit(r, u.name)
+        except ProbeFailed as e:
+            return _refused(f"unit {u.name}: could not probe again: {e.reason}", False)
+        if now.active != first.active:
+            why = f"unit {u.name} changed state during the preview ({first.active} \u2192 {now.active})"
+            return _refused(why, True)
     return _Ready(tuple(units), tuple(states))
 
 

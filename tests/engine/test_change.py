@@ -231,7 +231,7 @@ def _restarts(r):
 
 def test_passed_with_one_restart_unit():
     """decisions 0016, 0019, 0021: precheck, restart, verify; passed with all checks ran."""
-    res, r = go([*preflight(), *probe(), *preview(), *lane(), *restart()])
+    res, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(), *restart()])
     assert res.outcome == "passed" and res.all_checks_ran is True
     assert res.rollback == "not_needed" and res.rollback_steps == ()
     assert res.refused is None and res.host_hold is False
@@ -246,7 +246,7 @@ def test_passed_with_one_restart_unit():
 def test_order_preflight_probe_preview_before_any_write():
     """Controller ruling: preflight, then unit probes, then the preview; the first write
     comes after all of them (decision 0024: refusals come before any write)."""
-    _, r = go([*preflight(), *probe(), *preview(), *lane(), *restart()])
+    _, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(), *restart()])
     first_write = r.calls.index(_writes(r)[0])
     argv0 = [c.argv[:2] for c in r.calls[:first_write]]
     assert argv0[:6] == [["sh", "-c"]] * 6
@@ -313,7 +313,7 @@ def test_no_units_configured_is_no_pickup():
 def test_lane_did_not_run_after_preview_writes_nothing():
     """decision 0014: an existing backup is refused by the lane: did_not_run, no rollback."""
     s = Script().result("backup_check", ok(rc=0)).stop_after("backup_check")
-    res, _r = go([*preflight(), *probe(), *preview(), *lane(s)])
+    res, _r = go([*preflight(), *probe(), *preview(), *probe(), *lane(s)])
     assert res.outcome == "did_not_run" and res.rollback == "not_needed"
     assert res.pickups == ()
 
@@ -321,7 +321,7 @@ def test_lane_did_not_run_after_preview_writes_nothing():
 def test_lane_failed_before_install_needs_no_rollback():
     """decision 0022: rollback is for a failure AFTER install; a failed backup has none."""
     s = Script().result("backup", ok(rc=1)).stop_after("backup")
-    res, _r = go([*preflight(), *probe(), *preview(), *lane(s)])
+    res, _r = go([*preflight(), *probe(), *preview(), *probe(), *lane(s)])
     assert res.outcome == "failed" and res.rollback == "not_needed"
     assert res.lane.install_sent is False and res.host_hold is False
     assert res.pickups == ()
@@ -331,7 +331,7 @@ def test_precheck_fails_after_install_rolls_back_without_any_restart():
     """decisions 0016, 0022: a failed precheck means no restart; the venv is new, so it is
     rolled back, and the unit (never restarted) is verified on the old code."""
     res, r = go(
-        [*preflight(), *probe(), *preview(), *lane(), *restart(precheck_rc=1),
+        [*preflight(), *probe(), *preview(), *probe(), *lane(), *restart(precheck_rc=1),
          *rollback(), *verify_only()]
     )  # fmt: skip
     assert res.outcome == "failed"
@@ -349,7 +349,7 @@ def test_health_fails_after_restart_rolls_back_and_restarts_on_old_code():
     the SAME restart (precheck included) on the old code, verified again."""
     bad_health = restart(health=None) + [curl("503")] * HEALTH_TRIES
     res, r = go(
-        [*preflight(), *probe(), *preview(), *lane(), *bad_health, *rollback(),
+        [*preflight(), *probe(), *preview(), *probe(), *lane(), *bad_health, *rollback(),
          *probe(pid=200, mono=2000), *restart(pid=300, mono=3000)]
     )  # fmt: skip
     assert res.outcome == "failed" and res.rollback == "ok" and res.host_hold is False
@@ -369,7 +369,7 @@ def test_rollback_install_fails_holds_the_host():
     """decision 0026: a rollback that is not proven holds the host; outcome failed (0023)."""
     bad_health = restart(health=None) + [curl("503")] * HEALTH_TRIES
     res, _r = go(
-        [*preflight(), *probe(), *preview(), *lane(), *bad_health,
+        [*preflight(), *probe(), *preview(), *probe(), *lane(), *bad_health,
          *rollback(install_rc=1, installed={**BASE_INSTALLED, "examplepkg": "1.2.3"}),
          *probe(pid=200, mono=2000), *restart(pid=300, mono=3000)]
     )  # fmt: skip
@@ -381,7 +381,7 @@ def test_rollback_install_fails_holds_the_host():
 def test_dependency_check_failure_rolls_back():
     """Task 4 / decision 0022: a broken range after install is a failure after install:
     rolled back (the lane already restored the manifest), the unit verified."""
-    res, r = go([*preflight(), *probe(), *preview(), *lane(dep_fail_lane()),
+    res, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(dep_fail_lane()),
                  *rollback(manifest=False), *verify_only()])  # fmt: skip
     assert res.outcome == "failed" and res.rollback == "ok"
     assert res.pickups == () and _restarts(r) == []
@@ -391,7 +391,7 @@ def test_dependency_check_failure_rolls_back():
 def test_rollback_reverify_failure_holds_the_host():
     """decision 0026: the rollback itself worked but the unit is unhealthy on the old code:
     the host is held."""
-    res, _r = go([*preflight(), *probe(), *preview(), *lane(dep_fail_lane()),
+    res, _r = go([*preflight(), *probe(), *preview(), *probe(), *lane(dep_fail_lane()),
                  *rollback(manifest=False), *probe(), *[curl("503")] * HEALTH_TRIES])  # fmt: skip
     assert res.rollback == "failed" and res.host_hold is True and res.outcome == "failed"
 
@@ -401,7 +401,7 @@ def test_two_units_stop_at_first_failure_and_repickup_only_acted():
     acted is picked up again, the one that never acted is only verified."""
     cfg = mk_cfg([mk_unit(), mk_unit(WORKER)])
     res, r = go(
-        [*preflight(), *probe(), *probe(WORKER, pid=140, port=9090), *preview(), *lane(),
+        [*preflight(), *probe(), *probe(WORKER, pid=140, port=9090), *preview(), *probe(), *probe(WORKER, pid=140, port=9090), *lane(),
          *restart(), *restart(WORKER, precheck_rc=1),
          *rollback(), *probe(pid=200, mono=2000), *restart(pid=300, mono=3000),
          *verify_only(WORKER, pid=140, port=9090)],
@@ -425,7 +425,9 @@ def test_pickup_refused_after_install_rolls_back(monkeypatch):
         return real(u, st, changed)
 
     monkeypatch.setattr(change_mod, "plan_pickup", plan)
-    res, r = go([*preflight(), *probe(), *preview(), *lane(), *rollback(), *verify_only()])
+    res, r = go(
+        [*preflight(), *probe(), *preview(), *probe(), *lane(), *rollback(), *verify_only()]
+    )
     assert res.outcome == "failed" and res.rollback == "ok"
     assert calls == [frozenset({"examplepkg"})] * 2
     assert _restarts(r) == []
@@ -440,7 +442,7 @@ def test_unexpected_exception_after_install_rolls_back(monkeypatch):
         raise RuntimeError("kaboom")
 
     monkeypatch.setattr(change_mod, "run_pickup", boom)
-    res, r = go([*preflight(), *probe(), *preview(), *lane(), *rollback(),
+    res, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(), *rollback(),
                  *probe(), *restart(pid=300, mono=3000)])  # fmt: skip
     assert res.outcome == "failed" and res.all_checks_ran is False
     assert res.rollback == "ok" and res.host_hold is False
@@ -484,7 +486,7 @@ def test_rollback_repickup_requires_the_pre_change_listeners():
         (["systemctl", "restart", "--", UNIT], None, ok()),
         *probe(pid=300, mono=3000, port=9999) * VERIFY_PROBES,
     ]
-    res, r = go([*preflight(), *probe(), *preview(), *lane(), *fwd, *back], cfg=cfg)
+    res, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(), *fwd, *back], cfg=cfg)
     assert res.outcome == "failed"
     assert res.rollback == "failed" and res.host_hold is True
     bad = [s for s in res.rollback_steps if s.name == f"{UNIT}: unit" and not s.ok]
@@ -496,7 +498,7 @@ def test_rollback_verify_only_requires_the_pre_change_listeners():
     """Final review I3: a unit that never acted is verified on the old code against its
     PRE-CHANGE state: it was active on 8080, so it must be listening on 8080 again."""
     res, _r = go(
-        [*preflight(), *probe(), *preview(), *lane(dep_fail_lane()), *rollback(manifest=False),
+        [*preflight(), *probe(), *preview(), *probe(), *lane(dep_fail_lane()), *rollback(manifest=False),
          *probe(port=9999) * VERIFY_PROBES, curl()]
     )  # fmt: skip
     assert res.outcome == "failed"
@@ -510,12 +512,51 @@ def test_inactive_unit_is_not_picked_up_and_the_change_passes(kind):
     """Final review I4: a unit that was not running before the change gets no pickup (no
     reload, no restart, no precheck, no health check); the change passes."""
     cfg = mk_cfg([mk_unit(kind=kind)])
-    res, r = go([*preflight(), *probe(active="inactive", pid=0), *preview(), *lane()], cfg=cfg)
+    res, r = go(
+        [
+            *preflight(),
+            *probe(active="inactive", pid=0),
+            *preview(),
+            *probe(active="inactive", pid=0),
+            *lane(),
+        ],
+        cfg=cfg,
+    )
     assert res.outcome == "passed" and res.all_checks_ran is True
     (p,) = res.pickups
     assert p.ok and not p.acted
     assert [c for c in r.calls if c.argv[0] == "systemctl" and c.argv[1] != "show"] == []
     assert [c for c in r.calls if c.argv == PRECHECK_ARGV or c.argv[0] == "curl"] == []
+
+
+@pytest.mark.parametrize("active", ["reloading", "activating", "deactivating"])
+def test_transitional_unit_is_refused_before_any_write(active):
+    """decisions 0019, 0021: a unit that is settling refuses the change as did_not_run."""
+    res, r = go([*preflight(), *probe(active=active, pid=0), *preview()])
+    assert res.outcome == "did_not_run" and res.rollback == "not_needed"
+    assert res.refused is not None and f"is {active}: refused until it settles" in res.refused
+    assert _writes(r) == []
+
+
+def test_unit_changing_state_during_the_preview_is_refused_nothing_written():
+    """decision 0021: the second probe differs from the first: did_not_run, no write and
+    on_write_start is never called."""
+    started: list[int] = []
+    script = [*preflight(), *probe(), *preview(), *probe(active="activating", pid=0)]
+    res, r = _go_with_start(script, lambda: started.append(1))
+    assert res.outcome == "did_not_run" and res.rollback == "not_needed"
+    assert res.refused == (
+        f"unit {UNIT} changed state during the preview (active \u2192 activating)"
+    )
+    assert _writes(r) == [] and started == [] and res.host_hold is False
+
+
+def test_reprobe_that_cannot_run_is_did_not_run():
+    """decision 0021: a check that could not run is never a pass."""
+    script = [*preflight(), *probe(), *preview(), (show_argv(UNIT), None, ok("", rc=1))]
+    res, r = _go_with_start(script, None)
+    assert res.outcome == "did_not_run" and res.refused is not None
+    assert "could not probe" in res.refused and _writes(r) == []
 
 
 def _go_with_start(script, on_write_start, cfg=None):
@@ -538,7 +579,7 @@ def test_on_write_start_is_called_once_right_before_the_lane_writes():
     def started():
         seen.append(len(runner_box[0].calls))
 
-    script = [*preflight(), *probe(), *preview(), *lane(), *restart()]
+    script = [*preflight(), *probe(), *preview(), *probe(), *lane(), *restart()]
     config, host, tree = mk_cfg()
     r = FakeRunner(script)
     runner_box.append(r)
@@ -549,7 +590,7 @@ def test_on_write_start_is_called_once_right_before_the_lane_writes():
     )  # fmt: skip
     r.assert_done()
     assert res.outcome == "passed"
-    n_before = len(preflight()) + len(probe()) + len(preview())
+    n_before = len(preflight()) + 2 * len(probe()) + len(preview())
     assert seen == [n_before]
 
 
@@ -559,7 +600,7 @@ def test_on_write_start_failure_is_did_not_run_and_writes_nothing():
     def started():
         raise OSError("database is locked")
 
-    res, r = _go_with_start([*preflight(), *probe(), *preview()], started)
+    res, r = _go_with_start([*preflight(), *probe(), *preview(), *probe()], started)
     assert res.outcome == "did_not_run" and res.rollback == "not_needed"
     assert res.refused is not None and "database is locked" in res.refused
     assert "record the change start" in res.refused
@@ -595,7 +636,9 @@ def test_error_in_forward_outside_the_pickup_rolls_back_and_is_not_all_ran(monke
         return real(u, st, changed)
 
     monkeypatch.setattr(change_mod, "plan_pickup", plan)
-    res, r = go([*preflight(), *probe(), *preview(), *lane(), *rollback(), *verify_only()])
+    res, r = go(
+        [*preflight(), *probe(), *preview(), *probe(), *lane(), *rollback(), *verify_only()]
+    )
     assert res.outcome == "failed" and res.all_checks_ran is False
     assert res.rollback == "ok" and res.host_hold is False
     assert res.pickups == () and _restarts(r) == []
@@ -607,7 +650,7 @@ def test_each_pickup_result_names_its_unit():
     """Final review M4: PickupResult carries the unit it is about."""
     cfg = mk_cfg([mk_unit(), mk_unit(WORKER)])
     res, _r = go(
-        [*preflight(), *probe(), *probe(WORKER, pid=140, port=9090), *preview(), *lane(),
+        [*preflight(), *probe(), *probe(WORKER, pid=140, port=9090), *preview(), *probe(), *probe(WORKER, pid=140, port=9090), *lane(),
          *restart(), *restart(WORKER, pid=240, mono=2400, port=9090)],
         cfg=cfg,
     )  # fmt: skip

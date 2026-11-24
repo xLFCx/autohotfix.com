@@ -196,6 +196,33 @@ def test_unsplittable_or_empty_cmd_or_precheck_is_refused(u):
         plan_pickup(u, BEFORE, frozenset())
 
 
+def _st(active):
+    return UnitState("loaded", active, 134, 1000, ("/usr/bin/exampleapp",), frozenset({8080}))
+
+
+@pytest.mark.parametrize(
+    "active", ["activating", "reloading", "deactivating", "maintenance", "refreshing", "weird"]
+)
+def test_transitional_unit_is_refused_naming_the_state(active):
+    """decisions 0019, 0021: a unit that is settling is neither picked up nor skipped."""
+    with pytest.raises(PickupRefused) as e:
+        plan_pickup(unit("restart"), _st(active), frozenset())
+    assert e.value.reason == f"{UNIT} is {active}: refused until it settles"
+
+
+@pytest.mark.parametrize("active", ["inactive", "failed"])
+def test_inactive_or_failed_unit_is_none(active):
+    """decision 0019: a unit that is not running has nothing to pick up."""
+    p = plan_pickup(unit("restart"), _st(active), frozenset())
+    assert p.action == "none" and p.reason == "unit not running: nothing to pick up"
+
+
+def test_never_wins_over_a_transitional_state():
+    """decision 0018: `never` is decided first."""
+    p = plan_pickup(unit("never"), _st("reloading"), frozenset())
+    assert p.action == "none"
+
+
 def test_never_is_none_without_precheck():
     p = plan_pickup(unit("never"), BEFORE, frozenset({"gunicorn"}))
     assert p.action == "none" and p.precheck is None and p.cmd is None

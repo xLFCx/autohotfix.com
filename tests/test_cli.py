@@ -80,7 +80,7 @@ def change(lane_script=None, *, pre=None, tail=None):
     if pre is not None:
         return [*preflight(), *probe(), *preview(pre)]
     return [
-        *preflight(), *probe(), *preview(), *lane(lane_script),
+        *preflight(), *probe(), *preview(), *probe(), *lane(lane_script),
         *(restart() if tail is None else tail),
     ]  # fmt: skip
 
@@ -949,7 +949,7 @@ class _NoStartStore(_FlakyStore):
 def test_change_start_not_recorded_is_did_not_run_and_writes_nothing(env, capsys, monkeypatch):
     """Final review I5: if the start row cannot be appended, nothing is written on the host."""
     monkeypatch.setattr(cli, "Store", _NoStartStore)
-    env.use([*preflight(), *probe(), *preview()])
+    env.use([*preflight(), *probe(), *preview(), *probe()])
     code, out, _err = _run(env, capsys)
     doc = json.loads(out)
     assert code == 2 and doc["outcome"] == "did_not_run"
