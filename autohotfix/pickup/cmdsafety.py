@@ -25,6 +25,10 @@ class _Cannot(Exception):
     """A step could not run or its output could not be read."""
 
 
+class _NotFound(Exception):
+    """argv0 does not resolve to an absolute path on the host."""
+
+
 def _run(runner: Runner, argv: list[str]) -> str:
     try:
         res = runner.run(argv, timeout=_TIMEOUT)
@@ -41,10 +45,12 @@ def _chain(path: str) -> list[str]:
     """The file, then every parent directory up to ``/``."""
     out = [path]
     cur = path
-    while cur != "/":
-        cur = posixpath.dirname(cur) or "/"
-        out.append(cur)
-    return out
+    while True:  # stop at dirname's fixed point: "/" and also "//" (decision 0021: never hang)
+        parent = posixpath.dirname(cur) or "/"
+        if parent == cur:
+            return out
+        out.append(parent)
+        cur = parent
 
 
 def _unsafe_in(runner: Runner, path: str) -> str | None:
@@ -79,10 +85,6 @@ def _resolve(runner: Runner, argv0: str) -> str:
     if res.rc != 0 or not out.startswith("/"):
         raise _NotFound
     return out
-
-
-class _NotFound(Exception):
-    pass
 
 
 def check_root_cmd(runner: Runner, argv0: str) -> str | None:

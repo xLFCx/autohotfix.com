@@ -157,3 +157,30 @@ def test_readlink_failure_cannot_check():
     script = [(stat_argv(*GOOD_PATHS), None, ok(GOOD)), (readlink_argv(APACHECTL), None, ok("", 1))]
     why = run(script)
     assert why is not None and why.startswith("cannot check ")
+
+
+def test_double_slash_prefix_terminates_and_stats_every_parent():
+    """Regression: dirname('//') is '//', so the parent walk must stop at a fixed point."""
+    p = "//usr/sbin/reload"
+    paths = (p, "//usr/sbin", "//usr", "//")
+    out = lines((0, "755", p), (0, "755", paths[1]), (0, "755", "//usr"), (0, "755", "//"))
+    script = [
+        (stat_argv(*paths), None, ok(out)),
+        (readlink_argv(p), None, ok("/usr/sbin/reload\n")),
+    ]
+    script.append(
+        (
+            stat_argv("/usr/sbin/reload", "/usr/sbin", "/usr", "/"),
+            None,
+            ok(GOOD.replace(APACHECTL, "/usr/sbin/reload")),
+        )
+    )
+    assert run(script, p) is None
+
+
+def test_dotdot_segments_are_statted_lexically_and_terminate():
+    p = "/srv/app/../bin/reload"
+    paths = (p, "/srv/app/../bin", "/srv/app/..", "/srv/app", "/srv", "/")
+    out = lines(*[(0, "755", x) for x in paths])
+    script = [(stat_argv(*paths), None, ok(out)), (readlink_argv(p), None, ok(p + "\n"))]
+    assert run(script, p) is None
