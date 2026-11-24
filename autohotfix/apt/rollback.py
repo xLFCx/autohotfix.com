@@ -12,7 +12,7 @@ Order:
 `ok` only when the install, the (last) audit, the versions and the package set are verified;
 a non-zero `configure -a` is recorded but does not decide. Any step that could not run makes
 `all_checks_ran` False (the run then holds the host). This proves dpkg's state, not the
-services' (decision 0046, drafted).
+services'.
 """
 
 from __future__ import annotations
