@@ -13,6 +13,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from autohotfix.engine.decide import Change
 from autohotfix.lanes.pins import PinSyncRefused
@@ -149,12 +150,26 @@ def lock_changes(
     return changes, tuple(sorted(p for p in old if p not in new))
 
 
+def _origin(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def lock_refusal(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> str | None:
-    """A reason when an added or changed entry is a link or resolves outside the registry."""
+    """A reason when an added or changed entry is a link, has no `resolved` (final review
+    I2c), resolves outside the registry, or resolves from another origin (scheme + host)
+    than the old entry at the same path (I2b)."""
     for path in _touched(old, new):
         entry = new[path]
         if entry.link:
             return f"{path} is a link (workspaces are not supported)"
-        if entry.resolved is not None and not entry.resolved.startswith(_REGISTRY):
+        if entry.resolved is None:
+            return f"{path} has no resolved URL in the new lock"
+        if not entry.resolved.startswith(_REGISTRY):
             return f"{path} resolves outside the registry ({entry.resolved})"
+        was = old.get(path)
+        if was is not None and was.resolved is not None:
+            a, b = _origin(was.resolved), _origin(entry.resolved)
+            if a != b:
+                return f"{path} changes origin ({a} -> {b})"
     return None

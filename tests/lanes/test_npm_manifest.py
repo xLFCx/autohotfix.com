@@ -207,6 +207,21 @@ def test_lock_refusal():
     # an unchanged odd entry is not this change's business
     both = read_lock(lock({"node_modules/a": ent("1.0.0", "file:x")}))
     assert lock_refusal(both, both) is None
-    # bundled dependencies carry no `resolved`; the brief refuses only a resolved that is present
+    # final review I2c (ledger T7): a touched non-link entry with no `resolved` is refused
     nores = read_lock(lock({"node_modules/a": ent("1.2.0")}))
-    assert lock_refusal(old, nores) is None
+    assert lock_refusal(old, nores) == "node_modules/a has no resolved URL in the new lock"
+    # ... but an untouched one is not this change's business
+    assert lock_refusal(nores, nores) is None
+
+
+def test_lock_refusal_origin_change_is_refused():
+    """Final review I2b: a touched entry whose `resolved` origin (scheme + host) differs from
+    the old entry's is refused, naming the path and both origins."""
+    mirror = read_lock(lock({"node_modules/a": ent("1.0.0", "https://npm.example.lan/a.tgz")}))
+    moved = read_lock(lock({"node_modules/a": ent("1.1.0", REG + "a2.tgz")}))
+    why = lock_refusal(mirror, moved)
+    assert why == (
+        "node_modules/a changes origin (https://npm.example.lan -> https://registry.npmjs.org)"
+    )
+    same = read_lock(lock({"node_modules/a": ent("1.0.0", REG + "a.tgz")}))
+    assert lock_refusal(same, moved) is None
