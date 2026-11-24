@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import fcntl
 import os
-import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+from autohotfix._ids import HOST_ID_RE
+
 _POLL_S = 0.5
 
 
@@ -33,7 +33,7 @@ def host_lock(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
 ) -> Iterator[None]:
-    if not isinstance(host_id, str) or not _HOST_RE.fullmatch(host_id):
+    if not isinstance(host_id, str) or not HOST_ID_RE.fullmatch(host_id):
         raise ValueError(f"invalid host id for a lock: {host_id!r}")
     d = Path(f"{state}.locks")
     d.mkdir(mode=0o700, exist_ok=True)

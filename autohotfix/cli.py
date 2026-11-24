@@ -425,15 +425,7 @@ def _hold_cmd(a: argparse.Namespace) -> int:
 
 
 def _write_hold(state: Path, host_id: str, hold: dict) -> bool:
-    try:
-        store = Store(state)
-        try:
-            return record_hold(store, host_id, hold, _sleep)
-        finally:
-            store.close()
-    except Exception as e:  # noqa: BLE001
-        sys.stderr.write(f"autohotfix: HOST HOLD NOT RECORDED: {type(e).__name__}: {e}\n")
-        return False
+    return record_hold(lambda: Store(state), host_id, hold, _sleep)
 
 
 def main(argv: list[str] | None = None) -> int:

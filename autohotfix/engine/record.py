@@ -33,17 +33,22 @@ def record_result(store: Store, kind: str, host_id: str, payload: dict) -> int:
 
 
 def record_hold(
-    store: Store,
+    open_store: Callable[[], Store],
     host_id: str,
     hold: dict,
     sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
     """Decision 0026: the hold row is written on its own, before the change row, with up to
-    3 tries 0.5 s apart (a locked DB is usually transient). If all fail, the change row's
-    `host_hold: true` still holds the host (state/holds.py)."""
+    3 tries 0.5 s apart (a locked DB is usually transient; the store is opened and closed
+    inside each try). If all fail, the change row's `host_hold: true` still holds the host
+    (state/holds.py)."""
     for i in range(_HOLD_TRIES):
         try:
-            store.ledger_append(HOLD, host_id, hold)
+            store = open_store()
+            try:
+                store.ledger_append(HOLD, host_id, hold)
+            finally:
+                store.close()
             break
         except Exception as e:  # noqa: BLE001
             if i + 1 < _HOLD_TRIES:

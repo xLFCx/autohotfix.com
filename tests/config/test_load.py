@@ -432,11 +432,18 @@ def test_manifest_starting_with_dash_refuses(tmp_path):
     assert "$.hosts[0].trees[0].manifest" in str(e)
 
 
-@pytest.mark.parametrize("bad", ["a].b", "web 1", "-x", ".x", ""])
+@pytest.mark.parametrize("bad", ["a].b", "web 1", "-x", ".x", "", "../x", "a" * 65])
 def test_host_id_charset_refuses(tmp_path, bad):
     d = base()
     d["hosts"][0]["id"] = bad
     assert "$.hosts[0].id" in str(err(tmp_path, d))
+
+
+@pytest.mark.parametrize("good", ["h_7f3a", "web-1.example", "a" * 64])
+def test_host_id_matching_the_lock_pattern_loads(tmp_path, good):
+    d = base()
+    d["hosts"][0]["id"] = good
+    assert load_config(write(tmp_path, d)).hosts[0].id == good
 
 
 def test_npm_tree_manifest_must_be_package_json(tmp_path):

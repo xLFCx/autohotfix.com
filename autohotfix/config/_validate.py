@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from autohotfix._ids import HOST_ID_RE
 from autohotfix.config.model import (
     Apt,
     Breaker,
@@ -407,8 +408,8 @@ def _host(node: Any, path: str) -> Host:
         ),
     )
     host_id = _str(n, "id", path)
-    if not _NAME_RE.fullmatch(host_id):
-        raise Failure(f"{path}.id", f"expected [A-Za-z0-9][A-Za-z0-9._-]*, got {host_id!r}")
+    if not HOST_ID_RE.fullmatch(host_id):
+        raise Failure(f"{path}.id", f"expected [A-Za-z0-9][A-Za-z0-9_.-]{{0,63}}, got {host_id!r}")
     addr = _addr(_str(n, "addr", path), f"{path}.addr")
     ssh_user = _user(_str(n, "ssh_user", path), f"{path}.ssh_user")
     os_ = _str(n, "os", path)

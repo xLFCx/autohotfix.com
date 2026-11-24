@@ -20,6 +20,9 @@ class _Failing:
         self.rows.append((kind, host_id, payload))
         return len(self.rows)
 
+    def close(self):
+        pass
+
 
 def _rows(path):
     s = Store(path)
@@ -33,8 +36,7 @@ def test_rows_have_the_plan4_kinds_and_payloads(tmp_path):
     s = Store(tmp_path / "s.db")
     record_start(s, "web1", "t1", "/srv/app", "pip", {"allow_new": None})
     rid = record_result(s, "change_pip", "web1", {"outcome": "passed"})
-    assert record_hold(s, "web1", {"host": "web1", "tag": "t1", "reason": "r"})
-    s.close()
+    assert record_hold(lambda: s, "web1", {"host": "web1", "tag": "t1", "reason": "r"})
     assert rid > 0
     assert _rows(tmp_path / "s.db") == [
         (
@@ -64,8 +66,30 @@ def test_record_start_raises_when_it_cannot_append():
 def test_hold_retries_three_times_half_a_second_apart(capsys):
     slept = []
     st = _Failing(2)
-    assert record_hold(st, "web1", {"reason": "r"}, slept.append) is True
+    assert record_hold(lambda: st, "web1", {"reason": "r"}, slept.append) is True
     assert slept == [0.5, 0.5] and st.rows[0][0] == "host_hold"
     st = _Failing(3)
-    assert record_hold(st, "web1", {"reason": "r"}, slept.append) is False
+    assert record_hold(lambda: st, "web1", {"reason": "r"}, slept.append) is False
     assert "HOST HOLD NOT RECORDED" in capsys.readouterr().err
+
+
+def test_hold_retries_across_store_open(tmp_path, capsys):
+    path = tmp_path / "s.db"
+    Store(path).close()
+    calls, slept = [], []
+
+    def opener(fails):
+        def open_store():
+            calls.append(1)
+            if len(calls) <= fails:
+                raise OSError("database is locked")
+            return Store(path)
+
+        return open_store
+
+    assert record_hold(opener(1), "web1", {"reason": "r"}, slept.append) is True
+    assert slept == [0.5] and [k for k, *_ in _rows(path)] == ["host_hold"]
+    calls.clear()
+    assert record_hold(opener(3), "web1", {"reason": "r"}, slept.append) is False
+    assert "HOST HOLD NOT RECORDED" in capsys.readouterr().err
+    assert len(_rows(path)) == 1
