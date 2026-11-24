@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 
 import pytest
 
@@ -18,7 +20,7 @@ OUT = (
     "410\texampleworker\texampleworker.service\t/lib/x86_64-linux-gnu/libb.so\n"
     "1\tdbus-daemon\tdbus.service\t/usr/lib/x86_64-linux-gnu/libc.so.6\n"
     "777\tsh\t-\t/usr/lib/x86_64-linux-gnu/libc.so.6\n"
-    "END 4\n"
+    "END 4 SCANNED 50 READ 48 PID1 1\n"
 )
 
 
@@ -50,28 +52,33 @@ def test_path_with_spaces_and_duplicates():
         res(
             "5\ta b\tx.service\t/usr/lib/with space/libq.so\n"
             "5\ta b\tx.service\t/usr/lib/with space/libq.so\n"
-            "END 2\n"
+            "END 2 SCANNED 9 READ 9 PID1 1\n"
         )
     )
     assert out.units == {"x.service": ("/usr/lib/with space/libq.so",)}
 
 
 def test_clean_host_is_empty_scan():
-    out, _ = scan(res("END 0\n"))
+    out, _ = scan(res("END 0 SCANNED 50 READ 48 PID1 1\n"))
     assert out == StaleScan(units={}, orphans=())
 
 
 @pytest.mark.parametrize(
     "result",
     [
-        res(OUT.replace("END 4\n", "")),
-        res(OUT.replace("END 4", "END 3")),
+        res(OUT.replace("END 4 SCANNED 50 READ 48 PID1 1\n", "")),
+        res(OUT.replace("END 4 SCANNED 50 READ 48 PID1 1", "END 3 SCANNED 50 READ 48 PID1 1")),
         res(OUT, rc=1),
         res("", 0),
+        res("END 0 SCANNED 0 READ 0 PID1 0\n"),
+        res("END 0 SCANNED 50 READ 0 PID1 0\n"),
+        res("END 0 SCANNED 50 READ 5 PID1 0\n"),
+        res("END 3\n"),
+        res("END 0 SCANNED 50 READ 48 PID1 1 extra\n"),
         res(OUT, timed_out=True),
         res(OUT, overflow=True),
-        res("garbage line\nEND 1\n"),
-        res("x\ty\tz\t/usr/lib/a\nEND 1\n"),
+        res("garbage line\nEND 1 SCANNED 9 READ 9 PID1 1\n"),
+        res("x\ty\tz\t/usr/lib/a\nEND 1 SCANNED 9 READ 9 PID1 1\n"),
     ],
 )
 def test_no_trustworthy_end_line_is_a_failed_probe(result):
@@ -89,3 +96,22 @@ def test_unreachable_is_a_failed_probe():
 def test_snippet_has_no_format_placeholders():
     assert not re.search(r"(?<!\$)\{\w*\}", SNIPPET)
     assert "%s" in SNIPPET  # printf formats only
+
+
+def test_unprivileged_probe_names_root():
+    r = FakeRunner([(ARGV, None, res("END 0 SCANNED 50 READ 0 PID1 0\n"))])
+    with pytest.raises(StaleProbeFailed, match="root"):
+        stale_units(r)
+
+
+@pytest.mark.skipif(not os.access("/proc/1/maps", os.R_OK), reason="needs /proc/1/maps")
+def test_snippet_live_on_this_machine_is_well_formed():
+    """Read-only run of the real snippet on the test machine: shape only, never content."""
+    p = subprocess.run(
+        ["sh", "-c", SNIPPET], check=False, capture_output=True, text=True, timeout=60
+    )
+    lines = p.stdout.splitlines()
+    m = re.fullmatch(r"END (\d+) SCANNED (\d+) READ (\d+) PID1 1", lines[-1])
+    assert m and int(m.group(2)) > 0 and int(m.group(3)) > 0
+    assert int(m.group(1)) == len(lines) - 1
+    assert p.stderr == ""

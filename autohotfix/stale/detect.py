@@ -9,6 +9,7 @@ disagrees with the lines before it, means the probe did not run (decision 0021).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from autohotfix.target.runner import Runner, TargetUnreachable
@@ -28,9 +29,16 @@ unit_of() {
   done < "$1/cgroup"
   printf '%s' "${u:--}"
 }
+scanned=0
+nread=0
+pid1=0
+{
 for d in /proc/[0-9]*; do
-  [ -r "$d/maps" ] || continue
+  scanned=$((scanned + 1))
   pid=${d#/proc/}
+  { : ; } < "$d/maps" || continue
+  nread=$((nread + 1))
+  [ "$pid" = 1 ] && pid1=1
   comm=-
   [ -r "$d/comm" ] && IFS= read -r comm < "$d/comm"
   u=
@@ -45,12 +53,14 @@ for d in /proc/[0-9]*; do
     seen=$seen$path$nl
     printf '%s\t%s\t%s\t%s\n' "$pid" "$comm" "$unit" "$path"
     n=$((n + 1))
-  done < "$d/maps" 2>/dev/null
+  done < "$d/maps"
 done
-printf 'END %s\n' "$n"
+printf 'END %s SCANNED %s READ %s PID1 %s\n' "$n" "$scanned" "$nread" "$pid1"
+} 2>/dev/null
 """
 
 _TIMEOUT = 60.0
+_END_RE = re.compile(r"END (\d+) SCANNED (\d+) READ (\d+) PID1 ([01])")
 
 
 class StaleProbeFailed(Exception):
@@ -79,12 +89,16 @@ def stale_units(runner: Runner) -> StaleScan:
     if res.rc != 0:
         raise StaleProbeFailed(f"rc {res.rc}")
     lines = res.stdout.decode("utf-8", "replace").splitlines()
-    if not lines or not lines[-1].startswith("END "):
-        raise StaleProbeFailed("no END line")
-    try:
-        count = int(lines[-1][4:])
-    except ValueError:
-        raise StaleProbeFailed("malformed END line") from None
+    m = _END_RE.fullmatch(lines[-1]) if lines else None
+    if m is None:
+        raise StaleProbeFailed("no well-formed END line")
+    count, scanned, nread, pid1 = (int(g) for g in m.groups())
+    if scanned < 1:
+        raise StaleProbeFailed("found no processes under /proc")
+    if nread < 1:
+        raise StaleProbeFailed("could not read any process maps: is the SSH user root?")
+    if pid1 != 1:
+        raise StaleProbeFailed("could not read pid 1's maps: is the SSH user root?")
     body = lines[:-1]
     if count != len(body):
         raise StaleProbeFailed(f"END {count} but {len(body)} lines")
