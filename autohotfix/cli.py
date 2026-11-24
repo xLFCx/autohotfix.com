@@ -53,8 +53,8 @@ from autohotfix._cli_args import (
     waiver_error,
     waivers_of,
 )
+from autohotfix._cli_controls import add_parsers, kill_record, paused_reason, run_control
 from autohotfix.config import ConfigError, load_live
-from autohotfix.config.access import is_paused
 from autohotfix.config.model import Host
 from autohotfix.engine._rollback_flow import hold_reason
 from autohotfix.engine.change import ChangeResult, run_change
@@ -128,6 +128,7 @@ def _parser() -> argparse.ArgumentParser:
     hr.add_argument("--host", required=True)
     hr.add_argument("--by", required=True)
     hr.add_argument("--reason", required=True)
+    add_parsers(sub, _Parser)
     return p
 
 
@@ -221,8 +222,8 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
         why = held
     elif not host.approved:
         why = "host not approved"
-    elif is_paused(cfg, host.id, now):
-        why = f"host paused until {host.paused_until}"
+    elif pause := paused_reason(a.state, cfg, host.id, now):
+        why = pause  # config `paused_until` or a ledger pause (decision 0033)
     elif tree is None:
         why = f"unknown tree {a.tree!r} on host {host.id}"
     elif tree.kind != lane.kind or not tree.enabled:
@@ -432,6 +433,8 @@ def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     if a.cmd == "hold":
         return _hold_cmd(a)
+    if a.cmd in ("kill", "pause"):
+        return run_control(a, _now(), _check_state)
     lane = _LANES[a.lane]
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")
@@ -466,6 +469,8 @@ def _finish(a: argparse.Namespace, code: int, payload: dict) -> int:
     """Record the result (and the hold row first), then print the JSON."""
     kind = payload.pop("_kind")
     payload["waivers"] = waivers_of(a)[1]  # 0011: every row of the run says who waived what
+    if (kill := kill_record(a.state)) is not None:  # 0034: a lane runs, its row says it was set
+        payload["kill_switch"] = kill
     hold = payload.pop("_hold", None)
     if hold is not None and not _write_hold(a.state, a.host, hold):
         code = code or 1
