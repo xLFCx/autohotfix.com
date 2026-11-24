@@ -90,3 +90,24 @@ def test_npm_list_and_scoped_url():
 def test_npm_wrong_shape(body):
     with pytest.raises(LookupFailed):
         npm_releases(FakeFetcher(body), "examplepkg")
+
+
+def test_npm_version_without_a_time_entry_is_unpublished_not_a_failed_lookup():
+    """Final review M1: one version missing from `time` gets published_at None (never a
+    candidate); the rest of the package still resolves."""
+    f = FakeFetcher(
+        {
+            "versions": {"1.0.0": {}, "1.1.0": {}},
+            "time": {"1.0.0": "2026-01-01T00:00:00Z"},
+        }
+    )
+    got = {r.version: r for r in npm_releases(f, "examplepkg")}
+    assert got["1.0.0"].published_at == datetime(2026, 1, 1, tzinfo=UTC)
+    assert got["1.1.0"].published_at is None
+
+
+@pytest.mark.parametrize("bad", ["not a time", 3, None])
+def test_npm_present_but_unparseable_time_still_fails_the_lookup(bad):
+    f = FakeFetcher({"versions": {"1.0.0": {}}, "time": {"1.0.0": bad}})
+    with pytest.raises(LookupFailed):
+        npm_releases(f, "examplepkg")

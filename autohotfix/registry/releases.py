@@ -3,7 +3,9 @@
 """Every release of a package (PyPI and npm), for the target picker (decisions 0001, 0002).
 
 A bad name, a failed fetch or a body of the wrong shape is LookupFailed(name, "*", ...):
-the lookup did not run to a verdict, never an empty list. Bodies can be large.
+the lookup did not run to a verdict, never an empty list. An npm version with no `time`
+entry has published_at None (never a candidate); a present but unparseable time fails the
+lookup. Bodies can be large.
 """
 
 from __future__ import annotations
@@ -89,8 +91,11 @@ def npm_releases(fetcher: Fetcher, name: str, timeout: float = 10.0) -> tuple[Re
         deprecated = entry.get("deprecated", "")
         if not isinstance(deprecated, str):
             raise LookupFailed(name, "*", f"deprecated of {version} is not a string")
+        if version not in times:  # final review M1: never a candidate (pick_target skips it)
+            out.append(ReleaseInfo(name, version, None, bool(deprecated), True))
+            continue
         try:
-            published = _parse_time(times.get(version))
+            published = _parse_time(times[version])  # present but bad: fail closed
         except (ValueError, TypeError) as e:
             raise LookupFailed(name, "*", f"unexpected time for {version}: {e}") from e
         out.append(ReleaseInfo(name, version, published, bool(deprecated), True))
