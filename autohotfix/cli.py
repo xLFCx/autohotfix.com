@@ -54,6 +54,7 @@ from autohotfix._cli_args import (
     waivers_of,
 )
 from autohotfix._cli_controls import add_parsers, kill_record, paused_reason, run_control
+from autohotfix._cli_review import add_review_parsers, run_review
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
 from autohotfix.engine._rollback_flow import hold_reason
@@ -129,6 +130,7 @@ def _parser() -> argparse.ArgumentParser:
     hr.add_argument("--by", required=True)
     hr.add_argument("--reason", required=True)
     add_parsers(sub, _Parser)
+    add_review_parsers(sub, _Parser)
     return p
 
 
@@ -435,6 +437,8 @@ def main(argv: list[str] | None = None) -> int:
         return _hold_cmd(a)
     if a.cmd in ("kill", "pause"):
         return run_control(a, _now(), _check_state)
+    if a.cmd in ("needs-human", "breaker"):
+        return run_review(a, _now(), _check_state)
     lane = _LANES[a.lane]
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")
