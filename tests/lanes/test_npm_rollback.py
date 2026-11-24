@@ -41,7 +41,9 @@ PATHS = [P_PKG, P_ADDED, P_REMOVED]
 BACK = {P_PKG: "1.2.0", P_ADDED: None, P_REMOVED: "3.1.0"}
 
 
-def mk_res(*, install_sent=True, restored=None, backups=(MAN_BAK, LOCK_BAK), changes=CHANGES):
+def mk_res(
+    *, install_sent=True, restored=None, backups=(MAN_BAK, LOCK_BAK), changes=CHANGES, before=BEFORE
+):
     dec = None if changes is None else Decision("apply", "eligible", None, changes)
     return LaneResult(
         "failed",
@@ -51,7 +53,7 @@ def mk_res(*, install_sent=True, restored=None, backups=(MAN_BAK, LOCK_BAK), cha
         tuple(backups),
         (),
         install_sent=install_sent,
-        before=dict(BEFORE),
+        before=dict(before),
         after={P_PKG: "1.2.3", P_ADDED: "0.4.0"},
         manifest_restored=restored,
     )
@@ -203,21 +205,58 @@ def test_root_owner_writes_nothing():
     assert len(r.calls) == 1
 
 
-def test_never_raises():
-    """Ruling 6: any exception is not ok, all_checks_ran False, a recorded step."""
+def test_never_raises_a_runner_that_raises_on_every_call():
+    """Ruling 6: the owner check is the first call; its exception is swallowed there and
+    recorded as an unresolved owner, so nothing else is sent."""
+    calls = []
 
     class Boom:
-        def run(self, *a, **k):
+        def run(self, argv, **k):
+            calls.append(argv)
             raise RuntimeError("kaboom")
 
     out = rollback_npm(Boom(), mk_tree(), mk_res())
     assert out.ok is False and out.all_checks_ran is False
-    assert any("kaboom" in s.detail or "cannot resolve" in s.detail for s in out.steps)
+    assert out.steps == (Step("owner", False, f"cannot resolve tree owner {OWNER}"),)
+    assert calls == [["id", "-u", "--", OWNER]]
 
+
+def test_never_raises_an_exception_inside_the_rollback_is_a_recorded_miss():
+    """Ruling 6: an exception raised by the rollback's own code (a backup entry that is not
+    a str) is the step `unexpected_error`: not ok, all_checks_ran False."""
     r = FakeRunner([uid()])
-    out = rollback_npm(r, mk_tree(), mk_res(backups=(42, LOCK_BAK)))  # not a str: raises inside
+    out = rollback_npm(r, mk_tree(), mk_res(backups=(42, LOCK_BAK)))
+    r.assert_done()
     assert out.ok is False and out.all_checks_ran is False
-    assert any(s.name == "unexpected_error" for s in out.steps)
+    (bad,) = failed(out)
+    assert bad.name == "unexpected_error" and "AttributeError" in bad.detail
+
+
+def test_no_decision_verifies_the_recorded_before_paths():
+    """decision None: the touched paths come from `res.before` alone (changed + removed)."""
+    paths = sorted(BEFORE)
+    got = {P_PKG: "1.2.0", P_REMOVED: "3.1.0"}
+    script = [
+        uid(),
+        *manifests(),
+        home(),
+        ci(),
+        (versions_argv(paths), OWNER, ok(json.dumps(got).encode())),
+    ]
+    out, r = run(script, mk_res(changes=None))
+    assert out.ok is True and out.all_checks_ran is True
+    ver = next(c for c in r.calls if c.argv[:2] == ["node", "-e"])
+    assert json.loads(ver.argv[-1]) == paths
+
+
+def test_no_decision_and_no_before_is_a_miss_not_a_pass():
+    """Nothing recorded to compare to: the restore and npm ci still run, but the rollback is
+    never proven (0021: a check that could not run is not a pass)."""
+    out, r = run([uid(), *manifests(), home(), ci()], mk_res(changes=None, before={}))
+    assert out.ok is False and out.all_checks_ran is False
+    (bad,) = failed(out)
+    assert bad.name == "rollback_verify" and "no touched lock path" in bad.detail
+    assert not any(c.argv[:2] == ["node", "-e"] for c in r.calls)
 
 
 def test_npm_lane_rollback_is_rollback_npm():

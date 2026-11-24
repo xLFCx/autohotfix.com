@@ -902,7 +902,7 @@ def test_change_started_row_precedes_the_change_row_and_holds_nothing(env, capsy
         kinds = [(r.kind, r.payload) for r in s.ledger() if r.kind.startswith("change_")]
     finally:
         s.close()
-    start = {"host": "web1", "tag": "run-7", "tree": TREE, "lane": "pip"}  # plan 4 task 5
+    start = {"host": "web1", "tag": "run-7", "tree": TREE, "lane": "pip", "waivers": NO_WAIVERS}
     assert kinds[0] == ("change_started", start)
     assert [k for k, _ in kinds] == ["change_started", "change_pip"]
     code, out, _ = _hold(env, capsys, "list", "--state", str(env.state))
@@ -1024,7 +1024,9 @@ def test_npm_change_passes_and_is_recorded_as_change_npm(npm_env, capsys):
     assert doc["rollback"] == "not_needed" and doc["host_hold"] is False
     npm_env.runner.assert_done()
     (started,) = _ledger(npm_env, "change_started")
-    assert started.payload == {"host": "web1", "tag": "run-7", "tree": TREE, "lane": "npm"}
+    assert started.payload == {
+        "host": "web1", "tag": "run-7", "tree": TREE, "lane": "npm", "waivers": NO_WAIVERS
+    }  # fmt: skip
     (row,) = _ledger(npm_env, "change_npm")
     assert row.payload["outcome"] == "passed"
     assert _ledger(npm_env, "change_pip") == []
@@ -1067,12 +1069,121 @@ def test_npm_bad_pkg_exits_2_one_line(env, capsys, bad):
     assert env.runner.calls == []
 
 
-def test_pip_keeps_pep440_pkg_and_has_no_npm_waivers(env, capsys):
-    for argv in (env.argv(pkg=("examplepkg@1.2.3",)), env.argv("--allow-new")):
-        with pytest.raises(SystemExit) as ei:
-            cli.main(argv)
-        assert ei.value.code == 2
-        capsys.readouterr()
+def test_pip_keeps_pep440_pkg(env, capsys):
+    with pytest.raises(SystemExit) as ei:
+        cli.main(env.argv(pkg=("examplepkg@1.2.3",)))
+    assert ei.value.code == 2
+    capsys.readouterr()
+
+
+# ------------------------------------------- waivers are recorded with who and why (0011)
+
+NO_WAIVERS = {"allow_new": False, "allow_major": False, "by": None, "reason": None}
+BY_OP = ("--by", "op", "--reason", "changelog reviewed")
+
+
+def _all_rows(env):
+    s = Store(env.state)
+    try:
+        return [r for r in s.ledger() if r.kind != "config_bootstrap"]
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("lane", ["pip", "npm"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ("--allow-major",),
+        ("--allow-new",),
+        ("--allow-new", "--allow-major", "--by", "op"),
+        ("--allow-major", "--reason", "changelog reviewed"),
+        ("--allow-major", "--by", "", "--reason", "x"),
+        ("--allow-major", "--by", "   ", "--reason", "x"),
+        ("--allow-major", "--by", "op", "--reason", "two\nlines"),
+        ("--allow-major", "--by", "op", "--reason", "tab\there"),
+        ("--allow-major", "--by", "o" * 201, "--reason", "x"),
+        ("--allow-major", "--by", "op", "--reason", "r" * 201),
+        ("--allow-major", "--plan-only"),
+    ],
+)
+def test_waiver_without_a_good_who_and_why_exits_2_before_anything(env, capsys, lane, extra):
+    """0011: a waiver needs who and why (non-empty, one line, <= 200 chars). Refused with
+    one line before any runner call and before any ledger row."""
+    argv = env.argv(*extra) if lane == "pip" else _npm_argv(env, *extra)
+    try:
+        code = cli.main(argv)
+    except SystemExit as e:
+        code = e.code
+    out, err = capsys.readouterr()
+    assert code == 2 and out == ""
+    assert len(err.strip().splitlines()) == 1 and "Traceback" not in err
+    assert env.runner.calls == [] and _all_rows(env) == []
+
+
+def test_unwaived_runs_record_no_waivers(env, capsys):
+    code, _, _ = _run(env, capsys)
+    assert code == 0
+    rows = _all_rows(env)
+    assert [r.kind for r in rows] == ["change_started", "change_pip"]
+    assert all(r.payload["waivers"] == NO_WAIVERS for r in rows)
+
+
+def test_waived_npm_change_records_who_and_why_in_both_rows(npm_env, capsys):
+    want = {"allow_new": False, "allow_major": True, "by": "op", "reason": "changelog reviewed"}
+    code, out, _ = _run_argv(_npm_argv(npm_env, "--allow-major", *BY_OP), capsys)
+    assert code == 0 and json.loads(out)["waivers"] == want
+    rows = _all_rows(npm_env)
+    assert [r.kind for r in rows] == ["change_started", "change_npm"]
+    assert all(r.payload["waivers"] == want for r in rows)
+
+
+def test_waived_plan_only_records_the_waivers(npm_env, capsys):
+    from tests.lanes.test_npm_lane import Script as NpmScript
+
+    npm_env.use([e for _, e in NpmScript().preview_only().items])
+    argv = _npm_argv(npm_env, "--plan-only", "--allow-new", *BY_OP)
+    code, _, _ = _run_argv(argv, capsys)
+    assert code == 0
+    (row,) = _all_rows(npm_env)
+    assert row.kind == "lane_npm_plan"
+    want = {"allow_new": True, "allow_major": False, "by": "op", "reason": "changelog reviewed"}
+    assert row.payload["waivers"] == want
+
+
+def test_waived_pip_change_reaches_run_change_and_is_recorded(env, capsys, monkeypatch):
+    """The waiver flags are shared by both lanes."""
+    from autohotfix.engine.change import ChangeResult
+    from autohotfix.engine.decide import Waivers
+
+    seen = {}
+
+    def fake(*a, **k):
+        seen["waivers"] = a[8]
+        k["on_write_start"]()
+        return ChangeResult("passed", True, None, (), "not_needed", (), None, False)
+
+    monkeypatch.setattr(cli, "run_change", fake)
+    env.use([])
+    code, _, _ = _run(env, capsys, "--allow-new", *BY_OP)
+    assert code == 0 and seen["waivers"] == Waivers(True, False)
+    want = {"allow_new": True, "allow_major": False, "by": "op", "reason": "changelog reviewed"}
+    assert [r.payload["waivers"] for r in _all_rows(env)] == [want, want]
+
+
+def test_who_and_why_without_a_waiver_are_accepted_and_recorded(env, capsys):
+    """Choice: --by/--reason with no waiver flag is harmless; it is recorded as given."""
+    code, _, _ = _run(env, capsys, *BY_OP)
+    assert code == 0
+    want = {"allow_new": False, "allow_major": False, "by": "op", "reason": "changelog reviewed"}
+    assert all(r.payload["waivers"] == want for r in _all_rows(env))
+
+
+def test_refusal_rows_record_the_waivers_too(env, capsys):
+    code, _, _ = _run(env, capsys, "--allow-new", *BY_OP, tree="/srv/nope")
+    assert code == 2
+    (row,) = _all_rows(env)
+    assert row.kind == "change_pip" and row.payload["waivers"]["allow_new"] is True
 
 
 def test_npm_waivers_and_fetcher_cap_reach_the_change(npm_env, capsys, monkeypatch):
@@ -1097,7 +1208,7 @@ def test_npm_waivers_and_fetcher_cap_reach_the_change(npm_env, capsys, monkeypat
     monkeypatch.setattr(cli, "UrllibFetcher", Rec)
     monkeypatch.setattr(cli, "_make_fetcher", _real_make_fetcher)  # undo the env's fake
     monkeypatch.setattr(cli, "run_change", fake)
-    code, _, _ = _run_argv(_npm_argv(npm_env, "--allow-new", "--allow-major"), capsys)
+    code, _, _ = _run_argv(_npm_argv(npm_env, "--allow-new", "--allow-major", *BY_OP), capsys)
     assert code == 0
     assert seen["lane"] is NPM_LANE and seen["waivers"] == Waivers(True, True)
     assert made == [{"max_bytes": NPM_FETCH_MAX_BYTES}] and isinstance(seen["fetcher"], Rec)

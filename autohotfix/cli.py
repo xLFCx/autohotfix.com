@@ -10,7 +10,9 @@ and a `change_<lane>` row at the end; preview mode (--plan-only) runs the lane's
 only and records `lane_<lane>_plan`. A rollback that is not proven also appends a
 `host_hold` row (decision 0026). Every lane run first checks for an open hold on the host
 (the latest `host_hold` row with no later `host_hold_release` row, by ledger id) and exits 2
-"host held since <ts>: <reason>" without creating a runner. `hold list` prints the open holds as JSON;
+"host held since <ts>: <reason>" without creating a runner. Waivers (`--allow-new`,
+`--allow-major`) need `--by` and `--reason` and are recorded in every row of the run as
+`waivers` (decision 0011; `_cli_args`). `hold list` prints the open holds as JSON;
 `hold release` records who released a hold and why (decision 0011).
 
 Exit codes (decision 0021): 0 passed (or a successful --plan-only), 1 failed, 2 did_not_run.
@@ -42,12 +44,13 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
+from autohotfix._cli_args import add_waiver_args, npm_pkg, pip_pkg, waiver_error, waivers_of
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.access import is_paused
 from autohotfix.config.model import Host
 from autohotfix.engine._rollback_flow import hold_reason
 from autohotfix.engine.change import ChangeResult, run_change
-from autohotfix.engine.decide import Row, Waivers
+from autohotfix.engine.decide import Row
 from autohotfix.lanes.npm import NPM_LANE
 from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.lanes.protocol import Lane
@@ -56,8 +59,6 @@ from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
 from autohotfix.state.holds import HOLD, RELEASE, STARTED, open_holds
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Runner, SshRunner
-from autohotfix.versions import InvalidVersion, Version, normalize_name
-from autohotfix.versions.semver import SemVer, npm_package_name
 
 _EXIT = {"passed": 0, "failed": 1, "did_not_run": 2}
 _LANES: dict[str, Lane] = {"pip": PIP_LANE, "npm": NPM_LANE}
@@ -90,31 +91,6 @@ def _clock() -> float:
     return time.monotonic()
 
 
-def _pkg(value: str) -> tuple[str, str]:
-    name, sep, ver = value.partition("==")
-    if not sep or not name or not ver or "==" in ver:
-        raise argparse.ArgumentTypeError(f"--pkg must look like name==version, got {value!r}")
-    try:
-        norm = normalize_name(name)
-        Version.parse(ver)
-    except (ValueError, InvalidVersion) as e:
-        raise argparse.ArgumentTypeError(f"bad --pkg {value!r}: {e}") from None
-    return norm, ver
-
-
-def _npm_pkg(value: str) -> tuple[str, str]:
-    """`name@version`, split on the LAST `@` (`@s/x@1.2.3` -> `@s/x`, `1.2.3`)."""
-    name, sep, ver = value.rpartition("@")
-    try:
-        if not sep or not name:
-            raise ValueError("must look like name@version")
-        npm_package_name(name)
-        SemVer.parse(ver)
-    except (ValueError, InvalidVersion) as e:
-        raise argparse.ArgumentTypeError(f"bad --pkg {value!r}: {e}") from None
-    return name, ver
-
-
 def _parser() -> argparse.ArgumentParser:
     p = _Parser(prog="autohotfix")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
@@ -126,15 +102,13 @@ def _parser() -> argparse.ArgumentParser:
         lp.add_argument("--state", required=True, type=Path)
         lp.add_argument("--host", required=True)
         lp.add_argument("--tree", required=True)
-        pkg = _pkg if name == "pip" else _npm_pkg
+        pkg = pip_pkg if name == "pip" else npm_pkg
         lp.add_argument("--pkg", required=True, action="append", type=pkg)
         lp.add_argument("--key", required=True, type=Path)
         lp.add_argument("--known-hosts", required=True, type=Path)
         lp.add_argument("--plan-only", action="store_true")
         lp.add_argument("--tag", default=None)
-        if name == "npm":  # the operator's waivers, per run (pip: none on the CLI)
-            lp.add_argument("--allow-new", action="store_true")
-            lp.add_argument("--allow-major", action="store_true")
+        add_waiver_args(lp)  # per run, with who and why (decision 0011)
     hold = sub.add_parser("hold", help="list or release host holds (decision 0026)")
     hsub = hold.add_subparsers(dest="hold", required=True, parser_class=_Parser)
     hl = hsub.add_parser("list", help="open holds as JSON")
@@ -250,7 +224,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
         return 2, _refusal(why, kind) | {"_kind": kind}, why
     assert host is not None and tree is not None
     row = Row(host.id, tree.path, tuple(a.pkg))
-    waivers = Waivers(getattr(a, "allow_new", False), getattr(a, "allow_major", False))
+    waivers, rec = waivers_of(a)
     cap = _FETCH_CAP.get(lane.kind)
     try:
         runner = _make_runner(host, a.key, a.known_hosts)
@@ -270,7 +244,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
             res = _change_fn(lane)(
                 runner, cfg, host, tree, row, fetcher, now, waivers, tag,
                 sleep=_sleep, clock=_clock,
-                on_write_start=lambda: _record_start(a.state, host.id, tag, tree.path, lane.kind),
+                on_write_start=lambda: _record_start(a.state, host.id, tag, tree.path, lane.kind, rec),
             )  # fmt: skip
     except Exception as e:  # noqa: BLE001 - never a traceback exit 1
         msg = f"{type(e).__name__}: {e}"
@@ -288,14 +262,14 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
     return _EXIT[payload["outcome"]], payload, None
 
 
-def _record_start(state: Path, host_id: str, tag: str, tree: str, lane: str) -> None:
+def _record_start(state: Path, host_id: str, tag: str, tree: str, lane: str, w: dict) -> None:
     """Final review I5: the `change_started` row, appended immediately before the first
     write. Until the change row with the same host and tag follows, it holds the host
     (state/holds.py), so a process that dies mid-change leaves the host held. Raises when
     the row cannot be appended: the change then does not proceed."""
     store = Store(state)
     try:
-        payload = {"host": host_id, "tag": tag, "tree": tree, "lane": lane}
+        payload = {"host": host_id, "tag": tag, "tree": tree, "lane": lane, "waivers": w}
         store.ledger_append(STARTED, host_id, payload)
     finally:
         store.close()
@@ -473,6 +447,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "hold":
         return _hold_cmd(a)
     lane = _LANES[a.lane]
+    if waiver_error(a):  # 0011: before any runner call or ledger row
+        sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")
+        return 2
     try:
         code, payload, err = _run_lane(a, lane)
     except Exception as e:  # noqa: BLE001
@@ -483,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     if payload is None:
         return code
     kind = payload.pop("_kind")
+    payload["waivers"] = waivers_of(a)[1]  # 0011: every row of the run says who waived what
     hold = payload.pop("_hold", None)
     if hold is not None and not _write_hold(a.state, a.host, hold):
         code = code or 1
