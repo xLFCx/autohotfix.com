@@ -18,7 +18,8 @@ CTRL = ("kill_switch_set", "kill_switch_clear", "host_pause", "host_pause_releas
 
 
 def _ctl(env, capsys, *args):  # noqa: F811
-    code = cli.main([*args[:2], "--state", str(env.state), *args[2:]])
+    extra = ["--config-dir", str(env.cfg)] if args[:1] == ("pause",) and args[1] != "set" else []
+    code = cli.main([*args[:2], "--state", str(env.state), *extra, *args[2:]])
     out, err = capsys.readouterr()
     return code, out, err
 
@@ -107,7 +108,8 @@ def test_pause_seven_days_accepted_list_and_release(env, capsys):  # noqa: F811
 
 
 def test_controls_refuse_a_state_db_that_is_not_ours(env, capsys, tmp_path):  # noqa: F811
-    for args in (("kill", "set", *WHO), ("kill", "status"), ("pause", "list")):
+    cfg = ["--config-dir", str(env.cfg)]
+    for args in (("kill", "set", *WHO), ("kill", "status"), ("pause", "list", *cfg)):
         code = cli.main([*args[:2], "--state", str(tmp_path / "nope.db"), *args[2:]])
         assert code == 2
     assert not (tmp_path / "nope.db").exists()

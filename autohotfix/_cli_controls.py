@@ -17,6 +17,7 @@ from pathlib import Path
 
 from autohotfix._cli_args import one_line
 from autohotfix._ids import HOST_ID_RE
+from autohotfix.config import load_live
 from autohotfix.config.model import Config
 from autohotfix.state import controls as c
 from autohotfix.state.store import Store
@@ -58,6 +59,8 @@ def add_parsers(sub, parser_class) -> None:
         p = psub.add_parser(name)
         common(p)
         p.add_argument("--host", type=host_id, default=None)
+        if name != "set":  # decision 0045: the view reads the config pause too
+            p.add_argument("--config-dir", required=True, type=Path)
         if name == "set":
             p.add_argument("--for", dest="for_", type=duration, default=None)
 
@@ -77,7 +80,7 @@ def _flag_json(f: c.Flag | None) -> dict:
     return {"set": True, "since": f.since, "by": f.by, "reason": f.reason}
 
 
-def _apply(a: argparse.Namespace, store: Store, now: datetime) -> tuple[int, object]:
+def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | None):
     who = {"by": a.by, "reason": a.reason}
     if a.cmd == "kill":
         flag = c.kill_switch(store)
@@ -87,20 +90,44 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime) -> tuple[int, obj
             return 2, f"kill switch is already {'set' if flag else 'clear'}"
         store.ledger_append(c.KILL_SET if a.action == "set" else c.KILL_CLEAR, None, who)
         return 0, _flag_json(c.kill_switch(store))
-    open_ = c.pauses(store, now)
     if a.action == "list":
-        return 0, [
-            {"host": p.host, "until": p.until.isoformat(), "by": p.by, "reason": p.reason}
-            for p in open_.values()
-        ]
+        assert cfg is not None
+        return 0, pause_list(cfg, store, now, a.host)
     if a.action == "set":
+        c.pauses(store, now)  # an unreadable control row refuses the write (fail closed)
         until = (now + a.for_).astimezone(UTC).isoformat()
         store.ledger_append(c.PAUSE, a.host, who | {"until": until})
         return 0, {"host": a.host, "until": until}
-    if a.host not in open_:
+    assert cfg is not None
+    live = c.pause_sources(cfg, store, a.host, now)
+    ledger = next((s for s in live if s.source == "ledger"), None)
+    cfg_src = next((s for s in live if s.source == "config"), None)
+    if ledger is None:
+        if cfg_src is not None:
+            return 2, (
+                f"host {a.host!r} is paused in the config (paused_until "
+                f"{cfg_src.until.isoformat()}); edit the config to lift it (decision 0045)"
+            )
         return 2, f"no open pause for host {a.host!r}"
     store.ledger_append(c.PAUSE_RELEASE, a.host, who)
-    return 0, {"released": a.host, "until": open_[a.host].until.isoformat()}
+    out = {"released": a.host, "source": "ledger", "until": ledger.until.isoformat()}
+    if cfg_src is not None:
+        out["config_pause_still_holds_until"] = cfg_src.until.isoformat()
+        sys.stderr.write("autohotfix: released the ledger pause; the config pause still holds\n")
+    return 0, out
+
+
+def pause_list(cfg: Config, store: Store, now: datetime, only: str | None) -> list[dict]:
+    """Every live pause source per host, each named (decision 0045 rules 1-2)."""
+    hosts = {h.id for h in cfg.hosts} | set(c.pauses(store, now))
+    out = []
+    for h in sorted(hosts if only is None else hosts & {only}):
+        for s in c.pause_sources(cfg, store, h, now):
+            out.append(
+                {"host": h, "source": s.source, "until": s.until.isoformat(),
+                 "by": s.by, "reason": s.reason}
+            )  # fmt: skip
+    return out
 
 
 def run_control(a: argparse.Namespace, now: datetime, check_state) -> int:
@@ -113,9 +140,10 @@ def run_control(a: argparse.Namespace, now: datetime, check_state) -> int:
         sys.stderr.write(f"autohotfix: {bad}\n")
         return 2
     try:
+        cfg = load_live(a.config_dir)[1] if hasattr(a, "config_dir") else None
         store = Store(a.state)
         try:
-            code, out = _apply(a, store, now)
+            code, out = _apply(a, store, now, cfg)
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - unreadable control or DB: do not write, no traceback

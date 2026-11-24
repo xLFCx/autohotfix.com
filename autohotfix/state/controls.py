@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from autohotfix.config.access import is_paused
 from autohotfix.config.model import Config
@@ -110,12 +111,43 @@ def pauses(store: Store, now: datetime) -> dict[str, Pause]:
     return {h: p for h, p in open_.items() if now < p.until}
 
 
+@dataclass(frozen=True)
+class PauseSource:
+    """One live reason a host is paused: the config's `paused_until` or an open ledger pause."""
+
+    source: Literal["config", "ledger"]
+    until: datetime
+    by: str | None  # None for the config source: it records no operator
+    reason: str | None
+
+
+def pause_sources(cfg: Config, store: Store, host_id: str, now: datetime) -> list[PauseSource]:
+    """Every live pause on the host, config first (decision 0045: the one reader).
+
+    Raises `ControlUnreadable` / `ValueError` when it cannot tell; never returns [] for that.
+    A host the config does not know has no config source (its ledger pause still counts).
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    out: list[PauseSource] = []
+    cfg_until = next((h.paused_until for h in cfg.hosts if h.id == host_id), None)
+    if cfg_until is not None and is_paused(cfg, host_id, now):
+        out.append(
+            PauseSource("config", datetime.fromisoformat(cfg_until).astimezone(UTC), None, None)
+        )
+    p = pauses(store, now).get(host_id)
+    if p is not None:
+        out.append(PauseSource("ledger", p.until, p.by, p.reason))
+    return out
+
+
 def paused(cfg: Config, store: Store, host_id: str, now: datetime) -> str:
     """'' or why the host is paused: config `paused_until`, or an open ledger pause."""
-    if is_paused(cfg, host_id, now):
+    live = pause_sources(cfg, store, host_id, now)
+    if not live:
+        return ""
+    first = live[0]
+    if first.source == "config":
         until = next(h.paused_until for h in cfg.hosts if h.id == host_id)
         return f"host paused until {until} (config)"
-    p = pauses(store, now).get(host_id)
-    if p is None:
-        return ""
-    return f"host paused until {p.until.isoformat()} by {p.by}: {p.reason}"
+    return f"host paused until {first.until.isoformat()} by {first.by}: {first.reason}"
