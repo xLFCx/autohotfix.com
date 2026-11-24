@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Read-only apt probes, the recorded index refresh, rollback copies (decisions 0021, 0028, 0043).
+
+Every command is a fixed argv list run as the SSH user, behind an ``env`` prefix; each
+package name or version is its own argv element after ``--``. A probe that could not run
+raises: "could not look" is never reported as a state.
+"""
+
+from __future__ import annotations
+
+from autohotfix.apt.parse import (
+    ARCH_RE,
+    NAME_RE,
+    AptParseError,
+    SimResult,
+    deb_filename,
+    parse_dpkg_query,
+    parse_simulate,
+    ships_service,
+)
+from autohotfix.lanes.result import Step
+from autohotfix.target.runner import Result, Runner, TargetUnreachable
+
+ENV = ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "LANG=C"]
+ARCHIVES = "/var/cache/apt/archives"
+SAVE_DIR = "/var/cache/autohotfix/debs"
+_LOCK_MARKS = ("could not get lock", "lock-frontend")
+_DETAIL_MAX = 300
+_QUERY_FORMAT = "${binary:Package}\\t${Version}\\t${db:Status-Abbrev}\\n"
+
+
+class AptBusy(Exception):
+    """Another package manager holds the apt/dpkg lock."""
+
+
+class AptProbeFailed(Exception):
+    """A probe could not run or returned an unexpected shape."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _run(runner: Runner, argv: list[str], what: str, timeout: float = 60.0) -> Result:
+    try:
+        res = runner.run(ENV + argv, timeout=timeout)
+    except TargetUnreachable as e:
+        raise AptProbeFailed(f"{what}: unreachable") from e
+    if res.timed_out:
+        raise AptProbeFailed(f"{what}: timed out")
+    if res.overflow:
+        raise AptProbeFailed(f"{what}: output larger than the cap")
+    return res
+
+
+def _text(data: bytes) -> str:
+    return data.decode("utf-8", "replace")
+
+
+def _lock_check(res: Result, what: str) -> None:
+    low = _text(res.stderr + b"\n" + res.stdout).lower()
+    if res.rc != 0 and any(m in low for m in _LOCK_MARKS):
+        raise AptBusy(f"{what}: the apt/dpkg lock is held")
+
+
+def _spec(name: str) -> str:
+    """Validate `name` or `name:arch` (as apt prints a multiarch package)."""
+    base, sep, arch = name.partition(":")
+    if not NAME_RE.fullmatch(base) or (sep and not ARCH_RE.fullmatch(arch)):
+        raise ValueError(f"invalid package name {name!r}")
+    return name
+
+
+def refresh_index(runner: Runner) -> Step:
+    """`apt-get update`: the one metadata write allowed before the change (recorded, not a preview)."""
+    what = "apt-get update"
+    res = _run(runner, ["apt-get", "update", "-q"], what, timeout=600.0)
+    _lock_check(res, what)
+    if res.rc != 0:
+        raise AptProbeFailed(f"{what}: rc {res.rc}")
+    warns = [
+        ln for ln in _text(res.stdout + b"\n" + res.stderr).splitlines() if ln.startswith("W:")
+    ]
+    return Step("index refresh", True, "; ".join(warns)[:_DETAIL_MAX])
+
+
+def simulate(runner: Runner) -> SimResult:
+    what = "apt-get --simulate upgrade"
+    argv = ["apt-get", "--simulate", "-q", "-o", "APT::Get::Show-Versions=1", "upgrade"]
+    res = _run(runner, argv, what, timeout=300.0)
+    _lock_check(res, what)
+    if res.rc != 0:
+        raise AptProbeFailed(f"{what}: rc {res.rc}")
+    try:
+        return parse_simulate(_text(res.stdout))
+    except AptParseError as e:
+        raise AptProbeFailed(f"{what}: unreadable output: {e}") from e
+
+
+def pve_node(runner: Runner) -> bool:
+    res = _run(runner, ["test", "-d", "/etc/pve"], "test -d /etc/pve")
+    if res.rc not in (0, 1):
+        raise AptProbeFailed(f"test -d /etc/pve: rc {res.rc}")
+    return res.rc == 0
+
+
+def installed(runner: Runner, names: list[str]) -> dict[str, str]:
+    """Installed version of each name (qualified as apt printed it); a missing one is a failure."""
+    wanted = [_spec(n) for n in names]
+    if not wanted:
+        return {}
+    argv = ["dpkg-query", "-W", "-f", _QUERY_FORMAT, "--", *wanted]
+    res = _run(runner, argv, "dpkg-query")
+    if res.rc != 0:
+        raise AptProbeFailed(f"dpkg-query: rc {res.rc}")
+    try:
+        found = parse_dpkg_query(_text(res.stdout))
+    except AptParseError as e:
+        raise AptProbeFailed(f"dpkg-query: unreadable output: {e}") from e
+    missing = [n for n in wanted if n not in found]
+    if missing:
+        raise AptProbeFailed(f"dpkg-query: no installed version for {', '.join(missing)}")
+    return {n: found[n] for n in wanted}
+
+
+def ships_services(runner: Runner, names: list[str]) -> dict[str, bool]:
+    wanted = [_spec(n) for n in names]
+    out: dict[str, bool] = {}
+    for n in wanted:
+        res = _run(runner, ["dpkg", "-L", "--", n], f"dpkg -L {n}")
+        if res.rc != 0:
+            raise AptProbeFailed(f"dpkg -L {n}: rc {res.rc}")
+        out[n] = ships_service(_text(res.stdout))
+    return out
+
+
+def _have(runner: Runner, path: str) -> bool:
+    res = _run(runner, ["test", "-f", path], f"test -f {path}")
+    if res.rc not in (0, 1):
+        raise AptProbeFailed(f"test -f {path}: rc {res.rc}")
+    return res.rc == 0
+
+
+def rollback_copy(runner: Runner, name: str, old: str, arch: str) -> str | None:
+    """Path of a .deb of the installed version `old`, or None when none can be had (decision 0028)."""
+    _spec(name)
+    fname = deb_filename(name, old, arch)  # validates name, version and arch
+    cached = f"{ARCHIVES}/{fname}"
+    if _have(runner, cached):
+        return cached
+    made = _run(runner, ["install", "-d", "-m", "0700", "--", SAVE_DIR], "install -d")
+    if made.rc != 0:
+        return None
+    dl = _run(
+        runner,
+        ["env", "-C", SAVE_DIR, "apt-get", "download", "-q", "--", f"{name}={old}"],
+        f"apt-get download {name}",
+        timeout=300.0,
+    )
+    if dl.rc != 0:
+        return None
+    saved = f"{SAVE_DIR}/{fname}"
+    return saved if _have(runner, saved) else None
+
+
+def dpkg_audit(runner: Runner) -> Step:
+    res = _run(runner, ["dpkg", "--audit"], "dpkg --audit")
+    out = _text(res.stdout).strip()
+    if res.rc != 0:
+        raise AptProbeFailed(f"dpkg --audit: rc {res.rc}")
+    if out:
+        return Step("dpkg audit", False, out[:_DETAIL_MAX])
+    return Step("dpkg audit", True, "")
