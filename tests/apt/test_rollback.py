@@ -73,11 +73,33 @@ def test_dirty_audit_is_not_ok():
     assert not out.ok and out.all_checks_ran
 
 
-def test_configure_failure_is_not_ok_but_continues():
+def test_configure_failure_alone_does_not_fail_a_verified_rollback():
+    """A failing maintainer script fails `dpkg --configure -a` again (lab, plan 6 task 9); the
+    saved packages replace that package, and the checks after the install are the proof."""
     r = FakeRunner(script(configure_rc=1))
     out = rollback_apt(r, failed_run())
     r.assert_done()
+    assert (out.ok, out.all_checks_ran) == (True, True)
+    assert not next(s for s in out.steps if s.name == "dpkg --configure -a").ok
+
+
+def test_configure_failure_and_a_dirty_audit_is_not_ok():
+    r = FakeRunner(script(configure_rc=1, audit="package x half-configured"))
+    out = rollback_apt(r, failed_run())
+    r.assert_done()
     assert not out.ok and out.all_checks_ran
+
+
+def test_configure_failure_and_versions_not_restored_is_not_ok():
+    out = rollback_apt(FakeRunner(script(configure_rc=1, final="1.0-2")), failed_run())
+    assert not out.ok and out.all_checks_ran
+
+
+def test_configure_that_could_not_run_means_checks_did_not_run():
+    s = script()
+    s[0] = step_w(CONFIGURE, res(timed_out=True))
+    out = rollback_apt(FakeRunner(s), failed_run())
+    assert not out.ok and not out.all_checks_ran
 
 
 def test_dpkg_query_timeout_means_checks_did_not_run():

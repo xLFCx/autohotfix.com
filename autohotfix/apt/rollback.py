@@ -5,7 +5,9 @@
 Order: `dpkg --configure -a` (finish an interrupted install), then install the saved
 packages with downgrades allowed, then prove the versions equal `before` and the dpkg
 audit is clean. `ok` only when all of that is verified; a step that could not run makes
-`all_checks_ran` False (the run then holds the host).
+`all_checks_ran` False (the run then holds the host). A non-zero `dpkg --configure -a` is
+recorded but does not by itself fail the rollback: a failing maintainer script fails it again,
+the saved packages then replace that package, and the checks after the install are the proof.
 """
 
 from __future__ import annotations
@@ -71,18 +73,11 @@ def rollback_apt(runner: Runner, res: LaneResult) -> RollbackResult:
         why = f"unusable rollback copy {bad[0]!r}" if bad else "no rollback copies or versions"
         return RollbackResult(False, False, (Step("rollback precheck", False, why),))
     archs = _deb_archs(debs, res.before)
-    ran = True
-    ok = True
-    for name, argv in (
-        (
-            "dpkg --configure -a",
-            ["dpkg", "--force-confold", "--force-confdef", "--configure", "-a"],
-        ),
-        ("apt-get install saved packages", _INSTALL + debs),
-    ):
-        got = _cmd(runner, name, argv, steps)
-        ran = ran and got is not None
-        ok = ok and bool(got)
+    configure = ["dpkg", "--force-confold", "--force-confdef", "--configure", "-a"]
+    ran = _cmd(runner, "dpkg --configure -a", configure, steps) is not None  # rc: see above
+    got = _cmd(runner, "apt-get install saved packages", _INSTALL + debs, steps)
+    ran = ran and got is not None
+    ok = bool(got)
     try:
         now = installed(runner, list(res.before), archs)
         wrong = [f"{n} is {now[n]}, want {v}" for n, v in res.before.items() if now[n] != v]
