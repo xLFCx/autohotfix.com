@@ -23,6 +23,7 @@ from datetime import datetime
 from autohotfix.config.model import Tree
 from autohotfix.engine.decide import Decision, Row, Waivers
 from autohotfix.lanes._common import TAG_RE, _Lane
+from autohotfix.lanes.npm._inventory import direct_installed
 from autohotfix.lanes.npm._preview import decide_phase
 from autohotfix.lanes.npm._probe import package_name
 from autohotfix.lanes.npm._rollback import rollback_npm
@@ -132,6 +133,10 @@ class _NpmLane:
                     continue
             out.add(package_name(c.name))
         return frozenset(out)
+
+    def direct_installed(self, runner: Runner, tree: Tree) -> dict[str, str]:
+        """package.json's own dependencies with the lock's hoisted versions (read-only)."""
+        return direct_installed(runner, tree)
 
 
 NPM_LANE = _NpmLane()

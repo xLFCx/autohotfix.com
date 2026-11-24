@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""pip lane: the packages the manifest names directly, with the venv's installed versions.
+
+Read-only, as the tree owner (0012): the same venv probe and fingerprint the preview uses,
+and `cat` of the manifest. Any read that could not complete is InventoryFailed (0021).
+"""
+
+from __future__ import annotations
+
+import re
+
+from autohotfix.config.model import Tree
+from autohotfix.lanes._common import _exc, _Lane, _Stop
+from autohotfix.lanes._pipparse import _REQ_RE, _logical_lines
+from autohotfix.lanes.pins import first_include_line
+from autohotfix.lanes.pip._preview import _venv, fingerprint
+from autohotfix.lanes.protocol import InventoryFailed
+from autohotfix.target.runner import Runner
+from autohotfix.versions import normalize_name
+
+_AFTER_NAME = re.compile(r"(?:$|[=<>!~;@#])")
+
+
+def manifest_names(text: str) -> set[str]:
+    """Normalised names the manifest lists. An include line, or a line that is not a plain
+    requirement, raises InventoryFailed (a name that cannot be read is never skipped)."""
+    include = first_include_line(text.removeprefix("\ufeff"))
+    if include is not None:
+        raise InventoryFailed(f"manifest includes another file: {include}")
+    names: set[str] = set()
+    for line in _logical_lines(text.removeprefix("\ufeff")):
+        body = re.split(r"(?:^|\s)#", line, maxsplit=1)[0].strip()
+        if not body or body.startswith("-"):
+            continue  # blank, comment-only or an option line (--index-url ...)
+        m = _REQ_RE.fullmatch(body)
+        if m is None or _AFTER_NAME.match(m[2]) is None:
+            raise InventoryFailed(f"manifest line not understood: {body[:80]}")
+        names.add(normalize_name(m[1]))
+    return names
+
+
+def direct_installed(runner: Runner, tree: Tree) -> dict[str, str]:
+    lane = _Lane(runner, tree)
+    try:
+        if not lane.owner_ok():
+            raise _Stop("did_not_run")
+        py = _venv(lane)
+        fp = fingerprint(lane, "inventory_fingerprint", py)
+        raw = lane.read("inventory_manifest", lane.man) if fp is not None else None
+        if fp is None or raw is None:
+            raise _Stop("did_not_run")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise InventoryFailed("manifest is not UTF-8") from None
+        installed = fp.versions()
+        return {n: installed[n] for n in sorted(manifest_names(text)) if n in installed}
+    except _Stop:
+        why = next((s.detail for s in lane.steps if not s.ok), "a read did not run")
+        raise InventoryFailed(why) from None
+    except InventoryFailed:
+        raise
+    except Exception as e:
+        raise InventoryFailed(f"unexpected error: {_exc(e)}") from e

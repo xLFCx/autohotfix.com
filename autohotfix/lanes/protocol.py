@@ -12,6 +12,9 @@ version scheme its decisions use, and preview / apply / rollback with the same c
 - `rollback` (0022) never raises; `ok` only when proven (0026).
 - `changed_names` gives the normalised names of the real (non-no-op) changes; `plan_pickup`
   compares them against a unit's server packages (0016).
+- `direct_installed` reads (never writes) the packages the manifest names directly with their
+  installed versions; a read it could not complete raises `InventoryFailed`, never an empty
+  dict (0021).
 """
 
 from __future__ import annotations
@@ -25,6 +28,14 @@ from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.registry import Fetcher
 from autohotfix.target.runner import Runner
 from autohotfix.versions.scheme import Scheme
+
+
+class InventoryFailed(Exception):
+    """`direct_installed` could not read the tree: `.reason` says why. Never an empty result."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 class Lane(Protocol):
@@ -60,3 +71,5 @@ class Lane(Protocol):
     def rollback(self, runner: Runner, tree: Tree, res: LaneResult) -> RollbackResult: ...
 
     def changed_names(self, decision: Decision | None) -> frozenset[str]: ...
+
+    def direct_installed(self, runner: Runner, tree: Tree) -> dict[str, str]: ...
