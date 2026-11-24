@@ -63,8 +63,10 @@ def ok(out: bytes | str = b"", rc: int = 0) -> Result:
 # ---- config ----
 
 
-def mk_unit(name=UNIT, kind="restart", precheck=PRECHECK, cmd=None, secs=None, health=(H,)):
-    return Unit(name, Pickup(kind, cmd, secs), precheck, health)
+def mk_unit(
+    name=UNIT, kind="restart", precheck=PRECHECK, cmd=None, secs=None, health=(H,), ports=None
+):
+    return Unit(name, Pickup(kind, cmd, secs), precheck, health, ports)
 
 
 def mk_cfg(units=None):
@@ -505,6 +507,18 @@ def test_rollback_verify_only_requires_the_pre_change_listeners():
     assert res.rollback == "failed" and res.host_hold is True
     bad = [s for s in res.rollback_steps if s.name == f"{UNIT}: unit" and not s.ok]
     assert bad and "8080" in bad[0].detail
+
+
+def test_rollback_verify_only_honours_the_ports_allowlist():
+    """decision 0019: with ports [9999] the verify-only rollback needs 9999, not 8080."""
+    cfg = mk_cfg([mk_unit(ports=(9999,))])
+    res, _r = go(
+        [*preflight(), *probe(), *preview(), *probe(), *lane(dep_fail_lane()), *rollback(manifest=False),
+         *probe(port=9999), curl()],
+        cfg=cfg,
+    )  # fmt: skip
+    assert res.outcome == "failed"
+    assert not [s for s in res.rollback_steps if s.name == f"{UNIT}: unit" and not s.ok]
 
 
 @pytest.mark.parametrize("kind", ["reload", "restart"])

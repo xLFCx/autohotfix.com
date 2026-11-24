@@ -264,8 +264,24 @@ def _health(node: Any, path: str) -> Health:
     )
 
 
+def _ports(n: dict, path: str) -> tuple[int, ...] | None:
+    if "ports" not in n:
+        return None
+    pp = f"{path}.ports"
+    out: list[int] = []
+    for i, v in enumerate(_list(n["ports"], pp)):
+        if isinstance(v, bool) or not isinstance(v, int):
+            raise Failure(pp, f"[{i}]: expected integer, got {_kind(v)}")
+        if not 1 <= v <= 65535:
+            raise Failure(pp, f"[{i}]: out of range (must be 1-65535), got {v}")
+        if v in out:
+            raise Failure(pp, f"[{i}]: duplicate port {v}")
+        out.append(v)
+    return tuple(out)
+
+
 def _unit(node: Any, path: str) -> Unit:
-    n = _obj(node, path, ("name", "pickup"), ("precheck", "health"))
+    n = _obj(node, path, ("name", "pickup"), ("precheck", "health", "ports"))
     name = _unit_name(_str(n, "name", path), f"{path}.name")
     raw = _cmd(_str(n, "pickup", path), f"{path}.pickup")
     try:
@@ -273,7 +289,7 @@ def _unit(node: Any, path: str) -> Unit:
     except ValueError as e:
         raise Failure(f"{path}.pickup", str(e)) from None
     precheck = _cmd(_opt_str(n, "precheck", path), f"{path}.precheck")
-    return Unit(name, pickup, precheck, _items(n, "health", path, _health))
+    return Unit(name, pickup, precheck, _items(n, "health", path, _health), _ports(n, path))
 
 
 def _tree(node: Any, path: str) -> Tree:

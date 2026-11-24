@@ -82,7 +82,9 @@ def _repickup(ctx: Ctx, u: Unit, plan: PickupPlan, pre: UnitState) -> PickupResu
         )
     before = replace(fresh, ports=pre.ports, ports_known=pre.ports_known)
     health = health_for(ctx.cfg, ctx.host.id, u.name)
-    return run_pickup(ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock)
+    return run_pickup(
+        ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock, ports=u.ports
+    )
 
 
 def _verify_only(ctx: Ctx, u: Unit, before: UnitState) -> PickupResult:
@@ -91,7 +93,15 @@ def _verify_only(ctx: Ctx, u: Unit, before: UnitState) -> PickupResult:
     plan = PickupPlan(u.name, "none", None, None, None, "verify on the old code")
     health = health_for(ctx.cfg, ctx.host.id, u.name)
     return run_pickup(
-        ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock, check_ports=True
+        ctx.runner,
+        plan,
+        ctx.tree.owner,
+        before,
+        health,
+        ctx.sleep,
+        ctx.clock,
+        check_ports=True,
+        ports=u.ports,
     )
 
 

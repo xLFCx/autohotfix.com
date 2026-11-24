@@ -111,10 +111,10 @@ def state(*argv):
     return UnitState("loaded", "active", 134, 1000, tuple(argv), frozenset({8080}))
 
 
-def go(script, plan, before=BEFORE, health=(H,)):
+def go(script, plan, before=BEFORE, health=(H,), **kw):
     c = Clock()
     r = FakeRunner(script)
-    res = run_pickup(r, plan, OWNER, before, health, sleep=c.sleep, clock=c.now)
+    res = run_pickup(r, plan, OWNER, before, health, sleep=c.sleep, clock=c.now, **kw)
     # run_pickup never raises, so a FakeRunner script mismatch would hide as "not ok".
     assert not any("AssertionError" in s.detail for s in res.steps), res.steps
     return res, r, c
@@ -720,3 +720,60 @@ def test_server_package_unknown_for_split_string_or_odd_env(argv):
     from autohotfix.pickup.run import _server_package
 
     assert _server_package(argv) is None
+
+
+def _restart_script(ports, unknown=False, n=2):
+    return [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (RESTART, None, ok()),
+        *probe_calls(pid=200, mono=2000, ports=ports, unknown=unknown) * n,
+        (curl(), None, ok("200")),
+    ]
+
+
+def test_health_that_could_not_run_is_not_all_ran():
+    """decision 0021: curl missing after the restart is did-not-run, not a pass."""
+    script = _restart_script((8080,))[:-1] + [(curl(), None, Result(127, b"", b"not found"))] * 40
+    res, _r, _c = go(script, RPLAN)
+    assert not res.ok and not res.all_checks_ran and res.acted
+
+
+def test_health_refused_to_the_deadline_is_a_verdict_all_ran():
+    """decision 0021: connection refused to the deadline ran and failed."""
+    refused = Result(7, b"000", b"curl: (7) Failed to connect")
+    script = _restart_script((8080,))[:-1] + [(curl(), None, refused)] * 40
+    res, _r, _c = go(script, RPLAN)
+    assert not res.ok and res.all_checks_ran
+
+
+def test_ports_allowlist_replaces_the_pre_change_listeners():
+    """decision 0019: ports [8080] passes though 41234 also listened before the change."""
+    before = UnitState("loaded", "active", 134, 1000, (), frozenset({8080, 41234}))
+    res, r, _ = go(_restart_script((8080,)), RPLAN, before=before, ports=(8080,))
+    r.assert_done()
+    assert res.ok and res.all_checks_ran
+
+
+def test_without_an_allowlist_the_ephemeral_port_would_fail():
+    before = UnitState("loaded", "active", 134, 1000, (), frozenset({8080, 41234}))
+    script = _restart_script((8080,), n=31)
+    res, _r, _ = go(script, RPLAN, before=before)
+    assert not res.ok and any("41234" in s.detail for s in res.steps if not s.ok)
+
+
+def test_allowlist_names_a_missing_listed_port():
+    res, _r, _ = go(_restart_script((8080,), n=31), RPLAN, ports=(9090,))
+    assert not res.ok and any("9090" in s.detail for s in res.steps if not s.ok)
+
+
+def test_empty_allowlist_is_no_port_check():
+    """decision 0019: ports [] means no port step, even with no listener at all."""
+    res, r, _ = go(_restart_script((), n=2), RPLAN, ports=())
+    r.assert_done()
+    assert res.ok and res.all_checks_ran and not any(s.name == "ports" for s in res.steps)
+
+
+def test_ports_unknown_stays_could_not_run_with_an_allowlist():
+    """decision 0021: unknown listener owners cannot be satisfied by an allowlist."""
+    res, _r, _ = go(_restart_script((8080,), unknown=True, n=1), RPLAN, ports=(8080,))
+    assert not res.ok and not res.all_checks_ran

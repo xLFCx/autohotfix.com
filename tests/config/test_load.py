@@ -156,6 +156,23 @@ def test_bad_pickup_names_path(tmp_path):
     assert err(tmp_path, d).json_path == "$.hosts[0].units[0].pickup"
 
 
+def test_unit_ports_optional_and_loaded(tmp_path):
+    d = host_with(units=[{"name": "a.service", "pickup": "reload", "ports": [8080, 443]}])
+    e = host_with(units=[{"name": "a.service", "pickup": "reload", "ports": []}])
+    f = host_with(units=[{"name": "a.service", "pickup": "reload"}])
+    assert load_config(write(tmp_path, d)).hosts[0].units[0].ports == (8080, 443)
+    assert load_config(write(tmp_path, e)).hosts[0].units[0].ports == ()
+    assert load_config(write(tmp_path, f)).hosts[0].units[0].ports is None
+
+
+@pytest.mark.parametrize(
+    "bad", [[0], ["80"], [80, 80], [65536], [True], [1.5], "80", {"a": 1}, [-1]]
+)
+def test_unit_ports_wrong_shape_names_path(tmp_path, bad):
+    d = host_with(units=[{"name": "a.service", "pickup": "reload", "ports": bad}])
+    assert err(tmp_path, d).json_path == "$.hosts[0].units[0].ports"
+
+
 @pytest.mark.parametrize("bad", ["drain:0", "drain:x", "drain:", "drain:-5", "drain:1.5"])
 def test_drain_needs_positive_secs(tmp_path, bad):
     d = host_with(units=[{"name": "a.service", "pickup": bad}])

@@ -222,7 +222,9 @@ def _forward(
     for u, plan, st in zip(ready.units, plans, ready.states, strict=True):
         try:
             health = health_for(ctx.cfg, ctx.host.id, u.name)
-            p = run_pickup(ctx.runner, plan, ctx.tree.owner, st, health, ctx.sleep, ctx.clock)
+            p = run_pickup(
+                ctx.runner, plan, ctx.tree.owner, st, health, ctx.sleep, ctx.clock, ports=u.ports
+            )
         except Exception as e:  # noqa: BLE001 - it may have acted: re-run on the old code
             why = f"unexpected error: {_exc(e)} (may have acted)"
             pickups.append(PickupResult(u.name, False, False, True, (Step("pickup", False, why),)))
