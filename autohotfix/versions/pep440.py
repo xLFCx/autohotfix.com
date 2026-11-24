@@ -166,6 +166,11 @@ def is_major_bump(old: Version, new: Version) -> bool:
     return False
 
 
+def is_prerelease(v: Version) -> bool:
+    """An alpha/beta/rc or a .devN build; installers skip these unless asked."""
+    return v.pre is not None or v.dev is not None
+
+
 _NAME_RE = re.compile(r"[A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]")
 
 

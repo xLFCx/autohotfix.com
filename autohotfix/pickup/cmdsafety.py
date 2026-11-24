@@ -12,10 +12,13 @@ element (decision 0043). A check that cannot run is "cannot check ..." (decision
 the caller treats as did_not_run with all_checks_ran False; this module never raises.
 
 ``check_root_argvs`` checks whole commands (final review I4): argv0 and EVERY absolute-path
-argument must pass ``check_root_cmd`` (each path once). env and the shells run whatever
-their arguments say, so they are refused as argv0 outright; an interpreter (python, perl,
-node, ruby, php) needs at least one absolute-path argument (its script) and no inline-code
-flag. These shape refusals are verdicts made before any runner call.
+argument (and the ``/path`` of every ``--opt=/path`` value) must pass ``check_root_cmd`` (each
+path once), and an option's attached ``/path`` (``-c/path``); any other argument holding a
+``/`` that is not absolute is refused outright. Launchers (env, the shells, sudo, timeout,
+xargs, nsenter, systemd-run, ssh, ...) run whatever their arguments
+say, so they are refused as argv0 outright; awk is one too; an interpreter (python, perl, node, ruby, php,
+lua, tclsh) is allowed only as ``<interp> /absolute/script [args]`` (no option before the script). The same rules apply to the RESOLVED basename of argv0, so a root-owned link to a shell is
+refused. Shape refusals of the given name are verdicts made before any runner call.
 """
 
 from __future__ import annotations
@@ -27,9 +30,49 @@ from collections.abc import Sequence
 from autohotfix.target.runner import Runner, TargetUnreachable
 
 _TIMEOUT = 30.0
-_LAUNCHERS = frozenset({"env", "sh", "bash", "dash", "ash", "zsh"})
-_INTERP_RE = re.compile(r"(python|perl|ruby|php)[0-9.]*|node|nodejs")
-_INLINE = frozenset({"-c", "-e", "-E", "-p", "-r", "--eval", "--print"})
+_LAUNCHERS = frozenset(
+    [
+        "env",
+        "awk",
+        "gawk",
+        "mawk",
+        "sh",
+        "bash",
+        "dash",
+        "ash",
+        "zsh",
+        "ksh",
+        "mksh",
+        "fish",
+        "csh",
+        "tcsh",
+        "sudo",
+        "doas",
+        "su",
+        "runuser",
+        "chroot",
+        "nice",
+        "ionice",
+        "nohup",
+        "setsid",
+        "stdbuf",
+        "taskset",
+        "timeout",
+        "xargs",
+        "flock",
+        "busybox",
+        "watch",
+        "script",
+        "unbuffer",
+        "nsenter",
+        "unshare",
+        "systemd-run",
+        "ssh",
+        "eatmydata",
+    ]
+)
+_INTERP_RE = re.compile(r"(python|perl|ruby|php|lua|tclsh)[0-9.]*|node|nodejs")
+_INLINE_LONG = ("--eval", "--print", "--exec", "--command")
 
 
 class _Cannot(Exception):
@@ -102,16 +145,21 @@ def _resolve(runner: Runner, argv0: str) -> str:
     return out
 
 
-def check_root_cmd(runner: Runner, argv0: str) -> str | None:
-    """None when safe, else the reason. Runs as the SSH user; never raises."""
+def check_root_cmd(runner: Runner, argv0: str, names: list[str] | None = None) -> str | None:
+    """None when safe, else the reason. Runs as the SSH user; never raises. ``names``, when
+    given, receives the basenames of the resolved path and its canonical path."""
     try:
         path = _resolve(runner, argv0)
+        if names is not None:
+            names.append(posixpath.basename(path))
         why = _unsafe_in(runner, path)
         if why is not None:
             return why
         canon = _run(runner, ["readlink", "-f", "--", path]).strip()
         if not canon.startswith("/"):
             raise _Cannot(f"readlink answered {canon!r}")
+        if names is not None:
+            names.append(posixpath.basename(canon))
         if canon != path:
             return _unsafe_in(runner, canon)
         return None
@@ -121,19 +169,46 @@ def check_root_cmd(runner: Runner, argv0: str) -> str | None:
         return f"cannot check {argv0}: {e}"
 
 
-def _shape(argv: Sequence[str]) -> str | None:
-    """A refusal by the command's shape alone (no runner call), or None."""
+def _shape(argv: Sequence[str], resolved: Sequence[str] = ()) -> str | None:
+    """A refusal by the command's shape alone, or None. ``resolved`` are basenames argv0
+    resolved to (empty before any lookup, so the given name alone is judged)."""
     if not argv:
         return "empty root-run command"
-    base = posixpath.basename(argv[0])
-    if base in _LAUNCHERS:
-        return f"{argv[0]} runs another program as root; name that program itself"
-    if _INTERP_RE.fullmatch(base):
-        if any(a in _INLINE for a in argv[1:]):
+    names = [posixpath.basename(argv[0]), *resolved]
+    if any(n in _LAUNCHERS for n in names):
+        return f"{argv[0]} runs another command; point the config at that command"
+    if any(_INTERP_RE.fullmatch(n) for n in names):
+        if any(a.startswith(_INLINE_LONG) for a in argv[1:]):
             return f"{argv[0]} runs inline code as root; name a root-owned script file"
-        if not any(a.startswith("/") for a in argv[1:]):
-            return f"{argv[0]} runs as root without a script path; name a root-owned script file"
+        if len(argv) < 2 or not argv[1].startswith("/"):
+            return (
+                f"{argv[0]}: only `{argv[0]} /absolute/script [args]` is allowed; "
+                "wrap other forms in a root-owned script"
+            )
+    for a in argv[1:]:
+        if "/" in a and not a.startswith("/") and not _attached_abs(a):
+            return f"{a}: use absolute paths in root-run commands"
     return None
+
+
+def _attached_abs(a: str) -> bool:
+    """An option whose value is an absolute path right after ``=`` or a short option letter
+    (``--opt=/p``, ``-c/p``). Anything else with a ``/`` is relative or ambiguous."""
+    i = a.index("/")
+    return a.startswith("-") and (a[i - 1] == "=" or (i == 2 and a[1] != "-"))
+
+
+def _abs_paths(argv: Sequence[str]) -> list[str]:
+    """argv0, every absolute argument, the ``/path`` after any ``=`` (``--opt=/path``) and
+    the value of an option with a ``/`` from its first ``/`` (``-c/path``, final review I4)."""
+    out = [argv[0]]
+    for a in argv[1:]:
+        if a.startswith("/"):
+            out.append(a)
+        elif a.startswith("-") and "/" in a:
+            out.append(a[a.index("/") :])
+        out.extend(a[i + 1 :] for i, c in enumerate(a) if c == "=" and a[i + 1 :].startswith("/"))
+    return out
 
 
 def check_root_argvs(runner: Runner, argvs: Sequence[Sequence[str]]) -> str | None:
@@ -144,9 +219,14 @@ def check_root_argvs(runner: Runner, argvs: Sequence[Sequence[str]]) -> str | No
         why = _shape(argv)
         if why is not None:
             return why
-    paths = [p for argv in argvs for p in (argv[0], *(a for a in argv[1:] if a.startswith("/")))]
+    paths = [p for argv in argvs for p in _abs_paths(argv)]
     for path in dict.fromkeys(paths):
-        why = check_root_cmd(runner, path)
+        names: list[str] = []
+        why = check_root_cmd(runner, path, names)
         if why is not None:
             return why
+        for argv in argvs:  # the resolved name of a command is judged like its given one
+            why = _shape(argv, names) if argv[0] == path else None
+            if why is not None:
+                return why
     return None

@@ -5,6 +5,7 @@
 from autohotfix.registry.fetch import Fetcher, FetchError, NotFound, UrllibFetcher
 from autohotfix.registry.npm import NPM_FETCH_MAX_BYTES, npm_release
 from autohotfix.registry.pypi import LookupFailed, ReleaseInfo, pypi_release
+from autohotfix.registry.releases import npm_releases, pypi_releases
 
 __all__ = [
     "NPM_FETCH_MAX_BYTES",
@@ -15,5 +16,7 @@ __all__ = [
     "ReleaseInfo",
     "UrllibFetcher",
     "npm_release",
+    "npm_releases",
     "pypi_release",
+    "pypi_releases",
 ]

@@ -5,7 +5,8 @@
 
 Order: preflight of the verify tools; a probe of every unit of the tree (LoadState must be
 `loaded`); `lane.preview` (verdict must be `apply`); `plan_pickup` for every unit with the
-lane's changed names (decision 0016) and `plan_web` for the tree (decisions 0017, 0043);
+lane's changed names (decision 0016; with ``may_disrupt`` False a plan that would restart
+or drain is refused here, decision 0029) and `plan_web` for the tree (decisions 0017, 0043);
 every root-run command (graceful pickups, each web plan's configtest and reload) checked by
 `check_root_argvs` (argv0 and every absolute-path argument; env, shells and inline
 interpreter code refused); every web plan's configtest (decision 0017: a config already broken is
@@ -33,6 +34,9 @@ from autohotfix.target.runner import Runner
 
 Planner = Callable[[Unit, UnitState, frozenset[str]], PickupPlan]
 
+DISRUPTIVE = frozenset({"restart", "drain"})  # decision 0029
+OUTSIDE_WINDOW = "outside the deploy window (decision 0029)"
+
 
 @dataclass(frozen=True)
 class Ready:
@@ -58,9 +62,17 @@ def refused(why: str, ran: bool, lane: LaneResult | None = None) -> Stop:
 
 
 def before_any_write(
-    ctx: Ctx, row: Row, fetcher: Fetcher, now: datetime, waivers: Waivers, plan: Planner
+    ctx: Ctx,
+    row: Row,
+    fetcher: Fetcher,
+    now: datetime,
+    waivers: Waivers,
+    plan: Planner,
+    may_disrupt: bool = True,
 ) -> Ready | Stop:
-    """``plan`` is `plan_pickup`, passed by the caller."""
+    """``plan`` is `plan_pickup`, passed by the caller. ``may_disrupt`` False (a `run` row
+    outside its deploy window at change time, final review I1): a fresh pickup plan that
+    would restart or drain a unit refuses the change here (decision 0029)."""
     r = ctx.runner
     try:
         missing = preflight(r)
@@ -100,6 +112,10 @@ def before_any_write(
             plans.append(plan(u, st, changed))
         except PickupRefused as e:
             return refused(f"unit {e.unit}: {e.reason}", True, pre)
+    if not may_disrupt:
+        for p in plans:
+            if p.action in DISRUPTIVE:
+                return refused(f"would {p.action} {p.unit} {OUTSIDE_WINDOW}", True, pre)
     try:
         web = plan_web(ctx.host, ctx.tree)
     except PickupRefused as e:

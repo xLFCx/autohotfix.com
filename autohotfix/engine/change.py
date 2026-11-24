@@ -87,11 +87,12 @@ def run_pip_change(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     on_write_start: Callable[[], None] | None = None,
+    may_disrupt: bool = True,
 ) -> ChangeResult:
     """One pip change: `run_change(PIP_LANE, ...)`."""
     return run_change(
         PIP_LANE, runner, cfg, host, tree, row, fetcher, now, waivers, tag,
-        sleep=sleep, clock=clock, on_write_start=on_write_start,
+        sleep=sleep, clock=clock, on_write_start=on_write_start, may_disrupt=may_disrupt,
     )  # fmt: skip
 
 
@@ -109,8 +110,11 @@ def run_change(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     on_write_start: Callable[[], None] | None = None,
+    may_disrupt: bool = True,
 ) -> ChangeResult:
-    """``on_write_start`` is called once, immediately before ``lane.apply`` (the first
+    """``may_disrupt`` False refuses, before any write, a change whose fresh pickup plan
+    would restart or drain a unit (decision 0029; `run` passes it, `lane` keeps True).
+    ``on_write_start`` is called once, immediately before ``lane.apply`` (the first
     write). The CLI records a `change_started` row there, so a process that dies mid-change
     leaves a trace that holds the host (final review I5). If it raises, nothing is written:
     did_not_run. A tree of another kind than the lane's is a ValueError, before any runner
@@ -120,7 +124,7 @@ def run_change(
     ctx = Ctx(runner, cfg, host, tree, sleep, clock, lane)
     try:
         # plan_pickup is looked up here, at call time (tests replace it on this module).
-        ready = before_any_write(ctx, row, fetcher, now, waivers, plan_pickup)
+        ready = before_any_write(ctx, row, fetcher, now, waivers, plan_pickup, may_disrupt)
         if isinstance(ready, Stop):
             return _stopped(ready)
     except Exception as e:  # noqa: BLE001 - nothing was written yet

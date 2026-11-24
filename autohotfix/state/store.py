@@ -171,6 +171,18 @@ class Store:
         if buf.strip():
             raise ValueError("incomplete SQL statement in migration")
 
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction (BEGIN IMMEDIATE) for state modules; rolls back on error."""
+        c = self._conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            yield c
+            c.execute("COMMIT")
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+
     # -- proposals -------------------------------------------------------
 
     def add_proposal(

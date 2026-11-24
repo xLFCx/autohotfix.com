@@ -49,3 +49,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0042](0042-config-only-through-the-validated-loader.md) | Config only through the validated loader; | H. Self-protection |
 | [0043](0043-config-values-never-go-into-a-shell-string.md) | Config values never go into a shell string | H. Self-protection |
 | [0044](0044-the-appliance-s-own-secrets.md) | The appliance's own secrets | H. Self-protection |
+| [0045](0045-status-views-read-what-the-engine-reads.md) | Status views read what the engine reads | E. Timing / G. Reporting |

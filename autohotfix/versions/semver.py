@@ -97,6 +97,10 @@ def is_major_bump(old: SemVer, new: SemVer) -> bool:
     return False
 
 
+def is_prerelease(v: SemVer) -> bool:
+    return bool(v.pre)
+
+
 _PART_RE = re.compile(r"[A-Za-z0-9~-][A-Za-z0-9._~-]*", re.ASCII)
 _MAX_NAME = 214
 

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -193,8 +194,9 @@ def test_passed_exits_0_with_one_json_object_and_a_ledger_row(env, capsys):
 
 
 def test_default_tag_is_cli_utc_timestamp(env, capsys):
-    """decision 0014: the backup name carries a tag; the default is cli-<UTC stamp>."""
-    tag = "cli-20261123120000"
+    """decision 0014: the backup name carries a tag; the default is cli-<UTC stamp>-<pid>
+    (final review M3: two runs in one second never share a tag)."""
+    tag = f"cli-20261123120000-{os.getpid()}"
     env.use(change(Script(Cmd(tag=tag))))
     a = env.argv()
     i = a.index("--tag")
@@ -747,6 +749,29 @@ def test_broken_payload_defaults_install_sent_true_when_unreadable():
     assert payload["backups"] == [] and payload["before"] == {}
 
 
+def test_broken_payload_carries_write_sent():
+    """Plan 5 task 1: the npm lane's write_sent is salvaged next to install_sent."""
+    from types import SimpleNamespace
+
+    res = SimpleNamespace(
+        outcome="failed", install_sent=False, write_sent=True, backups=[], before={}
+    )
+    _, payload, _ = cli._broken_payload(res, "change_npm", "x")
+    assert payload["write_sent"] is True and payload["install_sent"] is False
+
+
+def test_broken_payload_write_sent_defaults_true_when_unreadable():
+    class Weird:
+        outcome = "failed"
+
+        @property
+        def lane(self):
+            raise RuntimeError("no")
+
+    _, payload, _ = cli._broken_payload(Weird(), "change_pip", "x")
+    assert payload["write_sent"] is True
+
+
 def test_unreadable_holds_fail_closed(env, capsys, monkeypatch):
     """decision 0026: when the holds cannot be read, the run is refused (exit 2) before any
     runner is created."""
@@ -1256,3 +1281,63 @@ def test_bad_tag_exits_2_before_anything(env, capsys, lane, bad):
     assert ei.value.code == 2 and out == ""
     assert len(err.strip().splitlines()) == 1 and "Traceback" not in err
     assert env.runner.calls == [] and _all_rows(env) == []
+
+
+def _take_lock(env):
+    from autohotfix.state.lock import host_lock
+
+    return host_lock(env.state, "web1")
+
+
+def test_busy_host_lock_exits_2_and_sends_nothing(env, capsys):
+    """decision 0032: a second writer on the host waits, then refuses; nothing reaches it."""
+    env.use([])
+    with _take_lock(env):
+        code, out, err = _run(env, capsys)
+    doc = json.loads(out)
+    assert code == 2 and "host lock busy" in doc["refused"] and "host lock busy" in err
+    assert env.runner.calls == []
+    (row,) = env.rows()[-1:]
+    assert row.kind == "change_pip" and "host lock busy" in row.payload["refused"]
+
+
+def test_busy_host_lock_in_plan_only_uses_the_plan_kind(env, capsys):
+    env.use([])
+    with _take_lock(env):
+        code, out, _ = _run(env, capsys, "--plan-only")
+    assert code == 2 and "host lock busy" in json.loads(out)["steps"][0]["detail"]
+    assert env.rows()[-1].kind == "lane_pip_plan" and env.runner.calls == []
+
+
+def test_hold_is_checked_after_the_lock_is_taken(env, capsys, monkeypatch):
+    """The other writer holds the lock, records a hold and lets go while we wait: the hold
+    check runs only afterwards, so it sees the hold and refuses."""
+    env.use([])
+    lock = _take_lock(env)
+    lock.__enter__()
+    real = cli._sleep
+
+    def release_with_hold(s):
+        st = Store(env.state)
+        st.ledger_append("host_hold", "web1", {"host": "web1", "tag": "x", "reason": "other run"})
+        st.close()
+        lock.__exit__(None, None, None)
+        monkeypatch.setattr(cli, "_sleep", real)
+
+    monkeypatch.setattr(cli, "_sleep", release_with_hold)
+    code, _, err = _run(env, capsys)
+    assert code == 2 and "host held since" in err and "other run" in err
+    assert env.runner.calls == []
+
+
+def test_bad_host_id_is_exit_2_without_a_row(env, capsys):
+    before = len(env.rows())
+    code, out, err = _run(env, capsys, host="../x")
+    assert code == 2 and out == "" and "host lock" in err and len(env.rows()) == before
+
+
+def test_lock_is_released_after_the_run(env, capsys):
+    code, _, _ = _run(env, capsys)
+    assert code == 0
+    with _take_lock(env):  # would raise LockTimeout if the run had kept it
+        pass

@@ -27,6 +27,7 @@ from autohotfix.engine.decide import Change, Decision, Row, Waivers
 from autohotfix.lanes._common import TAG_RE, _exc, _Lane, _Stop
 from autohotfix.lanes._snippets import FINGERPRINT_SNIPPET
 from autohotfix.lanes.pip._deps import real_changes
+from autohotfix.lanes.pip._inventory import direct_installed
 from autohotfix.lanes.pip._preview import _decide_phase, plan
 from autohotfix.lanes.pip._rollback import rollback_pip
 from autohotfix.lanes.pip._write import write
@@ -168,6 +169,10 @@ class _PipLane:
             except ValueError:
                 out.add(c.name)
         return frozenset(out)
+
+    def direct_installed(self, runner: Runner, tree: Tree) -> dict[str, str]:
+        """Manifest names that are installed, with the venv's versions (read-only)."""
+        return direct_installed(runner, tree)
 
 
 PIP_LANE = _PipLane()

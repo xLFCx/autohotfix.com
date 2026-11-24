@@ -53,3 +53,15 @@ def test_rollback_result_lives_in_lanes_result():
     from autohotfix.lanes import result
 
     assert result.RollbackResult(True, True, ()).ok is True
+
+
+def test_both_lanes_offer_direct_installed_and_inventory_failed_carries_its_reason():
+    from autohotfix.lanes.npm import NPM_LANE
+    from autohotfix.lanes.pip import PIP_LANE
+    from autohotfix.lanes.protocol import InventoryFailed, Lane
+
+    for lane in (PIP_LANE, NPM_LANE):
+        checked: Lane = lane
+        assert callable(checked.direct_installed)
+    e = InventoryFailed("lock unreadable")
+    assert (e.reason, str(e)) == ("lock unreadable", "lock unreadable")
