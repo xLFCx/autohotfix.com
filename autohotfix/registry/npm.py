@@ -19,9 +19,13 @@ NPM_FETCH_MAX_BYTES = 64_000_000
 
 
 def npm_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.0) -> ReleaseInfo:
-    """A bad name (a lock path included) or version is a ValueError before any fetch."""
-    npm_package_name(name)
-    SemVer.parse(version)
+    """A bad name (a lock path included) or version is a LookupFailed before any fetch."""
+    try:
+        npm_package_name(name)
+        SemVer.parse(version)
+    except (ValueError, TypeError) as e:
+        raise LookupFailed(str(name), str(version), f"invalid name or version: {e}") from e
+    # safe only because the name was validated to the npm charset above
     url = "https://registry.npmjs.org/" + name.replace("/", "%2F")
     try:
         body = fetcher.get_json(url, timeout)

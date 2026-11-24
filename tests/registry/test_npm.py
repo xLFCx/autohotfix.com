@@ -117,16 +117,16 @@ def test_missing_version_ignores_time_shape():
 @pytest.mark.parametrize(
     "name", ["node_modules/examplepkg", "../x", "..", "@s/../x", "node_modules/@s", ""]
 )
-def test_lock_path_or_bad_name_is_valueerror_before_fetch(name):
+def test_lock_path_or_bad_name_is_lookupfailed_before_fetch(name):
     f = FakeFetcher({})
-    with pytest.raises(ValueError):
+    with pytest.raises(LookupFailed):
         npm_release(f, name, "1.2.3")
     assert f.calls == []
 
 
 def test_bad_version_before_fetch():
     f = FakeFetcher({})
-    with pytest.raises(ValueError):
+    with pytest.raises(LookupFailed, match="invalid name or version"):
         npm_release(f, "examplepkg", "v1.2.3")
     assert f.calls == []
 
