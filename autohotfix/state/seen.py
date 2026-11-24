@@ -18,19 +18,19 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat(timespec="microseconds")
 
 
-def mark_seen(store: Store, keys: Iterable[Key], now: datetime) -> dict[Key, datetime]:
-    """Record `keys` (all of ONE host) as seen; return every key's first_seen.
+def mark_seen(
+    store: Store, host_id: str, keys: Iterable[Key], now: datetime
+) -> dict[Key, datetime]:
+    """Record `keys` (all of `host_id`) as seen; return every key's first_seen.
 
     Missing keys get `now`; the host's stored keys not in `keys` are deleted (they went away,
-    so a return starts fresh). One transaction per host. Keys of several hosts: ValueError.
+    so a return starts fresh). Empty `keys` prunes the whole host and returns {}. A key of
+    another host raises ValueError before any write. One transaction.
     """
     keys = list(dict.fromkeys(keys))
-    hosts = {k[0] for k in keys}
-    if len(hosts) != 1:
-        if not keys:
-            return {}
-        raise ValueError("mark_seen takes the keys of exactly one host")
-    host = next(iter(hosts))
+    if any(k[0] != host_id for k in keys):
+        raise ValueError(f"mark_seen keys must all belong to host {host_id!r}")
+    host = host_id
     stamp = _iso(now)
     with store.transaction() as c:
         for _, tree, name in keys:

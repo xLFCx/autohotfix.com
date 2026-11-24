@@ -20,32 +20,48 @@ def store(tmp_path):
 
 
 def test_first_call_stores_now(store):
-    assert mark_seen(store, [K1], T0) == {K1: T0}
+    assert mark_seen(store, "h_7f3a", [K1], T0) == {K1: T0}
 
 
 def test_second_call_keeps_first_time(store):
-    mark_seen(store, [K1], T0)
-    out = mark_seen(store, [K1, K2], T0 + timedelta(hours=1))
+    mark_seen(store, "h_7f3a", [K1], T0)
+    out = mark_seen(store, "h_7f3a", [K1, K2], T0 + timedelta(hours=1))
     assert out == {K1: T0, K2: T0 + timedelta(hours=1)}
 
 
 def test_dropped_key_deleted_and_readded_fresh(store):
-    mark_seen(store, [K1, K2], T0)
-    assert mark_seen(store, [K2], T0 + timedelta(hours=1)) == {K2: T0}
+    mark_seen(store, "h_7f3a", [K1, K2], T0)
+    assert mark_seen(store, "h_7f3a", [K2], T0 + timedelta(hours=1)) == {K2: T0}
     later = T0 + timedelta(hours=2)
-    assert mark_seen(store, [K1, K2], later) == {K1: later, K2: T0}
+    assert mark_seen(store, "h_7f3a", [K1, K2], later) == {K1: later, K2: T0}
 
 
 def test_other_hosts_untouched(store):
     other = ("h_other", "/srv/exampleapp", "examplepkg")
-    mark_seen(store, [other], T0)
-    mark_seen(store, [K1], T0 + timedelta(hours=1))
-    assert mark_seen(store, [other], T0 + timedelta(hours=2)) == {other: T0}
+    mark_seen(store, "h_other", [other], T0)
+    mark_seen(store, "h_7f3a", [K1], T0 + timedelta(hours=1))
+    assert mark_seen(store, "h_other", [other], T0 + timedelta(hours=2)) == {other: T0}
 
 
-def test_naive_now_and_mixed_hosts_refused(store):
+def test_naive_now_refused(store):
     with pytest.raises(ValueError):
-        mark_seen(store, [K1], datetime(2026, 11, 24))
+        mark_seen(store, "h_7f3a", [K1], datetime(2026, 11, 24))
+
+
+def test_other_host_key_refused_nothing_written(store):
+    mark_seen(store, "h_7f3a", [K1], T0)
     with pytest.raises(ValueError):
-        mark_seen(store, [K1, ("h_other", "/t", "p")], T0)
-    assert mark_seen(store, [K1], T0) == {K1: T0}  # nothing was half-written
+        mark_seen(store, "h_7f3a", [K2, ("h_other", "/t", "p")], T0 + timedelta(hours=1))
+    assert mark_seen(store, "h_7f3a", [K1], T0 + timedelta(hours=2)) == {K1: T0}
+    later = T0 + timedelta(hours=3)
+    assert mark_seen(store, "h_7f3a", [K1, K2], later)[K2] == later
+
+
+def test_empty_keys_prunes_host_only(store):
+    other = ("h_other", "/srv/exampleapp", "examplepkg")
+    mark_seen(store, "h_7f3a", [K1], T0)
+    mark_seen(store, "h_other", [other], T0)
+    assert mark_seen(store, "h_7f3a", [], T0 + timedelta(hours=1)) == {}
+    later = T0 + timedelta(hours=2)
+    assert mark_seen(store, "h_7f3a", [K1], later) == {K1: later}
+    assert mark_seen(store, "h_other", [other], later) == {other: T0}
