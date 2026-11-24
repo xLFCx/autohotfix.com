@@ -301,6 +301,10 @@ def _tree(node: Any, path: str) -> Tree:
     for i, u in enumerate(units):
         _unit_name(u, f"{path}.units[{i}]")
     manifest = _file_name(_str(n, "manifest", path), f"{path}.manifest")
+    if kind == "npm" and manifest != "package.json":
+        raise Failure(
+            f"{path}.manifest", f"an npm tree's manifest must be package.json, got {manifest!r}"
+        )
     return Tree(tpath, kind, owner, units, manifest, _bool(n, "enabled", path, True))  # type: ignore[arg-type]
 
 

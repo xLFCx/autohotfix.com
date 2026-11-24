@@ -89,18 +89,25 @@ class _Lane:
         timeout: float = _T_SHORT,
         check: bool = True,
         note: str = "",
+        home: str | None = None,
     ) -> Result | None:
         """Run one command; on unreachable/timeout/permission record a failed step, return None.
         For a check (check=True) that failure also means the check produced no verdict.
-        ``note`` is appended to the detail of that failed step."""
+        ``note`` is appended to the detail of that failed step. ``home`` (npm lane) is passed
+        to the runner only when given."""
         record = self.miss if check else (lambda n, d: self.step(n, False, d))
 
         def fail(n: str, d: str) -> None:
             record(n, f"{d}; {note}" if note else d)
 
+        extra = {} if home is None else {"home": home}
         try:
             res = self.r.run(
-                argv, as_user=self.tree.owner if owner else None, input=input, timeout=timeout
+                argv,
+                as_user=self.tree.owner if owner else None,
+                input=input,
+                timeout=timeout,
+                **extra,
             )
         except TargetUnreachable as e:
             fail(name, f"target unreachable: {e.stderr.strip()[-200:]}")

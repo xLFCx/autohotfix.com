@@ -437,3 +437,12 @@ def test_host_id_charset_refuses(tmp_path, bad):
     d = base()
     d["hosts"][0]["id"] = bad
     assert "$.hosts[0].id" in str(err(tmp_path, d))
+
+
+def test_npm_tree_manifest_must_be_package_json(tmp_path):
+    t = {"path": "/srv/a", "kind": "npm", "owner": "o", "manifest": "requirements.txt"}
+    e = err(tmp_path, host_with(trees=[t]))
+    assert e.json_path == "$.hosts[0].trees[0].manifest"
+    assert "package.json" in str(e)
+    t["manifest"] = "package.json"
+    load_config(write(tmp_path, host_with(trees=[t])))

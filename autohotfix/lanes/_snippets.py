@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """Fixed scripts run on a target by the venv python. Constants only: no value is ever
-formatted into them (decision 0043); inputs arrive as argv."""
+formatted into them (decision 0043); inputs arrive as argv. The NODE_* ones run under node
+(npm lane)."""
 
 # argv[1] = manifest path. Prints ONE JSON line:
 #   {"manifest": [size, mtime_ns, sha256hex], "installed": [[name, version], ...]}
@@ -103,4 +104,56 @@ except Exception as e:
     sys.stderr.write("dependents check failed: %r\\n" % (e,))
     sys.exit(4)
 sys.stdout.write(json.dumps(out) + "\\n")
+"""
+
+# node, argv[1..] = file paths. Prints ONE JSON line: a list with each file's sha256 hex, or
+# null when the file does not exist (ENOENT). Any other error exits 3 with nothing on stdout.
+NODE_FINGERPRINT_SNIPPET = """\
+const fs = require("fs"), crypto = require("crypto");
+let out;
+try {
+  out = process.argv.slice(1).map((p) => {
+    try {
+      return crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+    } catch (e) {
+      if (e && e.code === "ENOENT") return null;
+      throw e;
+    }
+  });
+} catch (e) {
+  process.stderr.write("fingerprint failed: " + String(e) + "\\n");
+  process.exit(3);
+}
+process.stdout.write(JSON.stringify(out) + "\\n");
+"""
+
+# node, argv[1] = tree path, argv[2] = JSON list of lock paths (node_modules/...). Prints ONE
+# JSON line {path: version | null}: the `version` of <tree>/<path>/package.json, null when
+# that file does not exist. A file without a string version, or any other error, exits 3
+# with nothing on stdout. Reads only.
+NODE_VERSIONS_SNIPPET = """\
+const fs = require("fs"), path = require("path");
+let out = {};
+try {
+  const tree = process.argv[1];
+  const paths = JSON.parse(process.argv[2]);
+  if (!Array.isArray(paths)) throw new Error("paths is not a list");
+  for (const p of paths) {
+    if (typeof p !== "string" || !p.startsWith("node_modules/")) throw new Error("bad path");
+    let raw;
+    try {
+      raw = fs.readFileSync(path.join(tree, p, "package.json"), "utf8");
+    } catch (e) {
+      if (e && e.code === "ENOENT") { out[p] = null; continue; }
+      throw e;
+    }
+    const v = JSON.parse(raw).version;
+    if (typeof v !== "string" || !v) throw new Error(p + ": no version");
+    out[p] = v;
+  }
+} catch (e) {
+  process.stderr.write("versions failed: " + String(e) + "\\n");
+  process.exit(3);
+}
+process.stdout.write(JSON.stringify(out) + "\\n");
 """
