@@ -40,6 +40,9 @@ class _Capture:
 
     def finish(self) -> bytes:
         self.thread.join(JOIN_S)
+        # Still reading (a stray child holds the pipe): the output may be short, so the read
+        # is a check that could not run (0021), never a clean short read.
+        self.overflow |= self.thread.is_alive()
         return bytes(self.buf)
 
 

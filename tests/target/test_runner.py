@@ -579,3 +579,46 @@ def test_unexpected_exception_during_wait_kills_the_process():
     with pytest.raises(KeyboardInterrupt):
         collect(p, None, 100, 1.0)
     assert p.killed is True
+
+
+def test_reader_still_alive_after_the_join_is_overflow(monkeypatch):
+    """Final review M1: a reader still running after its bounded join may have missed
+    output; the read counts as could-not-run (overflow), never a short clean read."""
+    import threading
+
+    from autohotfix.target._capture import collect
+
+    monkeypatch.setattr("autohotfix.target._capture.JOIN_S", 0.2)
+    release = threading.Event()
+
+    class Held:
+        """A pipe a stray child keeps open: one chunk, then a read that blocks."""
+
+        def __init__(self):
+            self.sent = False
+
+        def read1(self, n):
+            if not self.sent:
+                self.sent = True
+                return b"partial"
+            release.wait(10)
+            return b""
+
+        read = read1
+
+    class Proc:
+        stdout, stderr, stdin = Held(), io.BytesIO(b""), io.BytesIO()
+        returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    try:
+        got = collect(Proc(), None, 100, 1.0)
+    finally:
+        release.set()
+    assert got.rc == 0 and got.stdout == b"partial"
+    assert got.overflow is True
