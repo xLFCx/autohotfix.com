@@ -108,7 +108,7 @@ def before_any_write(
     bad = root_cmds(r, argv0s, pre) or _configtests(r, web, pre)
     if bad is not None:
         return bad
-    return _reprobe(r, units, states, web)
+    return _reprobe(r, units, states, web, pre)
 
 
 def root_cmds(r: Runner, argv0s: list[str], lane: LaneResult) -> Stop | None:
@@ -136,16 +136,21 @@ def _configtests(r: Runner, web: tuple[WebPlan, ...], lane: LaneResult) -> Stop 
 
 
 def _reprobe(
-    r: Runner, units: list[Unit], states: list[UnitState], web: tuple[WebPlan, ...]
+    r: Runner,
+    units: list[Unit],
+    states: list[UnitState],
+    web: tuple[WebPlan, ...],
+    pre: LaneResult,
 ) -> Ready | Stop:
     """After the preview and before the first write: a unit whose ActiveState moved while
-    the preview ran is a unit in motion (decision 0021: did_not_run, nothing written)."""
+    the preview ran is a unit in motion (decision 0021: did_not_run, nothing written). A
+    refusal carries the preview ``pre`` (its steps stay in the payload)."""
     for u, first in zip(units, states, strict=True):
         try:
             now = probe_unit(r, u.name)
         except ProbeFailed as e:
-            return refused(f"unit {u.name}: could not probe again: {e.reason}", False)
+            return refused(f"unit {u.name}: could not probe again: {e.reason}", False, pre)
         if now.active != first.active:
             why = f"unit {u.name} changed state during the preview ({first.active} → {now.active})"
-            return refused(why, True)
+            return refused(why, True, pre)
     return Ready(tuple(units), tuple(states), web)

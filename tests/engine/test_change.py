@@ -584,6 +584,21 @@ def test_reprobe_that_cannot_run_is_did_not_run():
     assert "could not probe" in res.refused and _writes(r) == []
 
 
+@pytest.mark.parametrize("second", ["moved", "cannot"])
+def test_reprobe_refusal_carries_the_preview(second):
+    """Final review M2: a re-probe refusal keeps the preview's lane result, so the payload
+    still shows the preview's steps and decision."""
+    tail = (
+        probe(active="activating", pid=0)
+        if second == "moved"
+        else [(show_argv(UNIT), None, ok("", rc=1))]
+    )
+    res, _ = _go_with_start([*preflight(), *probe(), *preview(), *tail], None)
+    assert res.outcome == "did_not_run" and res.refused is not None
+    assert res.lane is not None and res.lane.steps
+    assert res.lane.decision is not None and res.lane.decision.verdict == "apply"
+
+
 def _go_with_start(script, on_write_start, cfg=None):
     config, host, tree = cfg or mk_cfg()
     r = FakeRunner(script)
