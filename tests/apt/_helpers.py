@@ -31,3 +31,16 @@ def ver(name, v):
 
 def row(status="auto", deb=DEB, name="examplepkg", old="1.0-1", new="1.0-2"):
     return AptRow(AptUpgrade(name, old, new, "amd64", "Debian-Security", name), status, "", deb)
+
+
+SNAP_ARGV = ["dpkg-query", "-W", "-f", FMT]
+
+
+def snap_res(extra="", v="1.0-1", omit=()):
+    rows = {"examplepkg": v, "otherpkg": "2.0-1", "libother1": "3.1-1"}
+    lines = "".join(f"{n}\t{x}\tii \n" for n, x in rows.items() if n not in omit)
+    return res(0, lines + extra)
+
+
+def snap(v="1.0-1", **kw):
+    return step(SNAP_ARGV, snap_res(v=v, **kw))

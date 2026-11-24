@@ -14,10 +14,12 @@ from collections.abc import Callable, Sequence
 from autohotfix.apt.parse import VERSION_RE
 from autohotfix.apt.preview import AptRow
 from autohotfix.apt.probe import ENV, AptProbeFailed, dpkg_audit, installed
+from autohotfix.apt.snapshot import describe, diff, snapshot
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.target.runner import Runner, TargetUnreachable
 
 INSTALL_TIMEOUT = 1800.0
+WRITE_ENV = [*ENV, "NEEDRESTART_SUSPEND=1"]
 _ALLOWED = ("auto", "risky")
 _LOCK_MARKS = ("could not get lock", "lock-frontend")
 _STARTED_MARKS = ("unpacking ", "preparing to unpack", "setting up ", "dpkg: error")
@@ -27,6 +29,7 @@ _INSTALL = [
     "-q",
     "-y",
     "--only-upgrade",
+    "--no-remove",
     "--no-install-recommends",
     "-o",
     "Dpkg::Options::=--force-confold",
@@ -40,7 +43,9 @@ def _detail(b: bytes, n: int = 300) -> str:
     return b.decode("utf-8", "replace").strip()[-n:]
 
 
-def _result(outcome, all_ran, steps, rows, before, *, sent=False, after=None) -> LaneResult:
+def _result(
+    outcome, all_ran, steps, rows, before, *, sent=False, after=None, snap=None
+) -> LaneResult:
     return LaneResult(
         outcome=outcome,
         all_checks_ran=all_ran,
@@ -52,6 +57,7 @@ def _result(outcome, all_ran, steps, rows, before, *, sent=False, after=None) ->
         before=dict(before),
         after=after,
         write_sent=sent,
+        artifacts=dict(snap or {}),
     )
 
 
@@ -93,34 +99,68 @@ def apply_apt(
         steps.append(Step("installed version moved", False, "; ".join(moved)))
         return _result("did_not_run", True, steps, rows, before)
     steps.append(Step("installed versions", True, f"{len(rows)} package(s) at the planned version"))
+    try:
+        snap = snapshot(runner)
+    except AptProbeFailed as e:
+        steps.append(Step("package snapshot", False, str(e)))
+        return _result("did_not_run", False, steps, rows, before)
+    steps.append(Step("package snapshot", True, f"{len(snap)} packages"))
 
-    on_write_start()
-    argv = ENV + _INSTALL + [f"{r.up.qualified}={r.up.new}" for r in rows]
+    try:
+        on_write_start()
+    except Exception as e:  # noqa: BLE001 - nothing has been sent yet
+        steps.append(Step("write start", False, f"{type(e).__name__}: {e}"))
+        return _result("did_not_run", False, steps, rows, before, snap=snap)
+    try:
+        return _write(runner, rows, names, before, snap, steps)
+    except Exception as e:  # noqa: BLE001 - a write may have happened: never escape
+        steps.append(Step("apt-get install", False, f"{type(e).__name__}: {e}"))
+        return _result("failed", False, steps, rows, before, sent=True, snap=snap)
+
+
+def _write(runner, rows, names, before, snap, steps) -> LaneResult:
+    argv = WRITE_ENV + _INSTALL + [f"{r.up.qualified}={r.up.new}" for r in rows]
     try:
         res = runner.run(argv, timeout=INSTALL_TIMEOUT)
     except TargetUnreachable as e:
         steps.append(Step("apt-get install", False, f"unreachable: {e}"))
-        return _result("failed", False, steps, rows, before, sent=True)
+        return _result("failed", False, steps, rows, before, sent=True, snap=snap)
     if res.timed_out or res.overflow:
         why = "timed out" if res.timed_out else "output larger than the cap"
         steps.append(Step("apt-get install", False, why))
-        return _result("failed", False, steps, rows, before, sent=True)
+        return _result("failed", False, steps, rows, before, sent=True, snap=snap)
     low = (res.stderr + b"\n" + res.stdout).decode("utf-8", "replace").lower()
     if (
         res.rc != 0
         and any(m in low for m in _LOCK_MARKS)
         and not any(m in low for m in _STARTED_MARKS)
     ):
-        steps.append(Step("apt-get install", False, "the apt/dpkg lock is held; nothing started"))
-        return _result("did_not_run", True, steps, rows, before)
+        return _lock(runner, rows, names, before, snap, steps)
     if res.rc != 0:
         steps.append(Step("apt-get install", False, f"rc {res.rc}: {_detail(res.stderr)}"))
     else:
         steps.append(Step("apt-get install", True, ""))
-    return _verify(runner, rows, names, before, steps, res.rc == 0)
+    return _verify(runner, rows, names, before, snap, steps, res.rc == 0)
 
 
-def _verify(runner, rows, names, before, steps, install_ok) -> LaneResult:
+def _lock(runner, rows, names, before, snap, steps) -> LaneResult:
+    """A lock error: did_not_run only when the host is provably untouched."""
+    steps.append(Step("apt-get install", False, "the apt/dpkg lock is held"))
+    try:
+        now = installed(runner, names)
+        audit = dpkg_audit(runner)
+    except (AptProbeFailed, ValueError) as e:
+        steps.append(Step("untouched check", False, f"could not read: {e}"))
+        return _result("failed", False, steps, rows, before, sent=True, snap=snap)
+    steps.append(audit)
+    if now == before and audit.ok:
+        steps.append(Step("untouched check", True, "versions unchanged, dpkg audit clean"))
+        return _result("did_not_run", True, steps, rows, before, snap=snap)
+    steps.append(Step("untouched check", False, "versions or dpkg state changed"))
+    return _result("failed", True, steps, rows, before, sent=True, after=now, snap=snap)
+
+
+def _verify(runner, rows, names, before, snap, steps, install_ok) -> LaneResult:
     after = None
     ran = True
     ok = install_ok
@@ -143,12 +183,12 @@ def _verify(runner, rows, names, before, steps, install_ok) -> LaneResult:
     except AptProbeFailed as e:
         steps.append(Step("dpkg audit", False, f"could not run: {e}"))
         ran = ok = False
-    return _result(
-        "passed" if ok else "failed",
-        ran,
-        steps,
-        rows,
-        before,
-        sent=True,
-        after=after,
-    )
+    try:
+        extra = diff(snap, snapshot(runner), names)
+        steps.append(Step("package set unchanged", not extra, describe(extra)))
+        ok = ok and not extra
+    except AptProbeFailed as e:
+        steps.append(Step("package set unchanged", False, f"could not read: {e}"))
+        ran = ok = False
+    outcome = "passed" if ok else "failed"
+    return _result(outcome, ran, steps, rows, before, sent=True, after=after, snap=snap)

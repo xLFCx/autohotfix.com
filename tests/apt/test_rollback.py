@@ -4,13 +4,21 @@
 
 from __future__ import annotations
 
+from autohotfix.apt.apply import WRITE_ENV
 from autohotfix.apt.rollback import _INSTALL, rollback_apt
 from autohotfix.lanes.result import LaneResult
 from autohotfix.target.runner import FakeRunner
-from tests.apt._helpers import DEB, query, res, step, ver
+from tests.apt._helpers import DEB, SNAP_ARGV, query, res, snap, snap_res, step, ver
 
-CONFIGURE = ["dpkg", "--configure", "-a"]
+CONFIGURE = ["dpkg", "--force-confold", "--force-confdef", "--configure", "-a"]
 RESTORE = _INSTALL + [DEB]
+
+
+_PRE = {
+    "examplepkg": "1.0-1\tii",
+    "otherpkg": "2.0-1\tii",
+    "libother1": "3.1-1\tii",
+}
 
 
 def failed_run(**kw):
@@ -23,16 +31,22 @@ def failed_run(**kw):
         "root_drift": (),
         "install_sent": True,
         "before": {"examplepkg": "1.0-1"},
+        "artifacts": dict(_PRE),
     }
     base.update(kw)
     return LaneResult(**base)
 
 
+def step_w(argv, result):
+    return (WRITE_ENV + argv, None, result)
+
+
 def script(final="1.0-1", audit="", configure_rc=0):
     return [
-        step(CONFIGURE, res(configure_rc)),
-        step(RESTORE, res(0)),
+        step_w(CONFIGURE, res(configure_rc)),
+        step_w(RESTORE, res(0)),
         step(query("examplepkg"), ver("examplepkg", final)),
+        snap(final),
         step(["dpkg", "--audit"], res(0, audit)),
     ]
 
@@ -42,7 +56,10 @@ def test_rollback_after_interrupted_install_in_order():
     out = rollback_apt(r, failed_run())
     r.assert_done()
     assert (out.ok, out.all_checks_ran) == (True, True)
-    assert r.calls[0].argv[-3:] == CONFIGURE and r.calls[1].argv[-2:] == ["--", DEB]
+    assert r.calls[0].argv[-5:] == CONFIGURE and "NEEDRESTART_SUSPEND=1" in r.calls[0].argv[:8]
+    for flag in ("--no-remove", "--no-install-recommends", "Dpkg::Options::=--force-confdef"):
+        assert flag in r.calls[1].argv
+    assert r.calls[0].argv[-5:] == CONFIGURE and r.calls[1].argv[-2:] == ["--", DEB]
     assert all(isinstance(a, str) for c in r.calls for a in c.argv)
 
 
@@ -80,3 +97,30 @@ def test_hostile_deb_path_refused():
     r = FakeRunner([])
     out = rollback_apt(r, failed_run(backups=("-oAPT::x=1",)))
     assert not out.ok and not r.calls
+
+
+def test_extra_removal_during_rollback_is_not_ok():
+    s = script()
+    s[3] = step(SNAP_ARGV, snap_res(omit=("libother1",)))
+    out = rollback_apt(FakeRunner(s), failed_run())
+    assert not out.ok and out.all_checks_ran
+    assert (
+        "libother1 removed" in next(x for x in out.steps if x.name == "package set restored").detail
+    )
+
+
+def test_extra_new_package_and_unrelated_change_not_ok():
+    for post in (
+        snap_res(extra="newdep\t1.0\tii \n"),
+        res(0, "examplepkg\t1.0-1\tii \notherpkg\t2.0-9\tii \nlibother1\t3.1-1\tii \n"),
+    ):
+        s = script()
+        s[3] = step(SNAP_ARGV, post)
+        assert not rollback_apt(FakeRunner(s), failed_run()).ok
+
+
+def test_no_pre_write_snapshot_cannot_verify():
+    s = script()
+    del s[3]
+    out = rollback_apt(FakeRunner(s), failed_run(artifacts={}))
+    assert not out.ok and not out.all_checks_ran

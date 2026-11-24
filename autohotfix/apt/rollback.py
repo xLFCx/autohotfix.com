@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import re
 
-from autohotfix.apt.probe import ENV, AptProbeFailed, dpkg_audit, installed
+from autohotfix.apt.apply import WRITE_ENV
+from autohotfix.apt.probe import AptProbeFailed, dpkg_audit, installed
+from autohotfix.apt.snapshot import describe, diff, snapshot
 from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
 
@@ -24,8 +26,12 @@ _INSTALL = [
     "-q",
     "-y",
     "--allow-downgrades",
+    "--no-remove",
+    "--no-install-recommends",
     "-o",
     "Dpkg::Options::=--force-confold",
+    "-o",
+    "Dpkg::Options::=--force-confdef",
     "--",
 ]
 
@@ -33,7 +39,7 @@ _INSTALL = [
 def _cmd(runner: Runner, name: str, argv: list[str], steps: list[Step]) -> bool | None:
     """Run one command; True/False = rc 0 or not, None = could not run (recorded)."""
     try:
-        res: Result = runner.run(ENV + argv, timeout=_TIMEOUT)
+        res: Result = runner.run(WRITE_ENV + argv, timeout=_TIMEOUT)
     except TargetUnreachable as e:
         steps.append(Step(name, False, f"unreachable: {e}"))
         return None
@@ -55,7 +61,10 @@ def rollback_apt(runner: Runner, res: LaneResult) -> RollbackResult:
     ran = True
     ok = True
     for name, argv in (
-        ("dpkg --configure -a", ["dpkg", "--configure", "-a"]),
+        (
+            "dpkg --configure -a",
+            ["dpkg", "--force-confold", "--force-confdef", "--configure", "-a"],
+        ),
         ("apt-get install saved packages", _INSTALL + debs),
     ):
         got = _cmd(runner, name, argv, steps)
@@ -68,6 +77,15 @@ def rollback_apt(runner: Runner, res: LaneResult) -> RollbackResult:
         ok = ok and not wrong
     except (AptProbeFailed, ValueError) as e:
         steps.append(Step("versions restored", False, f"could not read: {e}"))
+        ran = ok = False
+    try:
+        if not res.artifacts:
+            raise AptProbeFailed("no pre-write package snapshot to compare with")
+        extra = diff(res.artifacts, snapshot(runner), res.before)
+        steps.append(Step("package set restored", not extra, describe(extra)))
+        ok = ok and not extra
+    except AptProbeFailed as e:
+        steps.append(Step("package set restored", False, f"could not check: {e}"))
         ran = ok = False
     try:
         audit = dpkg_audit(runner)
