@@ -244,7 +244,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
         if a.plan_only:
             min_age = cfg.global_.min_release_age_h
             res = lane.preview(runner, tree, row, fetcher, now, min_age, waivers)
-            payload = _payload(res) | {"mode": "preview"}
+            payload = _payload(res) | {"mode": "preview", "tree": tree.path}
             d = res.decision
             if d is not None and d.verdict != "did_not_run" and res.outcome != "failed":
                 code = 0  # the preview ran; wait/refuse/hold are verdicts, not failures
@@ -262,14 +262,15 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
         msg = f"{type(e).__name__}: {e}"
         return 2, _refusal(msg, kind) | {"_kind": kind}, msg
     try:
-        payload = _payload(res) | {"mode": "apply"}
+        payload = _payload(res) | {"mode": "apply", "tree": tree.path}
         payload["tag"] = tag
         if res.host_hold:
             why = hold_reason(res.rollback_steps)
             payload["hold_reason"] = why  # the change row is also a hold (state/holds.py)
             payload["_hold"] = {"host": host.id, "tag": tag, "reason": why}
     except Exception as e:  # noqa: BLE001 - the change returned: something may have been written
-        return _broken_payload(res, kind, f"{type(e).__name__}: {e}", host.id, tag)
+        broken = _broken_payload(res, kind, f"{type(e).__name__}: {e}", host.id, tag)
+        return broken[0], broken[1] | {"tree": tree.path}, broken[2]
     payload["_kind"] = kind
     return _EXIT[payload["outcome"]], payload, None
 

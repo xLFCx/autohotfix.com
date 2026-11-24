@@ -3,8 +3,8 @@
 """`needs-human` and `breaker` subcommands (decisions 0023-0025, 0011).
 
 Exit 0 ok, 2 refused or could not run (bad input, a state DB that is not ours, a control row
-that cannot be read, nothing to ack or resume). A refusal writes no row. `breaker` reads the
-thresholds from `--config-dir` when given; without it only a RECORDED trip counts.
+that cannot be read, nothing to ack or resume). A refusal writes no row. `breaker` needs
+`--config-dir` (the thresholds): a window trip is not recorded until a run notices it.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ def add_review_parsers(sub, parser_class) -> None:
     for name in ("status", "resume"):
         p = bsub.add_parser(name)
         common(p)
-        p.add_argument("--config-dir", type=Path, default=None, help="thresholds for the window")
+        p.add_argument("--config-dir", required=True, type=Path, help="the breaker thresholds")
 
 
 def _need(a: argparse.Namespace) -> str:
@@ -66,10 +66,7 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime) -> tuple[int, obj
             return 2, f"no open needs-human result for host {a.host!r} tag {a.tag!r}"
         store.ledger_append(nh.ACK, a.host, {"tag": a.tag, "by": a.by, "reason": a.reason})
         return 0, {"acked": a.tag, "host": a.host}
-    if a.config_dir is None:
-        flag = nh.recorded_trip(store)
-    else:
-        flag = nh.breaker(store, load_live(a.config_dir)[1], now)
+    flag = nh.breaker(store, load_live(a.config_dir)[1], now)
     if a.action == "status":
         return 0, _flag_json(flag)
     if flag is None:

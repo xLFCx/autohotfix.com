@@ -48,7 +48,7 @@ def _is_result(r: LedgerRow) -> bool:
     return r.kind.startswith("change_") and r.kind != "change_started"
 
 
-def _needs_human(r: LedgerRow) -> NeedsHuman | None:
+def _needs_human(r: LedgerRow, trees: dict[tuple[str, str], str]) -> NeedsHuman | None:
     p = r.payload
     outcome = p.get("outcome")
     if p.get("mode") == "preview" or outcome == "did_not_run":
@@ -56,11 +56,14 @@ def _needs_human(r: LedgerRow) -> NeedsHuman | None:
     if outcome == "passed" and p.get("all_checks_ran") is True:
         return None
     tag = p.get("tag")
+    tag = tag if isinstance(tag, str) and tag else f"row-{r.id}"
     tree = p.get("tree")
+    if not isinstance(tree, str) or not tree:  # older rows: the start row names the tree
+        tree = trees.get((str(r.host_id or ""), tag), "")
     return NeedsHuman(
         host=str(r.host_id or ""),
-        tree=tree if isinstance(tree, str) else "",
-        tag=tag if isinstance(tag, str) and tag else f"row-{r.id}",
+        tree=tree,
+        tag=tag,
         at=r.at,
         outcome=outcome if isinstance(outcome, str) else "unknown",
         all_checks_ran=p.get("all_checks_ran") is True,
@@ -88,8 +91,16 @@ def _validated(rows: list[LedgerRow]) -> list[LedgerRow]:
 
 
 def _load(store: Store) -> tuple[list[LedgerRow], list[NeedsHuman]]:
-    rows = _validated([r for r in store.ledger() if r.kind in _CONTROLS or _is_result(r)])
-    results = [n for r in rows if _is_result(r) and (n := _needs_human(r)) is not None]
+    every = store.ledger()
+    trees = {
+        (str(r.host_id or ""), r.payload["tag"]): r.payload["tree"]
+        for r in every
+        if r.kind == "change_started"
+        and isinstance(r.payload.get("tag"), str)
+        and isinstance(r.payload.get("tree"), str)
+    }
+    rows = _validated([r for r in every if r.kind in _CONTROLS or _is_result(r)])
+    results = [n for r in rows if _is_result(r) and (n := _needs_human(r, trees)) is not None]
     return rows, results
 
 

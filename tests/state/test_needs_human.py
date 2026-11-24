@@ -35,8 +35,12 @@ def clock(monkeypatch):
 
 def _result(store, clock, hours=0.0, host="web1", tag="t1", kind="change_pip", **kw):
     clock["now"] = T0 + timedelta(hours=hours)
-    p = {"outcome": "failed", "all_checks_ran": True, "mode": "apply", "tag": tag, "tree": "/srv/x"}
-    return store.ledger_append(kind, host, p | kw)
+    p = {"outcome": "failed", "all_checks_ran": True, "mode": "apply", "tag": tag}
+    return store.ledger_append(kind, host, p | kw)  # production result rows carry no tree
+
+
+def _started(store, host, tag, tree="/srv/x"):
+    store.ledger_append("change_started", host, {"host": host, "tag": tag, "tree": tree})
 
 
 @pytest.mark.parametrize(
@@ -61,12 +65,15 @@ def test_change_started_and_lane_rows_never_count(store, clock):
 
 
 def test_open_row_fields_and_ack_closes_only_that_host_and_tag(store, clock):
+    for h, t in (("web1", "a"), ("web1", "b"), ("web2", "a")):
+        _started(store, h, t, f"/srv/{h}-{t}")
     _result(store, clock, host="web1", tag="a")
     _result(store, clock, host="web1", tag="b")
     _result(store, clock, host="web2", tag="a", outcome="passed", all_checks_ran=False)
     got = nh.open_needs_human(store)
     assert [(n.host, n.tag) for n in got] == [("web1", "a"), ("web1", "b"), ("web2", "a")]
-    assert (got[0].tree, got[0].outcome, got[0].all_checks_ran) == ("/srv/x", "failed", True)
+    assert (got[0].tree, got[0].outcome, got[0].all_checks_ran) == ("/srv/web1-a", "failed", True)
+    assert [n.tree for n in got] == ["/srv/web1-a", "/srv/web1-b", "/srv/web2-a"]
     store.ledger_append(nh.ACK, "web1", {"tag": "a", "by": "op", "reason": "checked"})
     assert [(n.host, n.tag) for n in nh.open_needs_human(store)] == [("web1", "b"), ("web2", "a")]
 
@@ -153,3 +160,10 @@ def test_json_roundtrip_of_listing_fields(store, clock):
     _result(store, clock)
     (n,) = nh.open_needs_human(store)
     json.dumps(n.__dict__)
+
+
+def test_tree_prefers_the_result_row_then_the_start_row_of_that_host_and_tag(store, clock):
+    _started(store, "web1", "a", "/srv/started")
+    _result(store, clock, tag="a", tree="/srv/own")
+    _result(store, clock, tag="b")  # no start row, no tree
+    assert [n.tree for n in nh.open_needs_human(store)] == ["/srv/own", ""]
