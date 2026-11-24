@@ -109,7 +109,9 @@ def _propose(cfg: Path, db: Path, path: str, value) -> int:
         store.close()
 
 
-def _run(cfg: Path, db: Path, keys: Path):
+def _run(cfg: Path, db: Path, keys: Path, day: int):
+    """One run, ``day`` days after the real clock: apt plans at most every 3 h (I4), and a
+    whole-day shift keeps the deploy windows' time of day."""
     ctx = RunCtx(
         config_dir=cfg,
         state=db,
@@ -117,7 +119,7 @@ def _run(cfg: Path, db: Path, keys: Path):
         known_hosts=Path(os.environ["AHF_LAB_KNOWN_HOSTS"]),
         make_runner=_make_runner,
         fetchers={},
-        now=lambda: datetime.now(UTC),
+        now=lambda: datetime.now(UTC) + timedelta(days=day),
         sleep=time.sleep,
         clock=time.monotonic,
     )
@@ -268,7 +270,7 @@ def test_apt_batch_rollback_risky_window_and_stale_restart(tmp_path):
 
         # Run A: library + failing package in one batch -> failed, rolled back to 1.0.
         svc_pid = main_pid(svc)
-        rc, rep = _run(cfg, db, keys)
+        rc, rep = _run(cfg, db, keys, 0)
         observed["A"] = _see(rep)
         rows = _ours(rep, (lib, fail, svc_pkg, worker))
         assert rc == 1 and rep.outcome == "failed", (rc, rep.reason)
@@ -305,7 +307,7 @@ def test_apt_batch_rollback_risky_window_and_stale_restart(tmp_path):
 
         # Run B: the library alone passes; the worker is stale, outside the window.
         wpid = main_pid(worker)
-        rc, rep = _run(cfg, db, keys)
+        rc, rep = _run(cfg, db, keys, 1)
         observed["B"] = _see(rep)
         rows = _ours(rep, (lib, fail, svc_pkg, worker))
         assert rc == 0 and rep.outcome == "passed", (rc, rep.reason)
@@ -323,7 +325,7 @@ def test_apt_batch_rollback_risky_window_and_stale_restart(tmp_path):
         # Run C: window covers now; one disruptive change: the service package.
         now = datetime.now(UTC)
         _propose(cfg, db, f"hosts[{HOST}].windows.deploy", _windows(now, covering=True))
-        rc, rep = _run(cfg, db, keys)
+        rc, rep = _run(cfg, db, keys, 2)
         observed["C"] = _see(rep)
         rows = _ours(rep, (lib, fail, svc_pkg, worker))
         assert rc == 0 and rep.outcome == "passed", (rc, rep.reason)
@@ -339,7 +341,7 @@ def test_apt_batch_rollback_risky_window_and_stale_restart(tmp_path):
         assert main_pid(worker) == wpid
 
         # Run D: the stale worker is restarted; no deleted mapping is left.
-        rc, rep = _run(cfg, db, keys)
+        rc, rep = _run(cfg, db, keys, 3)
         observed["D"] = _see(rep)
         rows = _ours(rep, (lib, fail, svc_pkg, worker))
         assert rc == 0 and rep.outcome == "passed", (rc, rep.reason)
@@ -351,7 +353,7 @@ def test_apt_batch_rollback_risky_window_and_stale_restart(tmp_path):
         assert stale_maps(worker) == ""
 
         # Run E: nothing left to do.
-        rc, rep = _run(cfg, db, keys)
+        rc, rep = _run(cfg, db, keys, 4)
         observed["E"] = _see(rep)
         rows = _ours(rep, (lib, fail, svc_pkg, worker))
         assert rc == 0 and rep.outcome == "passed", (rc, rep.reason)

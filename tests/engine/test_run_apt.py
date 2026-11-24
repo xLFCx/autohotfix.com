@@ -289,7 +289,7 @@ def test_failed_apply_rolled_back_is_needs_human_and_blocks_the_next_run(mk):
     assert _row(rep, "examplesvc").status == "needs_human" and len(apt.applied) == 1
     assert rep.outcome == "failed" and exit_code(rep) == 1
     nxt = FakeApt([_auto("examplelib")])
-    rep2 = env.run(apt=nxt.fns())
+    rep2 = env.run(apt=nxt.fns(), now=lambda: NOW + timedelta(hours=3))  # apt every 3 h (I4)
     r = _row(rep2, "examplelib")
     assert r.status == "needs_human" and "ack it first" in r.why and nxt.applied == []
 
@@ -538,3 +538,53 @@ def test_unit_probe_before_the_change_failing_is_did_not_run(mk):
     assert apt.applied == [] and env.rows("change_started") == []
     r = _row(rep, "examplesvc")
     assert r.status == "did_not_run" and OTHER_UNIT in r.why
+
+
+# --- I4: apt plans every 3 h (spec section 7); stale detection stays hourly ---
+
+
+class CountingApt(FakeApt):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.plans = 0
+
+    def plan(self, runner, host):
+        self.plans += 1
+        return super().plan(runner, host)
+
+
+def test_apt_plans_at_most_every_3_hours_and_says_when_next(mk):
+    """I4: within 3 h of the host's last recorded index refresh apt is one informational
+    `wait` row whose `when` is the next eligible time; nothing is read from the host."""
+    env = mk(_apt_doc())
+    apt = CountingApt([_auto("examplelib")])
+    env.run(apt=apt.fns(), now=lambda: NOW - timedelta(hours=2))
+    rep = env.run(apt=apt.fns())
+    assert apt.plans == 1 and len(apt.applied) == 1
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert (r.name, r.status, r.when) == ("", "wait", "2026-11-24T13:00:00+00:00")
+    assert "every 3 h" in r.why and exit_code(rep) == 0
+    later = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(hours=1))
+    assert apt.plans == 2 and ("examplelib", "apply_now") in _apt_rows(later)
+
+
+def test_unreadable_ledger_is_did_not_run_for_apt(mk, monkeypatch):
+    """I4 (decision 0021): the cadence cannot be read: apt does not plan (fail closed)."""
+    from autohotfix.engine import _run_apt
+
+    def boom(store, host_id):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(_run_apt, "last_refresh", boom)
+    env = mk(_apt_doc())
+    apt = CountingApt([_auto("examplelib")])
+    rep = env.run(apt=apt.fns())
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert r.status == "did_not_run" and "database is locked" in r.why and apt.plans == 0
+
+
+def test_refresh_evidence_records_the_run_time(mk):
+    env = mk(_apt_doc())
+    env.run(apt=FakeApt([_auto("examplelib")]).fns())
+    (row,) = env.rows("apt_index_refresh")
+    assert row.payload["at"] == NOW.isoformat(timespec="seconds")

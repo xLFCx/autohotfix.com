@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from autohotfix.apt.apply import apply_apt
 from autohotfix.apt.preview import AptPlan, AptRow, apt_plan
@@ -42,6 +42,8 @@ from autohotfix.state.store import Store
 APT = "apt"
 BUSY = "apt is busy (another package manager is running)"
 NO_NET = "risky apt change needs a safety net; set hypervisor.pre_risky"
+EVERY = timedelta(hours=3)  # spec section 7: apt every 3 h (stale detection stays hourly)
+REFRESH = "apt_index_refresh"
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,33 @@ def _risky(host: Host, members: list[AptRow]) -> tuple[Status, str]:
     return "apply_in_window", why
 
 
+def last_refresh(store: Store, host_id: str) -> datetime | None:
+    """The run time of the host's last recorded index refresh (its payload ``at``, else the
+    row's own time), or None when there is none. Raises when it cannot be read."""
+    for row in reversed(store.ledger(host_id)):
+        if row.kind == REFRESH:
+            at = datetime.fromisoformat(row.payload.get("at") or row.at)
+            if at.tzinfo is None:
+                raise ValueError(f"{REFRESH} row {row.id}: time without a zone")
+            return at
+    return None
+
+
+def _cadence(store: Store, host: Host, now: datetime) -> RowPlan | None:
+    """A row when apt must not plan this run (I4), else None."""
+    try:
+        last = last_refresh(store, host.id)
+    except Exception as e:  # noqa: BLE001 - cannot tell when apt last ran: do not plan
+        return _host_row(host.id, "did_not_run", f"cannot read the last apt index refresh: "
+                         f"{_exc(e)} (decision 0021)")  # fmt: skip
+    if last is None or now >= last + EVERY:
+        return None
+    nxt = (last + EVERY).astimezone(UTC).isoformat(timespec="seconds")
+    why = (f"apt runs every 3 h; last index refresh "
+           f"{last.astimezone(UTC).isoformat(timespec='seconds')}")  # fmt: skip
+    return RowPlan(host.id, APT, "", None, None, "wait", why, nxt)
+
+
 def plan_apt(
     ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, now: datetime
 ) -> tuple[list[RowPlan], list[tuple[RowPlan, bool]], AptPlan | None]:
@@ -101,6 +130,8 @@ def plan_apt(
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is open: no more writes
         st.stop = ("did_not_run", f"cannot read the needs-human list: {_exc(e)}")
         return [_host_row(host.id, *st.stop)], [], None
+    if (gated := _cadence(store, host, now)) is not None:
+        return [gated], [], None
     try:
         plan: AptPlan = ctx.apt.plan(runner, host)
     except AptBusy:
@@ -163,8 +194,9 @@ def plan_into(ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, 
     cands = [r for r in rows if r.status == "needs_human"] + [r for r, _ in admissible]
     plan.keys += [(host.id, APT, r.name) for r in cands]
     step = asdict(plan.apt.refreshed)
-    plan.evidence.append(("apt_index_refresh", {"tree": APT, "step": step,
-                                                "pve_node": plan.apt.pve_node}))  # fmt: skip
+    at = now.astimezone(UTC).isoformat(timespec="seconds")  # the cadence clock (I4)
+    plan.evidence.append((REFRESH, {"tree": APT, "step": step, "at": at,
+                                    "pve_node": plan.apt.pve_node}))  # fmt: skip
 
 
 def apt_groups(placed: list[RowPlan]) -> list[list[RowPlan]]:

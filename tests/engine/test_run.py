@@ -456,8 +456,9 @@ def test_failed_change_blocks_the_rest_of_its_tree(mk):
     assert ("web1", APP, "beta", "needs_human") in _status(rep)
     env.changes.clear()
     rep2 = env.run()
-    assert env.changes == [] and {r.status for r in rep2.rows} == {"needs_human"}
-    assert all("ack it first" in r.why for r in rep2.rows)
+    pip_rows = [r for r in rep2.rows if r.tree != "apt"]  # apt waits 3 h (I4)
+    assert env.changes == [] and {r.status for r in pip_rows} == {"needs_human"}
+    assert all("ack it first" in r.why for r in pip_rows)
 
 
 def test_passed_without_every_check_is_not_a_pass(mk):

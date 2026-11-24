@@ -11,6 +11,13 @@ services left running on stale libraries, and kernel reboots.
 
 ## Configuration: apt
 
+apt is **on** for every host unless its config says `"apt": {"enabled": false}`.
+Upgrades that restart nothing apply at any hour. Risky ones (a package that ships or
+restarts a service, or anything apt must upgrade together with one) apply only inside
+the host's deploy window, and only with `hypervisor.pre_risky: "none"`; otherwise they
+wait for a person. apt plans at most every 3 hours per host (index refresh, simulate,
+apply); the check for services running deleted libraries runs every hour.
+
 Per host, the `apt` block:
 
 ```json
