@@ -22,6 +22,8 @@ from autohotfix.config.model import (
     Pickup,
     Tree,
     Unit,
+    Vhost,
+    Web,
     Windows,
 )
 from autohotfix.engine import change as change_mod
@@ -73,7 +75,7 @@ def mk_unit(
     return Unit(name, Pickup(kind, cmd, secs), precheck, health, ports)
 
 
-def mk_cfg(units=None):
+def mk_cfg(units=None, web=()):
     units = (mk_unit(),) if units is None else tuple(units)
     tree = Tree(TREE_PATH, "pip", OWNER, tuple(u.name for u in units), "requirements.txt", True)
     host = Host(
@@ -91,7 +93,7 @@ def mk_cfg(units=None):
         apt=Apt(False, (), ()),
         trees=(tree,),
         units=units,
-        web=(),
+        web=tuple(web),
         low_risk_during_watch=False,
     )
     g = Global(24, Breaker(3, 10), (), 24, 1)
@@ -822,3 +824,199 @@ def test_npm_rollback_ci_fails_holds_the_host():
     res, _ = go_npm(npm_change(tail))
     assert res.outcome == "failed" and res.rollback == "failed" and res.host_hold is True
     assert any(s.name == "rollback_install" and not s.ok for s in res.rollback_steps)
+
+
+# ------------------------------------------------------- web servers (plan 4 task 10)
+
+APACHECTL = "/usr/sbin/apachectl"
+CT = [APACHECTL, "-t"]
+RL = [APACHECTL, "-k", "graceful"]
+WEB_URL = "http://www.example.test/healthz"
+APP_BIN = "/srv/exampleapp/bin/web-reload"
+
+
+def mk_web(configtest=f"{APACHECTL} -t", reload=f"{APACHECTL} -k graceful"):
+    return Web("apache", configtest, reload, (Vhost("www.example.test", WEB_URL, TREE_PATH),))
+
+
+def root_ok(path=APACHECTL):
+    """check_root_cmd on a root-owned path: stat of the chain, then readlink -f."""
+    parts = path.strip("/").split("/")
+    chain = ["/" + "/".join(parts[:i]) for i in range(len(parts), 0, -1)] + ["/"]
+    out = "".join(f"0 755 {p}\n" for p in chain)
+    return [
+        (["stat", "-L", "-c", "%u %a %n", "--", *chain], None, ok(out)),
+        (["readlink", "-f", "--", path], None, ok(path + "\n")),
+    ]
+
+
+def app_owned(path=APP_BIN):
+    chain = (path, "/srv/exampleapp/bin", "/srv/exampleapp", "/srv", "/")
+    out = "".join(f"{1001 if i < 3 else 0} 755 {p}\n" for i, p in enumerate(chain))
+    return [(["stat", "-L", "-c", "%u %a %n", "--", *chain], None, ok(out))]
+
+
+def web_pre(ct=None):
+    """Before any write on a no-unit tree with one apache: root check, then the configtest."""
+    return [*preflight(), *preview(), *root_ok(), (CT, None, ct or ok(b"Syntax OK"))]
+
+
+def web_reload(health="200"):
+    out = [(CT, None, ok()), (RL, None, ok())]
+    return out + ([curl(health, WEB_URL)] if health is not None else [])
+
+
+def _web_calls(r):
+    return [c.argv for c in r.calls if c.argv in (CT, RL)]
+
+
+def test_web_tree_without_units_configtest_reload_health_passes():
+    """decision 0017: configtest, then graceful reload, then the vhost's health; the web
+    server serves the tree's code itself, so it is the pickup."""
+    res, r = go([*web_pre(), *lane(), *web_reload()], cfg=mk_cfg([], web=[mk_web()]))
+    assert res.outcome == "passed" and res.all_checks_ran is True
+    web = [p for p in res.pickups if p.unit == "web:apache"]
+    assert len(web) == 1 and web[0].ok and web[0].acted
+    assert _web_calls(r) == [CT, CT, RL]
+
+
+def test_web_configtest_broken_before_the_change_is_refused_nothing_written():
+    """Review Focus 4, decisions 0017, 0024: Apache's config is already broken. Refused before
+    any write; never blamed on the update; no rollback; on_write_start never fires."""
+    started: list[int] = []
+    bad = Result(1, b"", b"AH00526: Syntax error on line 3 of /etc/apache2/sites-enabled/x.conf")
+    res, r = _go_with_start(web_pre(bad), lambda: started.append(1), cfg=mk_cfg([], web=[mk_web()]))
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.refused is not None
+    assert res.refused.startswith("web:apache configtest fails before the change: ")
+    assert "AH00526" in res.refused
+    assert res.rollback == "not_needed" and res.host_hold is False and res.pickups == ()
+    assert _writes(r) == [] and started == [] and RL not in [c.argv for c in r.calls]
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [UNREACH, Result(124, b"", b"", timed_out=True), Result(0, b"", b"", overflow=True)],
+    ids=["unreachable", "timeout", "overflow"],
+)
+def test_web_configtest_that_could_not_run_before_the_change_is_did_not_run(outcome):
+    """Controller ruling 3, decision 0021: a pre-change configtest that could not run is
+    did_not_run with all_checks_ran False, distinct from a configtest that fails."""
+    res, r = _go_with_start(web_pre(outcome), None, cfg=mk_cfg([], web=[mk_web()]))
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert res.refused is not None
+    assert res.refused.startswith("web:apache configtest could not run before the change: ")
+    assert _writes(r) == []
+
+
+def test_web_health_fails_after_reload_rolls_back_and_reloads_on_old_code():
+    """decisions 0017, 0022: health failed after the reload: old version back, then
+    configtest + reload on the old code + health; proven, so no hold."""
+    bad = web_reload(health=None) + [curl("503", WEB_URL)] * HEALTH_TRIES
+    res, r = go(
+        [*web_pre(), *lane(), *bad, *rollback(), *web_reload()], cfg=mk_cfg([], web=[mk_web()])
+    )
+    assert res.outcome == "failed" and res.rollback == "ok" and res.host_hold is False
+    assert res.all_checks_ran is True
+    assert _web_calls(r) == [CT, CT, RL, CT, RL]
+    reloads = [i for i, c in enumerate(r.calls) if c.argv == RL]
+    inst = next(i for i, c in enumerate(r.calls) if c.argv == C.install("examplepkg==1.2.0"))
+    assert reloads[0] < inst < reloads[1]
+    names = [s.name for s in res.rollback_steps]
+    assert "web:apache: configtest" in names and "web:apache: reload" in names
+
+
+def test_web_unhealthy_on_the_old_code_holds_the_host():
+    """decision 0026: an unproven web result on the rollback holds the host."""
+    bad = web_reload(health=None) + [curl("503", WEB_URL)] * HEALTH_TRIES
+    tail = [*rollback(), *web_reload(health=None), *[curl("503", WEB_URL)] * HEALTH_TRIES]
+    res, _r = go([*web_pre(), *lane(), *bad, *tail], cfg=mk_cfg([], web=[mk_web()]))
+    assert res.outcome == "failed" and res.rollback == "failed" and res.host_hold is True
+
+
+def test_web_that_did_not_act_gets_the_health_check_only_on_rollback():
+    """The lane failed after the install, before any pickup: the web server never reloaded,
+    so the rollback only checks its vhost (no configtest, no reload)."""
+    res, r = go(
+        [*web_pre(), *lane(dep_fail_lane()), *rollback(manifest=False), curl("200", WEB_URL)],
+        cfg=mk_cfg([], web=[mk_web()]),
+    )
+    assert res.outcome == "failed" and res.rollback == "ok"
+    assert _web_calls(r) == [CT]  # the pre-change configtest only
+    assert "web:apache: health" in [s.name for s in res.rollback_steps]
+
+
+def test_web_tree_with_units_no_reload_health_only():
+    """A tree with units: the units pick the change up; the web server is not reloaded, its
+    vhost is checked (the pre-change configtest still gates the change)."""
+    cfg = mk_cfg(web=[mk_web()])
+    unit_restart = [*restart(), curl("200", WEB_URL)]  # health_for adds the vhost URL
+    res, r = go(
+        [*preflight(), *probe(), *preview(), *root_ok(), (CT, None, ok()), *probe(), *lane(),
+         *unit_restart, curl("200", WEB_URL)],
+        cfg=cfg,
+    )  # fmt: skip
+    assert res.outcome == "passed" and res.all_checks_ran is True
+    assert [p.unit for p in res.pickups] == [UNIT, "web:apache"]
+    assert res.pickups[1].acted is False
+    assert _web_calls(r) == [CT]
+
+
+def test_web_unit_ok_web_health_fails_rolls_back_unit_repickup_and_web_health_only():
+    cfg = mk_cfg(web=[mk_web()])
+    tail = [*rollback(), *probe(pid=200, mono=2000), *restart(pid=300, mono=3000),
+            curl("200", WEB_URL), curl("200", WEB_URL)]  # fmt: skip
+    res, r = go(
+        [*preflight(), *probe(), *preview(), *root_ok(), (CT, None, ok()), *probe(), *lane(),
+         *restart(), curl("200", WEB_URL), *[curl("503", WEB_URL)] * HEALTH_TRIES, *tail],
+        cfg=cfg,
+    )  # fmt: skip
+    assert res.outcome == "failed" and res.rollback == "ok" and res.host_hold is False
+    assert _web_calls(r) == [CT] and len(_restarts(r)) == 2
+
+
+def test_web_reload_cmd_owned_by_uid_1001_is_refused_before_any_write():
+    """Task 3 wiring, decision 0012: the reload runs as root; an app-owned script is refused
+    before any write and named."""
+    web = mk_web(reload=f"{APP_BIN} graceful")
+    started: list[int] = []
+    script = [*preflight(), *preview(), *root_ok(), *app_owned()]
+    res, r = _go_with_start(script, lambda: started.append(1), cfg=mk_cfg([], web=[web]))
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.refused is not None and APP_BIN in res.refused
+    assert "writable by a non-root user" in res.refused
+    assert _writes(r) == [] and started == [] and _web_calls(r) == []
+
+
+def test_web_configtest_cmd_owned_by_uid_1001_is_refused_before_it_runs():
+    """Controller ruling 4: the configtest command is checked too, before it ever runs."""
+    web = mk_web(configtest=f"{APP_BIN} -t")
+    res, r = _go_with_start(
+        [*preflight(), *preview(), *app_owned()], None, cfg=mk_cfg([], web=[web])
+    )
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.refused is not None and APP_BIN in res.refused
+    assert [c.argv[0] for c in r.calls].count(APP_BIN) == 0
+
+
+def test_web_cmd_that_cannot_be_checked_is_refused_not_all_ran():
+    """decision 0021: the command check could not run: refused, all_checks_ran False."""
+    chain = [APACHECTL, "/usr/sbin", "/usr", "/"]
+    script = [
+        *preflight(),
+        *preview(),
+        (["stat", "-L", "-c", "%u %a %n", "--", *chain], None, UNREACH),
+    ]
+    res, r = _go_with_start(script, None, cfg=mk_cfg([], web=[mk_web()]))
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert res.refused is not None and res.refused.startswith("cannot check ")
+    assert _writes(r) == []
+
+
+def test_web_unsplittable_command_is_refused_before_any_write():
+    """decision 0043: an operator command that does not split never reaches a shell."""
+    web = mk_web(reload="apachectl -k 'graceful")
+    res, r = _go_with_start([*preflight(), *preview()], None, cfg=mk_cfg([], web=[web]))
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.refused is not None and res.refused.startswith("web:apache: reload")
+    assert _writes(r) == []
