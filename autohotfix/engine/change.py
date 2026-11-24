@@ -9,7 +9,8 @@ Before any write: the gates in `_prewrite` (decision 0024; each failure is did_n
 root-run command check, every web plan's configtest (decision 0017), a re-probe.
 
 After `lane.apply`: lane did_not_run is returned as is; lane failed before the install needs
-no rollback; lane failed after the install, a refused re-plan, or a pickup that is not ok
+no rollback, unless a manifest write may have happened and its restore is not proven
+(`write_sent`, `manifest_restored` not True: final review I1), which takes the rollback path; lane failed after the install, a refused re-plan, or a pickup that is not ok
 goes to the rollback path (decision 0022, `_rollback_flow`). That path always ends
 `failed`; a rollback that is not proven sets `host_hold` (decision 0026). After the unit
 pickups pass, each web plan runs in config order (`run_web`: configtest, graceful reload,
@@ -138,7 +139,7 @@ def run_change(
         return ChangeResult(
             "did_not_run", res.all_checks_ran, res, (), "not_needed", (), None, False
         )
-    if res.outcome == "failed" and not res.install_sent:
+    if res.outcome == "failed" and not res.install_sent and not _unrestored_write(res):
         return ChangeResult("failed", res.all_checks_ran, res, (), "not_needed", (), None, False)
     plans: list[PickupPlan] = []
     pickups: list[PickupResult] = []
@@ -163,6 +164,11 @@ def run_change(
     )
 
 
+def _unrestored_write(res: LaneResult) -> bool:
+    """A manifest write may have happened and the lane did not prove it undone (I1)."""
+    return res.write_sent and res.manifest_restored is not True
+
+
 def _forward(
     ctx: Ctx,
     res: LaneResult,
@@ -176,6 +182,8 @@ def _forward(
     Appends to ``plans``/``pickups`` (web results also to ``webs``). Returns why a rollback
     is needed, or None when everything passed."""
     if res.outcome != "passed":
+        if not res.install_sent:
+            return "the lane failed after a manifest write it did not prove undone"
         return "the lane failed after the install"
     changed = ctx.lane.changed_names(res.decision)
     for u, st in zip(ready.units, ready.states, strict=True):

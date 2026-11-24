@@ -857,6 +857,52 @@ def test_npm_rollback_ci_fails_holds_the_host():
     assert any(s.name == "rollback_install" and not s.ok for s in res.rollback_steps)
 
 
+def _npm_pre_install(lane_items, tail):
+    t = _npm()
+    pre = [e for _, e in t.Script().preview_only().items]
+    return [*preflight(), *probe(), *pre, *probe(), *(e for _, e in lane_items), *tail]
+
+
+def test_npm_lock_write_fails_and_restore_unreachable_rolls_back_and_holds():
+    """Final review I1, decision 0026: package.json was written, the lock tee and both lane
+    restores failed (host dropped). The install was never sent, but the tree may hold a new
+    package.json with the old lock: rollback needed, and unproven, so the host is held."""
+    t = _npm()
+    s = t._host_drops_after_write_man()
+    down = UNREACH
+    tail = [
+        (["id", "-u", "--", t.OWNER], None, ok("1001\n")),
+        (["cat", "--", t.MAN_BAK], t.OWNER, down),
+        (["cat", "--", t.LOCK_BAK], t.OWNER, down),
+        *verify_only(),
+    ]
+    res, r = go_npm(_npm_pre_install(s.items, tail))
+    assert res.outcome == "failed" and res.lane.install_sent is False
+    assert res.rollback != "not_needed" and res.rollback == "failed"
+    assert res.host_hold is True and res.all_checks_ran is False
+    assert not any(c.argv[:2] == ["npm", "ci"] for c in r.calls)
+
+
+def test_npm_exception_after_first_tee_restores_in_the_rollback():
+    """Final review I1: an exception escaped after the first tee (manifest_restored None):
+    the rollback restores both manifests in place and verifies them; proven, no hold."""
+    t = _npm()
+    s = t.Script().stop_after("write_lock")
+    s.set("write_lock", (["tee", "--", t.LOCK], t.OWNER, RuntimeError("boom"), t.LOCK_NEW))
+    s.items.append(("marker_cleanup", dict(t.Script().items)["marker_cleanup"]))
+    restore = []
+    for live, bak, data in ((t.MAN, t.MAN_BAK, t.PKG_OLD), (t.LOCK, t.LOCK_BAK, t.LOCK_OLD)):
+        restore += [
+            (["cat", "--", bak], t.OWNER, ok(data)),
+            (["tee", "--", live], t.OWNER, ok(data), data),
+            (["cat", "--", live], t.OWNER, ok(data)),
+        ]
+    tail = [(["id", "-u", "--", t.OWNER], None, ok("1001\n")), *restore, *verify_only()]
+    res, r = go_npm(_npm_pre_install(s.items, tail))
+    assert res.outcome == "failed" and res.rollback == "ok" and res.host_hold is False
+    assert [c.argv[2] for c in r.calls if c.argv[:2] == ["tee", "--"]][-2:] == [t.MAN, t.LOCK]
+
+
 # ------------------------------------------------------- web servers (plan 4 task 10)
 
 APACHECTL = "/usr/sbin/apachectl"

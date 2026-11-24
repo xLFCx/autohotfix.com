@@ -3,7 +3,10 @@
 """npm rollback (decision 0022): package.json and the lock back from their backups, `npm ci`
 on the old lock, then every lock path the change touched read back by outcome (0020).
 
-- Nothing to do when the install was never sent.
+- Nothing to do when the install was never sent and no manifest write is left unrestored.
+  When the manifests may have been written (`write_sent`) and the lane did not prove its own
+  restore, they are restored as below, but `npm ci` and the version read are skipped:
+  node_modules was never touched (final review I1).
 - Unless the lane verified its own restore (`manifest_restored is True`; None or False
   alike restore again), package.json then the lock are restored IN PLACE: `cat` the backup,
   `tee` the live file (same inode and permissions), re-read, byte-compare with the backup.
@@ -32,7 +35,8 @@ from autohotfix.target.runner import Runner
 def rollback_npm(runner: Runner, tree: Tree, res: LaneResult) -> RollbackResult:
     lane = _Lane(runner, tree)
     try:
-        if not res.install_sent:
+        unrestored = res.write_sent and res.manifest_restored is not True
+        if not res.install_sent and not unrestored:
             return RollbackResult(True, True, (Step("rollback", True, "nothing to roll back"),))
         _rollback(lane, res)
     except Exception as e:  # noqa: BLE001 - a rollback never raises; it reports
@@ -50,6 +54,9 @@ def _rollback(lane: _Lane, res: LaneResult) -> None:
         if not all(restored):
             lane.miss("rollback_install", "not run: package.json and the lock are not restored")
             return
+    if not res.install_sent:
+        lane.step("rollback_install", True, "not needed: the install was never sent")
+        return
     try:
         home = owner_home(lane)
     except _Stop:

@@ -51,6 +51,7 @@ class _Lane:
         self.marker_sent = False
         # rollback facts (LaneResult I6)
         self.install_sent = False
+        self.write_sent = False
         self.before: dict[str, str] = {}
         self.after: dict[str, str] | None = None
         self.manifest_restored: bool | None = None
@@ -80,6 +81,7 @@ class _Lane:
             after=None if self.after is None else dict(self.after),
             manifest_restored=self.manifest_restored,
             artifacts=dict(self.artifacts),
+            write_sent=self.write_sent,
         )
 
     def call(

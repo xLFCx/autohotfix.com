@@ -42,7 +42,13 @@ BACK = {P_PKG: "1.2.0", P_ADDED: None, P_REMOVED: "3.1.0"}
 
 
 def mk_res(
-    *, install_sent=True, restored=None, backups=(MAN_BAK, LOCK_BAK), changes=CHANGES, before=BEFORE
+    *,
+    install_sent=True,
+    restored=None,
+    backups=(MAN_BAK, LOCK_BAK),
+    changes=CHANGES,
+    before=BEFORE,
+    write_sent=None,
 ):
     dec = None if changes is None else Decision("apply", "eligible", None, changes)
     return LaneResult(
@@ -56,6 +62,7 @@ def mk_res(
         before=dict(before),
         after={P_PKG: "1.2.3", P_ADDED: "0.4.0"},
         manifest_restored=restored,
+        write_sent=install_sent if write_sent is None else write_sent,
     )
 
 
@@ -123,6 +130,27 @@ def test_nothing_sent_is_nothing_to_roll_back():
     assert out.ok and out.all_checks_ran
     assert out.steps == (Step("rollback", True, "nothing to roll back"),)
     assert r.calls == []
+
+
+def test_written_but_not_installed_restores_the_manifests_only():
+    """Final review I1: the manifests may have been written, the install never sent: restore
+    both in place and verify them; no npm ci (node_modules was never touched)."""
+    out, r = run([uid(), *manifests()], mk_res(install_sent=False, write_sent=True))
+    assert out.ok is True and out.all_checks_ran is True
+    assert not any(c.argv[0] == "npm" for c in r.calls)
+    assert [c.argv[2] for c in r.calls if c.argv[0] == "tee"] == [MAN, LOCK]
+
+
+@pytest.mark.parametrize("restored", [None, False])
+def test_written_restore_unproven_and_unreachable_is_not_ok(restored):
+    res = mk_res(install_sent=False, write_sent=True, restored=restored)
+    out, _ = run([uid(), (["cat", "--", MAN_BAK], OWNER, UNREACH), (["cat", "--", LOCK_BAK], OWNER, UNREACH)], res)  # fmt: skip
+    assert out.ok is False and out.all_checks_ran is False
+
+
+def test_written_and_restored_by_the_lane_is_nothing_to_roll_back():
+    out, r = run([], mk_res(install_sent=False, write_sent=True, restored=True))
+    assert out.ok and r.calls == []
 
 
 def test_manifest_restored_by_the_lane_skips_the_restore():

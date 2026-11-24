@@ -407,6 +407,7 @@ def test_json_carries_rollback_facts(env, capsys):
     assert doc["after"]["examplepkg"] == "1.2.3"
     assert doc["manifest_restored"] is None
     assert doc["artifacts"] == {}
+    assert doc["write_sent"] is False  # pip never sets it (final review I1)
 
 
 def test_refusal_json_carries_empty_rollback_facts(env, capsys):
@@ -416,6 +417,7 @@ def test_refusal_json_carries_empty_rollback_facts(env, capsys):
     assert code == 2
     assert (doc["install_sent"], doc["before"], doc["after"]) == (False, {}, None)
     assert (doc["manifest_restored"], doc["artifacts"]) == (None, {})
+    assert doc["write_sent"] is False
 
 
 def test_plan_failure_exits_2(env, capsys):

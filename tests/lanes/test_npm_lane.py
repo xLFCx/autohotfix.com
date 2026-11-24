@@ -666,3 +666,49 @@ def test_versions_snippet_real(tmp_path):
         check=False,
     )
     assert bad.returncode != 0 and bad.stdout == b""
+
+
+# ------------------------------------- manifest writes before the install (final review I1)
+
+
+def _host_drops_after_write_man():
+    """package.json tee succeeds, then the host drops: the lock tee, both restores, the
+    root-drift check and the marker cleanup are all unreachable."""
+    from autohotfix.target.runner import TargetUnreachable
+
+    down = TargetUnreachable("app1", "ssh: connect to host app1.example.lan port 22: timed out")
+    s = Script().stop_after("write_lock")
+    s.set("write_lock", (["tee", "--", LOCK], OWNER, down, LOCK_NEW))
+    s.items += [
+        ("r1", (["cp", "-p", "--", MAN_BAK, MAN], OWNER, down)),
+        ("r2", (["cp", "-p", "--", LOCK_BAK, LOCK], OWNER, down)),
+        ("root_drift", (dict(Script().items)["root_drift"][:2] + (down,))),
+        ("marker_cleanup", (["rm", "-f", "--", MARKER], OWNER, down)),
+    ]
+    return s
+
+
+def test_write_sent_is_set_when_a_manifest_write_may_have_happened():
+    """Final review I1: the install was never sent, but package.json may already be new and
+    the restore is not proven: the lane says so (write_sent), so the caller rolls back."""
+    res, _ = do_apply(_host_drops_after_write_man())
+    assert res.outcome == "failed" and res.install_sent is False
+    assert res.write_sent is True and res.manifest_restored is False
+
+
+def test_no_write_sent_before_the_first_manifest_write():
+    s = Script().result("marker", ok(rc=1)).stop_after("marker")
+    s.items.append(("marker_cleanup", dict(Script().items)["marker_cleanup"]))
+    res, _ = do_apply(s)
+    assert res.outcome == "failed" and res.write_sent is False
+
+
+def test_exception_after_the_first_tee_reports_write_sent_unrestored():
+    """Final review I1: an exception escaping after the first tee leaves write_sent True and
+    manifest_restored None, so the rollback restores the manifests."""
+    s = Script().stop_after("write_lock")
+    s.set("write_lock", (["tee", "--", LOCK], OWNER, RuntimeError("boom"), LOCK_NEW))
+    s.items.append(("marker_cleanup", dict(Script().items)["marker_cleanup"]))
+    res, _ = do_apply(s)
+    assert res.outcome == "failed" and res.install_sent is False
+    assert res.write_sent is True and res.manifest_restored is None
