@@ -19,8 +19,9 @@ from dataclasses import dataclass, replace
 from datetime import UTC
 
 from autohotfix.config.window import in_window, next_window_start
-from autohotfix.engine._run_apt import APT, apt_groups, run_apt_group
+from autohotfix.engine._run_apt import APT, apt_groups
 from autohotfix.engine._run_apt import plan_into as plan_apt_into
+from autohotfix.engine._run_apt_change import run_apt_group
 from autohotfix.engine._run_stale import STALE, plan_stale, rescan_rows
 from autohotfix.engine._run_stale_change import run_stale
 from autohotfix.engine.schedule import RowPlan

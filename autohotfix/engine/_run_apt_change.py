@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""One apt change in `run` (through `_run_os`, after the pip/npm changes); the plan rows are
+`_run_apt`.
+
+The apply_now batch, then the window row with the deploy window read again right before it
+(`_run_os`). Each change writes exactly the rows `lane` writes (`settle`): `change_started`
+immediately before the first write, the hold row first when the rollback is not proven
+(0026), then `change_apt`. A failed apply is rolled back from the saved packages
+(`rollback_apt`, decision 0028). A risky window change also verifies the services its
+packages ship (`_run_apt_verify`, decision 0019): a failure there is rolled back too.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from autohotfix.apt.preview import AptPlan, AptRow
+from autohotfix.config.model import Host
+from autohotfix.engine._run_apt import APT, BUSY, _exc
+from autohotfix.engine._run_apt_verify import shipped, units_before, verify_units
+from autohotfix.engine._run_change import WAIVERS, RunState, next_tag, settle
+from autohotfix.engine.change import ChangeResult
+from autohotfix.engine.decide import Change, Decision
+from autohotfix.engine.record import record_start
+from autohotfix.engine.schedule import RowPlan
+from autohotfix.lanes.result import LaneResult, RollbackResult, Step
+from autohotfix.state.store import Store
+
+
+def batch_rows(apt: AptPlan, group: list[RowPlan]) -> list[AptRow]:
+    """The plan rows of a change; every row of the any-hour batch must be `auto` in the plan
+    (M5): anything else raises, before any write (decisions 0029, 0036)."""
+    by_name = {a.up.qualified: a for a in apt.rows}
+    rows = [by_name[n] for r in group for n in r.name.split()]
+    if group and group[0].status == "apply_now":
+        bad = [a.up.qualified for a in rows if a.status != "auto"]
+        if bad:
+            raise ValueError(f"not auto in the plan, refused in the batch: {', '.join(bad)}")
+    return rows
+
+
+def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan, group):
+    """One apt change (the window was read again by `_run_os.run_os_group`):
+    (rows, outcome, tag, hold why)."""
+    rows: list[AptRow] = []
+    tag = next_tag(st)
+    wrote: list[bool] = []
+
+    def on_start() -> None:
+        record_start(store, host.id, tag, APT, APT, WAIVERS)
+        wrote.append(True)
+
+    def change() -> ChangeResult:
+        rows.extend(batch_rows(plan.apt, group))  # raises before any write (M5)
+        window = group[0].status == "apply_in_window"
+        before = units_before(ctx, runner, shipped(rows) if window else ())  # raises: not run
+        res = ctx.apt.apply(runner, rows, tag, on_start)
+        return _change(ctx, runner, verify_units(ctx, cfg, host, runner, before, res), rows)
+
+    name = " ".join(r.name for r in group)
+    outcome, p, hold = settle(ctx, store, st, host.id, "change_apt", APT, name, tag, change, wrote)
+    if outcome == "did_not_run":
+        why = f"change {tag} did not run: {p.get('refused') or 'see the change row'}"
+        return (
+            [replace(r, status="did_not_run", why=why, when=None) for r in group],
+            outcome,
+            tag,
+            None,
+        )
+    return [replace(r, why=f"{r.why}; change {tag} {outcome}") for r in group], outcome, tag, hold
+
+
+def _change(ctx, runner, res: LaneResult, rows: list[AptRow]) -> ChangeResult:
+    """The apply's LaneResult as a change; a failed write is rolled back (0028, 0026).
+    Ruling R1: apt has no lane decision, so one is built from the rows."""
+    changes = tuple(Change(a.up.qualified, a.up.old, a.up.new) for a in rows)
+    lane = replace(res, decision=Decision("apply", "apt", None, changes))
+    if res.outcome == "did_not_run":
+        bad = next((s for s in res.steps if not s.ok), Step("apply", False, "no reason given"))
+        why = BUSY if "lock is held" in bad.detail else f"{bad.name}: {bad.detail}"
+        return ChangeResult("did_not_run", res.all_checks_ran, lane, (), "not_needed", (), why,
+                            False)  # fmt: skip
+    if res.outcome == "passed" or not (res.install_sent or res.write_sent):
+        return ChangeResult(res.outcome, res.all_checks_ran, lane, (), "not_needed", (), None,
+                            False)  # fmt: skip
+    cause = next((f"{s.name}: {s.detail}" for s in res.steps if not s.ok), "apply failed")
+    try:
+        rb = ctx.apt.rollback(runner, res)  # the in-memory result: it holds the snapshot
+    except Exception as e:  # noqa: BLE001 - never raises; an unproven rollback holds (0026)
+        rb = RollbackResult(False, False, (Step("rollback", False, _exc(e)),))
+    steps = (Step("cause", True, cause), *rb.steps)
+    ran = res.all_checks_ran and rb.all_checks_ran
+    return ChangeResult("failed", ran, lane, (), "ok" if rb.ok else "failed", steps, None,
+                        not rb.ok)  # fmt: skip

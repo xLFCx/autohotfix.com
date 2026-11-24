@@ -129,8 +129,8 @@ def test_ships_services():
         ]
     )
     assert ships_services(r, ["exampleapp", "examplelib"]) == {
-        "exampleapp": True,
-        "examplelib": False,
+        "exampleapp": ("exampleapp.service",),
+        "examplelib": (),
     }
     with pytest.raises(AptProbeFailed):
         ships_services(

@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Verify the services a risky apt change set ships (decisions 0019, 0020, 0021; spec §7).
+
+`units_before` probes every unit the set's packages ship (`AptRow.units`, from the plan's
+`dpkg -L`) BEFORE the change: a probe that cannot run raises, and the change does not start.
+`verify_units`, after the install's own checks passed:
+- a unit in the host's config goes through the pickup verify (`run_pickup`, action none,
+  listeners required, its health from `health_for`; for the web server's own unit, every
+  vhost health URL too);
+- a unit not in config must be `active` after the change if it was before.
+Any failure makes the change `failed` (and so rolled back); a check that could not run is
+`failed` with all_checks_ran False (decision 0021).
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from autohotfix.apt.preview import AptRow
+from autohotfix.config.access import health_for
+from autohotfix.config.model import Health, Host
+from autohotfix.lanes.result import LaneResult, Step
+from autohotfix.pickup.run import PickupPlan
+
+WEB_UNITS = {"apache": "apache2.service", "nginx": "nginx.service"}
+
+
+def _exc(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"[:300]
+
+
+def shipped(rows: list[AptRow]) -> tuple[str, ...]:
+    return tuple(sorted({u for a in rows for u in a.units}))
+
+
+def units_before(ctx, runner, units: tuple[str, ...]) -> dict:
+    """unit -> UnitState before the change; raises RuntimeError naming the unit."""
+    out = {}
+    for u in units:
+        try:
+            out[u] = ctx.probe(runner, u)
+        except Exception as e:  # ProbeFailed or worse: nothing was sent
+            why = getattr(e, "reason", None) or _exc(e)
+            raise RuntimeError(f"unit {u}: could not probe before the change: {why}") from e
+    return out
+
+
+def _health(cfg, host: Host, unit: str) -> tuple[Health, ...]:
+    out = list(health_for(cfg, host.id, unit))
+    for web in host.web:
+        if WEB_UNITS.get(web.server) == unit:
+            out += [Health(url=v.health, expect=200) for v in web.vhosts]
+    seen: set[str] = set()
+    return tuple(h for h in out if not (h.url in seen or seen.add(h.url)))
+
+
+def _configured(ctx, cfg, host, runner, unit, before) -> tuple[list[Step], bool]:
+    u = next(x for x in host.units if x.name == unit)
+    plan = PickupPlan(unit, "none", None, None, None, "apt upgrade")
+    res = ctx.apt.pickup(runner, plan, host.ssh_user, before, _health(cfg, host, unit),
+                         sleep=ctx.sleep, clock=ctx.clock, check_ports=True,
+                         ports=u.ports)  # fmt: skip
+    steps = [replace(s, name=f"{unit}: {s.name}") for s in res.steps]
+    if not res.steps or (not res.ok and all(s.ok for s in res.steps)):
+        steps.append(Step(f"{unit}: verify", res.ok, "" if res.ok else "not verified"))
+    return steps, res.all_checks_ran
+
+
+def _unconfigured(ctx, runner, unit, before) -> tuple[list[Step], bool]:
+    if before.active != "active":
+        return [Step(f"{unit}: active", True, f"was {before.active} before: not required")], True
+    try:
+        now = ctx.probe(runner, unit)
+    except Exception as e:  # noqa: BLE001 - a check that could not run is never a pass
+        why = getattr(e, "reason", None) or _exc(e)
+        return [Step(f"{unit}: active", False, f"could not probe: {why}")], False
+    ok = now.active == "active"
+    return [Step(f"{unit}: active", ok, "" if ok else f"ActiveState={now.active}")], True
+
+
+def verify_units(ctx, cfg, host: Host, runner, before: dict, res: LaneResult) -> LaneResult:
+    """The apply's passed result, failed when any shipped unit does not verify."""
+    if res.outcome != "passed" or not before:
+        return res
+    names = {u.name for u in host.units}
+    steps: list[Step] = []
+    ran = True
+    for unit, state in before.items():
+        try:
+            if unit in names:
+                got, r = _configured(ctx, cfg, host, runner, unit, state)
+            else:
+                got, r = _unconfigured(ctx, runner, unit, state)
+        except Exception as e:  # noqa: BLE001 - never escape after a write
+            got, r = [Step(f"{unit}: verify", False, f"could not run: {_exc(e)}")], False
+        steps += got
+        ran = ran and r
+    ok = ran and all(s.ok for s in steps)
+    return replace(res, outcome="passed" if ok else "failed",
+                   all_checks_ran=res.all_checks_ran and ran,
+                   steps=(*res.steps, *steps))  # fmt: skip

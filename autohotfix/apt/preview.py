@@ -45,6 +45,8 @@ class AptRow:
     # A risky change set of several packages (C1): every member's token, sorted; they are
     # applied together as ONE window change. () = the row is its own change.
     group: tuple[str, ...] = ()
+    # The service units the package ships (`dpkg -L`): verified after a risky change (I1).
+    units: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -59,10 +61,10 @@ def _bare(token: str) -> AptUpgrade:
     return AptUpgrade(token.partition(":")[0], "", "", "", "", token)
 
 
-def _risky_why(name: str) -> str:
+def _risky_why(name: str, units: tuple[str, ...]) -> str:
     if is_risky_name(name):
         return f"{name} is in the risky package class (restarts something on upgrade)"
-    return f"{name} ships a systemd service unit"
+    return f"{name} ships a service unit ({', '.join(units)})"
 
 
 def apt_plan(runner: Runner, host: Host) -> AptPlan:
@@ -99,9 +101,9 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
             rows.append(AptRow(up, verdict, _WHY[verdict]))
         else:
             deb = rollback_copy(runner, up.name, up.old, up.arch)
-            risky = is_risky_name(up.name) or ships[up.qualified]
-            if risky:
-                rows.append(AptRow(up, "risky", _risky_why(up.name), deb))
+            units = ships[up.qualified]
+            if is_risky_name(up.name) or units:
+                rows.append(AptRow(up, "risky", _risky_why(up.name, units), deb, units=units))
             elif deb is None:
                 rows.append(AptRow(up, "risky", f"no rollback copy of {up.name} {up.old}"))
             else:

@@ -8,6 +8,7 @@ Nothing contacts a host or the network."""
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -19,6 +20,8 @@ from autohotfix.apt.probe import AptBusy, AptProbeFailed
 from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine.run import exit_code
 from autohotfix.lanes.result import LaneResult, RollbackResult, Step
+from autohotfix.pickup.probe import UnitState
+from autohotfix.pickup.run import PickupResult
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import open_needs_human
 from tests.engine.test_run import APP, NOW, SVC, Env, _doc, _host, _simple
@@ -380,7 +383,7 @@ def test_explain_shows_the_apt_rows(mk):
 
 def test_batch_with_a_non_auto_row_raises_before_any_write():
     """M5 (decisions 0021, 0036): every row of the any-hour batch must be `auto` in the plan."""
-    from autohotfix.engine._run_apt import batch_rows
+    from autohotfix.engine._run_apt_change import batch_rows
     from autohotfix.engine.schedule import RowPlan
 
     plan = AptPlan((_auto("examplelib"), _risky("examplesvc")), Step("u", True, ""), False)
@@ -428,3 +431,110 @@ def test_pulls_in_row_is_needs_you_with_its_why(mk):
     rep = env.run(apt=FakeApt([AptRow(_up("examplepkg"), "pulls_in", why)]).fns())
     r = _row(rep, "examplepkg")
     assert (r.status, r.why) == ("needs_you", why) and exit_code(rep) == 0
+
+
+# --- I1: a risky apt change verifies the services its packages ship (decision 0019) ---
+
+OTHER_UNIT = "exampleother.service"
+
+
+class FakePickup:
+    def __init__(self, ok=True, ran=True):
+        self.ok, self.ran, self.calls = ok, ran, []
+
+    def __call__(self, runner, plan, owner, before, health, sleep=None, clock=None,
+                 check_ports=False, ports=None):  # fmt: skip
+        self.calls.append((plan.unit, plan.action, check_ports, tuple(h.url for h in health)))
+        step = Step("unit", self.ok, "" if self.ok else "ActiveState=failed")
+        return PickupResult(plan.unit, self.ok and self.ran, self.ran, False, (step,))
+
+
+def _svc(units, deb=True):
+    return AptRow(_up("examplesvc"), "risky", "examplesvc ships a service unit",
+                  DEB.format("examplesvc", "1.0-1") if deb else None, units=units)  # fmt: skip
+
+
+def _states(*seq):
+    """A probe returning ActiveState values in order (before, after, ...)."""
+    it = iter(seq)
+
+    def probe(runner, unit):
+        v = next(it)
+        if isinstance(v, Exception):
+            raise v
+        return UnitState("loaded", v, 7, 1, (), frozenset())
+
+    return probe
+
+
+def _web_doc():
+    doc = _apt_doc(hv="none", trees=(SVC,))
+    doc["hosts"][0]["web"] = [{
+        "server": "nginx", "configtest": "nginx -t", "reload": "systemctl reload nginx",
+        "vhosts": [{"name": "a.example.lan", "health": "https://a.example.lan/health"},
+                   {"name": "b.example.lan", "health": "https://b.example.lan/"}],
+    }]  # fmt: skip
+    doc["hosts"][0]["units"].append({"name": "nginx.service", "pickup": "reload"})
+    return doc
+
+
+def test_risky_change_verifies_each_configured_unit_it_ships(mk):
+    """I1 (decision 0019): after the install's checks, each shipped unit in config goes
+    through the pickup verify (action none, listeners required, its health)."""
+    env = mk(_apt_doc(hv="none", trees=(SVC,)))
+    apt, pick = FakeApt([_svc(("exampleapp.service",))]), FakePickup()
+    rep = env.run(apt=replace(apt.fns(), pickup=pick))
+    assert pick.calls == [("exampleapp.service", "none", True, ())]
+    assert _row(rep, "examplesvc").why.endswith("passed") and apt.rolled == []
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "passed" and ch.payload["all_checks_ran"] is True
+
+
+def test_web_server_unit_verify_probes_every_vhost(mk):
+    """I1 / spec section 7: after a web-server apt upgrade every vhost health URL is probed."""
+    env = mk(_web_doc())
+    apt, pick = FakeApt([_svc(("nginx.service",))]), FakePickup()
+    env.run(apt=replace(apt.fns(), pickup=pick))
+    (call,) = pick.calls
+    assert call[3] == ("https://a.example.lan/health", "https://b.example.lan/")
+
+
+@pytest.mark.parametrize("ok, ran", [(False, True), (True, False)])
+def test_unit_verify_failure_or_not_run_fails_and_rolls_back(mk, ok, ran):
+    """I1 (decisions 0019, 0021, 0022): a failed verify, or one that could not run, is a
+    failed change and is rolled back."""
+    env = mk(_apt_doc(hv="none", trees=(SVC,)))
+    apt = FakeApt([_svc(("exampleapp.service",))])
+    rep = env.run(apt=replace(apt.fns(), pickup=FakePickup(ok=ok, ran=ran)))
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "failed" and len(apt.rolled) == 1
+    assert ch.payload["all_checks_ran"] is ran and rep.outcome == "failed"
+
+
+@pytest.mark.parametrize(
+    "states, outcome, ran",
+    [
+        (("active", "active"), "passed", True),
+        (("active", "failed"), "failed", True),
+        (("inactive", "inactive"), "passed", True),
+        (("active", RuntimeError("ssh dropped")), "failed", False),
+    ],
+)
+def test_unit_not_in_config_must_stay_active(mk, states, outcome, ran):
+    """I1: a shipped unit not in config: active before means active after."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_svc((OTHER_UNIT,))])
+    env.run(apt=replace(apt.fns(), pickup=FakePickup()), probe=_states(*states))
+    (ch,) = env.rows("change_apt")
+    assert (ch.payload["outcome"], ch.payload["all_checks_ran"]) == (outcome, ran)
+    assert len(apt.rolled) == (outcome == "failed")
+
+
+def test_unit_probe_before_the_change_failing_is_did_not_run(mk):
+    """I1 (decision 0021): no 'before' state means nothing can be verified: not started."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_svc((OTHER_UNIT,))])
+    rep = env.run(apt=apt.fns(), probe=_states(RuntimeError("no systemctl")))
+    assert apt.applied == [] and env.rows("change_started") == []
+    r = _row(rep, "examplesvc")
+    assert r.status == "did_not_run" and OTHER_UNIT in r.why

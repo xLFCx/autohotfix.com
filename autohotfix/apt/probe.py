@@ -19,7 +19,7 @@ from autohotfix.apt.parse import (
     deb_filename,
     parse_dpkg_query,
     parse_simulate,
-    ships_service,
+    shipped_units,
 )
 from autohotfix.lanes.result import Step
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
@@ -153,14 +153,15 @@ def installed(
     return out
 
 
-def ships_services(runner: Runner, names: list[str]) -> dict[str, bool]:
+def ships_services(runner: Runner, names: list[str]) -> dict[str, tuple[str, ...]]:
+    """token -> the service units its `dpkg -L` lists (decision 0036; () = none)."""
     wanted = [_spec(n) for n in names]
-    out: dict[str, bool] = {}
+    out: dict[str, tuple[str, ...]] = {}
     for n in wanted:
         res = _run(runner, ["dpkg", "-L", "--", n], f"dpkg -L {n}")
         if res.rc != 0:
             raise AptProbeFailed(f"dpkg -L {n}: rc {res.rc}")
-        out[n] = ships_service(_text(res.stdout))
+        out[n] = shipped_units(_text(res.stdout))
     return out
 
 

@@ -142,6 +142,8 @@ def test_mixed_plan():
     assert got["curl"].rollback_deb == deb("curl")
     assert got["examplesvc"].rollback_deb == deb("examplesvc")
     assert "service" in got["examplesvc"].why
+    assert got["examplesvc"].units == ("examplesvc.service",)  # I1: verified after the change
+    assert got["curl"].units == ()
     assert got["exampleorphan"].why == "no rollback copy of exampleorphan 1.0-1"
     assert got["exampleorphan"].rollback_deb is None
     assert plan.refreshed.ok and plan.pve_node is False
