@@ -262,3 +262,20 @@ def test_install_simulate_skips_the_not_upgraded_check():
     assert [u.name for u in parse_simulate(text, upgrade=False).upgrades] == ["curl"]
     with pytest.raises(AptParseError):
         parse_simulate(text)
+
+
+def test_ships_service_also_matches_init_d_scripts():
+    """I5 (decision 0036): a SysV init script is a service too (systemd-sysv-generator)."""
+    assert ships_service("/etc/init.d/examplesvc\n")
+    assert not ships_service("/etc/init.d/\n/etc/init.d/sub/x\n")
+
+
+def test_shipped_units_names_each_unit():
+    """I1: the units a package ships, an init.d script as its generated `.service`."""
+    from autohotfix.apt.parse import shipped_units
+
+    text = (
+        "/lib/systemd/system/examplesvc.service\n/usr/lib/systemd/system/exampleb.service\n"
+        "/etc/init.d/examplesvc\n/etc/init.d/exampleold\n/lib/systemd/system/x.timer\n"
+    )
+    assert shipped_units(text) == ("exampleb.service", "exampleold.service", "examplesvc.service")

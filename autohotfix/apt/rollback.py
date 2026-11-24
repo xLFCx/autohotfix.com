@@ -54,14 +54,21 @@ def _cmd(runner: Runner, name: str, argv: list[str], steps: list[Step]) -> bool 
 
 
 def _deb_archs(debs: list[str], tokens) -> dict[str, str]:
-    """requested token -> arch, read from `<name>_<version>_<arch>.deb` file names."""
-    out: dict[str, str] = {}
+    """requested token -> arch. A qualified `name:arch` token takes its qualifier; a bare
+    token takes the arch of the one saved `<name>_<version>_<arch>.deb` that no qualified
+    token of the same name claims (none or several left: not guessed)."""
+    by_name: dict[str, set[str]] = {}
     for d in debs:
         parts = d.rsplit("/", 1)[-1][: -len(".deb")].split("_")
         if len(parts) == 3:
-            for tok in tokens:
-                if tok.partition(":")[0] == parts[0]:
-                    out[tok] = parts[2]
+            by_name.setdefault(parts[0], set()).add(parts[2])
+    toks = list(tokens)
+    out = {t: t.partition(":")[2] for t in toks if ":" in t}
+    for tok in toks:
+        if ":" not in tok:
+            left = by_name.get(tok, set()) - {a for t, a in out.items() if t.startswith(tok + ":")}
+            if len(left) == 1:
+                out[tok] = next(iter(left))
     return out
 
 

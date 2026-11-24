@@ -21,7 +21,9 @@ _INST = re.compile(
     r"\((?P<new>\S+) (?P<origin>.+) \[(?P<arch>[^\]]+)\]\)(?: \[[^\]]*\])*$"
 )
 _REMV = re.compile(r"^(?:Remv|Purg) (?P<name>\S+)(?: \[[^\]]+\])*$")
-_SERVICE = re.compile(r"^/(?:usr/)?lib/systemd/system/[^/]+\.service$")
+_SERVICE = re.compile(r"^/(?:usr/)?lib/systemd/system/(?P<unit>[^/]+\.service)$")
+INIT_D = "/etc/init.d/"
+_INITD = re.compile("^" + re.escape(INIT_D) + r"(?P<script>[^/]+)$")
 _VERSIONED = re.compile(r"^(?P<name>\S+) \((?P<old>\S+) => (?P<new>\S+)\)$")
 _SUMMARY = re.compile(r"^\d+ upgraded, .* and (?P<n>\d+) not upgraded\.$")
 _HEADERS = {
@@ -177,9 +179,21 @@ def parse_dpkg_query(text: str) -> dict[str, str]:
     return out
 
 
+def shipped_units(dpkg_l_text: str) -> tuple[str, ...]:
+    """The service units a `dpkg -L` listing ships, sorted: each systemd `.service` file, and
+    each `/etc/init.d/<script>` as the `<script>.service` systemd generates for it."""
+    out: set[str] = set()
+    for line in dpkg_l_text.splitlines():
+        if m := _SERVICE.match(line.strip()):
+            out.add(m["unit"])
+        elif m := _INITD.match(line.strip()):
+            out.add(f"{m['script']}.service")
+    return tuple(sorted(out))
+
+
 def ships_service(dpkg_l_text: str) -> bool:
-    """True when a `dpkg -L` listing contains a systemd .service unit file (decision 0036)."""
-    return any(_SERVICE.match(line.strip()) for line in dpkg_l_text.splitlines())
+    """True when a `dpkg -L` listing ships a systemd .service unit or an init.d script (0036)."""
+    return bool(shipped_units(dpkg_l_text))
 
 
 def deb_filename(name: str, version: str, arch: str) -> str:

@@ -113,7 +113,12 @@ def _classify(host: Host, scan: StaleScan, seen: StaleSeen):
         else:
             adm.append(_row(host.id, unit, "apply_in_window", libs))
     for pid, comm in scan.orphans:
-        if (pid, comm) not in seen.orphans:
+        if (pid, comm) in seen.orphans:
+            continue
+        if pid == 1:
+            why = "pid 1 holds a deleted library: needs systemctl daemon-reexec or a reboot"
+            rows.append(_row(host.id, comm, "reboot_work", f"{why} (decision 0037)"))
+        else:
             why = f"process {comm} ({pid}) is not in a service; restart or stop it by hand"
             rows.append(_row(host.id, comm, "needs_you", why))
     return rows, adm

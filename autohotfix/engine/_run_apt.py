@@ -158,11 +158,22 @@ def apt_groups(placed: list[RowPlan]) -> list[list[RowPlan]]:
     return ([now_rows] if now_rows else []) + window
 
 
+def batch_rows(apt: AptPlan, group: list[RowPlan]) -> list[AptRow]:
+    """The plan rows of a change; every row of the any-hour batch must be `auto` in the plan
+    (M5): anything else raises, before any write (decisions 0029, 0036)."""
+    by_name = {a.up.qualified: a for a in apt.rows}
+    rows = [by_name[n] for r in group for n in r.name.split()]
+    if group and group[0].status == "apply_now":
+        bad = [a.up.qualified for a in rows if a.status != "auto"]
+        if bad:
+            raise ValueError(f"not auto in the plan, refused in the batch: {', '.join(bad)}")
+    return rows
+
+
 def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan, group):
     """One apt change (the window was read again by `_run_os.run_os_group`):
     (rows, outcome, tag, hold why)."""
-    by_name = {a.up.qualified: a for a in plan.apt.rows}
-    rows = [by_name[r.name] for r in group]
+    rows: list[AptRow] = []
     tag = next_tag(st)
     wrote: list[bool] = []
 
@@ -171,6 +182,7 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
         wrote.append(True)
 
     def change() -> ChangeResult:
+        rows.extend(batch_rows(plan.apt, group))  # raises before any write (M5)
         return _change(ctx, runner, ctx.apt.apply(runner, rows, tag, on_start), rows)
 
     name = " ".join(r.name for r in group)

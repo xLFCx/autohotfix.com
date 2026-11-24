@@ -374,3 +374,16 @@ def test_explain_shows_the_apt_rows(mk):
     assert got["examplesvc"]["status"] == "outside_window"
     assert got["examplesvc"]["when"] == "2026-11-24T20:00:00+00:00"
     assert "decision 0029" in got["examplesvc"]["why"]
+
+
+def test_batch_with_a_non_auto_row_raises_before_any_write():
+    """M5 (decisions 0021, 0036): every row of the any-hour batch must be `auto` in the plan."""
+    from autohotfix.engine._run_apt import batch_rows
+    from autohotfix.engine.schedule import RowPlan
+
+    plan = AptPlan((_auto("examplelib"), _risky("examplesvc")), Step("u", True, ""), False)
+    ok = RowPlan("web1", "apt", "examplelib", "1.0-1", "1.0-2", "apply_now", "", None)
+    assert [a.up.name for a in batch_rows(plan, [ok])] == ["examplelib"]
+    bad = RowPlan("web1", "apt", "examplesvc", "1.0-1", "1.0-2", "apply_now", "", None)
+    with pytest.raises(ValueError, match="examplesvc"):
+        batch_rows(plan, [ok, bad])

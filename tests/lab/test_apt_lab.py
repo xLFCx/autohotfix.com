@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -45,7 +44,12 @@ from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.store import Store
 from autohotfix.target.runner import SshRunner
-from tests.lab.test_change_lab import HEALTH_WAIT_S, _body_then_restore, _lab_host
+from tests.lab.test_change_lab import (
+    HEALTH_WAIT_S,
+    _body_then_restore,
+    _lab_host,
+    copy_key_0600,
+)
 from tests.test_minors import _full
 
 _VARS = (
@@ -250,8 +254,7 @@ def test_apt_batch_rollback_risky_window_and_stale_restart(tmp_path):
         finally:
             store.close()
         keys.mkdir(mode=0o700)
-        shutil.copyfile(os.environ["AHF_LAB_KEY"], keys / HOST)
-        (keys / HOST).chmod(0o600)
+        copy_key_0600(os.environ["AHF_LAB_KEY"], keys / HOST)
 
         # The guard: the plan the run will compute offers ONLY the example packages.
         plan = apt_plan(r, next(h for h in load_live(cfg)[1].hosts if h.id == HOST))

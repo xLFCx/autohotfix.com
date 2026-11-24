@@ -162,3 +162,18 @@ def test_rollback_multiarch_native_names_inside_set():
     ]
     out = rollback_apt(FakeRunner(s), run_)
     assert out.ok and out.all_checks_ran
+
+
+def test_deb_archs_qualified_token_takes_its_qualifier():
+    """M1 (decision 0028): `libc6:i386` is i386 whatever .debs are saved; a bare token gets
+    the arch of the .deb no qualified token claimed, so each token has its own .deb."""
+    from autohotfix.apt.rollback import _deb_archs
+
+    debs = [
+        "/var/cache/apt/archives/libc6_2.36-8_amd64.deb",
+        "/var/cache/apt/archives/libc6_2.36-8_i386.deb",
+    ]
+    assert _deb_archs(debs, ["libc6", "libc6:i386"]) == {"libc6": "amd64", "libc6:i386": "i386"}
+    assert _deb_archs(debs, ["libc6:i386", "libc6"]) == {"libc6": "amd64", "libc6:i386": "i386"}
+    assert _deb_archs(debs[:1], ["libc6"]) == {"libc6": "amd64"}
+    assert _deb_archs(debs, ["libc6"]) == {}  # two candidates, no qualifier: not guessed

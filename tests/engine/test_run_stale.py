@@ -412,3 +412,15 @@ def test_apt_disabled_still_scans_and_reads_pve_node_itself(mk):
     rep2 = env.run(**(f.kw() | {"stale": StaleFns(scan=f.scan, pve_node=unknown)}))
     (r,) = [r for r in rep2.rows if r.tree == "stale"]
     assert r.status == "did_not_run" and "Proxmox node" in r.why
+
+
+def test_pid1_orphan_is_reboot_work(mk):
+    """M2 (decisions 0035, 0037): pid 1 holding a deleted library is not a process a person
+    restarts: it needs `systemctl daemon-reexec` or a reboot."""
+    env = mk(_stale_doc())
+    scan = StaleScan({}, ((1, "systemd"), (4242, "examplebin")))
+    rep = env.run(**Fake([scan, CLEAN]).kw())
+    pid1 = _row(rep, "systemd")
+    assert pid1.status == "reboot_work"
+    assert pid1.why.startswith("pid 1 holds a deleted library: needs systemctl daemon-reexec")
+    assert _row(rep, "examplebin").status == "needs_you"
