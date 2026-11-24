@@ -239,7 +239,11 @@ def test_interpreter_running_an_app_owned_script_is_refused_naming_the_script():
 def test_env_or_a_shell_as_argv0_is_refused_without_any_runner_call(argv):
     """Final review I4: env / a shell runs whatever its arguments say as root."""
     why = run_argvs([], argv)
-    assert why is not None and argv[0] in why and "runs another program" in why
+    assert (
+        why is not None
+        and argv[0] in why
+        and "runs another command; point the config at that command" in why
+    )
 
 
 @pytest.mark.parametrize(
@@ -289,3 +293,148 @@ def test_unchecked_absolute_argument_is_cannot_check():
     ]
     why = run_argvs(script, [APACHECTL, "-f", conf])
     assert why is not None and why.startswith("cannot check ")
+
+
+# ----------------------------------------- launchers, resolved names, inline code, --opt=/path
+
+
+def good_for(p: str):
+    d = posixpath_dir(p)
+    rows = [(0, "755", p)] + [(0, "755", x) for x in parents(d)]
+    return stat_argv(p, *parents(d)), ok(lines(*rows))
+
+
+def parents(d: str) -> list[str]:
+    out = [d]
+    while d != "/":
+        d = d.rsplit("/", 1)[0] or "/"
+        out.append(d)
+    return out
+
+
+def posixpath_dir(p: str) -> str:
+    return p.rsplit("/", 1)[0] or "/"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/usr/bin/sudo", "/usr/sbin/apachectl", "graceful"],
+        ["timeout", "5", "/usr/sbin/apachectl", "graceful"],
+        *[
+            [n, "/usr/sbin/apachectl"]
+            for n in [
+                "ksh",
+                "mksh",
+                "fish",
+                "csh",
+                "tcsh",
+                "doas",
+                "su",
+                "runuser",
+                "chroot",
+                "nice",
+                "ionice",
+                "nohup",
+                "setsid",
+                "stdbuf",
+                "taskset",
+                "xargs",
+                "flock",
+                "busybox",
+                "watch",
+                "script",
+                "unbuffer",
+            ]
+        ],
+    ],
+)
+def test_launchers_are_refused_by_name_without_a_runner_call(argv):
+    why = run_argvs([], argv)
+    assert why == f"{argv[0]} runs another command; point the config at that command"
+
+
+def test_a_root_owned_link_to_a_shell_is_refused_by_its_resolved_name():
+    link = "/usr/local/bin/reload"
+    st, out = good_for(link)
+    st2, out2 = good_for("/usr/bin/dash")
+    script = [
+        (st, None, out),
+        (readlink_argv(link), None, ok("/usr/bin/dash\n")),
+        (st2, None, out2),
+    ]
+    why = run_argvs(script, [link])
+    assert why == f"{link} runs another command; point the config at that command"
+
+
+def test_a_link_to_an_interpreter_needs_a_script_like_the_interpreter_itself():
+    link = "/usr/local/bin/runpy"
+    st, out = good_for(link)
+    st2, out2 = good_for("/usr/bin/python3.12")
+    script = [
+        (st, None, out),
+        (readlink_argv(link), None, ok("/usr/bin/python3.12\n")),
+        (st2, None, out2),
+    ]
+    why = run_argvs(script, [link, "-c", "x"])
+    assert why is not None and "inline" in why
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["/usr/bin/python3", "-Sc", "print(1)", "/usr/bin/true"],
+        ["/usr/bin/perl", "-we", "1"],
+        ["/usr/bin/node", "--eval=1"],
+        ["/usr/bin/python3", "-m", "exampleapp.reload"],
+        ["/usr/bin/node", "--print", "1", "/usr/bin/true"],
+        ["/usr/bin/php", "--exec=1", "/usr/bin/true"],
+        ["/usr/bin/lua5.4", "-e", "x", "/usr/bin/true"],
+        ["/usr/bin/gawk", "--command", "x", "/usr/bin/true"],
+        ["/usr/bin/ruby3.2", "-r", "x", "/usr/bin/true"],
+    ],
+)
+def test_inline_code_options_are_refused_without_a_runner_call(argv):
+    why = run_argvs([], argv)
+    assert why is not None and "inline code" in why
+
+
+def test_interpreter_options_after_the_script_are_the_scripts_own():
+    """-c after the first absolute argument belongs to the script, not the interpreter."""
+    script = list(PY_OK)
+    st, out = good_for("/usr/local/sbin/reload.py")
+    script += [
+        (st, None, out),
+        (readlink_argv("/usr/local/sbin/reload.py"), None, ok("/usr/local/sbin/reload.py\n")),
+    ]
+    assert run_argvs(script, [PY, "-I", "/usr/local/sbin/reload.py", "-c", "x"]) is None
+
+
+def test_opt_equals_path_values_are_chain_checked():
+    conf = "/srv/exampleapp/ctl.conf"
+    ctl = "/usr/sbin/examplectl"
+    st, out = good_for(ctl)
+    paths = (conf, "/srv/exampleapp", "/srv", "/")
+    bad = lines(
+        (1001, "644", conf), (1001, "755", "/srv/exampleapp"), (0, "755", "/srv"), (0, "755", "/")
+    )
+    script = [
+        (st, None, out),
+        (readlink_argv(ctl), None, ok(ctl + "\n")),
+        (stat_argv(*paths), None, ok(bad)),
+    ]
+    why = run_argvs(script, [ctl, f"--config={conf}"])
+    assert why == f"{conf} is writable by a non-root user; it runs as root"
+
+
+def test_plain_root_command_with_a_non_path_equals_is_still_allowed():
+    script = [
+        (stat_argv(*GOOD_PATHS), None, ok(GOOD)),
+        (readlink_argv(APACHECTL), None, ok(APACHECTL + "\n")),
+    ]
+    assert run_argvs(script, [APACHECTL, "graceful"]) is None
+    script = [
+        (stat_argv(*GOOD_PATHS), None, ok(GOOD)),
+        (readlink_argv(APACHECTL), None, ok(APACHECTL + "\n")),
+    ]
+    assert run_argvs(script, [APACHECTL, "-D", "FOO=bar"]) is None

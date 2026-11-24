@@ -747,6 +747,29 @@ def test_broken_payload_defaults_install_sent_true_when_unreadable():
     assert payload["backups"] == [] and payload["before"] == {}
 
 
+def test_broken_payload_carries_write_sent():
+    """Plan 5 task 1: the npm lane's write_sent is salvaged next to install_sent."""
+    from types import SimpleNamespace
+
+    res = SimpleNamespace(
+        outcome="failed", install_sent=False, write_sent=True, backups=[], before={}
+    )
+    _, payload, _ = cli._broken_payload(res, "change_npm", "x")
+    assert payload["write_sent"] is True and payload["install_sent"] is False
+
+
+def test_broken_payload_write_sent_defaults_true_when_unreadable():
+    class Weird:
+        outcome = "failed"
+
+        @property
+        def lane(self):
+            raise RuntimeError("no")
+
+    _, payload, _ = cli._broken_payload(Weird(), "change_pip", "x")
+    assert payload["write_sent"] is True
+
+
 def test_unreadable_holds_fail_closed(env, capsys, monkeypatch):
     """decision 0026: when the holds cannot be read, the run is refused (exit 2) before any
     runner is created."""

@@ -353,26 +353,30 @@ def _broken_payload(
 ) -> tuple[int, dict, str]:
     """0021/0040: the change ran but its result could not be built. Record its own outcome
     with the error and salvage the rollback facts, each on its own (Task 2 carry-forward):
-    install_sent (assumed True when unreadable: it may have run), backups, before, and
+    install_sent and write_sent (assumed True when unreadable: they may have run), backups, before, and
     host_hold. Exit 1 unless the outcome is did_not_run (nothing was written)."""
     outcome = _get(lambda: res.outcome, "failed")  # type: ignore[attr-defined]
     if outcome not in ("passed", "failed", "did_not_run"):
         outcome = "failed"
     lane = _get(lambda: res.lane if isinstance(res, ChangeResult) else res, None)
     lane_ok = _get(lambda: isinstance(res, ChangeResult) or hasattr(res, "install_sent"), False)
-    if not lane_ok:
-        sent = True
-    elif lane is None:
-        sent = False  # refused before the lane ran
-    else:
-        sent = _get(lambda: lane.install_sent, True)
-        sent = sent if isinstance(sent, bool) else True
+
+    def _flag(name: str) -> bool:
+        if not lane_ok:
+            return True
+        if lane is None:
+            return False  # refused before the lane ran
+        val = _get(lambda: getattr(lane, name), True)
+        return val if isinstance(val, bool) else True
+
+    sent, wrote = _flag("install_sent"), _flag("write_sent")
     payload = {
         "outcome": outcome,
         "all_checks_ran": _get(lambda: res.all_checks_ran, False) is True,  # type: ignore[attr-defined]
         "mode": "apply",
         "payload_error": msg,
         "install_sent": sent,
+        "write_sent": wrote,
         "backups": _get(lambda: [str(b) for b in lane.backups], []) if lane else [],
         "before": _get(lambda: {str(k): str(v) for k, v in lane.before.items()}, {})
         if lane
