@@ -482,3 +482,47 @@ def test_interpreter_with_a_root_owned_script_first_allows_args_after_it():
         (readlink_argv(script_path), None, ok(script_path + "\n")),
     ]
     assert run_argvs(script, [PY, script_path, "-c", "x"]) is None
+
+
+# ------------------------- final review I4: attached option values and relative paths
+
+NGINX = "/usr/sbin/nginx"
+APP_CONF = "/srv/app/nginx.conf"
+APP_PATHS = (APP_CONF, "/srv/app", "/srv", "/")
+APP_BAD = lines(
+    (1001, "644", APP_CONF), (1001, "755", "/srv/app"), (0, "755", "/srv"), (0, "755", "/")
+)
+
+
+def _nginx_ok():
+    st, out = good_for(NGINX)
+    return [(st, None, out), (readlink_argv(NGINX), None, ok(NGINX + "\n"))]
+
+
+def test_attached_short_option_path_is_chain_checked():
+    """`-c/srv/app/nginx.conf`: an app-owned config can load_module, so it is refused."""
+    script = [*_nginx_ok(), (stat_argv(*APP_PATHS), None, ok(APP_BAD))]
+    why = run_argvs(script, [NGINX, "-t", f"-c{APP_CONF}"])
+    assert why == f"{APP_CONF} is writable by a non-root user; it runs as root"
+
+
+def test_attached_short_option_root_owned_path_is_allowed():
+    conf = "/etc/nginx/nginx.conf"
+    st, out = good_for(conf)
+    script = [*_nginx_ok(), (st, None, out), (readlink_argv(conf), None, ok(conf + "\n"))]
+    assert run_argvs(script, [NGINX, "-t", f"-c{conf}"]) is None
+
+
+@pytest.mark.parametrize(
+    "arg", ["../../srv/app/nginx.conf", "../x", "conf/nginx.conf", "-c../x", "--conf=./x"]
+)
+def test_relative_path_arguments_are_refused_without_a_runner_call(arg):
+    argv = [NGINX, "-t", "-c", arg] if not arg.startswith("-") else [NGINX, "-t", arg]
+    why = run_argvs([], argv)
+    assert why == f"{arg}: use absolute paths in root-run commands"
+
+
+@pytest.mark.parametrize("name", ["nsenter", "unshare", "systemd-run", "ssh", "eatmydata"])
+def test_more_launchers_are_refused(name):
+    why = run_argvs([], [f"/usr/bin/{name}", NGINX, "-t"])
+    assert why == f"/usr/bin/{name} runs another command; point the config at that command"

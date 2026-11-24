@@ -13,7 +13,9 @@ the caller treats as did_not_run with all_checks_ran False; this module never ra
 
 ``check_root_argvs`` checks whole commands (final review I4): argv0 and EVERY absolute-path
 argument (and the ``/path`` of every ``--opt=/path`` value) must pass ``check_root_cmd`` (each
-path once). Launchers (env, the shells, sudo, timeout, xargs, ...) run whatever their arguments
+path once), and an option's attached ``/path`` (``-c/path``); any other argument holding a
+``/`` that is not absolute is refused outright. Launchers (env, the shells, sudo, timeout,
+xargs, nsenter, systemd-run, ssh, ...) run whatever their arguments
 say, so they are refused as argv0 outright; awk is one too; an interpreter (python, perl, node, ruby, php,
 lua, tclsh) is allowed only as ``<interp> /absolute/script [args]`` (no option before the script). The same rules apply to the RESOLVED basename of argv0, so a root-owned link to a shell is
 refused. Shape refusals of the given name are verdicts made before any runner call.
@@ -62,6 +64,11 @@ _LAUNCHERS = frozenset(
         "watch",
         "script",
         "unbuffer",
+        "nsenter",
+        "unshare",
+        "systemd-run",
+        "ssh",
+        "eatmydata",
     ]
 )
 _INTERP_RE = re.compile(r"(python|perl|ruby|php|lua|tclsh)[0-9.]*|node|nodejs")
@@ -178,15 +185,28 @@ def _shape(argv: Sequence[str], resolved: Sequence[str] = ()) -> str | None:
                 f"{argv[0]}: only `{argv[0]} /absolute/script [args]` is allowed; "
                 "wrap other forms in a root-owned script"
             )
+    for a in argv[1:]:
+        if "/" in a and not a.startswith("/") and not _attached_abs(a):
+            return f"{a}: use absolute paths in root-run commands"
     return None
 
 
+def _attached_abs(a: str) -> bool:
+    """An option whose value is an absolute path right after ``=`` or a short option letter
+    (``--opt=/p``, ``-c/p``). Anything else with a ``/`` is relative or ambiguous."""
+    i = a.index("/")
+    return a.startswith("-") and (a[i - 1] == "=" or (i == 2 and a[1] != "-"))
+
+
 def _abs_paths(argv: Sequence[str]) -> list[str]:
-    """argv0, every absolute argument, and the ``/path`` after any ``=`` (``--opt=/path``)."""
+    """argv0, every absolute argument, the ``/path`` after any ``=`` (``--opt=/path``) and
+    the value of an option with a ``/`` from its first ``/`` (``-c/path``, final review I4)."""
     out = [argv[0]]
     for a in argv[1:]:
         if a.startswith("/"):
             out.append(a)
+        elif a.startswith("-") and "/" in a:
+            out.append(a[a.index("/") :])
         out.extend(a[i + 1 :] for i, c in enumerate(a) if c == "=" and a[i + 1 :].startswith("/"))
     return out
 
