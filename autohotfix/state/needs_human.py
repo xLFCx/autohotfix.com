@@ -2,7 +2,7 @@
 # Copyright (C) 2026 GIGDATA LLC
 """The needs-human list and the breaker, both derived from the ledger (decisions 0023-0025).
 
-A needs-human result is a `change_pip` / `change_npm` row (never `change_started`) that
+A needs-human result is a `change_*` row (`change_pip`, `change_npm`, `change_apt`, `change_restart`) (never `change_started`) that
 applied (not a preview) and did not end `passed` with every check run. A refusal before any
 write is `did_not_run`: it closes itself and never counts (0024). A result stays open until
 a later `needs_human_ack` row names the same host and tag (0023).
