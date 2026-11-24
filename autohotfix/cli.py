@@ -38,6 +38,7 @@ import json
 import sqlite3
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
@@ -58,12 +59,14 @@ from autohotfix.config.model import Host
 from autohotfix.engine._rollback_flow import hold_reason
 from autohotfix.engine.change import ChangeResult, run_change
 from autohotfix.engine.decide import Row
+from autohotfix.engine.record import record_hold, record_result, record_start
 from autohotfix.lanes.npm import NPM_LANE
 from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.lanes.protocol import Lane
 from autohotfix.lanes.result import LaneResult
 from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
-from autohotfix.state.holds import HOLD, RELEASE, STARTED, open_holds
+from autohotfix.state.holds import RELEASE, open_holds
+from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Runner, SshRunner
 
@@ -201,9 +204,6 @@ def _change_fn(lane: Lane):
 def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str | None]:
     """Returns (exit, payload, error). payload None = nothing to record (no config, or a
     state DB that is not ours: never write a row into it)."""
-    bad_state = _check_state(a.state)
-    if bad_state:
-        return 2, None, bad_state
     now = _now()
     try:
         _, cfg = load_live(a.config_dir)
@@ -253,7 +253,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
             res = _change_fn(lane)(
                 runner, cfg, host, tree, row, fetcher, now, waivers, tag,
                 sleep=_sleep, clock=_clock,
-                on_write_start=lambda: _record_start(a.state, host.id, tag, tree.path, lane.kind, rec),
+                on_write_start=lambda: _start(a.state, host.id, tag, tree.path, lane.kind, rec),
             )  # fmt: skip
     except Exception as e:  # noqa: BLE001 - never a traceback exit 1
         msg = f"{type(e).__name__}: {e}"
@@ -271,15 +271,10 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
     return _EXIT[payload["outcome"]], payload, None
 
 
-def _record_start(state: Path, host_id: str, tag: str, tree: str, lane: str, w: dict) -> None:
-    """Final review I5: the `change_started` row, appended immediately before the first
-    write. Until the change row with the same host and tag follows, it holds the host
-    (state/holds.py), so a process that dies mid-change leaves the host held. Raises when
-    the row cannot be appended: the change then does not proceed."""
+def _start(state: Path, host_id: str, tag: str, tree: str, lane: str, w: dict) -> None:
     store = Store(state)
     try:
-        payload = {"host": host_id, "tag": tag, "tree": tree, "lane": lane, "waivers": w}
-        store.ledger_append(STARTED, host_id, payload)
+        record_start(store, host_id, tag, tree, lane, w)
     finally:
         store.close()
 
@@ -429,30 +424,16 @@ def _hold_cmd(a: argparse.Namespace) -> int:
     return 0
 
 
-_HOLD_TRIES = 3
-_HOLD_RETRY_S = 0.5
-
-
 def _write_hold(state: Path, host_id: str, hold: dict) -> bool:
-    """Decision 0026: the hold row is written on its own, before the change row, with up to
-    3 tries 0.5 s apart (a locked DB is usually transient). If all fail, the change row's
-    `host_hold: true` still holds the host (state/holds.py)."""
-    for i in range(_HOLD_TRIES):
+    try:
+        store = Store(state)
         try:
-            store = Store(state)
-            try:
-                store.ledger_append(HOLD, host_id, hold)
-            finally:
-                store.close()
-            break
-        except Exception as e:  # noqa: BLE001
-            if i + 1 < _HOLD_TRIES:
-                _sleep(_HOLD_RETRY_S)
-                continue
-            sys.stderr.write(f"autohotfix: HOST HOLD NOT RECORDED: {type(e).__name__}: {e}\n")
-            return False
-    sys.stderr.write(f"autohotfix: host {host_id} held: {hold.get('reason')}\n")
-    return True
+            return record_hold(store, host_id, hold, _sleep)
+        finally:
+            store.close()
+    except Exception as e:  # noqa: BLE001
+        sys.stderr.write(f"autohotfix: HOST HOLD NOT RECORDED: {type(e).__name__}: {e}\n")
+        return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -463,15 +444,34 @@ def main(argv: list[str] | None = None) -> int:
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")
         return 2
-    try:
-        code, payload, err = _run_lane(a, lane)
-    except Exception as e:  # noqa: BLE001
-        sys.stderr.write(f"autohotfix: {type(e).__name__}: {e}\n")
+    bad_state = _check_state(a.state)
+    if bad_state:  # not our DB: no lock dir, no row
+        sys.stderr.write(f"autohotfix: {bad_state}\n")
         return 2
-    if err:
-        sys.stderr.write(f"autohotfix: {err}\n")
-    if payload is None:
-        return code
+    # decision 0032: one writer per host, from the hold check to the rows
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(host_lock(a.state, a.host, sleep=_sleep, clock=_clock))
+        except LockTimeout:
+            kind = f"lane_{lane.kind}_plan" if a.plan_only else f"change_{lane.kind}"
+            why = f"host lock busy: another writer is running on {a.host} (decision 0032)"
+            sys.stderr.write(f"autohotfix: {why}\n")
+            return _finish(a, 2, _refusal(why, kind) | {"_kind": kind})
+        except (OSError, ValueError) as e:  # cannot take the lock: do not write
+            sys.stderr.write(f"autohotfix: host lock: {type(e).__name__}: {e}\n")
+            return 2
+        try:
+            code, payload, err = _run_lane(a, lane)
+        except Exception as e:  # noqa: BLE001
+            sys.stderr.write(f"autohotfix: {type(e).__name__}: {e}\n")
+            return 2
+        if err:
+            sys.stderr.write(f"autohotfix: {err}\n")
+        return code if payload is None else _finish(a, code, payload)
+
+
+def _finish(a: argparse.Namespace, code: int, payload: dict) -> int:
+    """Record the result (and the hold row first), then print the JSON."""
     kind = payload.pop("_kind")
     payload["waivers"] = waivers_of(a)[1]  # 0011: every row of the run says who waived what
     hold = payload.pop("_hold", None)
@@ -488,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         store = Store(a.state)
         try:
-            store.ledger_append(kind, a.host, payload)
+            record_result(store, kind, a.host, payload)
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001
