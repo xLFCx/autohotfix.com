@@ -10,6 +10,7 @@ Category rule (decision 0021): a check that could not produce a verdict is recor
 from __future__ import annotations
 
 import posixpath
+import re
 
 from autohotfix.config.model import Tree
 from autohotfix.engine.decide import Decision
@@ -18,6 +19,8 @@ from autohotfix.target.runner import Result, Runner, TargetUnreachable
 
 _DRIFT_CAP = 50
 _T_SHORT, _T_FIND = 60.0, 600.0
+# The run tag names backups and the marker; the CLI checks --tag with the same rule.
+TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
 _ROOT_OWNER = "tree owner is root: package work never runs as root (decision 0012)"
 
 

@@ -20,12 +20,11 @@ protocol (`lanes.protocol.Lane`) that `engine.change.run_change` drives.
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 
 from autohotfix.config.model import Tree
 from autohotfix.engine.decide import Change, Decision, Row, Waivers
-from autohotfix.lanes._common import _exc, _Lane, _Stop
+from autohotfix.lanes._common import TAG_RE, _exc, _Lane, _Stop
 from autohotfix.lanes._snippets import FINGERPRINT_SNIPPET
 from autohotfix.lanes.pip._deps import real_changes
 from autohotfix.lanes.pip._preview import _decide_phase, plan
@@ -47,8 +46,6 @@ __all__ = [
     "rollback_pip",
 ]
 
-_TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
-
 
 class PlanFailed(Exception):
     """plan_pip could not produce a trustworthy plan; `.result` says why and how."""
@@ -64,7 +61,7 @@ def _check_args(tree: Tree, row: Row, tag: str | None, now: datetime | None) -> 
         raise ValueError(f"not a pip tree: {tree.path}")
     if row.tree != tree.path:
         raise ValueError(f"row is for {row.tree!r}, not {tree.path!r}")
-    if tag is not None and (not isinstance(tag, str) or not _TAG_RE.fullmatch(tag)):
+    if tag is not None and (not isinstance(tag, str) or not TAG_RE.fullmatch(tag)):
         raise ValueError(f"unsafe tag: {tag!r}")
     if now is not None and (now.tzinfo is None or now.utcoffset() is None):
         raise ValueError("now must be timezone-aware")

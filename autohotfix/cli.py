@@ -44,7 +44,14 @@ from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 
-from autohotfix._cli_args import add_waiver_args, npm_pkg, pip_pkg, waiver_error, waivers_of
+from autohotfix._cli_args import (
+    add_waiver_args,
+    npm_pkg,
+    pip_pkg,
+    tag_arg,
+    waiver_error,
+    waivers_of,
+)
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.access import is_paused
 from autohotfix.config.model import Host
@@ -107,7 +114,7 @@ def _parser() -> argparse.ArgumentParser:
         lp.add_argument("--key", required=True, type=Path)
         lp.add_argument("--known-hosts", required=True, type=Path)
         lp.add_argument("--plan-only", action="store_true")
-        lp.add_argument("--tag", default=None)
+        lp.add_argument("--tag", default=None, type=tag_arg)
         add_waiver_args(lp)  # per run, with who and why (decision 0011)
     hold = sub.add_parser("hold", help="list or release host holds (decision 0026)")
     hsub = hold.add_subparsers(dest="hold", required=True, parser_class=_Parser)

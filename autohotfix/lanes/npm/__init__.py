@@ -18,12 +18,11 @@ protocol (`lanes.protocol.Lane`).
 
 from __future__ import annotations
 
-import re
 from datetime import datetime
 
 from autohotfix.config.model import Tree
 from autohotfix.engine.decide import Decision, Row, Waivers
-from autohotfix.lanes._common import _Lane
+from autohotfix.lanes._common import TAG_RE, _Lane
 from autohotfix.lanes.npm._preview import decide_phase
 from autohotfix.lanes.npm._probe import package_name
 from autohotfix.lanes.npm._rollback import rollback_npm
@@ -35,8 +34,6 @@ from autohotfix.versions.scheme import NPM, Scheme
 
 __all__ = ["NPM_LANE", "apply_npm", "preview_npm", "rollback_npm"]
 
-_TAG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}")
-
 
 def _check_args(tree: Tree, row: Row, tag: str | None, now: datetime) -> None:
     if tree.kind != "npm":
@@ -45,7 +42,7 @@ def _check_args(tree: Tree, row: Row, tag: str | None, now: datetime) -> None:
         raise ValueError(f"an npm tree's manifest must be package.json: {tree.path}")
     if row.tree != tree.path:
         raise ValueError(f"row is for {row.tree!r}, not {tree.path!r}")
-    if tag is not None and (not isinstance(tag, str) or not _TAG_RE.fullmatch(tag)):
+    if tag is not None and (not isinstance(tag, str) or not TAG_RE.fullmatch(tag)):
         raise ValueError(f"unsafe tag: {tag!r}")
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")

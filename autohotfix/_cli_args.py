@@ -9,6 +9,7 @@ per-run waivers with who and why (decision 0011).
 - `--allow-new` / `--allow-major` need `--by` and `--reason`: each non-empty, one printable
   line, at most 200 characters. A waiver without them is refused before any runner call or
   ledger row. `--by` / `--reason` without a waiver are accepted and recorded as given.
+- `--tag` (`tag_arg`): the lanes' tag rule, refused by the parser (exit 2).
 - `waivers_of` gives the `Waivers` for the change and the record that every ledger row of
   the run carries (`change_started`, `change_<lane>`, `lane_<lane>_plan`).
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 import argparse
 
 from autohotfix.engine.decide import Waivers
+from autohotfix.lanes._common import TAG_RE
 from autohotfix.versions import InvalidVersion, Version, normalize_name
 from autohotfix.versions.semver import SemVer, npm_package_name
 
@@ -46,6 +48,14 @@ def npm_pkg(value: str) -> tuple[str, str]:
     except (ValueError, InvalidVersion) as e:
         raise argparse.ArgumentTypeError(f"bad --pkg {value!r}: {e}") from None
     return name, ver
+
+
+def tag_arg(value: str) -> str:
+    """--tag: the lanes' own rule (it names backups and the marker), checked by the parser
+    so a bad tag exits 2 before any runner call or ledger row."""
+    if not TAG_RE.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"unsafe --tag {value!r}")
+    return value
 
 
 def one_line(value: str) -> str:

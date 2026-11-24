@@ -1236,3 +1236,21 @@ def test_npm_plan_only_records_lane_npm_plan_and_writes_nothing(npm_env, capsys)
     npm_env.runner.assert_done()
     assert len(_ledger(npm_env, "lane_npm_plan")) == 1
     assert _ledger(npm_env, "change_started") == []
+
+
+# ------------------------------------------- --tag is checked like the lanes do (final M3)
+
+
+@pytest.mark.parametrize("lane", ["pip", "npm"])
+@pytest.mark.parametrize("bad", ["bad tag", "-x", "", "a/b", "t" * 42, "x;rm"])
+def test_bad_tag_exits_2_before_anything(env, capsys, lane, bad):
+    """Final review M3: an unsafe --tag is refused by the argument parser with the lanes'
+    own rule, before any runner call or ledger row."""
+    extra = ("--tag", bad)
+    argv = env.argv(*extra) if lane == "pip" else _npm_argv(env, *extra)
+    with pytest.raises(SystemExit) as ei:
+        cli.main(argv)
+    out, err = capsys.readouterr()
+    assert ei.value.code == 2 and out == ""
+    assert len(err.strip().splitlines()) == 1 and "Traceback" not in err
+    assert env.runner.calls == [] and _all_rows(env) == []
