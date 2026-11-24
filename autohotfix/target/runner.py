@@ -16,13 +16,13 @@ import re
 import shlex
 import stat
 import subprocess
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Protocol
+from typing import Protocol
 
 from autohotfix.config.model import Host
+from autohotfix.target._capture import collect
 
 # Same shape as the config loader's ssh_user rule (autohotfix.config._validate._USER_RE).
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
@@ -40,7 +40,6 @@ _SSH_PRESESSION_STATIC = (
     "Host key verification failed.",
 )
 DEFAULT_MAX_OUTPUT = 32 * 1024 * 1024
-_JOIN_S = 5.0  # bound on joining a reader/writer thread, so no call can hang on a held pipe
 REMOTE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
@@ -82,40 +81,6 @@ class Runner(Protocol):
         timeout: float = 120.0,
         home: str | None = None,
     ) -> Result: ...
-
-
-class _Capture:
-    """Drains one pipe on a thread, keeping at most ``cap`` bytes and counting the overflow."""
-
-    def __init__(self, stream: IO[bytes], cap: int) -> None:
-        self.buf = bytearray()
-        self.overflow = False
-        self._stream, self._cap = stream, cap
-        self.thread = threading.Thread(target=self._drain, daemon=True)
-        self.thread.start()
-
-    def _drain(self) -> None:
-        read = getattr(self._stream, "read1", self._stream.read)
-        try:
-            while chunk := read(65536):
-                room = self._cap - len(self.buf)
-                if len(chunk) > room:
-                    self.overflow = True
-                self.buf += chunk[: max(room, 0)]
-        except (OSError, ValueError):
-            pass
-
-    def finish(self) -> bytes:
-        self.thread.join(_JOIN_S)
-        return bytes(self.buf)
-
-
-def _feed(stream: IO[bytes], data: bytes) -> None:
-    try:
-        stream.write(data)
-        stream.close()
-    except (OSError, ValueError):  # the process went away before reading its input
-        pass
 
 
 def _check(argv: object, as_user: str | None, home: str | None) -> list[str]:
@@ -252,36 +217,17 @@ class SshRunner:
             "-l", self.host.ssh_user, "--", self.host.addr, remote,
         ]  # fmt: skip
         t0 = time.monotonic()
-        proc = subprocess.Popen(
+        with subprocess.Popen(
             self._local_argv(cmd),
             stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
-        )
-        out_c = _Capture(proc.stdout, self.max_output)
-        err_c = _Capture(proc.stderr, self.max_output)
-        writer = None
-        if input is not None:
-            writer = threading.Thread(target=_feed, args=(proc.stdin, input), daemon=True)
-            writer.start()
-        try:
-            proc.wait(timeout=timeout + self.connect_timeout + 5 + 10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            try:
-                proc.wait(_JOIN_S)
-            except subprocess.TimeoutExpired:
-                pass
-            out = out_c.finish()
-            err_c.finish()
-            return Result(-1, out, b"timeout", True, out_c.overflow or err_c.overflow)
-        finally:
-            if writer is not None:
-                writer.join(_JOIN_S)
-        rc = proc.returncode
-        stdout, stderr = out_c.finish(), err_c.finish()
-        over = out_c.overflow or err_c.overflow
+        ) as proc:
+            got = collect(proc, input, self.max_output, timeout + self.connect_timeout + 5 + 10)
+        if got.timed_out:
+            return Result(-1, got.stdout, b"timeout", True, got.overflow)
+        rc, stdout, stderr, over = got.rc, got.stdout, got.stderr, got.overflow
         if rc in _REMOTE_TIMEOUT_RCS:
             return Result(-1, stdout, stderr or b"timeout", True, over)
         err = stderr.decode("utf-8", "replace")

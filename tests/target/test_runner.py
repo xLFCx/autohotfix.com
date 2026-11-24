@@ -72,6 +72,12 @@ class Capture:
             stdin = _Stdin(cap)
             killed = False
 
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
             def wait(self, timeout=None):
                 kw["wait_timeout"] = kw.get("wait_timeout", timeout)
                 if cap.exc is not None and not self.killed:
@@ -539,7 +545,7 @@ def test_input_reaches_stdin_while_output_is_large(keys):
 
 
 def test_local_timeout_kills_and_keeps_capped_partial(keys, monkeypatch):
-    monkeypatch.setattr("autohotfix.target.runner._JOIN_S", 1.0)
+    monkeypatch.setattr("autohotfix.target._capture.JOIN_S", 1.0)
     code = "import sys,time; sys.stdout.write('p'*5000); sys.stdout.flush(); time.sleep(60)"
     run = local(keys, code, max_output=100, connect_timeout=0)
     monkeypatch.setattr(subprocess.Popen, "wait", _wait_short(subprocess.Popen.wait), raising=True)
@@ -554,3 +560,22 @@ def _wait_short(orig):
         return orig(self, timeout=0.5 if timeout and timeout > 5 else timeout)
 
     return wait
+
+
+def test_unexpected_exception_during_wait_kills_the_process():
+    from autohotfix.target._capture import collect
+
+    class Proc:
+        stdout, stderr, stdin = io.BytesIO(b""), io.BytesIO(b""), io.BytesIO()
+        killed = False
+
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt
+
+        def kill(self):
+            self.killed = True
+
+    p = Proc()
+    with pytest.raises(KeyboardInterrupt):
+        collect(p, None, 100, 1.0)
+    assert p.killed is True
