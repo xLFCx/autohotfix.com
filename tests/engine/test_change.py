@@ -670,3 +670,46 @@ def test_each_pickup_result_names_its_unit():
     )  # fmt: skip
     assert res.outcome == "passed"
     assert [p.unit for p in res.pickups] == [UNIT, WORKER]
+
+
+GRACEFUL = "/srv/exampleapp/bin/reload"
+
+
+def _graceful_cfg():
+    return mk_cfg([mk_unit(kind="graceful", cmd=GRACEFUL)])
+
+
+def _stat_calls(uid, readlink=True):
+    paths = (GRACEFUL, "/srv/exampleapp/bin", "/srv/exampleapp", "/srv", "/")
+    out = "".join(f"{uid if i < 3 else 0} 755 {p}\n" for i, p in enumerate(paths))
+    calls = [(["stat", "-L", "-c", "%u %a %n", "--", *paths], None, ok(out))]
+    if readlink:
+        calls.append((["readlink", "-f", "--", GRACEFUL], None, ok(GRACEFUL + "\n")))
+    return calls
+
+
+def test_graceful_cmd_editable_by_the_app_owner_is_refused_before_any_write():
+    """Review Focus 1, decisions 0012, 0024: root would run a script appowner can edit.
+    did_not_run, all checks ran, the refusal names the path, on_write_start never fires."""
+    started: list[int] = []
+    script = [
+        *preflight(), *probe(), *preview(), *_stat_calls(1001, readlink=False),
+    ]  # fmt: skip
+    res, r = _go_with_start(script, lambda: started.append(1), cfg=_graceful_cfg())
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.refused is not None and GRACEFUL in res.refused
+    assert "writable by a non-root user" in res.refused
+    assert _writes(r) == [] and started == [] and res.host_hold is False
+
+
+def test_graceful_cmd_that_cannot_be_checked_is_refused_and_not_all_checks_ran():
+    """decision 0021: a check that could not run is never a pass."""
+    paths = (GRACEFUL, "/srv/exampleapp/bin", "/srv/exampleapp", "/srv", "/")
+    script = [
+        *preflight(), *probe(), *preview(),
+        (["stat", "-L", "-c", "%u %a %n", "--", *paths], None, ok("", rc=1)),
+    ]  # fmt: skip
+    res, r = _go_with_start(script, None, cfg=_graceful_cfg())
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+    assert res.refused is not None and res.refused.startswith("cannot check ")
+    assert _writes(r) == []

@@ -33,6 +33,7 @@ from autohotfix.engine.decide import Decision, Row, Waivers
 from autohotfix.lanes.pip import apply_pip, preview_pip
 from autohotfix.lanes.pip._deps import real_changes
 from autohotfix.lanes.result import LaneResult, Outcome, Step
+from autohotfix.pickup.cmdsafety import check_root_cmd
 from autohotfix.pickup.probe import ProbeFailed, UnitState, preflight, probe_unit
 from autohotfix.pickup.run import PickupPlan, PickupRefused, PickupResult, plan_pickup, run_pickup
 from autohotfix.registry import Fetcher
@@ -116,12 +117,26 @@ def _before_any_write(
             "did_not_run", pre.all_checks_ran, pre, (), "not_needed", (), why, False
         )
     changed = _changed(d)
+    plans: list[PickupPlan] = []
     for u, st in zip(units, states, strict=True):
         try:
-            plan_pickup(u, st, changed)
+            plans.append(plan_pickup(u, st, changed))
         except PickupRefused as e:
             return _refused(f"unit {e.unit}: {e.reason}", True, pre)
+    bad = _root_cmds(r, [p.cmd[0] for p in plans if p.action == "graceful" and p.cmd], pre)
+    if bad is not None:
+        return bad
     return _reprobe(r, units, states)
+
+
+def _root_cmds(r: Runner, argv0s: list[str], lane: LaneResult) -> ChangeResult | None:
+    """Commands that run as root (a graceful pickup; Task 10: web configtest/reload) must be
+    root's alone. Unsafe: refused, all checks ran. Could not check: refused, they did not."""
+    for argv0 in dict.fromkeys(argv0s):
+        why = check_root_cmd(r, argv0)
+        if why is not None:
+            return _refused(why, not why.startswith("cannot check "), lane)
+    return None
 
 
 def _reprobe(r: Runner, units: list[Unit], states: list[UnitState]) -> _Ready | ChangeResult:
