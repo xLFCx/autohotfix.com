@@ -399,7 +399,9 @@ def test_a_scheme_where_every_bump_is_major_refuses_major():
     from autohotfix.versions import Version, normalize_name
     from autohotfix.versions.scheme import Scheme
 
-    every = Scheme("every-major", Version.parse, lambda old, new: True, normalize_name)
+    every = Scheme(
+        "every-major", Version.parse, lambda old, new: True, normalize_name, lambda v: False
+    )
     d = run([FOO], scheme=every)
     assert (d.verdict, d.reason) == ("refuse", "major foo-lib")
     assert run([FOO]).verdict == "apply"
