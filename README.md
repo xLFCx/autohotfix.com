@@ -82,11 +82,13 @@ Connections are listed in the top-level `hypervisors` list; a host names its gue
 
 - **Proxmox VE** (`proxmox`): snapshots, backups and container restarts over the API, with
   the server certificate pinned by its SHA-256 fingerprint. Besides its fakes it has an
-  opt-in lab suite (`tests/lab`, skipped unless configured) that runs against a Proxmox lab.
+  opt-in lab suite (`tests/lab`, skipped unless configured) that runs against a Proxmox lab:
+  snapshot, backup, prune and revert (`test_net_lab.py`), a container restart and a VM
+  reboot onto the newest kernel (`test_reboot_lab.py`).
 - **VMware ESXi / vCenter** (`vmware`, guest `vm` = the VM's `instanceUuid`):
-  **experimental: tested against fakes only.** Snapshots only.
+  **experimental: tested against fakes only; there is no VMware lab.** Snapshots only.
 - **Hyper-V** (`hyperv`, guest `vm` = the VM's `VMId`, reached over OpenSSH with PowerShell):
-  **experimental: tested against fakes only.** Checkpoints only.
+  **experimental: tested against fakes only; there is no Hyper-V lab.** Checkpoints only.
 
 Least-privilege accounts:
 
