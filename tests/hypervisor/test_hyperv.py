@@ -1,0 +1,377 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The Hyper-V backend over a fake ssh `run`, EXPERIMENTAL (decisions 0043, 0048, 0050, 0051).
+
+Replies are modelled on what the scripts build from Get-VM, Get-VMNetworkAdapter (MacAddress is
+bare 12 hex), Get-VHD (FileSize), Get-VMSnapshot and Get-Volume (SizeRemaining). No real ssh.
+"""
+
+import base64
+import json
+import subprocess
+
+import pytest
+
+from autohotfix.config.model import Hypervisor, HypervisorConn
+from autohotfix.hypervisor.base import GuestMismatch, HvFailed, NetFailed, NetTaken
+from autohotfix.hypervisor.hyperv import PASSTHROUGH, HypervBackend
+from autohotfix.hypervisor.hyperv_runner import MAX_OUTPUT, PsRunner
+from autohotfix.hypervisor.hyperv_scripts import SCRIPTS
+from autohotfix.hypervisor.plan import need_snapshot, plan_net
+
+GIB = 1024**3
+GUID = "6f1e2d3c-0000-4000-8000-0000000000ab"
+NAME = "autohotfix-20261126-0300-0a1b2c3d"
+OTHER = "autohotfix-20261125-0300-ffffffff"
+LOC = "C:\\ProgramData\\Microsoft\\Windows\\Hyper-V"
+SNAP = {"kind": "snapshot", "ref": NAME, "where": LOC}
+CONN = HypervisorConn("hv1", "hyperv", None, None, None, "hv1.example", "ahf", None)
+KEY, KH = "/etc/autohotfix/secrets/hyperv-hv1.key", "/var/lib/autohotfix/run/known_hosts"
+
+
+def hv(vm=GUID):
+    return Hypervisor("hyperv", "hv1", None, None, None, "snapshot", None, vm)
+
+
+def guest_reply(**kw):
+    r = {
+        "ok": True,
+        "found": True,
+        "state": "Running",
+        "snapshot_location": LOC,
+        "macs": ["00155D0A0B0C", "000000000000"],
+        "disks": [
+            {"path": "D:\\VMs\\web1\\os.vhdx", "passthrough": False, "file_size": 40 * GIB},
+            {"path": "D:\\VMs\\web1\\data.vhdx", "passthrough": False, "file_size": 20 * GIB},
+        ],
+        "free": 200 * GIB,
+    }
+    r.update(kw)
+    return r
+
+
+def listing(*names, state="Off"):
+    snaps = [{"name": n, "id": f"0000000{i}-0000-4000-8000-000000000000"} for i, n in
+             enumerate(names)]  # fmt: skip
+    return {"ok": True, "found": True, "state": state, "snapshots": snaps}
+
+
+def proc(reply=None, rc=0, stdout=None, stderr=b""):
+    if stdout is None:
+        stdout = (
+            (b"WARNING: noise\r\n" + json.dumps(reply).encode() + b"\r\n\r\n") if reply else b""
+        )
+    return subprocess.CompletedProcess([], rc, stdout, stderr)
+
+
+def script_of(argv):
+    text = base64.b64decode(argv[-1]).decode("utf-16-le")
+    return next(k for k, v in SCRIPTS.items() if v == text)
+
+
+class FakeRun:
+    """subprocess.run stand-in: replies[script_id] is a list consumed in order."""
+
+    def __init__(self, **replies):
+        self.replies = {k: list(v) for k, v in replies.items()}
+        self.calls = []
+
+    def __call__(self, argv, **kw):
+        sid = script_of(argv)
+        self.calls.append((sid, argv, kw))
+        r = self.replies[sid].pop(0)
+        if isinstance(r, BaseException):
+            raise r
+        return r if isinstance(r, subprocess.CompletedProcess) else proc(r)
+
+    def ids(self):
+        return [c[0] for c in self.calls]
+
+    def inputs(self, i):
+        return json.loads(self.calls[i][2]["input"])
+
+
+def be(**replies):
+    f = FakeRun(**replies)
+    return HypervBackend(PsRunner(CONN, KEY, KH, run=f)), f
+
+
+def nosleep(_):
+    pass
+
+
+def clock():
+    return 0.0
+
+
+HOSTILE = [
+    {"vm": GUID},
+    {"vm": "'; Remove-VM -Force; '", "name": "$(Stop-Computer)"},
+    {"vm": '\u202e`n"@\r\nexit 0', "name": "x" * 5000, "extra": ["a", {"b": None}]},
+]
+
+
+@pytest.mark.parametrize("inputs", HOSTILE)
+@pytest.mark.parametrize("sid", sorted(SCRIPTS))
+def test_powershell_inputs_never_in_script_text(sid, inputs):
+    """decisions 0043, 0051 rule 3: the encoded command is exactly SCRIPTS[id]; inputs only on stdin."""
+    f = FakeRun(**{sid: [{"ok": True}]})
+    PsRunner(CONN, KEY, KH, run=f).call(sid, inputs, 30)
+    (_, argv, kw), = f.calls  # fmt: skip
+    assert base64.b64decode(argv[-1]).decode("utf-16-le") == SCRIPTS[sid]
+    assert json.loads(kw["input"]) == inputs
+    for v in json.dumps(inputs).split('"'):
+        if len(v) > 3:
+            assert all(v not in a for a in argv)
+    text = SCRIPTS[sid]
+    assert text.startswith("$ErrorActionPreference = 'Stop'\n")
+    assert "$in = [Console]::In.ReadToEnd() | ConvertFrom-Json" in text
+    assert text.rstrip().endswith("$out | ConvertTo-Json -Compress -Depth 6")
+    assert "try {" in text and "} catch {" in text and "{" not in text.split("$out |")[-1]
+    # cmd.exe caps a command line at 8191 characters
+    assert len(" ".join(argv[argv.index("powershell.exe") :])) < 8000
+
+
+def test_argv_shape_strict_host_key():
+    """decisions 0043, 0050: strict host keys, the run's known_hosts, user and addr as own words."""
+    f = FakeRun(list=[listing()])
+    PsRunner(CONN, KEY, KH, connect_timeout=7, run=f).call("list", {"vm": GUID}, 30)
+    (_, argv, kw), = f.calls  # fmt: skip
+    assert argv[0] == "ssh"
+    opts = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
+    assert "BatchMode=yes" in opts and "StrictHostKeyChecking=yes" in opts
+    assert f"UserKnownHostsFile={KH}" in opts and "ConnectTimeout=7" in opts
+    assert not any("accept-new" in a or a == "StrictHostKeyChecking=no" for a in argv)
+    assert argv[argv.index("-i") + 1] == KEY
+    i = argv.index("--")
+    assert argv[i - 2 : i + 2] == ["-l", "ahf", "--", "hv1.example"]
+    assert argv[i + 2 : -1] == [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+    ]
+    assert kw["capture_output"] and kw["timeout"] > 30 and kw["env"].keys() == {"PATH"}
+    for bad in (
+        HypervisorConn("hv1", "hyperv", None, None, None, "-oProxyCommand=x", "ahf", None),
+        HypervisorConn("hv1", "hyperv", None, None, None, "hv1.example", "-x", None),
+        HypervisorConn("hv1", "hyperv", None, None, None, "a b.example", "ahf", None),
+        HypervisorConn("hv1", "hyperv", None, None, None, None, "ahf", None),
+        HypervisorConn("hv1", "vmware", "https://esx1.example", None, "u", None, None, None),
+    ):
+        with pytest.raises(HvFailed):
+            PsRunner(bad, KEY, KH, run=f)
+    with pytest.raises(HvFailed, match="unsafe character"):
+        PsRunner(CONN, "/k ey", KH, run=f)
+
+
+def test_hyperv_unknown_host_key_is_did_not_run():
+    """decisions 0050, 0051 rule 5: rc 255 is HvFailed before any write; a host key names itself."""
+    err = b"No ED25519 host key is known for hv1.example\r\nHost key verification failed.\r\n"
+    b, f = be(guest=[proc(rc=255, stderr=err)])
+    with pytest.raises(HvFailed, match="host key verification failed for hv1.example"):
+        b.guest(hv())
+    b, f = be(guest=[proc(rc=255, stderr=b"ssh: connect to host hv1.example port 22: refused")])
+    with pytest.raises(HvFailed, match="cannot reach Hyper-V host hv1.example"):
+        b.guest(hv())
+    b, f = be(guest=[proc(rc=255, stderr=err)])
+    with pytest.raises(NetFailed) as e:
+        b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
+    assert e.value.taken is None and f.ids() == ["guest"]
+
+
+def test_guest_facts_from_json():
+    """decisions 0048, 0051: MACs, snapshot location, VHD FileSize sum vs the volume's free space."""
+    b, f = be(guest=[guest_reply()])
+    g = b.guest(hv())
+    assert f.inputs(0) == {"vm": GUID}
+    assert (g.ref, g.where, g.running, g.backup) == (GUID, LOC, True, None)
+    assert g.macs == {"00155D0A0B0C"}
+    (c,) = g.capacity
+    assert (c.where, c.free, c.need_snapshot, c.snapshot_ok) == (LOC, 200 * GIB,
+                                                                 need_snapshot(60 * GIB), True)  # fmt: skip
+    assert b.kind == "hyperv" and b.supports == {"snapshot"}
+    assert plan_net(hv(), b.supports, g, frozenset({"00:15:5d:0a:0b:0c"}), host_id="web1").ok
+    disks = [{"path": "", "passthrough": True, "file_size": 0}, *guest_reply()["disks"]]
+    g = be(guest=[guest_reply(disks=disks, state="Off")])[0].guest(hv())
+    assert not g.running and not g.capacity[0].snapshot_ok and g.capacity[0].why == PASSTHROUGH
+    plan = plan_net(hv(), b.supports, g, frozenset({"00:15:5d:0a:0b:0c"}), host_id="web1")
+    assert not plan.ok and plan.why == PASSTHROUGH
+    with pytest.raises(HvFailed, match="container restart is not supported"):
+        b.restart_container(hv(), nosleep, clock)
+
+
+def test_vm_not_found_is_guestmismatch():
+    """decision 0048 rule 1: no VM with the VMId is GuestMismatch; a bad id is refused first."""
+    b, _ = be(guest=[{"ok": True, "found": False}])
+    with pytest.raises(GuestMismatch, match=f"guest {GUID} not found"):
+        b.guest(hv())
+    for bad in (GUID.upper(), "{" + GUID + "}", "web1", None):
+        b, f = be()
+        with pytest.raises(HvFailed, match="not a lowercase VMId GUID"):
+            b.guest(hv(bad))
+        assert f.calls == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"state": "OffCritical"},
+        {"state": "Other"},
+        {"state": 3},
+        {"free": "lots"},
+        {"free": True},
+        {"macs": "00155D0A0B0C"},
+        {"macs": [None]},
+        {"disks": [{"path": "x", "passthrough": False}]},
+        {"disks": [{"path": "x", "passthrough": False, "file_size": -1}]},
+        {"disks": ["x"]},
+        {"snapshot_location": None},
+        {"snapshot_location": "C:\\a\nb"},
+        {"found": None},
+    ],
+)
+def test_unreadable_shapes_are_hvfailed(bad):
+    """decision 0048: bad shapes and an unreadable state raise HvFailed, never Key/TypeError."""
+    b, _ = be(guest=[guest_reply(**bad)])
+    with pytest.raises(HvFailed):
+        b.guest(hv())
+
+
+def test_checkpoint_then_listed():
+    """decision 0051 rule 3: guest + list before, Checkpoint-VM, then exactly one listed."""
+    b, f = be(guest=[guest_reply()], list=[listing(OTHER), listing(OTHER, NAME)],
+              checkpoint=[{"ok": True, "found": True, "name": NAME, "id": "x"}])  # fmt: skip
+    t = b.take(hv(), "snapshot", NAME, "autohotfix change", nosleep, clock)
+    assert t == NetTaken("snapshot", NAME, LOC, False)
+    assert f.ids() == ["guest", "list", "checkpoint", "list"]
+    assert f.inputs(2) == {"vm": GUID, "name": NAME}
+    assert (
+        "Checkpoint-VM -VM $vm -SnapshotName ([string]$in.name) -Passthru" in SCRIPTS["checkpoint"]
+    )
+    # an existing checkpoint of that name is refused before the request
+    b, f = be(guest=[guest_reply()], list=[listing(NAME)])
+    with pytest.raises(NetFailed, match="already exists") as e:
+        b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
+    assert e.value.taken is None and "checkpoint" not in f.ids()
+    for bad in ("autohotfix-2026-x", NAME.upper(), None):
+        b, f = be()
+        with pytest.raises(NetFailed, match="not an autohotfix snapshot name") as e:
+            b.take(hv(), "snapshot", bad, "d", nosleep, clock)
+        assert e.value.taken is None and f.calls == []
+    with pytest.raises(NetFailed, match="cannot take a backup"):
+        be()[0].take(hv(), "backup", NAME, "d", nosleep, clock)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        {"checkpoint": [{"ok": False, "error": "The operation failed."}]},
+        {"checkpoint": [subprocess.TimeoutExpired("ssh", 600)]},
+        {"checkpoint": [proc(rc=255)]},
+        {"checkpoint": [{"ok": True, "found": True, "name": OTHER, "id": "x"}]},
+        {"checkpoint": [{"ok": True, "found": True, "name": NAME}], "list2": listing()},
+        {"checkpoint": [{"ok": True, "found": True, "name": NAME}], "list2": listing(NAME, NAME)},
+        {"checkpoint": [{"ok": True, "found": True, "name": NAME}], "list2": proc(stdout=b"junk")},
+    ],
+)
+def test_failure_after_request_is_incomplete(after):
+    """decision 0048 rule 5: any failure after the checkpoint request is NetTaken(incomplete)."""
+    lists = [listing()] + ([after.pop("list2")] if "list2" in after else [])
+    b, _ = be(guest=[guest_reply()], list=lists, **after)
+    with pytest.raises(NetFailed) as e:
+        b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
+    assert e.value.taken == NetTaken("snapshot", NAME, LOC, True)
+
+
+def test_remove_and_restore():
+    """decision 0051 rule 3: remove by exact name after a list; restore exactly one checkpoint."""
+    b, f = be(list=[listing(OTHER, NAME)], remove=[{"ok": True, "found": True, "removed": 1}])
+    b.delete(hv(), SNAP, nosleep, clock)
+    assert f.ids() == ["list", "remove"] and f.inputs(1) == {"vm": GUID, "name": NAME}
+    assert "-ceq $n" in SCRIPTS["remove"] and "-IncludeAllChildSnapshots" not in SCRIPTS["remove"]
+    # absent after a good listing: idempotent no-op
+    b, f = be(list=[listing(OTHER)])
+    b.delete(hv(), SNAP, nosleep, clock)
+    assert f.ids() == ["list"]
+    b, f = be(list=[listing(OTHER, NAME, state="Off")],
+              restore=[{"ok": True, "found": True, "was_running": False, "started": False,
+                        "state": "Off"}])  # fmt: skip
+    b.revert(hv(), SNAP, nosleep, clock)
+    assert f.ids() == ["list", "restore"] and f.inputs(1) == {"vm": GUID, "name": NAME}
+    assert "Restore-VMSnapshot -VMSnapshot $m[0] -Confirm:$false" in SCRIPTS["restore"]
+    with pytest.raises(HvFailed, match="found 0 times"):
+        be(list=[listing(OTHER)])[0].revert(hv(), SNAP, nosleep, clock)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"ok": True, "found": False},
+        {"ok": True, "found": True, "state": "OffCritical", "snapshots": []},
+        {"ok": True, "found": True, "state": "Off"},
+        {"ok": True, "found": True, "state": "Off", "snapshots": [{"id": "x"}]},
+        {"ok": False, "error": "Access denied"},
+        proc(stdout=b"not json"),
+    ],
+)
+def test_delete_absent_only_after_a_readable_list(reply):
+    """decision 0048: "gone" needs a found VM in a trusted state and a read list, else HvFailed."""
+    b, f = be(list=[reply])
+    with pytest.raises(HvFailed):
+        b.delete(hv(), SNAP, nosleep, clock)
+    assert f.ids() == ["list"]
+
+
+def test_delete_and_revert_refuse_bad_payloads():
+    """decision 0048: a non-dict or non-snapshot payload, or a bad ref, is refused before a call."""
+    for p in (None, ["snapshot"], {**SNAP, "kind": "backup"}, {**SNAP, "ref": "x; y"}):
+        b, f = be()
+        with pytest.raises(HvFailed):
+            b.delete(hv(), p, nosleep, clock)
+        with pytest.raises(HvFailed):
+            b.revert(hv(), p, nosleep, clock)
+        assert f.calls == []
+    b, _ = be(list=[listing(NAME, NAME)])
+    with pytest.raises(HvFailed, match="more than one"):
+        b.delete(hv(), SNAP, nosleep, clock)
+
+
+def test_restore_starts_if_was_running():
+    """decision 0051 rule 3: the script starts a VM that was running; Python checks it is Running."""
+    text = SCRIPTS["restore"]
+    assert text.index("$was = ") < text.index("Restore-VMSnapshot") < text.index("Start-VM")
+    assert "if ($was -and [string]$vm.State -ne 'Running')" in text
+    ok = {"ok": True, "found": True, "was_running": True, "started": True, "state": "Running"}
+    b, _ = be(list=[listing(NAME, state="Running")], restore=[ok])
+    b.revert(hv(), SNAP, nosleep, clock)
+    bad = {**ok, "state": "Off"}
+    b, _ = be(list=[listing(NAME, state="Running")], restore=[bad])
+    with pytest.raises(HvFailed, match="was running but is 'Off'"):
+        b.revert(hv(), SNAP, nosleep, clock)
+    b, _ = be(list=[listing(NAME, state="Running")], restore=[{**ok, "was_running": "yes"}])
+    with pytest.raises(HvFailed, match="prior power state"):
+        b.revert(hv(), SNAP, nosleep, clock)
+
+
+@pytest.mark.parametrize(
+    "p",
+    [
+        proc(stdout=b"Get-VM : something\r\n"),
+        proc(stdout=b""),
+        proc(stdout=b'["ok"]\n'),
+        proc(stdout=b'{"ok": "true"}\n'),
+        proc({"ok": False, "error": "Hyper-V was unable to find\x1b[31m it"}),
+        proc({"ok": True, "found": True}, rc=1),
+        proc(stdout=b'{"ok": true}' + b" " * MAX_OUTPUT),
+        subprocess.TimeoutExpired("ssh", 150),
+    ],
+)
+def test_bad_json_or_ok_false_is_hvfailed(p):
+    """decisions 0043, 0051: a non-JSON last line, ok:false, a timeout or huge output is HvFailed."""
+    f = FakeRun(list=[p])
+    with pytest.raises(HvFailed) as e:
+        PsRunner(CONN, KEY, KH, run=f).call("list", {"vm": GUID}, 30)
+    assert "\x1b" not in e.value.why
+    with pytest.raises(HvFailed, match="unknown Hyper-V script"):
+        PsRunner(CONN, KEY, KH, run=f).call("Remove-VM", {}, 30)
