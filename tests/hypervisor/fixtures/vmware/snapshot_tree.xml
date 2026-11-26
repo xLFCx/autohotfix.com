@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 GIGDATA LLC -->
+<!-- The `snapshot` property: a root with one child; the autohotfix snapshot is the child. -->
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<soapenv:Body>
+<RetrievePropertiesExResponse xmlns="urn:vim25">
+  <returnval>
+    <objects>
+      <obj type="VirtualMachine">42</obj>
+      <propSet>
+        <name>snapshot</name>
+        <val xsi:type="VirtualMachineSnapshotInfo">
+          <currentSnapshot type="VirtualMachineSnapshot">42-snapshot-2</currentSnapshot>
+          <rootSnapshotList>
+            <snapshot type="VirtualMachineSnapshot">42-snapshot-1</snapshot>
+            <vm type="VirtualMachine">42</vm>
+            <name>before-upgrade</name>
+            <description></description>
+            <id>1</id>
+            <createTime>2026-11-01T10:00:00Z</createTime>
+            <state>poweredOff</state>
+            <quiesced>false</quiesced>
+            <childSnapshotList>
+              <snapshot type="VirtualMachineSnapshot">42-snapshot-2</snapshot>
+              <vm type="VirtualMachine">42</vm>
+              <name>autohotfix-20261126-0300-0a1b2c3d</name>
+              <description>autohotfix change web1.example</description>
+              <id>2</id>
+              <createTime>2026-11-26T03:00:00Z</createTime>
+              <state>poweredOn</state>
+              <quiesced>false</quiesced>
+            </childSnapshotList>
+          </rootSnapshotList>
+        </val>
+      </propSet>
+    </objects>
+  </returnval>
+</RetrievePropertiesExResponse>
+</soapenv:Body>
+</soapenv:Envelope>

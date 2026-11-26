@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The VMware backend over hand-written vim25 responses, EXPERIMENTAL (decisions 0048, 0051)."""
+
+import pytest
+
+from autohotfix.config.model import Hypervisor
+from autohotfix.hypervisor._vmware_props import UNCOVERED
+from autohotfix.hypervisor.base import GuestMismatch, HvFailed, NetFailed, NetTaken
+from autohotfix.hypervisor.plan import need_snapshot, plan_net
+from autohotfix.hypervisor.vmware import VmwareBackend
+from autohotfix.hypervisor.vmware_soap import VimSession
+from tests.hypervisor.vmware_fake import (
+    FakeHttps,
+    base_routes,
+    fault,
+    fixture,
+    objects_router,
+    props,
+    reply,
+    task,
+    task_state,
+)
+
+GIB = 1024**3
+UUID = "4210c0de-0000-4000-8000-000000000042"
+NAME = "autohotfix-20261126-0300-0a1b2c3d"
+VM = '<returnval type="VirtualMachine">42</returnval>'
+SNAP = {"kind": "snapshot", "ref": NAME, "where": "datastore1"}
+
+
+def hv(vm=UUID, pre="snapshot"):
+    return Hypervisor("vmware", "esx1", None, None, None, pre, None, vm)
+
+
+def ds(name, free=200 * GIB, accessible="true"):
+    return props("x", "Datastore", summary__name=name, summary__freeSpace=str(free),
+                 summary__accessible=accessible)  # fmt: skip
+
+
+def power(state):
+    return props("42", "VirtualMachine", runtime__powerState=state)
+
+
+def be(vm_props=None, find=VM, **extra):
+    objs = {
+        "42": vm_props if vm_props is not None else fixture("vm_props.xml"),
+        "datastore-11": ds("datastore1"),
+        "datastore-12": ds("datastore2", 30 * GIB),
+        "task-1": task_state("success"),
+    }
+    objs.update(extra.pop("objs", {}))
+    routes = {
+        **base_routes(),
+        "FindByUuid": reply("FindByUuid", find),
+        "RetrievePropertiesEx": objects_router(objs),
+        "CreateSnapshot_Task": reply("CreateSnapshot_Task", task("task-1")),
+        "RemoveSnapshot_Task": reply("RemoveSnapshot_Task", task("task-1")),
+        "RevertToSnapshot_Task": reply("RevertToSnapshot_Task", task("task-1")),
+        "PowerOnVM_Task": reply("PowerOnVM_Task", task("task-1")),
+        **extra,
+    }
+    f = FakeHttps(routes)
+    return VmwareBackend(lambda: VimSession(f, "ahf@vsphere.local", "pw-1")), f
+
+
+def nosleep(_):
+    pass
+
+
+def clock():
+    return 0.0
+
+
+def test_soap_values_are_escaped():
+    """decision 0051 rule 4: a description is escaped by ElementTree; a bad name is refused first."""
+    b, f = be(objs={"42": [fixture("vm_props.xml"), fixture("snapshot_tree.xml")]})
+    b.take(hv(), "snapshot", NAME, 'pre <apt> & "risky"', nosleep, clock)
+    create = next(c for c in f.calls if c["method"] == "CreateSnapshot_Task")
+    assert b"pre &lt;apt&gt; &amp; " in create["body"] and b"<apt>" not in create["body"]
+    for bad in ("autohotfix-2026-x", 'autohotfix-20261126-0300-0a1b2c3"<', NAME.upper(), None):
+        b, f = be()
+        with pytest.raises(NetFailed, match="not an autohotfix snapshot name") as e:
+            b.take(hv(), "snapshot", bad, "d", nosleep, clock)
+        assert e.value.taken is None and f.calls == []
+        with pytest.raises(HvFailed, match="not an autohotfix snapshot name"):
+            b.delete(hv(), {**SNAP, "ref": bad}, nosleep, clock)
+        assert f.calls == []
+    for bad_vm in (UUID.upper(), "42", None):
+        b, f = be()
+        with pytest.raises(HvFailed, match="not a lowercase instanceUuid"):
+            b.guest(hv(vm=bad_vm))
+        assert f.calls == []
+
+
+def test_find_by_uuid_none_is_guestmismatch():
+    """decision 0051: FindByUuid(instanceUuid=true, vmSearch=true); no VM is GuestMismatch."""
+    b, f = be(find="")
+    with pytest.raises(GuestMismatch, match=f"guest {UUID} not found"):
+        b.guest(hv())
+    find = f.calls[2]
+    assert find["method"] == "FindByUuid" and find["this"] == ("SearchIndex", "ha-searchindex")
+    assert f.arg(2, "uuid") == UUID and f.arg(2, "datacenter") is None
+    assert f.arg(2, "vmSearch") == "true" and f.arg(2, "instanceUuid") == "true"
+    assert f.methods()[-1] == "Logout"
+    b, _ = be(find='<returnval type="HostSystem">ha-host</returnval>')
+    with pytest.raises(HvFailed, match="other than a VM"):
+        b.guest(hv())
+
+
+def test_macs_and_capacity_from_properties():
+    """decisions 0048, 0051: MACs from the NICs, committed per datastore vs its freeSpace."""
+    b, _ = be()
+    g = b.guest(hv())
+    assert g.ref == UUID and g.where == "datastore1" and g.running and g.backup is None
+    assert g.macs == {"00:50:56:AB:CD:01", "00:50:56:ab:cd:02"}
+    d1, d2 = g.capacity
+    assert (d1.where, d1.free, d1.need_snapshot, d1.snapshot_ok) == (
+        "datastore1",
+        200 * GIB,
+        need_snapshot(50 * GIB),
+        True,
+    )
+    assert (d2.where, d2.free, d2.need_snapshot) == ("datastore2", 30 * GIB, 2 * GIB)
+    assert plan_net(hv(), b.supports, g, frozenset({"00-50-56-ab-cd-01"}), host_id="web1").ok
+    assert b.supports == {"snapshot"} and b.kind == "vmware"
+    small = be(objs={"datastore-11": ds("datastore1", 1 * GIB)})[0].guest(hv())
+    why = plan_net(hv(), b.supports, small, frozenset({"00:50:56:ab:cd:01"}), host_id="w").why
+    assert why.startswith("not enough space on datastore1: 1.0 GiB free")
+    off = be(objs={"datastore-12": ds("datastore2", accessible="false")})[0].guest(hv())
+    assert off.capacity[1].why == "datastore datastore2 is not accessible"
+
+
+def _vm(old, new):
+    return fixture("vm_props.xml").replace(old.encode(), new.encode())
+
+
+@pytest.mark.parametrize(
+    "vm_props",
+    [
+        _vm("<diskMode>persistent<", "<diskMode>independent_persistent<"),
+        _vm("<diskMode>persistent<", "<diskMode>independent_nonpersistent<"),
+        _vm("VirtualDiskFlatVer2BackingInfo", "VirtualDiskRawDiskMappingVer1BackingInfo"),
+    ],
+)
+def test_independent_disk_not_capable(vm_props):
+    """decision 0048: an independent or RDM disk makes its datastore not snapshot-capable."""
+    b, _ = be(vm_props)
+    g = b.guest(hv())
+    d1, d2 = g.capacity
+    assert not d1.snapshot_ok and d1.why == UNCOVERED and d2.snapshot_ok
+    assert UNCOVERED == "VM has independent/RDM disks that a snapshot does not cover"
+    plan = plan_net(hv(), b.supports, g, frozenset({"00:50:56:ab:cd:01"}), host_id="web1")
+    assert not plan.ok and plan.why == UNCOVERED
+
+
+def test_independent_disk_on_unlisted_datastore_not_capable():
+    """decision 0048: an uncovered disk is refused even when the usage list omits its datastore."""
+    vm = _vm("<diskMode>persistent<", "<diskMode>independent_persistent<").replace(
+        b">datastore-11</datastore>\n              <diskMode>",
+        b">datastore-99</datastore><diskMode>",
+    )
+    g = be(vm)[0].guest(hv())
+    assert [c.snapshot_ok for c in g.capacity] == [True, True, False]
+    assert g.capacity[-1].why == UNCOVERED
+
+
+def test_unreadable_shapes_are_hvfailed():
+    """decision 0048: bad shapes and an unreadable power state raise HvFailed, never a default."""
+    for vm in (
+        _vm("poweredOn", "sleepy"),
+        _vm("<committed>53687091200", "<committed>lots"),
+        _vm('<datastore type="Datastore">datastore-12', "<datastore>"),
+        _vm('<backing xsi:type="VirtualDiskFlatVer2BackingInfo">', "<nobacking>").replace(
+            b"</backing>\n            <capacityInBytes>", b"</nobacking><capacityInBytes>"
+        ),
+    ):
+        with pytest.raises(HvFailed):
+            be(vm)[0].guest(hv())
+    b, _ = be(power("poweredOn"))
+    with pytest.raises(HvFailed, match="no device list"):
+        b.guest(hv())
+
+
+def test_create_remove_revert_snapshot_tasks():
+    """decision 0051: CreateSnapshot_Task, RemoveSnapshot_Task, RevertToSnapshot_Task + PowerOn."""
+    b, f = be(objs={"42": [fixture("vm_props.xml"), fixture("snapshot_tree.xml")]})
+    t = b.take(hv(), "snapshot", NAME, "autohotfix change", nosleep, clock)
+    assert t == NetTaken("snapshot", NAME, "datastore1", False)
+    i = f.methods().index("CreateSnapshot_Task")
+    assert f.calls[i]["this"] == ("VirtualMachine", "42")
+    assert [f.arg(i, k) for k in ("name", "description", "memory", "quiesce")] == [
+        NAME,
+        "autohotfix change",
+        "false",
+        "false",
+    ]
+    assert f.methods()[-1] == "Logout"
+
+    b, f = be(objs={"42": fixture("snapshot_tree.xml")})
+    b.delete(hv(), SNAP, nosleep, clock)
+    i = f.methods().index("RemoveSnapshot_Task")
+    assert f.calls[i]["this"] == ("VirtualMachineSnapshot", "42-snapshot-2")
+    assert f.arg(i, "removeChildren") == "false"
+    b, f = be(objs={"42": power("poweredOn")})  # no `snapshot` property: already gone
+    b.delete(hv(), SNAP, nosleep, clock)
+    assert "RemoveSnapshot_Task" not in f.methods()
+
+    tree = fixture("snapshot_tree.xml")
+    b, f = be(objs={"42": [power("poweredOn"), tree, power("poweredOff")]})
+    b.revert(hv(), SNAP, nosleep, clock)
+    m = f.methods()
+    assert m.index("RevertToSnapshot_Task") < m.index("PowerOnVM_Task")
+    assert f.calls[m.index("RevertToSnapshot_Task")]["this"][1] == "42-snapshot-2"
+    for before, after in (("poweredOff", "poweredOff"), ("poweredOn", "poweredOn")):
+        b, f = be(objs={"42": [power(before), tree, power(after)]})
+        b.revert(hv(), SNAP, nosleep, clock)
+        assert "PowerOnVM_Task" not in f.methods()
+    b, f = be(objs={"42": [power("poweredOn"), power("poweredOn")]})
+    with pytest.raises(HvFailed, match="not found"):
+        b.revert(hv(), SNAP, nosleep, clock)
+    assert "RevertToSnapshot_Task" not in f.methods()
+    b, f = be()
+    with pytest.raises(HvFailed, match="only revert a snapshot"):
+        b.revert(hv(), {"kind": "backup", "ref": NAME}, nosleep, clock)
+    with pytest.raises(HvFailed, match="not supported"):
+        b.restart_container(hv(), nosleep, clock)
+    assert f.calls == []
+
+
+def test_duplicate_snapshot_names_refused():
+    """decision 0048: two snapshots with our name is a refusal, never a guess."""
+    tree = fixture("snapshot_tree.xml").replace(b"before-upgrade", NAME.encode())
+    b, f = be(objs={"42": tree})
+    with pytest.raises(HvFailed, match="more than one snapshot"):
+        b.delete(hv(), SNAP, nosleep, clock)
+    assert "RemoveSnapshot_Task" not in f.methods()
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def test_task_error_and_deadline():
+    """decisions 0048, 0051: after the create request every failure is an incomplete NetFailed."""
+    pre = fixture("vm_props.xml")
+    incomplete = NetTaken("snapshot", NAME, "datastore1", True)
+    b, _ = be(objs={"42": pre, "task-1": task_state("error", "Insufficient disk space")})
+    with pytest.raises(NetFailed, match=r"create snapshot .*\(Insufficient disk space\)") as e:
+        b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
+    assert e.value.taken == incomplete
+    c = Clock()
+    b, _ = be(objs={"42": pre, "task-1": task_state("running")})
+    with pytest.raises(NetFailed, match="deadline") as e:
+        b.take(hv(), "snapshot", NAME, "d", c.sleep, c)
+    assert e.value.taken == incomplete and c.t == 600.0
+    b, _ = be(objs={"42": [pre, power("poweredOn")]})  # task ok, snapshot not listed
+    with pytest.raises(NetFailed, match="not in the snapshot list") as e:
+        b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
+    assert e.value.taken == incomplete
+    b, _ = be(CreateSnapshot_Task=fault("TaskInProgress"))
+    with pytest.raises(NetFailed, match="TaskInProgress") as e:
+        b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
+    assert e.value.taken == incomplete
+    b, f = be(FindByUuid=fault("NotAuthenticated"))  # before the create: nothing to prune
+    with pytest.raises(NetFailed, match="NotAuthenticated") as e:
+        b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
+    assert e.value.taken is None and "CreateSnapshot_Task" not in f.methods()
+    b, _ = be(objs={"42": fixture("snapshot_tree.xml"), "task-1": task_state("error", "busy")})
+    with pytest.raises(HvFailed, match=r"remove snapshot .*\(busy\)"):
+        b.delete(hv(), SNAP, nosleep, clock)

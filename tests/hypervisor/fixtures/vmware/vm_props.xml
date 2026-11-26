@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 GIGDATA LLC -->
+<!-- RetrievePropertiesEx for one VirtualMachine: NIC, one flat disk, a CD-ROM, two datastores. -->
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<soapenv:Body>
+<RetrievePropertiesExResponse xmlns="urn:vim25">
+  <returnval>
+    <objects>
+      <obj type="VirtualMachine">42</obj>
+      <propSet>
+        <name>config.files.vmPathName</name>
+        <val xsi:type="xsd:string">[datastore1] web1/web1.vmx</val>
+      </propSet>
+      <propSet>
+        <name>config.hardware.device</name>
+        <val xsi:type="ArrayOfVirtualDevice">
+          <VirtualDevice xsi:type="VirtualIDEController"><key>200</key><busNumber>0</busNumber></VirtualDevice>
+          <VirtualDevice xsi:type="VirtualCdrom">
+            <key>3002</key>
+            <backing xsi:type="VirtualCdromRemotePassthroughBackingInfo"><deviceName></deviceName><exclusive>false</exclusive></backing>
+          </VirtualDevice>
+          <VirtualDevice xsi:type="VirtualDisk">
+            <key>2000</key>
+            <backing xsi:type="VirtualDiskFlatVer2BackingInfo">
+              <fileName>[datastore1] web1/web1.vmdk</fileName>
+              <datastore type="Datastore">datastore-11</datastore>
+              <diskMode>persistent</diskMode>
+              <thinProvisioned>true</thinProvisioned>
+            </backing>
+            <capacityInBytes>42949672960</capacityInBytes>
+          </VirtualDevice>
+          <VirtualDevice xsi:type="VirtualVmxnet3">
+            <key>4000</key>
+            <backing xsi:type="VirtualEthernetCardNetworkBackingInfo"><deviceName>VM Network</deviceName></backing>
+            <addressType>assigned</addressType>
+            <macAddress>00:50:56:AB:CD:01</macAddress>
+          </VirtualDevice>
+          <VirtualDevice xsi:type="VirtualE1000e">
+            <key>4001</key>
+            <addressType>manual</addressType>
+            <macAddress>00:50:56:ab:cd:02</macAddress>
+          </VirtualDevice>
+        </val>
+      </propSet>
+      <propSet>
+        <name>runtime.powerState</name>
+        <val xsi:type="VirtualMachinePowerState">poweredOn</val>
+      </propSet>
+      <propSet>
+        <name>storage.perDatastoreUsage</name>
+        <val xsi:type="ArrayOfVirtualMachineUsageOnDatastore">
+          <VirtualMachineUsageOnDatastore>
+            <datastore type="Datastore">datastore-11</datastore>
+            <committed>53687091200</committed>
+            <uncommitted>0</uncommitted>
+            <unshared>53687091200</unshared>
+          </VirtualMachineUsageOnDatastore>
+          <VirtualMachineUsageOnDatastore>
+            <datastore type="Datastore">datastore-12</datastore>
+            <committed>1073741824</committed>
+            <uncommitted>0</uncommitted>
+            <unshared>1073741824</unshared>
+          </VirtualMachineUsageOnDatastore>
+        </val>
+      </propSet>
+    </objects>
+  </returnval>
+</RetrievePropertiesExResponse>
+</soapenv:Body>
+</soapenv:Envelope>

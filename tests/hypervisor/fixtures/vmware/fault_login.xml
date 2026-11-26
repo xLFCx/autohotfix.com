@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 GIGDATA LLC -->
+<!-- A Login fault as ESXi sends it (HTTP 500). -->
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<soapenv:Body>
+<soapenv:Fault>
+  <faultcode>ServerFaultCode</faultcode>
+  <faultstring>Cannot complete login due to an incorrect user name or password.</faultstring>
+  <detail><InvalidLoginFault xmlns="urn:vim25" xsi:type="InvalidLogin"></InvalidLoginFault></detail>
+</soapenv:Fault>
+</soapenv:Body>
+</soapenv:Envelope>

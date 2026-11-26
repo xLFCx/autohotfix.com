@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 GIGDATA LLC -->
+<!-- Hand-written from the public vim25 WSDL shape (ESXi-style MoRef values). Example values. -->
+<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<soapenv:Body>
+<RetrieveServiceContentResponse xmlns="urn:vim25">
+  <returnval>
+    <rootFolder type="Folder">ha-folder-root</rootFolder>
+    <propertyCollector type="PropertyCollector">ha-property-collector</propertyCollector>
+    <about><name>VMware ESXi</name><apiVersion>7.0.3.0</apiVersion></about>
+    <searchIndex type="SearchIndex">ha-searchindex</searchIndex>
+    <sessionManager type="SessionManager">ha-sessionmgr</sessionManager>
+  </returnval>
+</RetrieveServiceContentResponse>
+</soapenv:Body>
+</soapenv:Envelope>
