@@ -323,7 +323,7 @@ def test_notify_entries_free_form_but_objects(tmp_path):
         (
             {
                 "hypervisor": {
-                    "kind": "p",
+                    "kind": "proxmox",
                     "cluster": "c",
                     "vmid": 1,
                     "node": "n",
@@ -336,7 +336,7 @@ def test_notify_entries_free_form_but_objects(tmp_path):
         (
             {
                 "hypervisor": {
-                    "kind": "p",
+                    "kind": "proxmox",
                     "cluster": "c",
                     "vmid": 1,
                     "node": "n",

@@ -84,6 +84,8 @@ def _doc(now: datetime, exclude: list[str], svc: str, worker: str, lib_path: str
     h["hypervisor"] = {"kind": "proxmox", "cluster": "lab", "vmid": 101,
                        "node": "node1.example.lan", "guest_type": "lxc",
                        "pre_risky": "none"}  # fmt: skip
+    doc["hypervisors"] = [{"id": "lab", "kind": "proxmox", "url": "https://pve1.example:8006",
+                           "token_id": "autohotfix@pve!snap", "tls_fingerprint": "ab" * 32}]  # fmt: skip
     h["apt"] = {"enabled": True, "exclude": exclude, "origins_off": []}
     h["windows"] = {"deploy": _windows(now, covering=False), "reboot": [], "tz": TZ}
     load = f"import ctypes; ctypes.CDLL({lib_path!r})"

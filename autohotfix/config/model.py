@@ -34,11 +34,26 @@ class Windows:
 class Hypervisor:
     kind: str
     cluster: str
-    vmid: int
-    node: str
-    guest_type: Literal["qemu", "lxc"]
+    vmid: int | None  # proxmox only
+    node: str | None  # proxmox only
+    guest_type: Literal["qemu", "lxc"] | None  # proxmox only
     pre_risky: Literal["snapshot", "backup", "none"]
     backup_storage: str | None
+    vm: str | None = None  # vmware instanceUuid / hyperv VMId, lowercase; never proxmox
+
+
+@dataclass(frozen=True)
+class HypervisorConn:
+    """One `hypervisors[]` entry (decision 0050). Secrets live in files, never here."""
+
+    id: str
+    kind: Literal["proxmox", "vmware", "hyperv"]
+    url: str | None  # proxmox, vmware
+    token_id: str | None  # proxmox
+    user: str | None  # vmware
+    addr: str | None  # hyperv
+    ssh_user: str | None  # hyperv
+    tls_fingerprint: bytes | None  # proxmox, vmware: SHA-256 of the DER certificate
 
 
 @dataclass(frozen=True)
@@ -124,3 +139,4 @@ class Config:
     approved_at: str
     global_: Global
     hosts: tuple[Host, ...]
+    hypervisors: tuple[HypervisorConn, ...] = ()

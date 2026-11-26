@@ -10,6 +10,17 @@
     "snapshot_retention_h": 36,
     "reboot_parallel": 2
   },
+  "hypervisors": [
+    {
+      "id": "lab", "kind": "proxmox", "url": "https://pve1.example:8006",
+      "token_id": "autohotfix@pve!snap", "tls_fingerprint": "abababababababababababababababababababababababababababababababab"
+    },
+    {
+      "id": "esx1", "kind": "vmware", "url": "https://esx1.example",
+      "user": "autohotfix@vsphere.local", "tls_fingerprint": "abababababababababababababababababababababababababababababababab"
+    },
+    {"id": "hv1", "kind": "hyperv", "addr": "hv1.example", "ssh_user": "autohotfix"}
+  ],
   "hosts": [
     {
       "id": "web1",

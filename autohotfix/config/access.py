@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from autohotfix.config.model import Config, Health, Host, Pickup, Unit
+from autohotfix.config.model import Config, Health, Host, Hypervisor, HypervisorConn, Pickup, Unit
 
 _NEVER_AUTO: frozenset[str] = frozenset()
 
@@ -66,3 +66,14 @@ def is_paused(cfg: Config, host_id: str, now: datetime) -> bool:
         raise ValueError("now must be timezone-aware")
     until = host(cfg, host_id).paused_until
     return until is not None and now < datetime.fromisoformat(until)
+
+
+def hypervisor_for(cfg: Config, host_id: str) -> tuple[Hypervisor, HypervisorConn] | None:
+    """The host's guest fields and the connection they name; None when it has no hypervisor."""
+    g = host(cfg, host_id).hypervisor
+    if g is None:
+        return None
+    for c in cfg.hypervisors:
+        if c.id == g.cluster:
+            return g, c
+    raise LookupError(f"host {host_id} names unknown hypervisor connection {g.cluster}")

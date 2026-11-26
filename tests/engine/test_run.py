@@ -73,6 +73,15 @@ def _host(hid, addr, trees, window=("10:00", "14:00")):
     }
 
 
+LAB_CONN = {
+    "id": "lab",
+    "kind": "proxmox",
+    "url": "https://pve1.example:8006",
+    "token_id": "autohotfix@pve!snap",
+    "tls_fingerprint": "ab" * 32,
+}
+
+
 def _doc(hosts=None, breaker=None):
     doc = {
         "schema": 1,
@@ -84,6 +93,8 @@ def _doc(hosts=None, breaker=None):
     }
     if breaker is not None:
         doc["global"]["breaker"] = breaker
+    if any(h.get("hypervisor") for h in doc["hosts"]):
+        doc["hypervisors"] = [LAB_CONN]
     return doc
 
 

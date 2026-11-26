@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from autohotfix._ids import HOST_ID_RE
+from autohotfix.config import _hypervisors as _hv
 from autohotfix.config.model import (
     Apt,
     Breaker,
@@ -21,7 +22,6 @@ from autohotfix.config.model import (
     Global,
     Health,
     Host,
-    Hypervisor,
     Pickup,
     Tree,
     Unit,
@@ -328,24 +328,6 @@ def _web(node: Any, path: str) -> Web:
     return Web(server, configtest, reload, vhosts)  # type: ignore[arg-type]
 
 
-def _hypervisor(node: Any, path: str) -> Hypervisor:
-    n = _obj(
-        node,
-        path,
-        ("kind", "cluster", "vmid", "node", "guest_type", "pre_risky"),
-        ("backup_storage",),
-    )
-    return Hypervisor(
-        _str(n, "kind", path),
-        _name(_str(n, "cluster", path), f"{path}.cluster"),  # type: ignore[arg-type]
-        _int(n, "vmid", path, lo=1),
-        _name(_str(n, "node", path), f"{path}.node"),  # type: ignore[arg-type]
-        _enum(n, "guest_type", path, ("qemu", "lxc")),  # type: ignore[arg-type]
-        _enum(n, "pre_risky", path, ("snapshot", "backup", "none")),  # type: ignore[arg-type]
-        _name(_opt_str(n, "backup_storage", path), f"{path}.backup_storage"),
-    )
-
-
 def _apt(node: Any, path: str) -> Apt:
     n = _obj(node, path, (), ("enabled", "exclude", "origins_off"))
     return Apt(
@@ -415,7 +397,7 @@ def _host(node: Any, path: str) -> Host:
     os_ = _str(n, "os", path)
     windows = _windows(n["windows"], f"{path}.windows")
     hyp = (
-        _hypervisor(n["hypervisor"], f"{path}.hypervisor")
+        _hv.guest(n["hypervisor"], f"{path}.hypervisor")
         if n.get("hypervisor") is not None
         else None
     )
@@ -498,7 +480,7 @@ def build_config(data: Any) -> Config:
         data,
         path,
         ("schema", "version", "approved_by", "approved_at", "hosts"),
-        ("global",),
+        ("global", "hypervisors"),
     )
     schema = n["schema"]
     if isinstance(schema, bool) or not isinstance(schema, int):
@@ -509,8 +491,10 @@ def build_config(data: Any) -> Config:
     approved_by = _str(n, "approved_by", path)
     approved_at = _timestamp(_str(n, "approved_at", path), "$.approved_at")
     g = _global(n["global"], "$.global") if "global" in n else _global({}, "$.global")
+    conns = _hv.connections(n, path)
     hosts = _items(n, "hosts", path, _host)
+    _hv.check_refs(hosts, conns)
     # ids and addrs are compared case-insensitively (addrs as canonical IPs when they are IPs)
     _unique([(f"$.hosts[{i}].id", h.id.lower()) for i, h in enumerate(hosts)], "host id")
     _unique([(f"$.hosts[{i}].addr", _addr_key(h.addr)) for i, h in enumerate(hosts)], "host addr")
-    return Config(schema, version, approved_by, approved_at, g, hosts)
+    return Config(schema, version, approved_by, approved_at, g, hosts, conns)

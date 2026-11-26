@@ -14,7 +14,7 @@ SELECTOR_FIELDS = {
     "trees": "path",
     "web": "server",
 }
-FORBIDDEN_TOP = frozenset({"version", "approved_by", "approved_at", "schema"})
+FORBIDDEN_TOP = frozenset({"version", "approved_by", "approved_at", "schema", "hypervisors"})
 
 
 class PathError(Exception):
