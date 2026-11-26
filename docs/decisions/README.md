@@ -50,3 +50,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0043](0043-config-values-never-go-into-a-shell-string.md) | Config values never go into a shell string | H. Self-protection |
 | [0044](0044-the-appliance-s-own-secrets.md) | The appliance's own secrets | H. Self-protection |
 | [0045](0045-status-views-read-what-the-engine-reads.md) | Status views read what the engine reads | E. Timing / G. Reporting |
+| [0046](0046-an-apt-rollback-proves-the-package-state.md) | An apt rollback proves the package state, not everything a package script did | D. Failure and rollback |

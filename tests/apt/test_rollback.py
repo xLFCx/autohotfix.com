@@ -57,7 +57,7 @@ def script(final="1.0-1", audit="", configure_rc=0, interrupted=True, after_conf
 
 
 def test_rollback_after_interrupted_install_in_order():
-    """I3: no exit code came back (unreachable, timeout): finish dpkg's work first."""
+    """I3 (decision 0046): no exit code came back (unreachable, timeout): finish dpkg's work first."""
     r = FakeRunner(script())
     out = rollback_apt(r, failed_run())
     r.assert_done()
@@ -70,7 +70,7 @@ def test_rollback_after_interrupted_install_in_order():
 
 
 def test_apt_returned_an_exit_code_skips_configure_before_the_reinstall():
-    """I3: apt returned (rc 100 from a failing postinst): the saved .debs replace the
+    """I3 (decision 0046): apt returned (rc 100 from a failing postinst): the saved .debs replace the
     half-configured package without re-running the broken postinst first."""
     r = FakeRunner(script(interrupted=False))
     out = rollback_apt(r, failed_run(steps=RC_SEEN))
@@ -81,7 +81,7 @@ def test_apt_returned_an_exit_code_skips_configure_before_the_reinstall():
 
 
 def test_dirty_audit_after_the_reinstall_runs_configure_once_then_re_audits():
-    """I3: configure -a after the reinstall only when the audit is dirty; the re-audit decides."""
+    """I3 (decision 0046): configure -a after the reinstall only when the audit is dirty; the re-audit decides."""
     r = FakeRunner(script(interrupted=False, audit="x half-configured", after_configure=""))
     out = rollback_apt(r, failed_run(steps=RC_SEEN))
     r.assert_done()

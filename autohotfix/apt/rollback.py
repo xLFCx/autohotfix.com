@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""apt rollback from the saved .deb copies (decisions 0028, 0020, 0026).
+"""apt rollback from the saved .deb copies (decisions 0028, 0020, 0026, 0046).
 
 Order:
 1. `dpkg --configure -a` ONLY when the apply may have been interrupted (the install was sent
@@ -12,7 +12,7 @@ Order:
 `ok` only when the install, the (last) audit, the versions and the package set are verified;
 a non-zero `configure -a` is recorded but does not decide. Any step that could not run makes
 `all_checks_ran` False (the run then holds the host). This proves dpkg's state, not the
-services'.
+services' nor what a maintainer script changed outside dpkg (decision 0046).
 """
 
 from __future__ import annotations
