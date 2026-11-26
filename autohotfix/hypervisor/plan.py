@@ -56,7 +56,7 @@ def _norm_set(macs: frozenset[str]) -> frozenset[str]:
     return frozenset(m for m in map(norm_mac, macs) if m is not None)
 
 
-def _identity(guest: GuestFacts, target_macs: frozenset[str], host_id: str) -> str | None:
+def identity_problem(guest: GuestFacts, target_macs: frozenset[str], host_id: str) -> str | None:
     if _norm_set(guest.macs) & _norm_set(target_macs):
         return None
     why = (
@@ -65,9 +65,6 @@ def _identity(guest: GuestFacts, target_macs: frozenset[str], host_id: str) -> s
         else "no MAC address in common with the host"
     )
     return f"guest {guest.ref} does not match host {host_id}: {why}"
-
-
-identity_problem = _identity  # 0048 rule 1 on its own: the container restart with no net
 
 
 def plan_net(
@@ -86,7 +83,7 @@ def plan_net(
         return NetPlan(
             "backup", False, "backup nets are Proxmox-only for now; use pre_risky snapshot"
         )
-    bad = _identity(guest, target_macs, host_id)
+    bad = identity_problem(guest, target_macs, host_id)
     if bad:
         return NetPlan(kind, False, bad)
     if kind == "snapshot":

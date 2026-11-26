@@ -18,7 +18,7 @@ import argparse
 from autohotfix.config.access import hypervisor_for
 from autohotfix.config.model import Config, Host
 from autohotfix.hypervisor.base import GuestMismatch, HvFailed
-from autohotfix.hypervisor.plan import _identity
+from autohotfix.hypervisor.plan import identity_problem
 from autohotfix.hypervisor.secret import SecretProblem
 from autohotfix.target.runner import TargetUnreachable
 
@@ -71,6 +71,6 @@ def reprove(a: argparse.Namespace, cfg: Config, host: Host, net, make_runner):
     except Exception as e:  # noqa: BLE001
         raise Refused(f"cannot read the MACs of host {host.id}: {type(e).__name__}; "
                       "nothing reverted") from None  # fmt: skip
-    if bad := _identity(guest, macs, host.id):  # answered but differs: always refused
+    if bad := identity_problem(guest, macs, host.id):  # answered but differs: always refused
         raise Refused(f"guest identity not re-proven, nothing reverted: {bad} (decision 0048)")
     return hv, backend, "macs-matched"

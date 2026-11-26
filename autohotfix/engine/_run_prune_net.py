@@ -25,7 +25,7 @@ from autohotfix.config.model import Config, Host
 from autohotfix.engine._run_net import NO_SECRETS, _guest
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.hypervisor.base import GuestMismatch, HvFailed
-from autohotfix.hypervisor.plan import _identity
+from autohotfix.hypervisor.plan import identity_problem
 from autohotfix.hypervisor.secret import SecretProblem
 from autohotfix.state.store import Store
 
@@ -110,7 +110,7 @@ class GuestConn:
             return "did_not_run", f"hypervisor {conn.id}: {e.why}"
         except Exception as e:  # noqa: BLE001 - a read that did not complete
             return "did_not_run", f"hypervisor {conn.id}: {_exc(e)}"
-        if bad := _identity(guest, macs, host.id):  # rule 1: nothing touches the guest
+        if bad := identity_problem(guest, macs, host.id):  # rule 1: nothing touches the guest
             return "needs_you", bad
         return hv, backend
 

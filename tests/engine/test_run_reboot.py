@@ -448,3 +448,126 @@ def test_reboot_row_waiting_since_is_recorded_and_carried(mk):
     calm = BootFacts("6.1.0-1-amd64", "boot-1", False, "6.1.0-1-amd64")
     _run(env, Rig(), now=lambda: later, fns={"facts": calm})
     assert stamp() is None  # nothing asks for a reboot: the key goes
+
+
+# --- fix round 1: rulings R and Q, held verdicts, explain, the catch-all ---------------------
+
+
+def test_reboot_recorded_between_pass_and_phase_is_not_repeated(mk, monkeypatch):
+    """ruling R, decision 0049: a reboot recorded for the host after it was planned (a person
+    ran `autohotfix reboot` while the lock was free) refuses the planned one: no second
+    reboot."""
+    from autohotfix.engine import _run_reboot, run
+
+    env = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    real = _run_reboot.reboot_phase
+
+    def gap(ctx, cfg, needs, store, st):
+        env.append("change_reboot", "web1", {"outcome": "passed", "all_checks_ran": True,
+                                             "mode": "apply", "tag": "reboot-x-1",
+                                             "tree": "reboot"})  # fmt: skip
+        return real(ctx, cfg, needs, store, st)
+
+    monkeypatch.setattr(run, "reboot_phase", gap)
+    rig = Rig()
+    rows = _reboot_rows(_run(env, rig))
+    assert rig.calls == [] and rows["web1"].status == "did_not_run"
+    assert "rebooted since it was planned: change_reboot" in rows["web1"].why
+
+
+def test_changed_boot_id_at_the_turn_is_did_not_run(mk):
+    """ruling R: the boot id read under the turn's lock differs from the planned one: the host
+    rebooted meanwhile, so nothing is sent."""
+    env = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    boots = iter(["boot-1", "boot-2"])
+
+    def facts(runner, **kw):
+        return BootFacts("6.1.0-1-amd64", next(boots), True, "6.1.0-1-amd64")
+
+    rig = Rig()
+    rows = _reboot_rows(_run(env, rig, reboot=RebootFns(facts=facts, change=rig.change,
+                                                        machine_id=lambda: MINE)))  # fmt: skip
+    assert rig.calls == [] and rows["web1"].status == "did_not_run"
+    assert "boot id boot-1 is now boot-2" in rows["web1"].why
+
+
+def _three(mk):
+    env = mk(_cfgdoc([_hostdoc("web1", 101, "g"), _hostdoc("web2", 102, "g"),
+                      _hostdoc("web3", 103, "h")], parallel=2))  # fmt: skip
+    _seen(env, "web2", 9)  # web2's group would go first
+    _seen(env, "web3", 1)
+    return env
+
+
+def test_held_member_stops_its_group(mk):
+    """ruling Q, decision 0026: a held member (it never reaches the phase) stops its group;
+    a different group still reboots."""
+    env = _three(mk)
+    env.append("host_hold", "web1", {"host": "web1", "tag": "t0", "reason": "verify"})
+    rig = Rig()
+    rows = _reboot_rows(_run(env, rig))
+    assert [c[0] for c in rig.calls] == ["web3"]
+    assert rows["web2"].status == "queued"
+    assert rows["web2"].why.startswith("group g stopped: web1 needs a person")
+
+
+def test_needs_human_member_stops_its_group(mk):
+    """ruling Q, decision 0023: an open needs-human on tree reboot of a member stops its group;
+    a different group still reboots."""
+    env = _three(mk)
+    env.append("change_reboot", "web1", {"outcome": "failed", "mode": "apply", "tag": "t0",
+                                         "tree": "reboot"})  # fmt: skip
+    rig = Rig()
+    rows = _reboot_rows(_run(env, rig))
+    assert [c[0] for c in rig.calls] == ["web3"]
+    assert "group g stopped: web1 needs a person (open needs-human" in rows["web2"].why
+
+
+@pytest.mark.parametrize("outcome", ["failed", "passed"])
+def test_first_host_held_stops_the_group(mk, outcome):
+    """decision 0049 rule 4: a turn that leaves the host held stops the group, also when the
+    change itself says passed."""
+    env = mk(_cfgdoc([_hostdoc("web1", 101, "g"), _hostdoc("web2", 102, "g")], parallel=2))
+    _seen(env, "web1", 2)
+    _seen(env, "web2", 1)
+    rig = Rig({"web1": _res(outcome, True, hold=True)})
+    rows = _reboot_rows(_run(env, rig))
+    assert [c[0] for c in rig.calls] == ["web1"]
+    assert rows["web2"].status == "queued" and " held; the group stops" in rows["web2"].why
+
+
+def test_explain_shows_a_failed_reboot_as_failed(mk):
+    """decision 0039: explain carries the change's outcome on the row it ran for, so a failed
+    reboot (status: the slot it ran in) reads as failed."""
+    env = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    _run(env, Rig({"web1": _res("failed", True)}))
+    s = env.store()
+    try:
+        a = argparse.Namespace(config_dir=env.cfg, host="web1", name="reboot")
+        (row,) = explain(a, s, NOW)["rows"]
+    finally:
+        s.close()
+    assert row["change"]["outcome"] == "failed" and row["why"].endswith("failed")
+
+
+def test_phase_error_keeps_the_rows_already_produced(mk, monkeypatch):
+    """decision 0021: an unexpected error mid-phase keeps a passed host passed and marks only
+    the hosts not yet done (after a change: refused, the run failed)."""
+    from autohotfix.engine import _run_reboot
+
+    env = mk(_cfgdoc([_hostdoc("web1", 101, "g"), _hostdoc("web2", 102, "g")], parallel=2))
+    _seen(env, "web1", 2)
+    _seen(env, "web2", 1)
+    real = _run_reboot.host_turn
+
+    def turn(ctx, cfg, host, *a, **k):
+        if host.id == "web2":
+            raise RuntimeError("boom")
+        return real(ctx, cfg, host, *a, **k)
+
+    monkeypatch.setattr(_run_reboot, "host_turn", turn)
+    rep = _run(env, Rig())
+    rows = _reboot_rows(rep)
+    assert rows["web1"].why.endswith("passed")
+    assert rows["web2"].status == "refused" and "RuntimeError: boom" in rows["web2"].why
+    assert rep.outcome == "failed"

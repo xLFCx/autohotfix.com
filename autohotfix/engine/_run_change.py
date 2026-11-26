@@ -186,11 +186,13 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
     return replace(r, why=f"{r.why}; change {tag} {outcome}"), outcome, tag, hold_why
 
 
-def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_why=lambda: None):
+def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_why=lambda: None,
+           waivers=WAIVERS):  # fmt: skip
     """Run ``change()`` (a ChangeResult), then write exactly the rows `lane` writes: the hold
     row first when the rollback is not proven (0026; ``hold_why()`` names it for a change with
     no rollback), then the `kind` row. A raise after the start row holds the host (rollback
-    state unknown). Returns (outcome, payload, hold why)."""
+    state unknown). ``waivers``: the record of who waived what (0011). Returns (outcome,
+    payload, hold why)."""
     res = None
     try:
         res = change()
@@ -207,7 +209,7 @@ def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_w
                 p["host_hold"] = True
                 p["hold_reason"] = why
                 p["_hold"] = {"host": host_id, "tag": tag, "reason": why}
-    p["waivers"] = getattr(change, "waivers", WAIVERS)  # a person's reboot (_cli_reboot)
+    p["waivers"] = waivers  # a person's reboot records its own (_cli_reboot)
     hold = p.pop("_hold", None)
     if hold is not None and res is not None and (why := hold_why()):
         hold["reason"] = p["hold_reason"] = why

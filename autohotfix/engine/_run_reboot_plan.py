@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import shlex
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -48,13 +48,25 @@ class RebootNeed:
     packages: tuple[AptRow, ...]
     kind: Literal["reboot", "restart_ct", "node_steps", "refused"]
     why: str
+    # Ruling R: the boot the need was read on, and the host's last ledger row id when it was
+    # handed to the phase; the turn refuses when either moved (a reboot happened meanwhile).
+    boot_id: str | None = None
+    ledger_id: int | None = None
 
 
 def _pkg_arg(a: AptRow) -> str:
     return shlex.quote(f"{a.up.qualified}={a.up.new}" if a.up.new else a.up.qualified)
 
 
-def reboot_need(
+def reboot_need(host: Host, facts: BootFacts, packages: Sequence[AptRow],
+                stale_rows: Sequence[RowPlan], pve_node: bool, lxc: bool) -> RebootNeed | None:  # fmt: skip
+    """The need of one host, or None when nothing asks for a reboot; it carries the boot id
+    it was read on (ruling R)."""
+    need = _need(host, facts, packages, stale_rows, pve_node, lxc)
+    return None if need is None else replace(need, boot_id=facts.boot_id)
+
+
+def _need(
     host: Host,
     facts: BootFacts,
     packages: Sequence[AptRow],
@@ -62,7 +74,6 @@ def reboot_need(
     pve_node: bool,
     lxc: bool,
 ) -> RebootNeed | None:
-    """The need of one host, or None when nothing asks for a reboot."""
     pkgs = tuple(a for a in packages if a.status == "reboot_work")
     pid1 = any(r.status == "reboot_work" and r.why.startswith(PID1_WHY) for r in stale_rows)
     core = [r.name for r in stale_rows if r.status == "reboot_work"
@@ -191,7 +202,13 @@ def plan_reboot(ctx, cfg: Config, host: Host, store, st, runner, plan, now: date
     planned = reboot_row(host, got, now)
     plan.rows.append(planned)
     if planned.status == "apply_in_window":
-        plan.reboot_need = got
+        try:  # ruling R: a reboot recorded after this row moved the ledger past it
+            rows = store.ledger(host.id)
+        except Exception as e:  # noqa: BLE001 - cannot pin the need: hand nothing on
+            why = f"cannot read the ledger to plan the reboot: {_exc(e)}"
+            plan.rows[-1] = _row(host, "did_not_run", why)
+            return
+        plan.reboot_need = replace(got, ledger_id=rows[-1].id if rows else 0)
 
 
 def _exc(e: BaseException) -> str:

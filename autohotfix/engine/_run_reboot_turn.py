@@ -9,9 +9,11 @@ write being a row and nothing sent:
    (`host_stop`, 0026/0033), an open needs-human on tree `reboot` (0023);
 3. the reboot window read NOW (0029): closed is outside_window with the next start, unless a
    person passed `--outside-window` (recorded with `--by` / `--reason`);
-4. the need (`need_of(runner)`: the phase hands its planned need on, the CLI plans it);
-5. the self-guard (ruling P): the target's machine id equal to the appliance's is needs_you
-   "this host runs the appliance: reboot it by hand"; a read that fails is did_not_run;
+4. the self-guard (ruling P), before anything else touches the target: the target's machine
+   id equal to the appliance's is needs_you "this host runs the appliance: reboot it by
+   hand"; a read that fails is did_not_run;
+5. the need (`need_of(runner)`: the phase re-checks its planned need, ruling R; the CLI
+   plans it);
 6. the net plan (`_run_reboot_net`, 0048) and, for a container, the backend;
 7. the change by `need.kind`: `reboot_host` (lane `reboot`, kind `change_reboot`) or
    `restart_container` (lane `restart_ct`, kind `change_restart_ct`), tree `reboot`, written
@@ -20,8 +22,8 @@ write being a row and nothing sent:
    (0047: the breaker does not count it). `ChangeResult.needs_you` (rule 7, ruling O) is a
    needs_you row, read from the field.
 
-`Turn.verdict`: passed (every check ran), failed, held (the change left a host hold), or
-not_started (nothing was sent).
+`Turn.verdict`: held (the change left a host hold, whatever its outcome), passed (every
+check ran), failed, or not_started (nothing was sent).
 """
 
 from __future__ import annotations
@@ -138,6 +140,8 @@ def _locked(ctx, cfg, host: Host, store: Store, st: RunState, key: Path, need_of
         runner = ctx.make_runner(host, key, ctx.known_hosts)
     except Exception as e:  # noqa: BLE001
         return _not(host.id, "did_not_run", f"cannot make the runner: {_exc(e)}")
+    if (guard := self_guard(runner, ctx.reboot.machine_id)) is not None:  # ruling P: first
+        return _not(host.id, *guard)  # before need_of: the CLI's apt plan writes the index
     need = need_of(runner)
     if isinstance(need, RowPlan):
         return Turn(need, "not_started")
@@ -147,8 +151,6 @@ def _locked(ctx, cfg, host: Host, store: Store, st: RunState, key: Path, need_of
 def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed, person) -> Turn:
     if need.kind not in KINDS or need.host != host.id:
         return _not(host.id, "refused", f"not a reboot or container restart: {need.why}")
-    if (guard := self_guard(runner, ctx.reboot.machine_id)) is not None:  # ruling P
-        return _not(host.id, *guard)
     hp = TurnNet()
     if (bad := plan_turn_net(ctx, cfg, host, runner, hp)) is not None:
         return _not(host.id, *bad)
@@ -179,9 +181,8 @@ def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed,
         results.append(res)
         return res
 
-    change.waivers = rec  # type: ignore[attr-defined]  # settle records it on the change row
     outcome, p, hold = settle(ctx, store, st, host.id, KINDS[need.kind], REBOOT, REBOOT, tag,
-                              change, wrote)  # fmt: skip
+                              change, wrote, waivers=rec)  # fmt: skip
     if outcome == "did_not_run":
         res = results[0] if results else None
         if res is not None and getattr(res, "needs_you", None):  # rule 7: a person acts
@@ -194,5 +195,5 @@ def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed,
     if hold:
         why += f"; host held: {hold}"
     ok = outcome == "passed" and p.get("all_checks_ran") is True
-    verdict: Verdict = "passed" if ok else "held" if hold else "failed"
+    verdict: Verdict = "held" if hold else "passed" if ok else "failed"  # a hold stops a group
     return Turn(reboot_row(host.id, "apply_in_window", why), verdict, tag)

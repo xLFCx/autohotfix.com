@@ -81,7 +81,8 @@ Connections are listed in the top-level `hypervisors` list; a host names its gue
 ```
 
 - **Proxmox VE** (`proxmox`): snapshots, backups and container restarts over the API, with
-  the server certificate pinned by its SHA-256 fingerprint.
+  the server certificate pinned by its SHA-256 fingerprint. Besides its fakes it has an
+  opt-in lab suite (`tests/lab`, skipped unless configured) that runs against a Proxmox lab.
 - **VMware ESXi / vCenter** (`vmware`, guest `vm` = the VM's `instanceUuid`):
   **experimental: tested against fakes only.** Snapshots only.
 - **Hyper-V** (`hyperv`, guest `vm` = the VM's `VMId`, reached over OpenSSH with PowerShell):
@@ -132,8 +133,10 @@ deleted library.
   more first. Up to `global.reboot_parallel` hosts of it (default 1) reboot one after
   another, each verified before the next starts. A failure stops the group; the other
   groups wait for a later run. A host whose change failed or was held earlier in the same
-  run is skipped. Each host's turn reads the kill switch, the breaker, its holds and its
-  reboot window again: a window that closed meanwhile waits for its next opening.
+  run is skipped, and a group with a member that is held or waits for a person does not
+  reboot this run. Each host's turn reads the kill switch, the breaker, its holds and its
+  reboot window again (a window that closed meanwhile waits for its next opening), and a
+  host that was rebooted since it was planned is not rebooted again.
 - **The reboot.** The safety net; the pending reboot packages installed at their exact
   versions (a failed install is rolled back and nothing reboots); `systemctl reboot`; up
   to 900 s for the host to come back with a new boot id; then a check that the expected
@@ -145,7 +148,9 @@ deleted library.
   one once, the reboot is not started: reboot that host by hand. A host that does not come
   back within 900 s is held with its net kept, and the row names the revert command.
 - autohotfix never reboots or restarts the machine it runs on: a target with the same
-  `/etc/machine-id` must be rebooted by hand.
+  `/etc/machine-id` must be rebooted by hand. The appliance must see its host's real
+  `/etc/machine-id` (in a container, the host's file mounted read-only); when it cannot
+  read one, no reboot or container restart runs at all.
 - A reboot planned while apt only waits for its 3-hour cadence does not install packages
   that apt has not yet planned, so a second reboot may follow once apt has planned them.
 

@@ -30,13 +30,15 @@ def mk(tmp_path, monkeypatch):
         d.mkdir()
         e = Env(d, doc)
         e.rig = rig or Rig()
+        e.extra = {}
         real = _cli_run._ctx
 
         def ctx(a):
             base = e.ctx()
-            return replace(real(a), make_runner=lambda h, k, kh: T(h.id), now=lambda: NOW,
-                           fetchers=base.fetchers, apt=base.apt, stale=base.stale,
-                           prune=base.prune, reboot=e.rig.fns(), lock_timeout_s=0.0)  # fmt: skip
+            kw = {"make_runner": lambda h, k, kh: T(h.id), "now": lambda: NOW,
+                  "fetchers": base.fetchers, "apt": base.apt, "stale": base.stale,
+                  "prune": base.prune, "reboot": e.rig.fns(), "lock_timeout_s": 0.0}  # fmt: skip
+            return replace(real(a), **(kw | e.extra))
 
         monkeypatch.setattr(_cli_run, "_ctx", ctx)
         made[d] = e
@@ -128,14 +130,19 @@ def test_reboot_cmd_honours_kill_switch_and_needs_human(mk, capsys):
 
 
 def test_reboot_cmd_self_guard(mk, capsys):
-    """ruling P: the appliance's own host is needs_you, nothing sent (exit 2)."""
+    """ruling P: the appliance's own host is needs_you before anything else touches it (no
+    apt plan, no change; exit 2)."""
+    from autohotfix.engine._run_apt import AptFns
     from tests.engine.test_run_reboot import _mid
 
     e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    planned = []
+    e.extra = {"apt": AptFns(plan=lambda runner, host: planned.append(host.id))}
     e.rig.fns = lambda **k: Rig.fns(e.rig, mine=_mid("web1"))
     assert cli.main(_argv(e)) == 2
     out = _out(capsys)
     assert e.rig.calls == [] and out["row"]["status"] == "needs_you"
+    assert planned == []  # before the apt plan: its index refresh is a write on the target
 
 
 def test_reboot_cmd_failure_after_write_is_exit_1(mk, capsys):
