@@ -24,12 +24,15 @@ _PKG = re.compile(r"^(?P<token>\S+):$")
 _VER = re.compile(r"^ (?:\*\*\*| {3}) (?P<ver>\S+) -?\d+$")
 _SRC = re.compile(r"^ {8}-?\d+ (?P<src>\S.*)$")
 _STATUS = "/var/lib/dpkg/status"
+# apt's `release` keys come from a fixed set; a value may itself contain a comma (a Label
+# like ``Foo, Inc``), so a field ends only at a comma followed by one of these keys.
+_FIELD_SPLIT = re.compile(r",(?=[voanlcb]=)")
 
 
 def _names(fields: str) -> frozenset[str] | None:
     """{o, l} values of one `release` line; None when a value is not printable."""
     out: set[str] = set()
-    for part in fields.split(","):
+    for part in _FIELD_SPLIT.split(fields):
         key, sep, value = part.partition("=")
         if sep and key in ("o", "l"):
             if not value or not value.isprintable():

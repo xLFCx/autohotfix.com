@@ -125,3 +125,14 @@ def test_origins_off_matches_each_label_of_a_real_multi_origin():
     assert cl("x-app", origins_off=("Debian",), origins=origins) == "origin_off"
     assert cl("x-app", origins_off=("Debian-Security",), origins=origins) == "origin_off"
     assert cl("x-app", origins_off=("Other",), origins=origins) == "auto"
+
+
+@pytest.mark.parametrize("name", ["dkms", "nvidia-dkms", "zfs-dkms", "linux-firmware"])
+def test_0035_dkms_and_linux_firmware_are_reboot_work(name):
+    """decision 0035 (amended 2026-11-25, op M4): DKMS module packages and linux-firmware."""
+    assert cl(name) == "reboot_work"
+
+
+def test_0035_dkms_prefix_alone_is_not_reboot_work():
+    """decision 0035: only `dkms` itself and `*-dkms`, not any name starting with dkms."""
+    assert cl("dkmsfoo") == "auto"

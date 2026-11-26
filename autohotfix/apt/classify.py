@@ -11,13 +11,15 @@ from autohotfix.apt.parse import AptUpgrade
 
 Verdict = Literal["auto", "reboot_work", "excluded", "origin_off", "origin_unknown"]
 
-# Decision 0035: kernel, bootloader and microcode are reboot work, never automatic.
+# Decision 0035: kernel, bootloader, microcode, firmware and DKMS modules are reboot work,
+# never automatic (DKMS and linux-firmware added 2026-11-25, op).
 REBOOT_WORK_PATTERNS: tuple[str, ...] = (
     "linux-image-*", "linux-modules-*", "linux-headers-*", "linux-generic*",
     "linux-virtual*", "linux-signed-*",
     "pve-kernel-*", "proxmox-kernel-*",
     "grub*", "shim*", "systemd-boot*",
-    "*-microcode", "firmware-*",
+    "*-microcode", "firmware-*", "linux-firmware*",
+    "dkms", "*-dkms",
 )  # fmt: skip
 PVE_NODE_PACKAGES: tuple[str, ...] = ("proxmox-ve", "pve-manager", "pve-qemu-kvm")
 

@@ -134,3 +134,19 @@ def test_policy_that_fails_is_a_probe_failure():
 
 def test_no_candidates_runs_nothing():
     assert candidate_origins(FakeRunner([]), {}) == {}
+
+
+def test_a_label_with_a_comma_is_read_whole():
+    """decision 0021: `l=Foo, Inc` is one Label; truncating it would let origins_off fail open."""
+    files = FILES.replace(
+        "release o=examplevendor,n=any", "release o=examplevendor,l=Foo, Inc,n=any"
+    )
+    got = parse_files(files)["https://pkg.example.com/repo any/main amd64 Packages"]
+    assert got == frozenset({"examplevendor", "Foo, Inc"})
+
+
+def test_the_normal_release_line_is_unchanged_by_the_key_split():
+    """decision 0021: a plain apt release line still yields its o= and l= only."""
+    got = parse_files(FILES)
+    src = "http://security.example.org/debian-security trixie-security/main amd64 Packages"
+    assert got[src] == frozenset({"Debian", "Debian-Security"})
