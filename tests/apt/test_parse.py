@@ -10,6 +10,7 @@ from autohotfix.apt.parse import (
     AptParseError,
     AptUpgrade,
     deb_filename,
+    is_template_unit,
     parse_dpkg_query,
     parse_simulate,
     ships_service,
@@ -279,3 +280,19 @@ def test_shipped_units_names_each_unit():
         "/etc/init.d/examplesvc\n/etc/init.d/exampleold\n/lib/systemd/system/x.timer\n"
     )
     assert shipped_units(text) == ("exampleb.service", "exampleold.service", "examplesvc.service")
+
+
+@pytest.mark.parametrize(
+    ("unit", "template"),
+    [
+        ("sshd@.service", True),
+        ("getty@.service", True),
+        ("example@.socket", True),
+        ("ssh.service", False),
+        ("getty@tty1.service", False),  # a running instance, not a shipped file
+        ("@.service", False),
+    ],
+)
+def test_template_unit_files_are_recognised(unit, template):
+    """R1 (decision 0019): only the `name@.<type>` template form."""
+    assert is_template_unit(unit) is template

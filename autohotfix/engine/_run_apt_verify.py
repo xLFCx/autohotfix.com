@@ -3,7 +3,7 @@
 """Verify the services a risky apt change set ships (decisions 0019, 0020, 0021; spec §7).
 
 `units_before` probes every unit the set's packages ship (`AptRow.units`, from the plan's
-`dpkg -L`) BEFORE the change: a probe that cannot run raises, and the change does not start.
+`dpkg -L`; template unit files skipped, R1) BEFORE the change: a probe that cannot run raises, and the change does not start.
 `verify_units`, after the install's own checks passed:
 - a unit in the host's config goes through the pickup verify (`run_pickup`, action none,
   listeners required, its health from `health_for`; for the web server's own unit, every
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from autohotfix.apt.parse import is_template_unit
 from autohotfix.apt.preview import AptRow
 from autohotfix.config.access import health_for
 from autohotfix.config.model import Health, Host
@@ -31,7 +32,10 @@ def _exc(e: BaseException) -> str:
 
 
 def shipped(rows: list[AptRow]) -> tuple[str, ...]:
-    return tuple(sorted({u for a in rows for u in a.units}))
+    """Every unit the set ships, but no template unit file (`sshd@.service`, final review
+    R1): a template has no state, so `systemctl show` would fail every run. Its running
+    instances are not shipped files. A set shipping only templates verifies nothing extra."""
+    return tuple(sorted({u for a in rows for u in a.units if not is_template_unit(u)}))
 
 
 def units_before(ctx, runner, units: tuple[str, ...]) -> dict:

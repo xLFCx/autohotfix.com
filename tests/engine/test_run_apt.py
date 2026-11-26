@@ -540,6 +540,40 @@ def test_unit_probe_before_the_change_failing_is_did_not_run(mk):
     assert r.status == "did_not_run" and OTHER_UNIT in r.why
 
 
+def _probe_no_templates(seen):
+    """systemctl show of a template unit fails (it has no state): never asked."""
+
+    def probe(runner, unit):
+        seen.append(unit)
+        if unit.endswith("@.service"):
+            raise RuntimeError(f"Unit {unit} has no state (template)")
+        return UnitState("loaded", "active", 7, 1, (), frozenset())
+
+    return probe
+
+
+def test_r1_template_unit_files_are_not_verified(mk):
+    """R1 (decision 0019): a set shipping `sshd@.service` and `ssh.service` verifies
+    `ssh.service` only; the template has no state and never makes the change did_not_run."""
+    env = mk(_apt_doc(hv="none"))
+    apt, seen = FakeApt([_svc(("ssh.service", "sshd@.service"))]), []
+    rep = env.run(apt=replace(apt.fns(), pickup=FakePickup()), probe=_probe_no_templates(seen))
+    assert set(seen) == {"ssh.service"} and len(apt.applied) == 1
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "passed" and ch.payload["all_checks_ran"] is True
+    assert _row(rep, "examplesvc").why.endswith("passed")
+
+
+def test_r1_a_set_shipping_only_templates_verifies_nothing_extra(mk):
+    """R1 (decision 0019): only template unit files shipped: like a package with no unit."""
+    env = mk(_apt_doc(hv="none"))
+    apt, seen = FakeApt([_svc(("getty@.service", "example@.socket"))]), []
+    env.run(apt=replace(apt.fns(), pickup=FakePickup()), probe=_probe_no_templates(seen))
+    assert seen == [] and len(apt.applied) == 1
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "passed"
+
+
 # --- I4: apt plans every 3 h (spec section 7); stale detection stays hourly ---
 
 

@@ -191,6 +191,14 @@ def shipped_units(dpkg_l_text: str) -> tuple[str, ...]:
     return tuple(sorted(out))
 
 
+_TEMPLATE = re.compile(r"^[^@/]+@\.[A-Za-z]+$")
+
+
+def is_template_unit(unit: str) -> bool:
+    """A template unit FILE (`name@.service`, any `@.<type>`): it has no state of its own."""
+    return bool(_TEMPLATE.match(unit))
+
+
 def ships_service(dpkg_l_text: str) -> bool:
     """True when a `dpkg -L` listing ships a systemd .service unit or an init.d script (0036)."""
     return bool(shipped_units(dpkg_l_text))
