@@ -162,8 +162,22 @@ def _facts(**kw):
     return lambda runner, **k: replace(CALM, **kw)
 
 
+def _plan_only(monkeypatch=None):
+    """The planned rows: the reboot phase (tests/engine/test_run_reboot.py) is stubbed out,
+    so a planned `apply_in_window` row stays in the report."""
+    from autohotfix.engine import run
+
+    mp = monkeypatch or pytest.MonkeyPatch()
+    mp.setattr(run, "reboot_phase", lambda *a, **k: [])
+    return mp
+
+
 def _rows(env, **kw):
-    return [r for r in env.run(**kw).rows if r.tree == "reboot"]
+    mp = _plan_only()
+    try:
+        return [r for r in env.run(**kw).rows if r.tree == "reboot"]
+    finally:
+        mp.undo()
 
 
 def _apt(rows, pve=False):
@@ -248,7 +262,7 @@ def _needs(env, **kw):
         seen.update(st.reboot_needs)
         return real(ctx, cfg, host, store, st, *a)
 
-    mp = pytest.MonkeyPatch()
+    mp = _plan_only()
     mp.setattr(_run_host, "run_changes", spy)
     try:
         rep = env.run(**kw)

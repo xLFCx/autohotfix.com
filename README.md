@@ -30,6 +30,138 @@ Per host, the `apt` block:
   listed is never applied. An upgrade whose Origin and Label cannot be read is never
   applied automatically either.
 
+## Safety nets: snapshots and backups
+
+A risky apt change, every reboot and every container restart first take the host's
+safety net, named by `hypervisor.pre_risky`:
+
+- `"snapshot"`: a hypervisor snapshot named `autohotfix-<YYYYMMDD-HHMM>-<h8>`;
+- `"backup"`: a Proxmox backup to the guest's `backup_storage` (Proxmox only);
+- `"none"`, set explicitly: no net. A host with no `hypervisor` block waits for a person.
+
+Before it takes, prunes or reverts anything, autohotfix proves it is acting on the right
+guest: the hypervisor must find the configured guest id (on Proxmox also the configured
+`node` and `guest_type`), and one of its MAC addresses must equal one the host reports.
+Space is checked when the change is planned and again right before the take: a snapshot
+needs at least 2 GiB or 10% of the guest's disks free on each storage, a backup the sum of
+its disks. A take that fails or times out sends nothing to the host.
+
+**Retention and prune.** After each host's changes, a net is deleted once its change passed
+with every check and is older than `global.snapshot_retention_h` (default 24), or at once
+when it is incomplete. A net is kept while its change needs a person, its rollback failed,
+the host is held, or no result was recorded; each kept net is listed with its revert
+command. autohotfix's own apt rollback copies older than the retention period are
+deleted on hosts with no open hold and nothing waiting for a person.
+
+**Revert** is only ever run by a person, never by `run`:
+
+```sh
+autohotfix revert show  --state S --config-dir C --host web1 --snapshot autohotfix-20261124-0300-1a2b3c4d
+autohotfix revert apply --state S --config-dir C --host web1 --snapshot autohotfix-20261124-0300-1a2b3c4d \
+  --confirm autohotfix-20261124-0300-1a2b3c4d --by alice --reason "kernel broke the app" \
+  --secrets-dir D --known-hosts F --key K
+```
+
+Everything written on the guest since the snapshot is lost. The host is left held:
+verify it, then `autohotfix hold release`. Proxmox backups are restored by hand in Proxmox.
+
+### Hypervisor kinds
+
+Connections are listed in the top-level `hypervisors` list; a host names its guest in
+`host.hypervisor`.
+
+```json
+"hypervisors": [
+  {"id": "lab", "kind": "proxmox", "url": "https://pve1.example:8006",
+   "token_id": "autohotfix@pve!nets", "tls_fingerprint": "<64 hex digits>"}
+],
+"hosts": [{"id": "web1", "...": "...",
+  "hypervisor": {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1",
+                 "guest_type": "qemu", "pre_risky": "snapshot"}}]
+```
+
+- **Proxmox VE** (`proxmox`): snapshots, backups and container restarts over the API, with
+  the server certificate pinned by its SHA-256 fingerprint.
+- **VMware ESXi / vCenter** (`vmware`, guest `vm` = the VM's `instanceUuid`):
+  **experimental: tested against fakes only.** Snapshots only.
+- **Hyper-V** (`hyperv`, guest `vm` = the VM's `VMId`, reached over OpenSSH with PowerShell):
+  **experimental: tested against fakes only.** Checkpoints only.
+
+Least-privilege accounts:
+
+- Proxmox: an API token whose role has `VM.Audit`, `VM.Snapshot`, `VM.Snapshot.Rollback`,
+  `VM.Backup` and `VM.PowerMgmt` on the managed guests, and `Datastore.Audit` and
+  `Datastore.AllocateSpace` on the named storages only (for example `local-zfs`, `pbs1`),
+  plus `Sys.Audit`.
+- VMware: a role with the snapshot create, remove and revert privileges and the virtual
+  machine power privileges, on the managed VMs only, plus read-only access.
+- Hyper-V: a local user in the "Hyper-V Administrators" group, allowed to log in over
+  OpenSSH with a key; its host key must already be in the run's `--known-hosts` file.
+
+### `--secrets-dir`
+
+`run`, `reboot` and `revert apply` read the hypervisor credentials from files in the
+directory given by `--secrets-dir`, one per connection, named after its kind and id:
+
+```text
+D/proxmox-lab.token      the API token secret
+D/vmware-esx.password    the user's password
+D/hyperv-hv.key          the SSH private key
+```
+
+Each must be a regular file (not a symlink), mode `0600`, owned by the user that runs
+autohotfix; anything else is refused and the file is named, never its contents. Secrets
+never appear in the config, the ledger, command lines, logs or output. Without
+`--secrets-dir`, changes that need a net wait for a person.
+
+## Reboots
+
+A host gets ONE reboot row (tree and name `reboot`) when any of these is true: apt has
+packages that need a reboot (kernel, firmware, microcode, dkms), `/var/run/reboot-required`
+exists, the running kernel is not the newest installed, or a core service or pid 1 holds a
+deleted library.
+
+- A **Proxmox node** is never rebooted: the row says to migrate or shut down its guests and
+  gives the exact commands. A **Proxmox container** (`guest_type: "lxc"`) is restarted
+  through the API instead of rebooted; kernel packages inside a container are refused.
+- `host.reboot`: `"never"` refuses; `"ask"` waits for a person to run
+  `autohotfix reboot`; `"allowed"` reboots automatically, only inside the host's reboot
+  window (`windows.reboot`).
+- **Groups.** After every host pass, `run` picks ONE reboot group (`host.reboot_group`,
+  else the host itself): the one whose reboot row has waited longest, a row waiting 72 h or
+  more first. Up to `global.reboot_parallel` hosts of it (default 1) reboot one after
+  another, each verified before the next starts. A failure stops the group; the other
+  groups wait for a later run. A host whose change failed or was held earlier in the same
+  run is skipped. Each host's turn reads the kill switch, the breaker, its holds and its
+  reboot window again: a window that closed meanwhile waits for its next opening.
+- **The reboot.** The safety net; the pending reboot packages installed at their exact
+  versions (a failed install is rolled back and nothing reboots); `systemctl reboot`; up
+  to 900 s for the host to come back with a new boot id; then a check that the expected
+  kernel runs, `reboot-required` is gone, every service that was running runs again with
+  its ports and health checks, and no core service runs on deleted libraries.
+- **Fallback.** When a new kernel booted and that check fails, the previous kernel is
+  booted once through GRUB (`grub-reboot`) and checked again; the result is failed either
+  way and a person is asked. When a new kernel will boot and GRUB cannot boot the previous
+  one once, the reboot is not started: reboot that host by hand. A host that does not come
+  back within 900 s is held with its net kept, and the row names the revert command.
+- autohotfix never reboots or restarts the machine it runs on: a target with the same
+  `/etc/machine-id` must be rebooted by hand.
+- A reboot planned while apt only waits for its 3-hour cadence does not install packages
+  that apt has not yet planned, so a second reboot may follow once apt has planned them.
+
+A person can run the reboot now:
+
+```sh
+autohotfix reboot --config-dir C --state S --keys-dir K --known-hosts F --secrets-dir D \
+  --host web1 --by alice --reason "kernel security fix"
+```
+
+It runs the same checks for that one host, outside of groups, and also works for hosts
+with `reboot: "ask"` (`"never"` is refused). Outside the reboot window it refuses unless
+`--outside-window` is given; who, why and `--outside-window` are recorded with the change.
+Exit 0 when the reboot passed every check, 1 when it failed after it started, 2 when
+nothing was sent.
+
 ## License
 
 Copyright (C) 2026 GIGDATA LLC (d/b/a Lake Forest Computer)

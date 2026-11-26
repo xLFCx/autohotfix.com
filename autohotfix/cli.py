@@ -14,7 +14,8 @@ only and records `lane_<lane>_plan`. A rollback that is not proven also appends 
 `--allow-major`) need `--by` and `--reason` and are recorded in every row of the run as
 `waivers` (decision 0011; `_cli_args`). `hold list` prints the open holds as JSON;
 `hold release` records who released a hold and why (decision 0011).
-`run` (one scheduler pass over every approved host) lives in `_cli_run` / `engine/run.py`.
+`run` (one scheduler pass over every approved host) lives in `_cli_run` / `engine/run.py`;
+`reboot` (one host, a person) in `_cli_reboot`.
 
 Exit codes (decision 0021): 0 passed (or a successful --plan-only), 1 failed, 2 did_not_run.
 Any problem with arguments, config, host state or an unexpected exception is did_not_run
@@ -54,6 +55,7 @@ from autohotfix._cli_args import (
 )
 from autohotfix._cli_controls import add_parsers, kill_record, paused_reason, run_control
 from autohotfix._cli_explain import add_explain_parser, run_explain
+from autohotfix._cli_reboot import add_reboot_parser, run_reboot
 from autohotfix._cli_revert import add_revert_parser, run_revert
 from autohotfix._cli_review import add_review_parsers, run_review
 from autohotfix._cli_run import add_run_parser, run_cmd
@@ -139,6 +141,7 @@ def _parser() -> argparse.ArgumentParser:
     add_run_parser(sub, _Parser)
     add_explain_parser(sub, _Parser)
     add_revert_parser(sub, _Parser)  # decision 0027: a person only
+    add_reboot_parser(sub, _Parser)  # decision 0049 rule 10: a person only
     return p
 
 
@@ -290,6 +293,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_explain(a, _now(), _check_state)
     if a.cmd == "revert":
         return run_revert(a, _check_state)
+    if a.cmd == "reboot":
+        return run_reboot(a, _check_state)
     lane = _LANES[a.lane]
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")

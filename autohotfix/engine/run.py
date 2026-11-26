@@ -12,6 +12,8 @@ Order (each step's refusal is did_not_run with its reason; decision 0039 for eve
    (0032), and inside it pause / hold / needs-human, the plan (pip/npm, then apt and the
    stale-library scan: `_run_os`), `mark_seen`, ONE `place` per host (0029, 0030) and the changes.
    `needs_you` and `reboot_work` rows are not did_not_run.
+3b. The reboot phase (`_run_reboot`, decisions 0031, 0049): ONE reboot group, its hosts one
+   after another, each verified before the next; its rows replace the planned reboot rows.
 4. One `run_summary` row (host_id None): {outcome, reason, kill_switch, breaker, rows,
    changes}.
 
@@ -36,6 +38,7 @@ from autohotfix.engine._run_change import RunChange, RunState, tag_base
 from autohotfix.engine._run_host import host_row, run_host
 from autohotfix.engine._run_net import NetFns
 from autohotfix.engine._run_prune import PruneFns
+from autohotfix.engine._run_reboot import merge_rows, reboot_phase
 from autohotfix.engine._run_stale import StaleFns
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.schedule import RowPlan
@@ -161,6 +164,8 @@ def _run(ctx: RunCtx, store: Store) -> RunReport:
             rows.extend(run_host(ctx, cfg, h, store, st))
         except Exception as e:  # noqa: BLE001 - run_host catches its own; belt and braces
             rows.append(host_row(h.id, "did_not_run", f"unexpected error: {_exc(e)}"))
+    if st.reboot_needs:  # after every host pass (decision 0031)
+        rows = merge_rows(rows, reboot_phase(ctx, cfg, st.reboot_needs, store, st))
     outcome, reason = _verdict(rows, st, len(hosts))
     return _finish(store, st, outcome, reason, rows, None)
 

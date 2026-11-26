@@ -26,7 +26,11 @@ from autohotfix.target.runner import Runner, SshRunner
 
 
 def add_run_parser(sub, parser_class) -> None:
-    p = sub.add_parser("run", help="one guarded scheduler pass over every approved host")
+    add_run_args(sub.add_parser("run", help="one guarded scheduler pass over every approved host"))
+
+
+def add_run_args(p) -> None:
+    """The flags `run` and `reboot` (`_cli_reboot`) share."""
     p.add_argument("--config-dir", required=True, type=Path)
     p.add_argument("--state", required=True, type=Path)
     p.add_argument("--keys-dir", required=True, type=Path)

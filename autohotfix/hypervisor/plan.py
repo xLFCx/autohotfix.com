@@ -67,6 +67,9 @@ def _identity(guest: GuestFacts, target_macs: frozenset[str], host_id: str) -> s
     return f"guest {guest.ref} does not match host {host_id}: {why}"
 
 
+identity_problem = _identity  # 0048 rule 1 on its own: the container restart with no net
+
+
 def plan_net(
     hv: Hypervisor,
     backend_supports: frozenset[str],

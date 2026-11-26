@@ -133,30 +133,28 @@ def reboot_row(host: Host, need: RebootNeed, now: datetime) -> RowPlan:
     )
 
 
-def plan_reboot(ctx, cfg: Config, host: Host, store, st, runner, plan, now: datetime) -> None:
-    """Add the host's reboot row to its `HostPlan`. `plan.reboot_need` is set ONLY when the
-    row is `apply_in_window`: it is the hand-off to the reboot phase (decision 0031)."""
-
-    def row(status: Status, why: str) -> None:
-        plan.rows.append(_row(host, status, why))
-
+def read_need(ctx, cfg: Config, host: Host, store, st, runner, plan) -> RebootNeed | RowPlan | None:
+    """The host's need from the plan's apt and stale reasons and its boot facts; a RowPlan
+    when the reasons cannot be read or a needs-human blocks; None when nothing asks for a
+    reboot. Shared by the host pass and `autohotfix reboot` (`_cli_reboot`)."""
     if st.stop is not None:
-        return row("did_not_run", st.stop[1])
+        return _row(host, "did_not_run", st.stop[1])
     if plan.failed:  # the host's state is suspect: read nothing, hand nothing on (0015)
-        return row("did_not_run", "not read: an earlier preview on this host changed the target "
-                   "(decision 0015)")  # fmt: skip
+        return _row(host, "did_not_run", "not read: an earlier preview on this host changed "
+                    "the target (decision 0015)")  # fmt: skip
     try:
         nh = [n for n in open_needs_human(store) if n.host == host.id and n.tree == REBOOT]
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is open: no more writes
         st.stop = ("did_not_run", f"cannot read the needs-human list: {_exc(e)}")
-        return row("did_not_run", st.stop[1])
+        return _row(host, "did_not_run", st.stop[1])
     if nh:
         why = (
             f"open needs-human result {nh[-1].tag} since {nh[-1].at}: ack it first (decision 0023)"
         )
-        return row("needs_human", why)
+        return _row(host, "needs_human", why)
     if plan.apt is None and any(r.tree == "apt" and r.status == "did_not_run" for r in plan.rows):
-        return row("did_not_run", "apt could not be planned, so the reboot reasons are incomplete")
+        return _row(host, "did_not_run", "apt could not be planned, so the reboot reasons are "
+                    "incomplete")  # fmt: skip
     try:
         hv = hypervisor_for(cfg, host.id)
         lxc = hv is not None and hv[1].kind == "proxmox" and hv[0].guest_type == "lxc"
@@ -168,18 +166,32 @@ def plan_reboot(ctx, cfg: Config, host: Host, store, st, runner, plan, now: date
         else:
             pve = ctx.stale.pve_node(runner)
     except BootProbeFailed as e:
-        return row("did_not_run", f"boot facts: {e.reason} (decision 0021)")
+        return _row(host, "did_not_run", f"boot facts: {e.reason} (decision 0021)")
     except Exception as e:  # noqa: BLE001 - a read that did not complete: did_not_run
-        return row("did_not_run", f"cannot plan the reboot: {_exc(e)}")
+        return _row(host, "did_not_run", f"cannot plan the reboot: {_exc(e)}")
     pkgs = plan.apt.rows if plan.apt is not None else ()
     stale = [r for r in plan.rows if r.tree == STALE]
-    need = reboot_need(host, facts, pkgs, stale, pve, lxc)
-    if need is None:
+    return reboot_need(host, facts, pkgs, stale, pve, lxc)
+
+
+def plan_reboot(ctx, cfg: Config, host: Host, store, st, runner, plan, now: datetime) -> None:
+    """Add the host's reboot row to its `HostPlan`. `plan.reboot_need` is set ONLY when the
+    row is `apply_in_window`: it is the hand-off to the reboot phase (decision 0031). The
+    need's key (host, reboot, reboot) is marked seen, so the phase knows how long it has
+    waited (decisions 0030, 0049 rule 4); a row that could not read the need keeps it."""
+    got = read_need(ctx, cfg, host, store, st, runner, plan)
+    key = (host.id, REBOOT, REBOOT)
+    if isinstance(got, RowPlan):
+        plan.rows.append(got)
+        plan.carry_keys.add(key)  # no reading this run: keep the waiting-since (0030)
         return
-    planned = reboot_row(host, need, now)
+    if got is None:
+        return
+    plan.keys.append(key)
+    planned = reboot_row(host, got, now)
     plan.rows.append(planned)
     if planned.status == "apply_in_window":
-        plan.reboot_need = need
+        plan.reboot_need = got
 
 
 def _exc(e: BaseException) -> str:

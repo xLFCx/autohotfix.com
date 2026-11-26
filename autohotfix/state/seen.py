@@ -64,3 +64,13 @@ def seen_keys(store: Store, host_id: str) -> set[Key]:
     with store.transaction() as c:
         found = c.execute("SELECT tree, name FROM row_seen WHERE host_id = ?", (host_id,))
         return {(host_id, t, n) for t, n in found.fetchall()}
+
+
+def first_seen(store: Store, host_id: str) -> dict[Key, datetime]:
+    """The host's stored keys with their first_seen (read-only): the reboot phase orders its
+    groups by how long each reboot row has waited (decisions 0030, 0049 rule 4)."""
+    with store.transaction() as c:
+        found = c.execute(
+            "SELECT tree, name, first_seen FROM row_seen WHERE host_id = ?", (host_id,)
+        )
+        return {(host_id, t, n): datetime.fromisoformat(f) for t, n, f in found.fetchall()}

@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""`autohotfix reboot --host H --by --reason [--outside-window]` (decision 0049 rule 10, run
+by a person): the reboot phase's per-host path for one host, outside of groups. Exit codes
+0 / 1 / 2 (decision 0021). The fake reboot change and target of tests/engine/test_run_reboot.py;
+no host, no hypervisor, no network."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from autohotfix import _cli_run, cli
+from autohotfix.state.controls import KILL_SET
+from autohotfix.state.holds import HOLD
+from tests.engine.test_run import NOW, Env
+from tests.engine.test_run_reboot import Rig, T, _cfgdoc, _hostdoc, _res
+
+OUTSIDE = ("03:00", "05:00")  # NOW is 12:00 UTC
+
+
+@pytest.fixture
+def mk(tmp_path, monkeypatch):
+    made = {}
+
+    def make(doc, rig=None):
+        d = tmp_path / f"env{len(made)}"
+        d.mkdir()
+        e = Env(d, doc)
+        e.rig = rig or Rig()
+        real = _cli_run._ctx
+
+        def ctx(a):
+            base = e.ctx()
+            return replace(real(a), make_runner=lambda h, k, kh: T(h.id), now=lambda: NOW,
+                           fetchers=base.fetchers, apt=base.apt, stale=base.stale,
+                           prune=base.prune, reboot=e.rig.fns(), lock_timeout_s=0.0)  # fmt: skip
+
+        monkeypatch.setattr(_cli_run, "_ctx", ctx)
+        made[d] = e
+        return e
+
+    return make
+
+
+def _argv(e, *extra, by="op", reason="kernel fix"):
+    out = ["reboot", "--config-dir", str(e.cfg), "--state", str(e.state), "--keys-dir",
+           str(e.keys), "--known-hosts", str(e.tmp / "kh"), "--host", "web1"]  # fmt: skip
+    if by is not None:
+        out += ["--by", by]
+    if reason is not None:
+        out += ["--reason", reason]
+    return out + list(extra)
+
+
+def _out(capsys):
+    text = capsys.readouterr().out
+    assert text.count("\n") == 1
+    return json.loads(text)
+
+
+def test_reboot_cmd_refuses_outside_window(mk, capsys):
+    """decision 0049 rule 10: outside the reboot window the command refuses (exit 2) before
+    any host is contacted, and names --outside-window."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101, window=OUTSIDE)]))
+    assert cli.main(_argv(e)) == 2
+    assert e.rig.calls == [] and e.rows("change_started") == []
+    assert "--outside-window" in capsys.readouterr().err
+
+
+def test_reboot_cmd_outside_window_flag_recorded(mk, capsys):
+    """decisions 0011, 0049 rule 10: --outside-window runs the change now; the change rows
+    record it with --by and --reason."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101, window=OUTSIDE)]))
+    assert cli.main(_argv(e, "--outside-window")) == 0
+    out = _out(capsys)
+    assert out["outcome"] == "passed" and [c[0] for c in e.rig.calls] == ["web1"]
+    want = {"by": "op", "reason": "kernel fix", "outside_window": True}
+    (start,) = e.rows("change_started")
+    (ch,) = e.rows("change_reboot")
+    for row in (start, ch):
+        assert {k: row.payload["waivers"][k] for k in want} == want
+
+
+@pytest.mark.parametrize(("by", "reason"), [(None, "why"), ("op", None), ("", "why"),
+                                            ("op", "  ")])  # fmt: skip
+def test_reboot_cmd_requires_by_reason(mk, capsys, by, reason):
+    """decision 0011: --by and --reason are required and non-empty (exit 2, nothing runs)."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    with pytest.raises(SystemExit) as ex:
+        cli.main(_argv(e, by=by, reason=reason))
+    assert ex.value.code == 2 and e.rig.calls == []
+
+
+def test_reboot_cmd_never_refused_ask_allowed(mk, capsys):
+    """decision 0049 rule 3: `never` is refused (exit 2); `ask` is allowed (the command is
+    the ask)."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101, reboot="never")]))
+    assert cli.main(_argv(e)) == 2
+    assert e.rig.calls == [] and "reboot is never for this host" in capsys.readouterr().err
+    e2 = mk(_cfgdoc([_hostdoc("web1", 101, reboot="ask")]))
+    assert cli.main(_argv(e2)) == 0
+    assert [c[0] for c in e2.rig.calls] == ["web1"] and _out(capsys)["outcome"] == "passed"
+
+
+def test_reboot_cmd_honours_a_hold(mk, capsys):
+    """decision 0026: a held host is not rebooted, even by a person (exit 2)."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    e.append(HOLD, "web1", {"host": "web1", "tag": "t1", "reason": "verify first"})
+    assert cli.main(_argv(e)) == 2
+    out = _out(capsys)
+    assert e.rig.calls == [] and out["row"]["status"] == "held"
+
+
+def test_reboot_cmd_honours_kill_switch_and_needs_human(mk, capsys):
+    """decisions 0023, 0034: the kill switch and an open needs-human on tree reboot refuse."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    e.append(KILL_SET, None, {"by": "op", "reason": "incident"})
+    assert cli.main(_argv(e)) == 2
+    assert e.rig.calls == [] and _out(capsys)["row"]["status"] == "kill_switch"
+    e2 = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    e2.append("change_reboot", "web1", {"outcome": "failed", "mode": "apply", "tag": "t0",
+                                        "tree": "reboot"})  # fmt: skip
+    assert cli.main(_argv(e2)) == 2
+    assert e2.rig.calls == [] and _out(capsys)["row"]["status"] == "needs_human"
+
+
+def test_reboot_cmd_self_guard(mk, capsys):
+    """ruling P: the appliance's own host is needs_you, nothing sent (exit 2)."""
+    from tests.engine.test_run_reboot import _mid
+
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    e.rig.fns = lambda **k: Rig.fns(e.rig, mine=_mid("web1"))
+    assert cli.main(_argv(e)) == 2
+    out = _out(capsys)
+    assert e.rig.calls == [] and out["row"]["status"] == "needs_you"
+
+
+def test_reboot_cmd_failure_after_write_is_exit_1(mk, capsys):
+    """decision 0021: a reboot that failed after it started is exit 1."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]), Rig({"web1": _res("failed", True)}))
+    assert cli.main(_argv(e)) == 1
+    assert _out(capsys)["outcome"] == "failed"
+
+
+def test_reboot_cmd_nothing_to_do_is_refused(mk, capsys):
+    """decision 0049 rule 1: a host with no reboot reason is refused (exit 2)."""
+    from autohotfix.reboot.facts import BootFacts
+
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    calm = BootFacts("6.1.0-1-amd64", "boot-1", False, "6.1.0-1-amd64")
+    e.rig.fns = lambda **k: Rig.fns(e.rig, facts=calm)
+    assert cli.main(_argv(e)) == 2
+    assert e.rig.calls == [] and "nothing asks for a reboot" in _out(capsys)["row"]["why"]

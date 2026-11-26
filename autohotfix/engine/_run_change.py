@@ -207,7 +207,7 @@ def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_w
                 p["host_hold"] = True
                 p["hold_reason"] = why
                 p["_hold"] = {"host": host_id, "tag": tag, "reason": why}
-    p["waivers"] = WAIVERS
+    p["waivers"] = getattr(change, "waivers", WAIVERS)  # a person's reboot (_cli_reboot)
     hold = p.pop("_hold", None)
     if hold is not None and res is not None and (why := hold_why()):
         hold["reason"] = p["hold_reason"] = why
