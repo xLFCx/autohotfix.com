@@ -40,11 +40,12 @@ class RebootChange:
     apt: LaneResult | None = None
     net: object = None
     sent: bool = False
+    lane: str = LANE  # the Decision's reason (`restart_ct` for a container)
 
     def done(self, outcome, ran, *, rollback="not_needed", rsteps=(), refused=None,
              hold=False, before_write=False, pickups=(), needs_you=None) -> ChangeResult:  # fmt: skip
         changes = tuple(Change(a.up.qualified, a.up.old, a.up.new) for a in self.need.packages)
-        d = Decision("apply", LANE, None, changes)
+        d = Decision("apply", self.lane, None, changes)
         if self.apt is None:
             lane = LaneResult(outcome, ran, d, tuple(self.steps), (), (), write_sent=self.sent)
         else:
