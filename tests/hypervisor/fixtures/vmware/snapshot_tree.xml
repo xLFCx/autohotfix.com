@@ -9,6 +9,10 @@
     <objects>
       <obj type="VirtualMachine">42</obj>
       <propSet>
+        <name>runtime.connectionState</name>
+        <val xsi:type="VirtualMachineConnectionState">connected</val>
+      </propSet>
+      <propSet>
         <name>snapshot</name>
         <val xsi:type="VirtualMachineSnapshotInfo">
           <currentSnapshot type="VirtualMachineSnapshot">42-snapshot-2</currentSnapshot>

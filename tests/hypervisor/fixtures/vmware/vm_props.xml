@@ -53,7 +53,7 @@
           <VirtualMachineUsageOnDatastore>
             <datastore type="Datastore">datastore-11</datastore>
             <committed>53687091200</committed>
-            <uncommitted>0</uncommitted>
+            <uncommitted>10737418240</uncommitted>
             <unshared>53687091200</unshared>
           </VirtualMachineUsageOnDatastore>
           <VirtualMachineUsageOnDatastore>

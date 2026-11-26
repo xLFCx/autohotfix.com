@@ -51,6 +51,11 @@ def vm_uuid(hv: Hypervisor) -> str:
     return hv.vm
 
 
+def _payload(p: object) -> None:
+    if not isinstance(p, dict):
+        raise HvFailed("vmware net payload is not a mapping")
+
+
 class VmwareBackend:
     kind = "vmware"
     supports = frozenset({"snapshot"})
@@ -83,8 +88,8 @@ class VmwareBackend:
             running = props.power_state(p) == "poweredOn"
             usage = props.parse_usage(p.get("storage.perDatastoreUsage"))
             caps = tuple(
-                props.datastore_capacity(ds, committed, retrieve(s, ds, _DS_PATHS), dev)
-                for ds, committed in usage
+                props.datastore_capacity(ds, provisioned, retrieve(s, ds, _DS_PATHS), dev)
+                for ds, provisioned in usage
             )
         if dev.uncovered - {ds.value for ds, _ in usage}:
             # an independent/RDM disk on a datastore the usage list does not name
@@ -115,7 +120,7 @@ class VmwareBackend:
                 task = s.call("CreateSnapshot_Task", vm, name=name, description=description,
                               memory=False, quiesce=False)  # fmt: skip
                 self._ok(s, task, f"create snapshot {name}", CREATE_S, sleep, clock)
-                listed = props.find_snapshot(retrieve(s, vm, ["snapshot"]).get("snapshot"), name)
+                listed = self._snapshot(s, vm, name)
         except HvFailed as e:
             raise NetFailed(e.why, taken) from None
         if listed is None:
@@ -132,9 +137,16 @@ class VmwareBackend:
         return (name.text or "").strip()
 
     def _snapshot(self, s: VimSession, vm: MoRef, ref: str) -> MoRef | None:
-        return props.find_snapshot(retrieve(s, vm, ["snapshot"]).get("snapshot"), ref)
+        """The snapshot by name. An unset tree means "no snapshots" only on a connected VM: an
+        inaccessible or orphaned one has `snapshot` unset while its snapshots exist on disk."""
+        p = retrieve(s, vm, ["runtime.connectionState", "snapshot"])
+        state = props.connection_state(p)
+        if state != "connected":
+            raise HvFailed(f"vmware VM {vm.value} is {state}; its snapshot list cannot be trusted")
+        return props.find_snapshot(p.get("snapshot"), ref)
 
     def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
+        _payload(payload)
         if payload.get("kind") != "snapshot":
             raise HvFailed(f"vmware cannot delete a {payload.get('kind')!r} net")
         ref = snapshot_name(payload.get("ref"))
@@ -148,6 +160,7 @@ class VmwareBackend:
             self._ok(s, task, f"remove snapshot {ref}", REMOVE_S, sleep, clock)
 
     def revert(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
+        _payload(payload)
         if payload.get("kind") != "snapshot":
             raise HvFailed(f"vmware can only revert a snapshot net, not {payload.get('kind')!r}")
         ref = snapshot_name(payload.get("ref"))

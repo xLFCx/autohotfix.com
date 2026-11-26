@@ -33,8 +33,8 @@ def hv(vm=UUID, pre="snapshot"):
     return Hypervisor("vmware", "esx1", None, None, None, pre, None, vm)
 
 
-def ds(name, free=200 * GIB, accessible="true"):
-    return props("x", "Datastore", summary__name=name, summary__freeSpace=str(free),
+def ds(name, free=200 * GIB, accessible="true", obj="datastore-11"):
+    return props(obj, "Datastore", summary__name=name, summary__freeSpace=str(free),
                  summary__accessible=accessible)  # fmt: skip
 
 
@@ -42,11 +42,16 @@ def power(state):
     return props("42", "VirtualMachine", runtime__powerState=state)
 
 
+def conn(state="connected"):
+    """The VM with no `snapshot` property set, in the given connection state."""
+    return props("42", "VirtualMachine", runtime__connectionState=state)
+
+
 def be(vm_props=None, find=VM, **extra):
     objs = {
         "42": vm_props if vm_props is not None else fixture("vm_props.xml"),
         "datastore-11": ds("datastore1"),
-        "datastore-12": ds("datastore2", 30 * GIB),
+        "datastore-12": ds("datastore2", 30 * GIB, obj="datastore-12"),
         "task-1": task_state("success"),
     }
     objs.update(extra.pop("objs", {}))
@@ -118,7 +123,7 @@ def test_macs_and_capacity_from_properties():
     assert (d1.where, d1.free, d1.need_snapshot, d1.snapshot_ok) == (
         "datastore1",
         200 * GIB,
-        need_snapshot(50 * GIB),
+        need_snapshot(60 * GIB),  # provisioned: 50 GiB committed + 10 GiB uncommitted
         True,
     )
     assert (d2.where, d2.free, d2.need_snapshot) == ("datastore2", 30 * GIB, 2 * GIB)
@@ -127,7 +132,9 @@ def test_macs_and_capacity_from_properties():
     small = be(objs={"datastore-11": ds("datastore1", 1 * GIB)})[0].guest(hv())
     why = plan_net(hv(), b.supports, small, frozenset({"00:50:56:ab:cd:01"}), host_id="w").why
     assert why.startswith("not enough space on datastore1: 1.0 GiB free")
-    off = be(objs={"datastore-12": ds("datastore2", accessible="false")})[0].guest(hv())
+    off = be(objs={"datastore-12": ds("datastore2", accessible="false", obj="datastore-12")})[
+        0
+    ].guest(hv())
     assert off.capacity[1].why == "datastore datastore2 is not accessible"
 
 
@@ -202,7 +209,7 @@ def test_create_remove_revert_snapshot_tasks():
     i = f.methods().index("RemoveSnapshot_Task")
     assert f.calls[i]["this"] == ("VirtualMachineSnapshot", "42-snapshot-2")
     assert f.arg(i, "removeChildren") == "false"
-    b, f = be(objs={"42": power("poweredOn")})  # no `snapshot` property: already gone
+    b, f = be(objs={"42": conn()})  # connected, no `snapshot` property: already gone
     b.delete(hv(), SNAP, nosleep, clock)
     assert "RemoveSnapshot_Task" not in f.methods()
 
@@ -216,7 +223,7 @@ def test_create_remove_revert_snapshot_tasks():
         b, f = be(objs={"42": [power(before), tree, power(after)]})
         b.revert(hv(), SNAP, nosleep, clock)
         assert "PowerOnVM_Task" not in f.methods()
-    b, f = be(objs={"42": [power("poweredOn"), power("poweredOn")]})
+    b, f = be(objs={"42": [power("poweredOn"), conn()]})
     with pytest.raises(HvFailed, match="not found"):
         b.revert(hv(), SNAP, nosleep, clock)
     assert "RevertToSnapshot_Task" not in f.methods()
@@ -225,6 +232,47 @@ def test_create_remove_revert_snapshot_tasks():
         b.revert(hv(), {"kind": "backup", "ref": NAME}, nosleep, clock)
     with pytest.raises(HvFailed, match="not supported"):
         b.restart_container(hv(), nosleep, clock)
+    assert f.calls == []
+
+
+def test_absent_snapshot_tree_needs_a_connected_vm():
+    """decision 0048: an unset or unreadable snapshot list is trusted only on a connected VM."""
+    for state in ("inaccessible", "orphaned", "disconnected", "invalid"):
+        b, f = be(objs={"42": conn(state)})
+        with pytest.raises(HvFailed, match=f"is {state}"):
+            b.delete(hv(), SNAP, nosleep, clock)
+        assert "RemoveSnapshot_Task" not in f.methods()
+        b, f = be(objs={"42": [power("poweredOn"), conn(state)]})
+        with pytest.raises(HvFailed, match=f"is {state}"):
+            b.revert(hv(), SNAP, nosleep, clock)
+        b, _ = be(objs={"42": [fixture("vm_props.xml"), conn(state)]})
+        with pytest.raises(NetFailed, match=f"is {state}") as e:
+            b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
+        assert e.value.taken.incomplete
+    b, f = be(objs={"42": power("poweredOn")})  # no connectionState at all
+    with pytest.raises(HvFailed, match="connection state"):
+        b.delete(hv(), SNAP, nosleep, clock)
+    missing = reply(
+        "RetrievePropertiesEx",
+        '<returnval><objects><obj type="VirtualMachine">42</obj><propSet>'
+        "<name>runtime.connectionState</name><val>connected</val></propSet><missingSet>"
+        "<path>snapshot</path><fault><localizedMessage>denied</localizedMessage></fault>"
+        "</missingSet></objects></returnval>",
+    )
+    b, f = be(objs={"42": missing})
+    with pytest.raises(HvFailed, match="could not read snapshot"):
+        b.delete(hv(), SNAP, nosleep, clock)
+    assert "RemoveSnapshot_Task" not in f.methods()
+
+
+def test_non_dict_payload_is_hvfailed():
+    """decision 0048: a malformed ledger payload is HvFailed, never AttributeError."""
+    b, f = be()
+    for bad in (None, "snapshot", [SNAP]):
+        with pytest.raises(HvFailed, match="payload"):
+            b.delete(hv(), bad, nosleep, clock)
+        with pytest.raises(HvFailed, match="payload"):
+            b.revert(hv(), bad, nosleep, clock)
     assert f.calls == []
 
 
@@ -261,7 +309,7 @@ def test_task_error_and_deadline():
     with pytest.raises(NetFailed, match="deadline") as e:
         b.take(hv(), "snapshot", NAME, "d", c.sleep, c)
     assert e.value.taken == incomplete and c.t == 600.0
-    b, _ = be(objs={"42": [pre, power("poweredOn")]})  # task ok, snapshot not listed
+    b, _ = be(objs={"42": [pre, conn()]})  # task ok, snapshot not listed
     with pytest.raises(NetFailed, match="not in the snapshot list") as e:
         b.take(hv(), "snapshot", NAME, "d", nosleep, clock)
     assert e.value.taken == incomplete

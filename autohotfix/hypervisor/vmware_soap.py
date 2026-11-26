@@ -21,8 +21,8 @@ NS_XSI = "http://www.w3.org/2001/XMLSchema-instance"
 SOAP_ACTION = "urn:vim25/7.0"
 POLL_S = 2.0
 _COOKIE = re.compile(r"vmware_soap_session=([^;\s]+)")
-# XML 1.0 cannot carry these at all; refuse rather than send a malformed envelope.
-_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+# XML 1.0 cannot carry these at all (nor UTF-8 a lone surrogate); refuse rather than send a malformed envelope.
+_NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _TASK_STATES = frozenset({"queued", "running", "success", "error"})
 
 ET.register_namespace("soapenv", NS_SOAP)
@@ -196,7 +196,20 @@ def retrieve(s: VimSession, obj: MoRef, paths: list[str]) -> dict[str, ET.Elemen
     reply = s.call("RetrievePropertiesEx", s.property_collector, specSet=spec, options={})
     out: dict[str, ET.Element] = {}
     rv = kid(reply, "returnval")
-    for objects in kids(rv, "objects") if rv is not None else []:
+    if rv is None:
+        return out
+    if kid(rv, "token") is not None:
+        raise HvFailed("vmware returned a paged property result for one object")
+    objs = kids(rv, "objects")
+    if len(objs) > 1:
+        raise HvFailed("vmware returned properties for more than one object")
+    for objects in objs:
+        if moref(kid(objects, "obj")) != obj:
+            raise HvFailed(f"vmware returned properties of another object than {obj.value}")
+        for m in kids(objects, "missingSet"):  # a property the server could not read
+            path = text(m, "path")
+            if path in paths:
+                raise HvFailed(f"vmware could not read {path} of {obj.value}")
         for p in kids(objects, "propSet"):
             name, val = text(p, "name"), kid(p, "val")
             if name in paths and val is not None:

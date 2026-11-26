@@ -54,8 +54,8 @@ def task(value: str) -> str:
     return f'<returnval type="Task">{value}</returnval>'
 
 
-def task_state(state: str, msg: str = "") -> bytes:
-    out = props("t", "Task", info__state=state)
+def task_state(state: str, msg: str = "", obj: str = "task-1") -> bytes:
+    out = props(obj, "Task", info__state=state)
     if msg:
         out = out.replace(
             b"</objects>",
@@ -66,17 +66,57 @@ def task_state(state: str, msg: str = "") -> bytes:
     return out
 
 
+# The xsd sequence of every request element sent (vim25 WSDL). hostd/vpxd deserialize strictly
+# in this order, so the fake checks EVERY request against it.
+WSDL_ORDER = {
+    "RetrieveServiceContent": ["_this"],
+    "Login": ["_this", "userName", "password", "locale"],
+    "Logout": ["_this"],
+    "FindByUuid": ["_this", "datacenter", "uuid", "vmSearch", "instanceUuid"],
+    "RetrievePropertiesEx": ["_this", "specSet", "options"],
+    "CreateSnapshot_Task": ["_this", "name", "description", "memory", "quiesce"],
+    "RemoveSnapshot_Task": ["_this", "removeChildren", "consolidate"],
+    "RevertToSnapshot_Task": ["_this", "host", "suppressPowerOn"],
+    "PowerOnVM_Task": ["_this", "host"],
+}
+NESTED_ORDER = {  # by element name inside a request
+    "specSet": ["propSet", "objectSet", "reportMissingObjectsInResults"],  # PropertyFilterSpec
+    "propSet": ["type", "all", "pathSet"],  # PropertySpec
+    "objectSet": ["obj", "skip", "selectSet"],  # ObjectSpec
+    "options": ["maxObjects"],  # RetrieveOptions
+}
+
+
+def check_order(el: ET.Element, order: list[str], where: str) -> None:
+    """The child local names must be an in-order subsequence of `order` (repeats allowed)."""
+    at = 0
+    for c in el:
+        name = c.tag.rsplit("}", 1)[-1]
+        assert name in order, f"{where}: unexpected element {name}"
+        i = order.index(name)
+        assert i >= at, f"{where}: {name} is out of xsd order {order}"
+        at = i
+        if name in NESTED_ORDER:
+            check_order(c, NESTED_ORDER[name], name)
+
+
 class FakeHttps:
+    """mode "hostd": the FIRST reply sets the session cookie and Login authenticates it (ESXi).
+    mode "vcenter": Login sets the cookie. Calls other than the first two need the session."""
+
     kind = "vmware"
 
-    def __init__(self, routes: dict) -> None:
+    def __init__(self, routes: dict, mode: str = "hostd") -> None:
         self.routes = dict(routes)
         self.calls: list[dict] = []
+        self.mode, self.issued, self.authed = mode, False, False
 
     def request(self, method, path, headers, body):
         root = ET.fromstring(body)
         call = next(iter(root.find(f"{{{SOAP}}}Body")))
         name = call.tag.rsplit("}", 1)[-1]
+        assert name in WSDL_ORDER, f"no WSDL order recorded for {name}"
+        check_order(call, WSDL_ORDER[name], name)
         this = call.find("{urn:vim25}_this")
         self.calls.append(
             {
@@ -88,6 +128,9 @@ class FakeHttps:
                 "el": call,
             }
         )
+        sent = headers.get("Cookie") == f"vmware_soap_session={COOKIE}"
+        if name not in ("RetrieveServiceContent", "Login") and not (self.authed and sent):
+            return fault("The session is not authenticated.")
         key = (name, this.text) if (name, this.text) in self.routes else name
         v = self.routes[key]
         if callable(v):
@@ -98,8 +141,15 @@ class FakeHttps:
             raise v
         status, raw = v if isinstance(v, tuple) else (200, v)
         hdrs = {}
+        cookie = f"vmware_soap_session={COOKIE}; Path=/; HttpOnly; Secure;"
+        if self.mode == "hostd" and not self.issued:
+            hdrs["set-cookie"], self.issued = cookie, True
         if name == "Login" and status == 200:
-            hdrs["set-cookie"] = f"vmware_soap_session={COOKIE}; Path=/; HttpOnly; Secure;"
+            if self.mode == "vcenter":
+                hdrs["set-cookie"] = cookie
+                self.authed = True
+            else:
+                self.authed = sent  # Login authenticates the session the first reply opened
         return status, hdrs, raw
 
     def methods(self) -> list[str]:

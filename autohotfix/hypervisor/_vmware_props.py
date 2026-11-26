@@ -63,22 +63,28 @@ def parse_devices(val: ET.Element | None) -> Devices:
 
 
 def parse_usage(val: ET.Element | None) -> list[tuple[MoRef, int]]:
-    """storage.perDatastoreUsage as [(datastore, committed bytes)], in the server's order."""
+    """storage.perDatastoreUsage as [(datastore, provisioned bytes)], in the server's order.
+
+    Provisioned = committed + uncommitted: parity with Proxmox's provisioned `size=`, and
+    conservative for a thin disk that may still grow.
+    """
     if val is None:
         return []
     out = []
     for u in val:
-        out.append((moref(kid(u, "datastore")), _int(text(u, "committed"), "committed size")))
+        used = _int(text(u, "committed"), "committed size")
+        more = _int(text(u, "uncommitted"), "uncommitted size")
+        out.append((moref(kid(u, "datastore")), used + more))
     return out
 
 
 def datastore_capacity(
-    ds: MoRef, committed: int, props: dict[str, ET.Element], dev: Devices
+    ds: MoRef, provisioned: int, props: dict[str, ET.Element], dev: Devices
 ) -> Capacity:
     name = (props["summary.name"].text or "").strip() if "summary.name" in props else ""
     if not name:
         raise HvFailed(f"vmware returned no name for datastore {ds.value}")
-    need = need_snapshot(committed)
+    need = need_snapshot(provisioned)
     if dev.uncovered_unknown or ds.value in dev.uncovered:
         return Capacity(name, 0, need, False, UNCOVERED)
     acc = props.get("summary.accessible")
@@ -102,6 +108,14 @@ def config_datastore(props: dict[str, ET.Element]) -> str | None:
     val = props.get("config.files.vmPathName")
     m = _DS_PATH.match((val.text or "").strip()) if val is not None else None
     return m.group(1) if m else None
+
+
+def connection_state(props: dict[str, ET.Element]) -> str:
+    val = props.get("runtime.connectionState")
+    state = (val.text or "").strip() if val is not None else ""
+    if not state:
+        raise HvFailed("vmware returned an unreadable connection state")
+    return state
 
 
 def find_snapshot(val: ET.Element | None, name: str) -> MoRef | None:

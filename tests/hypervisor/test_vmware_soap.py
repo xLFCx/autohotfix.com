@@ -30,8 +30,8 @@ PASSWORD = "s3cr3t-<pw>&\"'"
 TASK = MoRef("Task", "task-7")
 
 
-def session(routes):
-    f = FakeHttps({**base_routes(), **routes})
+def session(routes, mode="hostd"):
+    f = FakeHttps({**base_routes(), **routes}, mode)
     return VimSession(f, "ahf@vsphere.local", PASSWORD), f
 
 
@@ -47,6 +47,33 @@ def test_soap_values_are_escaped():
     with pytest.raises(HvFailed, match="XML cannot carry") as e:
         envelope("Login", MoRef("SessionManager", "s"), {"password": "x\x00y"})
     assert "x\x00y" not in str(e.value)
+    for lone in ("\ud800", "a\udfffb"):
+        with pytest.raises(HvFailed, match="XML cannot carry"):
+            envelope("CreateSnapshot_Task", MoRef("VirtualMachine", "42"), {"description": lone})
+
+
+def test_fake_rejects_out_of_order_elements():
+    """decision 0051: the fake enforces the vim25 xsd sequence, so every test checks the order."""
+    f = FakeHttps(base_routes())
+    swapped = envelope(
+        "CreateSnapshot_Task", MoRef("VirtualMachine", "42"), {"description": "d", "name": "n"}
+    )
+    with pytest.raises(AssertionError, match="out of xsd order"):
+        f.request("POST", "/sdk", {}, swapped)
+    nested = envelope(
+        "RetrievePropertiesEx",
+        MoRef("PropertyCollector", "pc"),
+        {"specSet": {"objectSet": {"obj": MoRef("VirtualMachine", "42")}, "propSet": {}}},
+    )
+    with pytest.raises(AssertionError, match="out of xsd order"):
+        f.request("POST", "/sdk", {}, nested)
+    inner = envelope(
+        "RetrievePropertiesEx",
+        MoRef("PropertyCollector", "pc"),
+        {"specSet": {"propSet": {"pathSet": "a", "type": "VirtualMachine"}}},
+    )
+    with pytest.raises(AssertionError, match="out of xsd order"):
+        f.request("POST", "/sdk", {}, inner)
 
 
 def test_login_logout_and_cookie():
@@ -63,16 +90,26 @@ def test_login_logout_and_cookie():
     for c in f.calls:
         assert c["http"] == ("POST", "/sdk")
         assert c["headers"]["SOAPAction"] == "urn:vim25/7.0"
-    assert "Cookie" not in f.calls[1]["headers"]
-    assert f.calls[2]["headers"]["Cookie"] == f"vmware_soap_session={COOKIE}"
+    cookie = f"vmware_soap_session={COOKIE}"
+    assert "Cookie" not in f.calls[0]["headers"]  # hostd: the first reply opens the session
+    assert f.calls[1]["headers"]["Cookie"] == cookie and f.calls[2]["headers"]["Cookie"] == cookie
     assert s._cookie is None and s._password == ""  # nothing kept after the use
     with pytest.raises(HvFailed, match="logs in once"):
         s.__enter__()
 
 
+def test_login_vcenter_style_cookie():
+    """decision 0051: a vCenter-style server sets the cookie on Login; later calls carry it."""
+    s, f = session({"RetrievePropertiesEx": task_state("success", obj="task-7")}, "vcenter")
+    with s:
+        assert wait_vim_task(s, TASK, 600, lambda _: None, lambda: 0.0)
+    assert "Cookie" not in f.calls[1]["headers"]
+    assert f.calls[2]["headers"]["Cookie"] == f"vmware_soap_session={COOKIE}"
+
+
 def test_login_without_cookie_and_logout_failure():
     """decision 0051: no cookie is a failed login; a failed Logout does not mask the outcome."""
-    f = FakeHttps({**base_routes()})
+    f = FakeHttps({**base_routes()}, "vcenter")
     real = f.request
 
     def no_cookie(*a):
@@ -126,6 +163,28 @@ def test_retrieve_properties_shape():
     assert f.calls[2]["this"] == ("PropertyCollector", "ha-property-collector")
 
 
+VM42 = MoRef("VirtualMachine", "42")
+
+
+def _rp(inner):
+    return reply("RetrievePropertiesEx", f"<returnval>{inner}</returnval>")
+
+
+def test_retrieve_fails_closed_on_missing_token_and_wrong_object():
+    """decision 0051: a missingSet path, a paged reply or another object's data is HvFailed."""
+    missing = _rp(
+        '<objects><obj type="VirtualMachine">42</obj><missingSet><path>snapshot</path>'
+        '<fault><fault xsi:type="NoPermission"/><localizedMessage>denied</localizedMessage>'
+        "</fault></missingSet></objects>"
+    )
+    paged = _rp('<token>1</token><objects><obj type="VirtualMachine">42</obj></objects>')
+    other = _rp('<objects><obj type="VirtualMachine">43</obj></objects>')
+    for raw, why in ((missing, "could not read snapshot"), (paged, "paged"), (other, "another")):
+        s, _ = session({"RetrievePropertiesEx": raw})
+        with s, pytest.raises(HvFailed, match=why):
+            retrieve(s, VM42, ["snapshot"])
+
+
 class Clock:
     def __init__(self):
         self.t, self.slept = 0.0, []
@@ -144,25 +203,27 @@ def test_task_error_and_deadline():
     s, _ = session(
         {
             "RetrievePropertiesEx": [
-                task_state("queued"),
-                task_state("running"),
-                task_state("success"),
+                task_state("queued", obj="task-7"),
+                task_state("running", obj="task-7"),
+                task_state("success", obj="task-7"),
             ]
         }
     )
     with s:
         assert wait_vim_task(s, TASK, 600, c.sleep, c) is True
     assert c.slept == [POLL_S, POLL_S] and POLL_S == 2.0
-    s, _ = session({"RetrievePropertiesEx": task_state("error", "Insufficient disk space")})
+    s, _ = session(
+        {"RetrievePropertiesEx": task_state("error", "Insufficient disk space", "task-7")}
+    )
     with s:
         assert wait_vim_task_why(s, TASK, 600, c.sleep, c) == (False, "Insufficient disk space")
         assert wait_vim_task(s, TASK, 600, c.sleep, c) is False
     c = Clock()
-    s, _ = session({"RetrievePropertiesEx": task_state("running")})
+    s, _ = session({"RetrievePropertiesEx": task_state("running", obj="task-7")})
     with s, pytest.raises(HvFailed, match="did not finish before the deadline"):
         wait_vim_task(s, TASK, 10, c.sleep, c)
     assert c.t == 10.0
-    s, _ = session({"RetrievePropertiesEx": task_state("weird")})
+    s, _ = session({"RetrievePropertiesEx": task_state("weird", obj="task-7")})
     with s, pytest.raises(HvFailed, match="unreadable task state"):
         wait_vim_task(s, TASK, 10, c.sleep, c)
     s, _ = session({})
