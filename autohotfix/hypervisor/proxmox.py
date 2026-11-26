@@ -2,10 +2,14 @@
 # Copyright (C) 2026 GIGDATA LLC
 """The Proxmox VE backend: snapshot, backup, revert, container restart (decisions 0048, 0051).
 
-Net refs: a snapshot is ref=<snapshot name>, where=<node>; a backup is ref=<volid>, where=<storage>.
+Net refs: a snapshot is ref=<snapshot name>, where=<node>. A backup is ref=<volid>, where=<storage>,
+or ref="notes:<description>" when its volid is unknown (see _proxmox_backup). Every name and id is
+checked (_proxmox_names) before any call.
 """
 
 from autohotfix.config.model import Hypervisor
+from autohotfix.hypervisor import _proxmox_backup as backup
+from autohotfix.hypervisor import _proxmox_names as names
 from autohotfix.hypervisor._proxmox_disks import (
     backup_capacity,
     parse_disks,
@@ -23,7 +27,7 @@ from autohotfix.hypervisor.base import (
 )
 from autohotfix.hypervisor.proxmox_api import PveApi, pve_path, wait_pve_task
 
-SNAPSHOT_S, BACKUP_S, OTHER_S = 600, 3600, 600
+SNAPSHOT_S, OTHER_S = 600, 600
 
 
 class ProxmoxBackend:
@@ -49,6 +53,8 @@ class ProxmoxBackend:
 
     def guest(self, hv: Hypervisor) -> GuestFacts:
         rows = self._api.get(pve_path("cluster", "resources"), type="vm")
+        if not isinstance(rows, list):
+            raise HvFailed("proxmox returned an unreadable guest list")
         row = next((r for r in rows if isinstance(r, dict) and r.get("vmid") == hv.vmid), None)
         if row is None:
             raise GuestMismatch(f"guest {hv.vmid} not found")
@@ -75,96 +81,70 @@ class ProxmoxBackend:
     def take(
         self, hv: Hypervisor, kind: str, name: str, description: str, sleep: Sleep, clock: Clock
     ) -> NetTaken:
-        if kind == "snapshot":
-            return self._take_snapshot(hv, name, description, sleep, clock)
+        try:
+            if kind == "snapshot":
+                names.snapshot_name(name)
+                names.node_name(hv.node)
+            elif kind == "backup":
+                names.notes(description)
+                names.storage_id(hv.backup_storage)
+            else:
+                raise HvFailed(f"proxmox cannot take a {kind}")
+        except HvFailed as e:
+            raise NetFailed(e.why) from None
         if kind == "backup":
-            return self._take_backup(hv, description, sleep, clock)
-        raise NetFailed(f"proxmox cannot take a {kind}")
+            return backup.take_backup(self._api, hv, description, sleep, clock)
+        return self._take_snapshot(hv, name, description, sleep, clock)
 
     def _take_snapshot(self, hv, name, description, sleep, clock) -> NetTaken:
         params = {"snapname": name, "description": description}
         if hv.guest_type == "qemu":
             params["vmstate"] = 0
-        try:
-            upid = self._api.post(self._guest_path(hv, "snapshot"), **params)
-        except HvFailed as e:
-            raise NetFailed(e.why) from None
+        # From the POST on, the request may have been accepted: every failure is incomplete.
         taken = NetTaken("snapshot", name, str(hv.node), True)
         try:
-            ok = self._wait(hv, upid, SNAPSHOT_S, sleep, clock)
+            upid = self._api.post(self._guest_path(hv, "snapshot"), **params)
+            if not self._wait(hv, upid, SNAPSHOT_S, sleep, clock):
+                raise HvFailed(f"proxmox snapshot task failed for {name}")
+            listed = name in self._snapshot_names(hv)
         except HvFailed as e:
             raise NetFailed(e.why, taken) from None
-        if not ok:
-            raise NetFailed(f"proxmox snapshot task failed for {name}")
-        if name not in self._snapshot_names(hv):
-            raise NetFailed(f"snapshot {name} is not in the snapshot list after the task")
+        if not listed:
+            raise NetFailed(f"snapshot {name} is not in the snapshot list after the task", taken)
         return NetTaken("snapshot", name, str(hv.node), False)
 
     def _snapshot_names(self, hv: Hypervisor) -> set[str]:
         rows = self._api.get(self._guest_path(hv, "snapshot"))
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise HvFailed("proxmox returned an unreadable snapshot list")
         return {
-            r["name"]
-            for r in rows
-            if isinstance(r, dict) and r.get("name") not in (None, "current")
+            r["name"] for r in rows if isinstance(r.get("name"), str) and r["name"] != "current"
         }
 
-    def _take_backup(self, hv, description, sleep, clock) -> NetTaken:
-        storage = hv.backup_storage
-        if not storage:
-            raise NetFailed("no backup_storage configured")
-        start = clock()
-        try:
-            upid = self._api.post(
-                pve_path("nodes", hv.node, "vzdump"),
-                vmid=hv.vmid,
-                storage=storage,
-                mode="snapshot",
-                compress="zstd",
-                **{"notes-template": description},
-            )
-        except HvFailed as e:
-            raise NetFailed(e.why) from None
-        try:
-            ok = self._wait(hv, upid, BACKUP_S, sleep, clock)
-        except HvFailed as e:
-            raise NetFailed(e.why, NetTaken("backup", "", storage, True)) from None
-        if not ok:
-            raise NetFailed("proxmox backup task failed")
-        try:
-            rows = self._api.get(
-                pve_path("nodes", hv.node, "storage", storage, "content"),
-                content="backup",
-                vmid=hv.vmid,
-            )
-        except HvFailed as e:
-            raise NetFailed(e.why) from None
-        fresh = [
-            r for r in rows if isinstance(r, dict) and r.get("ctime", 0) >= start and r.get("volid")
-        ]
-        if not fresh:
-            raise NetFailed(
-                f"backup finished but no new backup of {hv.vmid} is listed on {storage}"
-            )
-        newest = max(fresh, key=lambda r: r["ctime"])
-        return NetTaken("backup", newest["volid"], storage, False)
-
     def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
-        ref = str(payload["ref"])
-        if payload.get("kind") == "backup":
-            storage = str(payload["where"])
-            out = self._api.delete(pve_path("nodes", hv.node, "storage", storage, "content", ref))
-            if isinstance(out, str) and out.startswith("UPID:"):
-                self._wait_ok(hv, out, f"delete backup {ref}", OTHER_S, sleep, clock)
+        kind = payload.get("kind")
+        if kind == "backup":
+            backup.delete_backup(self._api, hv, payload, sleep, clock)
             return
+        if kind != "snapshot":
+            raise HvFailed(f"proxmox cannot delete a {kind!r} net")
+        ref = names.snapshot_name(payload.get("ref"))
+        names.node_name(payload.get("where"))
         if ref not in self._snapshot_names(hv):
             return  # already gone: a retried prune must not fail forever
         upid = self._api.delete(self._guest_path(hv, "snapshot", ref))
         self._wait_ok(hv, upid, f"delete snapshot {ref}", OTHER_S, sleep, clock)
 
     def revert(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
-        ref = str(payload["ref"])
+        if payload.get("kind") == "backup":
+            raise HvFailed(f"restore {payload.get('ref')} from Proxmox")
+        ref = names.snapshot_name(payload.get("ref"))
+        names.node_name(payload.get("where"))
         status = self._api.get(self._guest_path(hv, "status", "current"))
-        running = isinstance(status, dict) and status.get("status") == "running"
+        state = status.get("status") if isinstance(status, dict) else None
+        if state not in ("running", "stopped"):
+            raise HvFailed("proxmox returned an unreadable guest status")
+        running = state == "running"
         params = {"start": 1} if running and hv.guest_type == "qemu" else {}
         upid = self._api.post(self._guest_path(hv, "snapshot", ref, "rollback"), **params)
         self._wait_ok(hv, upid, f"rollback to {ref}", OTHER_S, sleep, clock)

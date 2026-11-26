@@ -23,6 +23,7 @@ class Disk:
     storage: str
     volume: str
     size: int
+    passthrough: bool = False
 
 
 def parse_size(text: str) -> int:
@@ -41,10 +42,15 @@ def parse_disks(cfg: dict, guest_type: str) -> list[Disk]:
         if not pat.fullmatch(key) or not isinstance(val, str):
             continue
         first, *opts = val.split(",")
-        if first == "none" or ":" not in first or "media=cdrom" in opts:
+        if first == "none" or "media=cdrom" in opts:
+            continue
+        size = next((parse_size(o[5:]) for o in opts if o.startswith("size=")), 0)
+        if first.startswith("/") and guest_type == "qemu":  # a passthrough device
+            out.append(Disk(key, first, first, size, True))
+            continue
+        if ":" not in first:
             continue
         storage, volume = first.split(":", 1)
-        size = next((parse_size(o[5:]) for o in opts if o.startswith("size=")), 0)
         out.append(Disk(key, storage, volume, size))
     return out
 
@@ -75,6 +81,17 @@ def _not_capable(disk: Disk, stype: str) -> str:
     )
 
 
+def _int(v: object) -> int:
+    try:
+        return int(v)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        raise HvFailed("proxmox returned a non-numeric storage field") from None
+
+
+def _active(st: dict) -> bool:
+    return _int(st.get("active", 0)) == 1 and _int(st.get("enabled", 1)) == 1
+
+
 def snapshot_capacity(
     disks: list[Disk], storages: list[dict], guest_type: str
 ) -> tuple[Capacity, ...]:
@@ -84,13 +101,20 @@ def snapshot_capacity(
         mine = [d for d in disks if d.storage == name]
         st = by_name.get(name)
         need = need_snapshot(sum(d.size for d in mine))
+        if mine[0].passthrough:
+            why = f"disk {mine[0].key} on {name} (passthrough) cannot be snapshotted; use pre_risky backup"
+            out.append(Capacity(name, 0, need, False, why))
+            continue
         if st is None:
             out.append(Capacity(name, 0, need, False, f"storage {name} not found on the node"))
+            continue
+        if not _active(st):
+            out.append(Capacity(name, 0, need, False, f"storage {name} is not active"))
             continue
         stype = str(st.get("type"))
         bad = next((d for d in mine if not _capable(d, stype, guest_type)), None)
         why = _not_capable(bad, stype) if bad else ""
-        out.append(Capacity(name, int(st.get("avail", 0)), need, bad is None, why))
+        out.append(Capacity(name, _int(st.get("avail", 0)), need, bad is None, why))
     return tuple(out)
 
 
@@ -101,10 +125,6 @@ def backup_capacity(disks: list[Disk], storages: list[dict], name: str | None) -
     st = next((s for s in storages if isinstance(s, dict) and s.get("storage") == name), None)
     if st is None:
         return Capacity(name, 0, need, False, f"backup storage {name} not found on the node")
-    usable = (
-        st.get("active") == 1
-        and st.get("enabled", 1) == 1
-        and "backup" in str(st.get("content", "")).split(",")
-    )
+    usable = _active(st) and "backup" in str(st.get("content", "")).split(",")
     why = "" if usable else f"backup storage {name} is not active or does not hold backups"
-    return Capacity(name, int(st.get("avail", 0)), need, usable, why)
+    return Capacity(name, _int(st.get("avail", 0)), need, usable, why)

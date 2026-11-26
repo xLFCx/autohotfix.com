@@ -6,7 +6,7 @@ import pytest
 
 from autohotfix.config.model import Hypervisor
 from autohotfix.hypervisor._proxmox_disks import parse_disks, parse_macs, parse_size
-from autohotfix.hypervisor.base import GuestMismatch, HvFailed, NetFailed
+from autohotfix.hypervisor.base import GuestMismatch, HvFailed, NetFailed, NetTaken
 from autohotfix.hypervisor.plan import plan_net
 from autohotfix.hypervisor.proxmox import ProxmoxBackend
 from autohotfix.hypervisor.proxmox_api import pve_path
@@ -224,98 +224,315 @@ def test_backup_capacity():
     ).ok
 
 
+SNAP = "autohotfix-20261126-1030-0123abcd"
+NOTE = "autohotfix run-20261126000000-1-1"
+B = "/api2/json/nodes/pve1"
+NOW = 1795721192.0  # epoch-like; the production clock is monotonic and must not matter
+PBS_VOL = "pbs1:backup/vm/101/2026-11-26T10:00:00Z"
+
+
+def clk(v=0.0):
+    return lambda: v
+
+
 def test_take_snapshot_and_verify_listed():
     r = routes()
-    snap = "/api2/json/nodes/pve1/qemu/101/snapshot"
+    snap = B + "/qemu/101/snapshot"
     r[("POST", snap)] = UPID
-    r[("GET", snap)] = [{"name": "autohotfix-x", "snaptime": 1}, {"name": "current", "parent": "x"}]
+    r[("GET", snap)] = [{"name": SNAP, "snaptime": 1}, {"name": "current", "parent": SNAP}]
     b, a = be(r)
-    t = b.take(hv(), "snapshot", "autohotfix-x", "desc", nosleep, lambda: 0.0)
-    assert (t.kind, t.ref, t.where, t.incomplete) == ("snapshot", "autohotfix-x", "pve1", False)
-    assert a.calls[0][2] == {"snapname": "autohotfix-x", "description": "desc", "vmstate": 0}
+    t = b.take(hv(), "snapshot", SNAP, "desc", nosleep, clk())
+    assert (t.kind, t.ref, t.where, t.incomplete) == ("snapshot", SNAP, "pve1", False)
+    assert a.calls[0][2] == {"snapname": SNAP, "description": "desc", "vmstate": 0}
     r[("GET", snap)] = [{"name": "current"}]  # task OK but not listed
     with pytest.raises(NetFailed, match="not in the snapshot list") as e:
-        b.take(hv(), "snapshot", "autohotfix-x", "d", nosleep, lambda: 0.0)
-    assert e.value.taken is None
+        b.take(hv(), "snapshot", SNAP, "d", nosleep, clk())
+    assert e.value.taken == NetTaken("snapshot", SNAP, "pve1", True)
 
 
-def test_take_backup_finds_volid():
+def test_snapshot_failures_after_post_are_incomplete():
+    snap = B + "/qemu/101/snapshot"
+    inc = NetTaken("snapshot", SNAP, "pve1", True)
+    cases = {
+        "post": {("POST", snap): HvFailed("HTTP 500")},
+        "task": {("POST", snap): UPID, ("GET", TASK): {"status": "stopped", "exitstatus": "ERROR"}},
+        "list": {("POST", snap): UPID, ("GET", snap): HvFailed("boom")},
+        "shape": {("POST", snap): UPID, ("GET", snap): None},
+        "wait": {("POST", snap): UPID, ("GET", TASK): HvFailed("boom")},
+    }
+    for label, over in cases.items():
+        r = routes()
+        r.update(over)
+        b, _ = be(r)
+        with pytest.raises(NetFailed) as e:
+            b.take(hv(), "snapshot", SNAP, "d", nosleep, clk())
+        assert e.value.taken == inc, label
+
+
+def test_take_refuses_bad_names_before_any_call():
+    b, a = be({})
+    for bad in ("../x", "autohotfix-1", "x; rm", ""):
+        with pytest.raises(NetFailed):
+            b.take(hv(), "snapshot", bad, "d", nosleep, clk())
+    for bad in ("a{{b}}", "a\\b", "a\nb", ""):
+        with pytest.raises(NetFailed):
+            b.take(hv(pre="backup"), "backup", "n", bad, nosleep, clk())
+    assert a.calls == []
+
+
+def backup_routes(rows):
     r = routes()
-    r[("POST", "/api2/json/nodes/pve1/vzdump")] = UPID
-    r[("GET", "/api2/json/nodes/pve1/storage/pbs1/content")] = [
-        {"volid": "pbs1:backup/vm/101/old", "ctime": 50, "vmid": 101},
-        {"volid": "pbs1:backup/vm/101/new", "ctime": 150, "vmid": 101},
-        {"volid": "pbs1:backup/vm/101/newer", "ctime": 160, "vmid": 101},
-    ]
-    b, a = be(r)
-    t = b.take(hv(pre="backup"), "backup", "n", "d", nosleep, lambda: 100.0)
-    assert (t.ref, t.where, t.incomplete) == ("pbs1:backup/vm/101/newer", "pbs1", False)
+    r[("POST", B + "/vzdump")] = UPID
+    r[("GET", B + "/storage/pbs1/content")] = rows
+    return r
+
+
+def test_take_backup_finds_volid_by_notes_not_time():
+    foreign = {
+        "volid": "pbs1:backup/vm/101/2026-11-27T10:00:00Z",
+        "ctime": 1795800000,
+        "vmid": 101,
+        "notes": "operator backup",
+    }
+    older = {
+        "volid": "pbs1:backup/vm/101/2026-01-01T00:00:00Z",
+        "ctime": 1767225600,
+        "vmid": 101,
+        "notes": "autohotfix other",
+    }
+    mine = {"volid": PBS_VOL, "ctime": 1795721100, "vmid": 101, "notes": NOTE}
+    b, a = be(backup_routes([older, mine, foreign]))
+    t = b.take(hv(pre="backup"), "backup", "n", NOTE, nosleep, clk(12.0))  # monotonic-like clock
+    assert (t.ref, t.where, t.incomplete) == (PBS_VOL, "pbs1", False)
     p = a.calls[0][2]
     assert (p["vmid"], p["storage"], p["mode"], p["compress"]) == (101, "pbs1", "snapshot", "zstd")
-    r[("GET", "/api2/json/nodes/pve1/storage/pbs1/content")] = []
-    with pytest.raises(NetFailed, match="no new backup"):
-        b.take(hv(pre="backup"), "backup", "n", "d", nosleep, lambda: 100.0)
+    assert p["notes-template"] == NOTE
+    assert a.calls[-1][2] == {"content": "backup", "vmid": 101}
+
+
+@pytest.mark.parametrize("rows", [[], "dup", None])
+def test_take_backup_ambiguous_or_failed_listing_is_incomplete_notes_ref(rows):
+    mine = {"volid": PBS_VOL, "vmid": 101, "notes": NOTE}
+    if rows == "dup":
+        rows = [mine, {**mine, "volid": "pbs1:backup/vm/101/2026-11-26T11:00:00Z"}]
+    r = backup_routes(rows)
+    if rows is None:
+        r[("GET", B + "/storage/pbs1/content")] = HvFailed("boom")
+    b, _ = be(r)
+    with pytest.raises(NetFailed) as e:
+        b.take(hv(pre="backup"), "backup", "n", NOTE, nosleep, clk())
+    assert e.value.taken == NetTaken("backup", "notes:" + NOTE, "pbs1", True)
+
+
+def test_backup_deadline_stops_task_and_records_notes_ref():
+    r = backup_routes([])
+    r[("GET", TASK)] = {"status": "running"}
+    r[("DELETE", pve_path("nodes", "pve1", "tasks", UPID))] = None
+    ticks = iter(range(0, 10**6, 2000))
+    b, a = be(r)
+    with pytest.raises(NetFailed) as e:
+        b.take(hv(pre="backup"), "backup", "n", NOTE, nosleep, lambda: float(next(ticks)))
+    assert e.value.taken == NetTaken("backup", "notes:" + NOTE, "pbs1", True)
+    assert pve_path("nodes", "pve1", "tasks", UPID) in a.paths("DELETE")
+
+
+def test_backup_post_error_is_incomplete():
+    r = backup_routes([])
+    r[("POST", B + "/vzdump")] = HvFailed("HTTP 500")
+    b, _ = be(r)
+    with pytest.raises(NetFailed) as e:
+        b.take(hv(pre="backup"), "backup", "n", NOTE, nosleep, clk())
+    assert e.value.taken.incomplete
 
 
 def test_task_timeout_returns_incomplete():
     r = routes()
-    r[("POST", "/api2/json/nodes/pve1/qemu/101/snapshot")] = UPID
+    r[("POST", B + "/qemu/101/snapshot")] = UPID
     r[("GET", TASK)] = {"status": "running"}
     ticks = iter(range(0, 100000, 400))
     b, _ = be(r)
     with pytest.raises(NetFailed) as e:
-        b.take(hv(), "snapshot", "s1", "d", nosleep, lambda: float(next(ticks)))
-    assert e.value.taken.incomplete and e.value.taken.ref == "s1"
-    r[("GET", TASK)] = {
-        "status": "stopped",
-        "exitstatus": "ERROR: boom",
-    }
-    with pytest.raises(NetFailed) as e:
-        b.take(hv(), "snapshot", "s1", "d", nosleep, lambda: 0.0)
-    assert e.value.taken is None
+        b.take(hv(), "snapshot", SNAP, "d", nosleep, lambda: float(next(ticks)))
+    assert e.value.taken.incomplete and e.value.taken.ref == SNAP
 
 
 def test_delete_and_revert_paths():
-    base = "/api2/json/nodes/pve1/lxc/102"
+    base = B + "/lxc/102"
     r = routes(cfg=LXC_CFG, gtype="lxc", vmid=102)
-    r[("GET", base + "/snapshot")] = [{"name": "s1"}, {"name": "current"}]
-    r[("DELETE", base + "/snapshot/s1")] = UPID
+    r[("GET", base + "/snapshot")] = [{"name": SNAP}, {"name": "current"}]
+    r[("DELETE", base + "/snapshot/" + SNAP)] = UPID
     r[("GET", base + "/status/current")] = {"status": "running"}
-    r[("POST", base + "/snapshot/s1/rollback")] = UPID
+    r[("POST", base + "/snapshot/" + SNAP + "/rollback")] = UPID
     r[("POST", base + "/status/start")] = UPID
-    r[("DELETE", "/api2/json/nodes/pve1/storage/pbs1/content/pbs1%3Abackup%2Fct%2F102%2Fx")] = None
     h = hv(vmid=102, gtype="lxc")
     b, a = be(r)
-    b.delete(h, {"kind": "snapshot", "ref": "s1", "where": "pve1"}, nosleep, lambda: 0.0)
-    assert a.paths("DELETE") == [base + "/snapshot/s1"]
+    snap = {"kind": "snapshot", "ref": SNAP, "where": "pve1"}
+    b.delete(h, snap, nosleep, clk())
+    assert a.paths("DELETE") == [base + "/snapshot/" + SNAP]
     r[("GET", base + "/snapshot")] = [{"name": "current"}]  # already gone: no DELETE
-    b.delete(h, {"kind": "snapshot", "ref": "s1", "where": "pve1"}, nosleep, lambda: 0.0)
+    b.delete(h, snap, nosleep, clk())
     assert len(a.paths("DELETE")) == 1
-    b.delete(
-        h, {"kind": "backup", "ref": "pbs1:backup/ct/102/x", "where": "pbs1"}, nosleep, lambda: 0.0
-    )
-    assert a.paths("DELETE")[-1].endswith("/storage/pbs1/content/pbs1%3Abackup%2Fct%2F102%2Fx")
-    b.revert(h, {"ref": "s1"}, nosleep, lambda: 0.0)
+    b.revert(h, snap, nosleep, clk())
     assert base + "/status/start" in a.paths("POST")  # lxc was running: started after rollback
-    # qemu: start=1 on the rollback itself
-    q = "/api2/json/nodes/pve1/qemu/101"
+    q = B + "/qemu/101"
     r2 = routes()
     r2[("GET", q + "/status/current")] = {"status": "running"}
-    r2[("POST", q + "/snapshot/s1/rollback")] = UPID
+    r2[("POST", q + "/snapshot/" + SNAP + "/rollback")] = UPID
     b2, a2 = be(r2)
-    b2.revert(hv(), {"ref": "s1"}, nosleep, lambda: 0.0)
-    assert [c for c in a2.calls if c[0] == "POST"][-1][2] == {"start": 1}
+    last_post = lambda: [c for c in a2.calls if c[0] == "POST"][-1][2]
+    b2.revert(hv(), snap, nosleep, clk())
+    assert last_post() == {"start": 1}
     r2[("GET", q + "/status/current")] = {"status": "stopped"}
-    b2.revert(hv(), {"ref": "s1"}, nosleep, lambda: 0.0)
-    assert [c for c in a2.calls if c[0] == "POST"][-1][2] == {}
+    b2.revert(hv(), snap, nosleep, clk())
+    assert last_post() == {}
+    r2[("GET", q + "/status/current")] = {"status": "weird"}
+    with pytest.raises(HvFailed, match="unreadable guest status"):
+        b2.revert(hv(), snap, nosleep, clk())
+
+
+def test_delete_revert_refuse_bad_refs_before_any_call():
+    b, a = be({})
+    for bad in (
+        {"kind": "snapshot", "ref": "../x", "where": "pve1"},
+        {"kind": "snapshot", "ref": SNAP, "where": "pve1/../x"},
+        {"kind": "backup", "ref": "pbs1:backup/vm/999/2026-11-26T10:00:00Z", "where": "pbs1"},
+        {"kind": "backup", "ref": PBS_VOL, "where": "other1"},
+        {"kind": "backup", "ref": "pbs1:backup/../x", "where": "pbs1"},
+        {"kind": "bogus", "ref": SNAP, "where": "pve1"},
+    ):
+        with pytest.raises(HvFailed):
+            b.delete(hv(), bad, nosleep, clk())
+    with pytest.raises(HvFailed):
+        b.revert(hv(), {"kind": "snapshot", "ref": "x y", "where": "pve1"}, nosleep, clk())
+    with pytest.raises(HvFailed, match="restore .* from Proxmox"):
+        b.revert(hv(), {"kind": "backup", "ref": PBS_VOL, "where": "pbs1"}, nosleep, clk())
+    assert a.calls == []
+
+
+def test_failed_delete_and_revert_tasks_raise():
+    q = B + "/qemu/101"
+    r = routes()
+    bad = {"status": "stopped", "exitstatus": "ERROR: x"}
+    r[("GET", q + "/snapshot")] = [{"name": SNAP}]
+    r[("DELETE", q + "/snapshot/" + SNAP)] = UPID
+    r[("GET", q + "/status/current")] = {"status": "stopped"}
+    r[("POST", q + "/snapshot/" + SNAP + "/rollback")] = UPID
+    r[("GET", TASK)] = bad
+    b, _ = be(r)
+    snap = {"kind": "snapshot", "ref": SNAP, "where": "pve1"}
+    with pytest.raises(HvFailed, match="task failed"):
+        b.delete(hv(), snap, nosleep, clk())
+    with pytest.raises(HvFailed, match="task failed"):
+        b.revert(hv(), snap, nosleep, clk())
+
+
+def test_backup_delete_by_volid_is_idempotent():
+    c = B + "/storage/pbs1/content"
+    r = routes()
+    r[("GET", c)] = []
+    b, a = be(r)
+    pay = {"kind": "backup", "ref": PBS_VOL, "where": "pbs1"}
+    b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert a.paths("DELETE") == []
+    r[("GET", c)] = [{"volid": PBS_VOL, "vmid": 101}]
+    r[("DELETE", pve_path("nodes", "pve1", "storage", "pbs1", "content", PBS_VOL))] = None
+    b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert len(a.paths("DELETE")) == 1
+
+
+def test_prune_of_incomplete_backup_waits_for_task_then_deletes_matches():
+    c = B + "/storage/pbs1/content"
+    tasks = B + "/tasks"
+    other = "pbs1:backup/vm/101/2026-11-27T10:00:00Z"
+    r = routes()
+    r[("GET", tasks)] = [{"upid": UPID}]
+    r[("GET", c)] = [
+        {"volid": PBS_VOL, "vmid": 101, "notes": NOTE},
+        {"volid": other, "vmid": 101, "notes": "operator"},
+    ]
+    r[("DELETE", pve_path("nodes", "pve1", "storage", "pbs1", "content", PBS_VOL))] = None
+    pay = {"kind": "backup", "ref": "notes:" + NOTE, "where": "pbs1"}
+    b, a = be(r)
+    with pytest.raises(HvFailed, match="still running"):
+        b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert a.paths("DELETE") == []
+    r[("GET", tasks)] = []
+    b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert a.paths("DELETE") == [pve_path("nodes", "pve1", "storage", "pbs1", "content", PBS_VOL)]
+    r[("GET", c)] = []  # zero matches: no-op
+    b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert len(a.paths("DELETE")) == 1
+
+
+def test_dir_storage_volid_shape_accepted():
+    from autohotfix.hypervisor._proxmox_names import volid
+
+    ok = "dir1:backup/vzdump-lxc-101-2026_11_26-11_26_32.tar.zst"
+    assert volid(ok, "dir1", 101) == ok
+    for bad in (
+        "dir1:backup/vzdump-lxc-102-2026_11_26-11_26_32.tar.zst",
+        "dir1:backup/vzdump-lxc-101-2026_11_26-11_26_32.exe",
+        "dir1:backup/vzdump-lxc-101-2026_11_26-11_26_32.tar.zst/x",
+    ):
+        with pytest.raises(HvFailed):
+            volid(bad, "dir1", 101)
+
+
+def test_passthrough_disk_is_not_capable_and_counts_for_backup():
+    cfg = {**QEMU_CFG, "scsi2": "/dev/disk/by-id/ata-DISK1,size=100G"}
+    b, _ = be(routes(cfg=cfg))
+    g = b.guest(hv())
+    bad = [c for c in g.capacity if not c.snapshot_ok]
+    assert bad[0].why == (
+        "disk scsi2 on /dev/disk/by-id/ata-DISK1 (passthrough) cannot be snapshotted;"
+        " use pre_risky backup"
+    )
+    assert g.backup.need_snapshot == 110 * GIB + 512 * 1024**2
+    assert (
+        parse_disks({"mp0": "/srv,mp=/d", "rootfs": "local-zfs:s,size=1G"}, "lxc")[0].key
+        == "rootfs"
+    )
+
+
+def test_inactive_storage_is_not_ok_with_clear_reason():
+    st = [{"storage": "local-zfs", "type": "zfspool", "avail": 1, "active": 0, "content": "images"}]
+    b, _ = be(routes(st=st))
+    (cap,) = b.guest(hv()).capacity
+    assert not cap.snapshot_ok and cap.why == "storage local-zfs is not active"
+
+
+def test_unreadable_shapes_raise_hvfailed():
+    for bad in (None, {"a": 1}, "x"):
+        r = routes()
+        r[("GET", "/api2/json/cluster/resources")] = bad
+        b, _ = be(r)
+        with pytest.raises(HvFailed, match="unreadable"):
+            b.guest(hv())
+    st = [{"storage": "local-zfs", "type": "zfspool", "avail": "lots", "active": 1}]
+    b, _ = be(routes(st=st))
+    with pytest.raises(HvFailed):
+        b.guest(hv())
+    r = routes()
+    r[("GET", B + "/storage")] = None
+    b, _ = be(r)
+    with pytest.raises(HvFailed):
+        b.guest(hv())
+
+
+def test_guest_propagates_api_failure():
+    r = routes()
+    r[("GET", "/api2/json/cluster/resources")] = HvFailed("HTTP 500")
+    b, _ = be(r)
+    with pytest.raises(HvFailed, match="HTTP 500"):
+        b.guest(hv())
 
 
 def test_restart_container_path():
-    base = "/api2/json/nodes/pve1/lxc/102"
+    base = B + "/lxc/102"
     r = routes(cfg=LXC_CFG, gtype="lxc", vmid=102)
     r[("POST", base + "/status/reboot")] = UPID
     b, a = be(r)
-    b.restart_container(hv(vmid=102, gtype="lxc"), nosleep, lambda: 0.0)
+    b.restart_container(hv(vmid=102, gtype="lxc"), nosleep, clk())
     assert a.paths("POST") == [base + "/status/reboot"]
     with pytest.raises(HvFailed, match="not a container"):
-        b.restart_container(hv(), nosleep, lambda: 0.0)
+        b.restart_container(hv(), nosleep, clk())
