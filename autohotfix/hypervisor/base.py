@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The one hypervisor Backend interface and its data (decisions 0048, 0051)."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+from autohotfix.config.model import Hypervisor
+
+Sleep = Callable[[float], None]
+Clock = Callable[[], float]
+
+
+class HvFailed(Exception):
+    """A probe or API call failed: did_not_run when it happens before a write (0021)."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
+
+
+class GuestMismatch(HvFailed):
+    """The configured id points at a guest that is not the configured one (0048 rule 1)."""
+
+
+@dataclass(frozen=True)
+class Capacity:
+    """One storage the net would use. For a backup, need_snapshot holds the bytes needed."""
+
+    where: str
+    free: int
+    need_snapshot: int
+    snapshot_ok: bool
+    why: str  # set when snapshot_ok is False; passes through to the operator
+
+
+@dataclass(frozen=True)
+class GuestFacts:
+    ref: str
+    where: str
+    running: bool
+    macs: frozenset[str]
+    capacity: tuple[Capacity, ...]
+    backup: Capacity | None
+
+
+@dataclass(frozen=True)
+class NetTaken:
+    kind: str
+    ref: str
+    where: str
+    incomplete: bool
+
+
+class NetFailed(Exception):
+    """A take failed; `taken` is set when something may have been created (0048 rule 5)."""
+
+    def __init__(self, why: str, taken: NetTaken | None = None) -> None:
+        super().__init__(why)
+        self.why = why
+        self.taken = taken
+
+
+class Backend(Protocol):
+    kind: str
+    supports: frozenset[str]
+
+    def guest(self, hv: Hypervisor) -> GuestFacts: ...
+
+    def take(
+        self, hv: Hypervisor, kind: str, name: str, description: str, sleep: Sleep, clock: Clock
+    ) -> NetTaken: ...
+
+    def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None: ...
+
+    def revert(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None: ...
+
+    def restart_container(self, hv: Hypervisor, sleep: Sleep, clock: Clock) -> None: ...
