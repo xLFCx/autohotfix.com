@@ -61,3 +61,17 @@ not deleted while a person may still need it.
 - A timed-out take leaves an `incomplete` row and prune removes it.
 - Prune keeps a net for a needs-human change, a held host or a missing result row.
 - Revert refuses without `--confirm`, for a pruned net, and when `conn` or the guest id changed.
+
+## Addendum: intent rows and pruning them (2026-11-26)
+
+Right before a take, `run` writes a `safety_net_intent` row: the ruling-A payload with the
+ref and place the backend predicts, always `incomplete: true`. Only prune reads it. An intent
+with a `safety_net` row for the same host and tag is superseded and ignored; that row governs
+the net, so a completed net of a needs-human change is kept although its intent says
+incomplete. An intent with no `safety_net` row and no `safety_net_pruned` row for its tag is an
+orphan: prune deletes it by its predicted ref (already absent is fine) with reason
+`incomplete`. A complete `safety_net` whose tag has no `change_started` row (the start record
+failed after the take, so nothing was sent) is pruned at once like an incomplete one.
+`safety_net_pruned` is written only after the delete returned. A guest that the backend no
+longer finds is recorded once as `safety_net_lost` and stays a `needs_you` row; prune does not
+try that net again.

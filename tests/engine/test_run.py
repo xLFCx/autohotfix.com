@@ -17,6 +17,7 @@ import pytest
 from autohotfix.approve import bootstrap
 from autohotfix.apt.preview import AptPlan
 from autohotfix.engine._run_apt import AptFns
+from autohotfix.engine._run_prune import PruneFns
 from autohotfix.engine._run_stale import StaleFns
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
@@ -225,6 +226,7 @@ class Env:
             "lock_timeout_s": 0.0,
             "apt": AptFns(plan=_no_apt),  # apt has its own tests (test_run_apt.py)
             "stale": StaleFns(scan=_no_stale, pve_node=lambda r: False),  # test_run_stale.py
+            "prune": PruneFns(debs=lambda runner, hours: None),  # test_run_prune.py
         }
         return RunCtx(**(base | kw))
 

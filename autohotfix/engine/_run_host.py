@@ -11,7 +11,8 @@ pause/hold/needs-human reads, the plan (`_run_plan`), `mark_seen`, `place`, and 
   writer is seen. A busy lock is `lock_busy`: nothing is read from or written to the host.
 - apt and the stale scan (`_run_os.plan_into`) join the plan after pip/npm, so every
   disruptive row of the host goes into ONE `place()` call (decision 0030, ruling R2).
-- The changes: `_run_change.run_changes`.
+- The changes: `_run_change.run_changes`; then prune (`_run_prune.prune_host`, 0048 rule 6)
+  unless the kill switch or breaker stopped the run.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from autohotfix.config.model import Config, Host
 from autohotfix.engine._run_change import WAIVERS, RunState, check_stops, run_changes, unstarted
 from autohotfix.engine._run_os import OS, plan_into
 from autohotfix.engine._run_plan import HostPlan, plan_host
+from autohotfix.engine._run_prune import prune_host
 from autohotfix.engine.record import record_result
 from autohotfix.engine.schedule import RowPlan, Status, place
 from autohotfix.state.controls import paused
@@ -126,7 +128,9 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
         why = "not started: a preview on this host changed the target (decision 0015)"
         placed = [unstarted(r, "did_not_run", why) for r in placed]
     done = run_changes(ctx, cfg, host, store, st, runner, plan, placed, OS)
-    return plan.rows + done
+    if st.stop is not None:  # kill switch or breaker mid-run: prune deletes nothing either
+        return plan.rows + done
+    return plan.rows + done + prune_host(ctx, cfg, host, runner, store, ctx.now())
 
 
 def _place(store: Store, host: Host, plan: HostPlan, now: datetime) -> list[RowPlan]:
