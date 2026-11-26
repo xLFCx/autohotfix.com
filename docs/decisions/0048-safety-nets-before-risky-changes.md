@@ -1,0 +1,60 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0048 Safety nets before risky changes
+
+Status: accepted (op 2026-11-26) · Area: D. Failure and rollback
+
+## Decision
+
+A risky apt change (0036) and every reboot or container restart need the host's safety net first.
+`pre_risky: "snapshot"` or `"backup"` takes that net; `"none"`, set explicitly, takes nothing; a
+host with no `hypervisor` block is `needs_you`. The appliance proves it is acting on the right
+guest before it takes, prunes or reverts anything.
+
+## Why
+
+A package-based rollback (0046) cannot undo everything a package did. A hypervisor snapshot or
+backup can, but only if it was taken of the guest the host really is, with room to spare, and is
+not deleted while a person may still need it.
+
+## Rules
+
+1. **Identity first.** The backend must find the guest by its configured id (Proxmox also checks
+   the configured `node` and `guest_type`: "guest 101 is on pve2, config says pve1"). At least one
+   MAC the backend reports must equal a MAC the target reports. Otherwise `needs_you` "guest <ref>
+   does not match host <id>: <why>" and nothing touches the guest.
+2. **Snapshot capability.** Proxmox: every disk must sit on a snapshot-capable storage (`zfspool`,
+   `lvmthin`, `rbd`, `btrfs`, or a qemu `qcow2` volume on `dir`/`nfs`/`cifs`), else `needs_you`
+   "disk <key> on <storage> (<type>) cannot be snapshotted; use pre_risky backup". VMware and
+   Hyper-V are always capable, except a VMware VM with independent or RDM disks (`needs_you`).
+3. **Space**, checked at plan time and again just before the take. A snapshot needs
+   `free >= max(2 GiB, 10% of the guest's disk bytes)` per storage. A Proxmox backup needs an
+   active `backup_storage` with `backup` content and `free >= the sum of all disk sizes`. A
+   shortfall is `needs_you` "not enough space on <where>: <free> free, needs <need>".
+4. **Names.** A snapshot is `autohotfix-<YYYYMMDD-HHMM>-<h8>` (UTC, `h8` = first 8 hex of the
+   sha256 of the change tag, at most 40 characters). A backup is the volid Proxmox reports. The
+   ledger row `safety_net` {host, tag, kind, ref, where, backend, guest, conn, incomplete} is
+   written after the take ends and before `change_started`. `conn` is the `hypervisors[].id`.
+5. **A failed or timed-out take is a refusal before any write** (did_not_run, 0024, 0047). A
+   timed-out take is recorded `incomplete: true`, so prune removes whatever was created.
+6. **Prune** runs in each host pass after its changes. A net is deleted when its change's result
+   is `passed` with `all_checks_ran` and is older than `global.snapshot_retention_h`, or when the
+   net is `incomplete`. It is kept when the change is needs-human, its rollback failed, the host
+   has an open hold, or no result row exists; a kept net is a `needs_you` row naming the revert
+   command. A failed delete is did_not_run and retried. The appliance's apt rollback copies
+   older than the retention period are deleted on hosts with no open hold or needs-human.
+7. **Revert (0027)** is only `autohotfix revert apply`, run by a person, with `--confirm <name>`.
+   It states what is lost (everything written since the snapshot), accepts only nets this
+   appliance recorded and has not pruned, and opens a host hold "reverted to snapshot <name>;
+   verify, then `hold release`". Proxmox backups are restored by hand in Proxmox.
+8. **Prune and revert rebuild the backend from the current config** connection named by `conn`.
+   If that connection is gone, or the host's configured guest id differs from the row's `guest`,
+   revert refuses ("config changed since the snapshot: ...") and prune leaves the net as a
+   `needs_you` row. Nothing ever acts on a guest whose identity it cannot re-prove.
+
+## Tests
+
+- A MAC mismatch, a wrong node or an unsnapshottable disk is `needs_you` and nothing is taken.
+- A shortfall at plan time, and one that appears just before the take, both refuse.
+- A timed-out take leaves an `incomplete` row and prune removes it.
+- Prune keeps a net for a needs-human change, a held host or a missing result row.
+- Revert refuses without `--confirm`, for a pruned net, and when `conn` or the guest id changed.

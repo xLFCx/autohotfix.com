@@ -52,3 +52,7 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0045](0045-status-views-read-what-the-engine-reads.md) | Status views read what the engine reads | E. Timing / G. Reporting |
 | [0046](0046-an-apt-rollback-proves-the-package-state.md) | An apt rollback proves the package state, not everything a package script did | D. Failure and rollback |
 | [0047](0047-a-refusal-before-any-write-does-not-count-toward-the-breaker.md) | A refusal before any write does not count toward the breaker | D. Failure and rollback |
+| [0048](0048-safety-nets-before-risky-changes.md) | Safety nets before risky changes | D. Failure and rollback |
+| [0049](0049-reboots-reasons-verify-and-fallback.md) | Reboots: reasons, verify and fallback | D. Failure and rollback |
+| [0050](0050-hypervisor-connections-and-credentials.md) | Hypervisor connections and credentials | H. Self-protection |
+| [0051](0051-hypervisor-kinds.md) | Hypervisor kinds | H. Self-protection |

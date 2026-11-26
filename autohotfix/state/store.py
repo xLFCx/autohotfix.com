@@ -54,6 +54,19 @@ def _dumps(obj: Any) -> str:
     return json.dumps(obj, allow_nan=False, sort_keys=True)
 
 
+def _rollback_quietly(c: sqlite3.Connection) -> None:
+    """Roll back an open write transaction without ever replacing the error being handled.
+
+    A failed COMMIT can leave no transaction to roll back, or a connection that cannot roll
+    back; either way the caller's original exception must be the one that propagates.
+    """
+    try:
+        if c.in_transaction:
+            c.execute("ROLLBACK")
+    except sqlite3.Error:
+        pass
+
+
 def _check_host_id(host_id: str | None, path: str) -> None:
     try:
         segs = _path.parse(path)
@@ -155,7 +168,7 @@ class Store:
                 )
                 c.execute("COMMIT")
             except BaseException:
-                c.execute("ROLLBACK")
+                _rollback_quietly(c)
                 raise
 
     def _run_script(self, sql: str) -> None:
@@ -180,7 +193,7 @@ class Store:
             yield c
             c.execute("COMMIT")
         except BaseException:
-            c.execute("ROLLBACK")
+            _rollback_quietly(c)
             raise
 
     # -- proposals -------------------------------------------------------
@@ -212,7 +225,7 @@ class Store:
             )
             c.execute("COMMIT")
         except BaseException:
-            c.execute("ROLLBACK")
+            _rollback_quietly(c)
             raise
         assert cur.lastrowid is not None
         return cur.lastrowid
@@ -280,7 +293,7 @@ class Store:
             self._mark(ids, status, by)
             c.execute("COMMIT")
         except BaseException:
-            c.execute("ROLLBACK")
+            _rollback_quietly(c)
             raise
 
     @contextmanager
@@ -313,7 +326,7 @@ class Store:
                 )
             c.execute("COMMIT")
         except BaseException:
-            c.execute("ROLLBACK")
+            _rollback_quietly(c)
             raise
 
     # -- ledger ----------------------------------------------------------
@@ -329,7 +342,7 @@ class Store:
             )
             c.execute("COMMIT")
         except BaseException:
-            c.execute("ROLLBACK")
+            _rollback_quietly(c)
             raise
         assert cur.lastrowid is not None
         return cur.lastrowid
