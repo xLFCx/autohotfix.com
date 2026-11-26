@@ -7,9 +7,9 @@ Imports `_validate` as a module and reads its helpers at call time, so either im
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.config import _validate as v
@@ -33,31 +33,29 @@ _GUEST_FIELDS = {
 }
 
 
+_ORIGIN_RE = re.compile(r"\Ahttps://(\[[0-9A-Fa-f:.]+\]|[^:\[\]]+)(?::([0-9]{1,5}))?\Z")
+
+
 def _https_origin(value: str, path: str) -> str:
-    """https://<host>[:port] only: no path, query, fragment or userinfo (decision 0050)."""
-    ok = False
-    if not v._CTRL_RE.search(value) and " " not in value:
+    """Literal `https://<host>[:port]` only: host is an IP literal or an RFC 1123 name, the
+    port is 1-65535 when a colon is present; no path, query, userinfo or escapes (0050, 0043)."""
+    m = _ORIGIN_RE.fullmatch(value)
+    bad = f"expected https://<host>[:port] with no path or userinfo, got {value!r}"
+    if m is None:
+        raise v.Failure(path, bad)
+    host, port = m.groups()
+    if port is not None and not 1 <= int(port) <= 65535:
+        raise v.Failure(path, bad)
+    if host.startswith("["):
         try:
-            u = urlsplit(value)
-            u.port  # noqa: B018  (raises ValueError on a bad port)
-            ok = (
-                u.scheme == "https"
-                and bool(u.hostname)
-                and u.path == ""
-                and not u.query
-                and not u.fragment
-                and u.username is None
-                and u.password is None
-                and "?" not in value
-                and "#" not in value
-                and "@" not in value
-            )
+            ipaddress.IPv6Address(host[1:-1])
         except ValueError:
-            ok = False
-    if not ok:
-        raise v.Failure(
-            path, f"expected https://<host>[:port] with no path or userinfo, got {value!r}"
-        )
+            raise v.Failure(path, bad) from None
+    else:
+        try:
+            v._addr(host, path)
+        except v.Failure:
+            raise v.Failure(path, bad) from None
     return value
 
 

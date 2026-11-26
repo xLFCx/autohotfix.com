@@ -84,6 +84,14 @@ def test_duplicate_connection_id(tmp_path):
         "https://pve1.example/#f",
         "https://",
         "https://pve1.example:99999",
+        "https://a\\b",
+        "https://%41.example",
+        "https://x_y.example",
+        "https://x.example:",
+        "HTTPS://x.example",
+        "https://x.example:0",
+        "https://[::1",
+        "https://[zz]",
     ],
 )
 def test_url_must_be_https_without_path(tmp_path, url):
@@ -183,3 +191,12 @@ def test_hypervisor_for(tmp_path):
     g, c = hypervisor_for(cfg, "web1")
     assert (g.vmid, c.id) == (101, "lab")
     assert hypervisor_for(cfg, "web2") is None
+
+
+@pytest.mark.parametrize(
+    "url", ["https://[2001:db8::1]:8006", "https://[2001:db8::1]", "https://192.0.2.5:443"]
+)
+def test_url_ip_literals_accepted(tmp_path, url):
+    d = full()
+    _conn(d, "lab")["url"] = url
+    assert load(tmp_path, d).hypervisors[0].url == url
