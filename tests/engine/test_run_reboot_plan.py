@@ -15,11 +15,12 @@ from autohotfix.apt.parse import AptUpgrade
 from autohotfix.apt.preview import AptPlan, AptRow
 from autohotfix.config.model import Apt, Host, Hypervisor, Windows
 from autohotfix.engine._run_apt import AptFns
-from autohotfix.engine._run_reboot_plan import RebootFns, RebootNeed, reboot_need, reboot_row
+from autohotfix.engine._run_reboot_plan import RebootNeed, reboot_need, reboot_row
 from autohotfix.engine._run_stale import PID1_WHY, StaleFns
 from autohotfix.engine.schedule import RowPlan
 from autohotfix.lanes.result import Step
 from autohotfix.reboot.facts import BootFacts, BootProbeFailed
+from autohotfix.reboot.fns import RebootFns
 from autohotfix.stale.detect import StaleScan
 from tests.engine.test_run import NOW as NOW_
 from tests.engine.test_run import Env, _doc, _host

@@ -18,7 +18,6 @@ from autohotfix.approve import bootstrap
 from autohotfix.apt.preview import AptPlan
 from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_prune import PruneFns
-from autohotfix.engine._run_reboot_plan import RebootFns
 from autohotfix.engine._run_stale import StaleFns
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
@@ -28,6 +27,7 @@ from autohotfix.lanes.protocol import InventoryFailed
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.pickup.probe import UnitState
 from autohotfix.reboot.facts import BootFacts
+from autohotfix.reboot.fns import RebootFns
 from autohotfix.stale.detect import StaleScan
 from autohotfix.state.controls import KILL_SET, PAUSE
 from autohotfix.state.holds import HOLD, open_holds

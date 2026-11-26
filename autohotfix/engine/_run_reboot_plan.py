@@ -20,7 +20,7 @@ A reboot or restart needs the host's safety net (0048): no hypervisor block is n
 from __future__ import annotations
 
 import shlex
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
@@ -31,7 +31,7 @@ from autohotfix.config.model import Config, Host
 from autohotfix.config.window import in_window, next_window_start
 from autohotfix.engine._run_stale import PID1_WHY, STALE
 from autohotfix.engine.schedule import RowPlan, Status
-from autohotfix.reboot.facts import BootFacts, BootProbeFailed, boot_facts
+from autohotfix.reboot.facts import BootFacts, BootProbeFailed
 from autohotfix.state.needs_human import open_needs_human
 
 REBOOT = "reboot"
@@ -39,13 +39,6 @@ PKG_REASON = "packages that need a reboot: "
 NO_NET = (
     "a reboot needs a safety net: add a hypervisor block (or set pre_risky: none) (decision 0048)"
 )
-
-
-@dataclass(frozen=True)
-class RebootFns:
-    """The reboot reads `run` calls (`RunCtx.reboot`); tests inject fakes."""
-
-    facts: Callable[..., BootFacts] = boot_facts
 
 
 @dataclass(frozen=True)
