@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""One stale-library restart in `run` (decisions 0037, 0016, 0019, 0020, 0026); the rows
+"""One stale-library restart in `run` (decisions 0037, 0016, 0019, 0020, 0026, 0047); the rows
 and the plan are `_run_stale`.
 
 The unit is probed (could not, or not active: did_not_run, nothing written), then
 `change_started`, `run_pickup` with action restart (precheck as the owner of the tree that
 lists the unit, else the SSH user, 0016; verify, 0019), then for ssh/sshd a fresh `true`
 over SSH within 30 s (Review Focus 4), then a re-scan proving the unit maps no deleted
-library (0020). There is no package rollback: failed is needs-human; a unit left down, or
+library (0020). There is no package rollback: failed is needs-human (a precheck refusal is
+marked as before any write, which the breaker does not count, 0047); a unit left down, or
 no new SSH connection, also holds the host (0026). Rows are written by `settle`
 (`change_restart`, tree "stale").
 """
@@ -100,9 +101,13 @@ def _verify(ctx, runner, unit: str, res: PickupResult, held: list[str]) -> Chang
     else:
         outcome = "passed" if res.ok and all(s.ok for s in steps) else "failed"
         refused = None
+    # decision 0047: the precheck ran and refused, so the restart was never sent: failed and
+    # needs-human, but marked so the breaker does not count it.
+    before = outcome == "failed" and not res.acted and res.all_checks_ran and not held
     lane = LaneResult(outcome, ran, Decision("apply", "stale libraries", None, ()),
                       tuple(steps), (), ())  # fmt: skip
-    return ChangeResult(outcome, ran, lane, (res,), "not_needed", (), refused, bool(held))
+    return ChangeResult(outcome, ran, lane, (res,), "not_needed", (), refused, bool(held),
+                        before)  # fmt: skip
 
 
 def _reconnect(ctx, runner) -> Step:

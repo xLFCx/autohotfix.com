@@ -7,7 +7,8 @@ a real Store in tmp. Nothing contacts a host or the network."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +19,7 @@ from autohotfix.pickup.probe import ProbeFailed, UnitState
 from autohotfix.pickup.run import PickupResult
 from autohotfix.stale.detect import StaleProbeFailed, StaleScan
 from autohotfix.state.holds import open_holds
-from autohotfix.state.needs_human import open_needs_human
+from autohotfix.state.needs_human import breaker, open_needs_human
 from autohotfix.target.runner import Result, TargetUnreachable
 from tests.engine.test_run import APP, NOW, Env, _doc, _host
 from tests.engine.test_run_apt import FakeApt, _auto, _risky
@@ -28,6 +29,8 @@ SVCTREE = "/srv/exampleworker"
 LIB = "/usr/lib/x86_64-linux-gnu/libexample.so.3"
 PRECHECK = "/srv/exampleworker/venv/bin/python -c 'import app'"
 ACTIVE = UnitState("loaded", "active", 7, 1, (), frozenset())
+BREAKER_CFG = SimpleNamespace(global_=SimpleNamespace(breaker=SimpleNamespace(needs_human=2,
+                                                                              per_h=24)))  # fmt: skip
 
 
 def _unit(name, pickup="restart", precheck=PRECHECK):
@@ -260,6 +263,32 @@ def test_failed_precheck_restarts_nothing_and_needs_a_person(mk):
     env.run(**f.kw())
     p = env.rows("change_restart")[0].payload
     assert p["outcome"] == "failed" and p["host_hold"] is False
+
+
+def test_0047_precheck_refusal_is_marked_before_write_and_not_counted(mk):
+    """decision 0047: the refused restart (nothing sent) carries the marker the breaker reads:
+    still a failed change row and needs-human, but two of them do not trip the breaker."""
+    env = mk(_stale_doc())
+    f = Fake([_scan(WORKER)], pickup_ok=False, acted=False)
+    env.run(**f.kw())
+    p = env.rows("change_restart")[0].payload
+    assert p["outcome"] == "failed" and p["refused_before_write"] is True
+    s = env.store()
+    try:
+        assert [n.tag for n in open_needs_human(s)] == [p["tag"]]
+        s.ledger_append("change_restart", "web1", dict(p, tag="earlier"))
+        assert breaker(s, BREAKER_CFG, datetime.now(UTC)) is None
+    finally:
+        s.close()
+
+
+def test_0047_a_failure_after_the_restart_was_sent_is_not_marked(mk):
+    """decision 0047 / decision 0025: a restart that was sent and failed still counts."""
+    env = mk(_stale_doc())
+    f = Fake([_scan(WORKER)], pickup_ok=False, acted=True)
+    env.run(**f.kw())
+    p = env.rows("change_restart")[0].payload
+    assert p["outcome"] == "failed" and "refused_before_write" not in p
 
 
 def test_core_service_is_reboot_work_and_never_restarted(mk):

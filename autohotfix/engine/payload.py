@@ -58,6 +58,8 @@ def payload(res: LaneResult | ChangeResult) -> dict:
     if isinstance(res, LaneResult):
         return lane_payload(res)
     base = lane_payload(res.lane) if res.lane is not None else refusal(res.refused or "")
+    if res.refused_before_write:  # decision 0047: the marker the breaker reads
+        base["refused_before_write"] = True
     return base | {
         "outcome": res.outcome,
         "all_checks_ran": res.all_checks_ran,

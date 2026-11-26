@@ -16,6 +16,10 @@ row after the last resume, or by `needs_human` results since the last resume ins
 `per_h` hours. Acked results still count: an ack closes the row, not the breaker. A control
 row of the wrong shape raises `ControlUnreadable` (callers do not write); a change row whose
 shape cannot prove success counts as needs-human, never as fine.
+
+Decision 0047: a result whose row carries the marker ``refused_before_write: true`` (and does
+not say an install or write was sent) is still needs-human, but the breaker does not count
+it: the refusal came before anything was sent. Only that literal marker is read, never text.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ class NeedsHuman:
     outcome: str
     all_checks_ran: bool
     row_id: int
+    counts: bool = True  # toward the breaker; False only for a 0047 refusal before a write
 
 
 def _is_result(r: LedgerRow) -> bool:
@@ -68,6 +73,16 @@ def _needs_human(r: LedgerRow, trees: dict[tuple[str, str], str]) -> NeedsHuman 
         outcome=outcome if isinstance(outcome, str) else "unknown",
         all_checks_ran=p.get("all_checks_ran") is True,
         row_id=r.id,
+        counts=not _before_write(p),
+    )
+
+
+def _before_write(p: dict) -> bool:
+    """Decision 0047: the row's own marker, and nothing on it says a write was sent."""
+    return (
+        p.get("refused_before_write") is True
+        and p.get("install_sent") is not True
+        and p.get("write_sent") is not True
     )
 
 
@@ -138,6 +153,11 @@ def _recorded_reason(r: LedgerRow) -> str:
     return f"{r.payload['count']} needs-human results within {r.payload['window_h']} h"
 
 
+def _counted(results: list[NeedsHuman], last_resume: int) -> list[NeedsHuman]:
+    """The results the breaker counts: after the last resume, and not a 0047 refusal."""
+    return [n for n in results if n.row_id > last_resume and n.counts]
+
+
 def breaker(store: Store, cfg: Config, now: datetime) -> Flag | None:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -146,7 +166,7 @@ def breaker(store: Store, cfg: Config, now: datetime) -> Flag | None:
     rows, results = _load(store)
     last_resume = max((r.id for r in rows if r.kind == RESUME), default=0)
     floor = now - timedelta(hours=cfg.global_.breaker.per_h)
-    hit = [n for n in results if n.row_id > last_resume and _at(n.row_id, n.at) > floor]
+    hit = [n for n in _counted(results, last_resume) if _at(n.row_id, n.at) > floor]
     if len(hit) < cfg.global_.breaker.needs_human:
         return None
     reason = f"{len(hit)} needs-human results within {cfg.global_.breaker.per_h} h"
@@ -161,5 +181,5 @@ def record_breaker_trip(store: Store, cfg: Config, now: datetime) -> None:
     per_h = cfg.global_.breaker.per_h
     last_resume = max((r.id for r in store.ledger() if r.kind == RESUME), default=0)
     floor = now - timedelta(hours=per_h)
-    n = sum(1 for x in results if x.row_id > last_resume and _at(x.row_id, x.at) > floor)
+    n = sum(1 for x in _counted(results, last_resume) if _at(x.row_id, x.at) > floor)
     store.ledger_append(TRIPPED, None, {"count": n, "window_h": per_h})

@@ -56,6 +56,9 @@ class ChangeResult:
     rollback_steps: tuple[Step, ...]
     refused: str | None
     host_hold: bool
+    # Decision 0047: failed, but proven to have sent nothing (a precheck refusal). The row
+    # carries `refused_before_write: true`; the breaker does not count it.
+    refused_before_write: bool = False
 
     __hash__ = None  # type: ignore[assignment]  # holds a LaneResult (dicts)
 
