@@ -40,8 +40,17 @@ def volid(v: object, storage: str, vmid: int) -> str:
     return v
 
 
+_NOTES = re.compile(r"autohotfix [A-Za-z0-9._-]+")
+
+
 def notes(text: object) -> str:
-    """The marker stored in the backup notes; it must come back byte for byte."""
-    if not isinstance(text, str) or not text or any(x in text for x in ("{{", "\\", "\n", "\r")):
-        raise HvFailed("backup description must be non-empty, one line, without '{{' or backslash")
+    """The marker stored in the backup notes; it must come back byte for byte.
+
+    Only the appliance's own form `autohotfix <tag>` is allowed: prune deletes EVERY backup of the
+    guest whose notes equal the marker, so a bare name could remove an operator's backup.
+    """
+    if not isinstance(text, str) or not _NOTES.fullmatch(text):
+        raise HvFailed(
+            "backup description must be exactly 'autohotfix <tag>' (letters, digits, . _ -)"
+        )
     return text

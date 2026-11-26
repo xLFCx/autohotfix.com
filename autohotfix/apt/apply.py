@@ -43,6 +43,14 @@ _INSTALL = [
 INSTALL_STEP = "apt-get install"
 
 
+class WriteRefused(Exception):
+    """Raised by on_write_start when the safety net cannot be taken: nothing is sent (0048)."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
+
+
 def apt_exit_seen(res: LaneResult) -> bool:
     """True when apt's install returned an exit code: the `apt-get install` step is ok or
     records `rc N`. False (interrupted, or unknown) when it was unreachable, timed out,
@@ -141,6 +149,9 @@ def apply_apt(
 
     try:
         on_write_start()
+    except WriteRefused as e:
+        steps.append(Step("safety net", False, e.why))
+        return _result("did_not_run", True, steps, rows, before, pkg_snap=snap)
     except Exception as e:  # noqa: BLE001 - nothing has been sent yet
         steps.append(Step("write start", False, f"{type(e).__name__}: {e}"))
         return _result("did_not_run", False, steps, rows, before, pkg_snap=snap)

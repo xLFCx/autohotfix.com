@@ -241,9 +241,9 @@ def test_take_snapshot_and_verify_listed():
     r[("POST", snap)] = UPID
     r[("GET", snap)] = [{"name": SNAP, "snaptime": 1}, {"name": "current", "parent": SNAP}]
     b, a = be(r)
-    t = b.take(hv(), "snapshot", SNAP, "desc", nosleep, clk())
+    t = b.take(hv(), "snapshot", SNAP, "autohotfix desc", nosleep, clk())
     assert (t.kind, t.ref, t.where, t.incomplete) == ("snapshot", SNAP, "pve1", False)
-    assert a.calls[0][2] == {"snapname": SNAP, "description": "desc", "vmstate": 0}
+    assert a.calls[0][2] == {"snapname": SNAP, "description": "autohotfix desc", "vmstate": 0}
     r[("GET", snap)] = [{"name": "current"}]  # task OK but not listed
     with pytest.raises(NetFailed, match="not in the snapshot list") as e:
         b.take(hv(), "snapshot", SNAP, "d", nosleep, clk())
@@ -278,6 +278,22 @@ def test_take_refuses_bad_names_before_any_call():
         with pytest.raises(NetFailed):
             b.take(hv(pre="backup"), "backup", "n", bad, nosleep, clk())
     assert a.calls == []
+
+
+@pytest.mark.parametrize(
+    "bad", ["web1", "autohotfix ", "autohotfix a b", "autohotfix {{guestname}}"]
+)
+def test_notes_requires_the_appliance_prefix(bad):
+    """decision 0048 (ruling D): prune matches notes exactly, so a bare name must be impossible."""
+    from autohotfix.hypervisor._proxmox_names import notes
+
+    with pytest.raises(HvFailed):
+        notes(bad)
+    b, a = be({})
+    with pytest.raises(NetFailed):
+        b.take(hv(pre="backup"), "backup", "n", bad, nosleep, clk())
+    assert a.calls == []
+    assert notes(NOTE) == NOTE
 
 
 def backup_routes(rows):
