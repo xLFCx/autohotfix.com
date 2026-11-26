@@ -147,6 +147,14 @@ class HypervBackend:
                 macs.add(m.strip())
         return GuestFacts(uuid, where, running, frozenset(macs), _capacity(g, where), None)
 
+    def intent(
+        self, hv: Hypervisor, kind: str, name: str, description: str, guest: GuestFacts
+    ) -> NetTaken:
+        """No I/O: ref=name, where=guest.where, the SnapshotFileLocation `take` reports."""
+        if kind != "snapshot":
+            raise HvFailed(f"hyperv cannot take a {kind}")
+        return NetTaken(kind, snapshot_name(name), guest.where, True)
+
     def take(
         self, hv: Hypervisor, kind: str, name: str, description: str, sleep: Sleep, clock: Clock
     ) -> NetTaken:

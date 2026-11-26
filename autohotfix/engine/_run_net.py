@@ -10,17 +10,21 @@ hypervisor or target that does not answer, makes them did_not_run (never the who
 guest that is not the configured one, or a net that cannot be taken, is needs_you.
 
 The take (`take_and_record`, the risky change's `on_write_start`, `_run_apt_change`): at most
-one net per change tag; `take_net` re-reads the guest and re-checks identity and space, then
-takes. The `safety_net` row {host, tag, kind, ref, where, backend, conn, guest, incomplete} is
-written right after the take and BEFORE `change_started`. A failed take raises `WriteRefused`
-(nothing is sent: did_not_run, refused_before_write, 0024/0047); when something may have been
-created it is recorded first with `incomplete: true`, so prune removes it.
+one net per change tag (a `safety_net` or `safety_net_intent` row for host+tag refuses);
+`take_net` re-reads the guest and re-checks identity, space and kind. Right before the take
+the `safety_net_intent` row records the net the backend predicts (`Backend.intent`, no I/O;
+incomplete: true), so a net whose own row is never written is still found by prune (the only
+reader of intent rows). After the take the `safety_net` row {host, tag, kind, ref, where,
+backend, conn, guest, incomplete} is written, BEFORE `change_started`. A failed take raises
+`WriteRefused` (nothing is sent: did_not_run, refused_before_write, 0024/0047); when
+something may have been created it is recorded with `incomplete: true` first.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from typing import NoReturn
 
 from autohotfix.apt.apply import WriteRefused
 from autohotfix.config.access import hypervisor_for
@@ -35,6 +39,8 @@ from autohotfix.hypervisor.secret import SecretProblem
 from autohotfix.state.store import Store
 
 SAFETY_NET = "safety_net"
+SAFETY_NET_INTENT = "safety_net_intent"  # read by prune only
+PRUNED = f"prune removes it from its {SAFETY_NET_INTENT} row"
 NO_SECRETS = "hypervisor credentials not configured: run with --secrets-dir"
 
 
@@ -106,26 +112,37 @@ def _guest(hv: Hypervisor) -> str:
     return str(hv.vmid) if hv.vmid is not None else str(hv.vm)
 
 
-def _record(store: Store, host: Host, net: HostNet, tag: str, taken: NetTaken) -> None:
-    store.ledger_append(SAFETY_NET, host.id, {
+def _record(store: Store, host: Host, net: HostNet, tag: str, taken: NetTaken,
+            kind: str = SAFETY_NET) -> None:  # fmt: skip
+    store.ledger_append(kind, host.id, {
         "host": host.id, "tag": tag, "kind": taken.kind, "ref": taken.ref,
         "where": taken.where, "backend": net.conn.kind, "conn": net.conn.id,
         "guest": _guest(net.hv), "incomplete": taken.incomplete,
     })  # fmt: skip
 
 
-def _record_incomplete(store: Store, host: Host, net: HostNet, tag: str, taken, why: str):
+def _record_incomplete(store: Store, host: Host, net: HostNet, tag: str, taken,
+                       why: str) -> NoReturn:  # fmt: skip
+    """Record `taken` with incomplete: true, then refuse (always raises WriteRefused)."""
     try:
         _record(store, host, net, tag, replace(taken, incomplete=True))
-    except Exception as e:  # noqa: BLE001 - still refused; say what is left behind
-        why += f"; {taken.kind} {taken.ref} on {taken.where} may exist and was not recorded: "
-        why += f"{_exc(e)}; delete it by hand"
+    except Exception as e:  # noqa: BLE001 - still refused; the intent row covers it
+        why += f"; its safety_net row was not recorded ({_exc(e)}): {PRUNED}"
     raise WriteRefused(why)
 
 
+def _has_net(store: Store, host: Host, tag: str) -> bool:
+    try:
+        return any(r.kind in (SAFETY_NET, SAFETY_NET_INTENT) and r.payload.get("tag") == tag
+                   for r in store.ledger(host.id))  # fmt: skip
+    except Exception as e:  # noqa: BLE001 - cannot prove there is none: do not take another
+        raise WriteRefused(f"cannot read the ledger for an earlier net: {_exc(e)}") from None
+
+
 def take_and_record(ctx, store: Store, host: Host, hp, tag: str) -> None:
-    """Take the host's net for change `tag` and write its `safety_net` row; raises
-    WriteRefused when the change must not start. A host with pre_risky none takes nothing."""
+    """Take the host's net for change `tag`: the `safety_net_intent` row (the predicted net,
+    incomplete) right before the take, then the `safety_net` row; raises WriteRefused when the
+    change must not start. A host with pre_risky none takes nothing."""
     hv = host.hypervisor
     if hv is None or hv.pre_risky == "none":
         return
@@ -133,16 +150,19 @@ def take_and_record(ctx, store: Store, host: Host, hp, tag: str) -> None:
     if not isinstance(net, HostNet) or not net.plan.ok or net.plan.kind != hv.pre_risky:
         raise WriteRefused("no safety net was planned for this change (decision 0048)")
     kind = net.plan.kind
-    try:
-        dup = any(r.kind == SAFETY_NET and r.payload.get("tag") == tag
-                  for r in store.ledger(host.id))  # fmt: skip
-    except Exception as e:  # noqa: BLE001 - cannot prove there is none: do not take another
-        raise WriteRefused(f"cannot read the ledger for an earlier net: {_exc(e)}") from None
-    if dup:
+    if _has_net(store, host, tag):  # ruling D: at most one net (or intent) per change tag
         raise WriteRefused(f"change {tag} already has a safety net (decision 0048)")
+    now = ctx.now()  # one time for the snapshot name, the intent and the take
+
+    def on_intent(predicted: NetTaken) -> None:
+        try:
+            _record(store, host, net, tag, replace(predicted, incomplete=True), SAFETY_NET_INTENT)
+        except Exception as e:  # noqa: BLE001 - take_net takes nothing when this raises
+            raise WriteRefused(f"{SAFETY_NET_INTENT} row not recorded: {_exc(e)}") from None
+
     try:
-        taken = ctx.net.take(net.backend, net.hv, net.plan, tag, ctx.now(), net.macs,
-                             ctx.sleep, ctx.clock, host_id=host.id)  # fmt: skip
+        taken = ctx.net.take(net.backend, net.hv, net.plan, tag, now, net.macs, ctx.sleep,
+                             ctx.clock, host_id=host.id, on_intent=on_intent)  # fmt: skip
     except NetFailed as e:
         why = f"safety net {kind} not taken: {e.why} (decision 0048)"
         if e.taken is not None:
@@ -156,6 +176,6 @@ def take_and_record(ctx, store: Store, host: Host, hp, tag: str) -> None:
         _record_incomplete(store, host, net, tag, taken, f"safety net {kind} is incomplete")
     try:
         _record(store, host, net, tag, taken)
-    except Exception as e:  # noqa: BLE001 - an unrecorded net is never pruned: refuse
+    except Exception as e:  # noqa: BLE001 - refused; the intent row lets prune remove it
         raise WriteRefused(f"safety net {kind} {taken.ref} on {taken.where} taken but not "
-                           f"recorded: {_exc(e)}; delete it by hand") from None  # fmt: skip
+                           f"recorded ({_exc(e)}): {PRUNED}") from None  # fmt: skip

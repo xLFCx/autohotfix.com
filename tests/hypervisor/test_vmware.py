@@ -324,3 +324,18 @@ def test_task_error_and_deadline():
     b, _ = be(objs={"42": fixture("snapshot_tree.xml"), "task-1": task_state("error", "busy")})
     with pytest.raises(HvFailed, match=r"remove snapshot .*\(busy\)"):
         b.delete(hv(), SNAP, nosleep, clock)
+
+
+def test_intent_makes_no_call_and_predicts_the_take():
+    """decision 0048, ruling F: intent() is pure (no SOAP call); ref and where (the guest's
+    .vmx datastore) equal what take returns."""
+    b, f = be()
+    g = b.guest(hv())
+    n = len(f.calls)
+    pred = b.intent(hv(), "snapshot", NAME, "autohotfix change", g)
+    assert len(f.calls) == n
+    b2, _ = be(objs={"42": [fixture("vm_props.xml"), fixture("snapshot_tree.xml")]})
+    t = b2.take(hv(), "snapshot", NAME, "autohotfix change", nosleep, clock)
+    assert pred == NetTaken("snapshot", t.ref, t.where, True)
+    with pytest.raises(HvFailed):
+        b.intent(hv(), "backup", NAME, "d", g)

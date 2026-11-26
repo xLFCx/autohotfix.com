@@ -552,3 +552,29 @@ def test_restart_container_path():
     assert a.paths("POST") == [base + "/status/reboot"]
     with pytest.raises(HvFailed, match="not a container"):
         b.restart_container(hv(), nosleep, clk())
+
+
+def test_intent_makes_no_call_and_predicts_the_take():
+    """decision 0048, ruling F: intent() is pure (zero API calls). A snapshot's ref/where equal
+    what take returns; a backup's are the notes marker take records when it does not end
+    cleanly (prune deletes a backup by that marker)."""
+    from autohotfix.hypervisor.base import GuestFacts
+
+    facts = GuestFacts("101", "pve1", True, frozenset({MAC}), (), None)
+    r = routes()
+    snap = B + "/qemu/101/snapshot"
+    r[("POST", snap)] = UPID
+    r[("GET", snap)] = [{"name": SNAP}]
+    b, a = be(r)
+    pred = b.intent(hv(), "snapshot", SNAP, "autohotfix desc", facts)
+    assert a.calls == []
+    t = b.take(hv(), "snapshot", SNAP, "autohotfix desc", nosleep, clk())
+    assert pred == NetTaken("snapshot", t.ref, t.where, True)
+    b2, a2 = be(backup_routes([]))
+    pred = b2.intent(hv(pre="backup"), "backup", "n", NOTE, facts)
+    assert a2.calls == []
+    with pytest.raises(NetFailed) as e:
+        b2.take(hv(pre="backup"), "backup", "n", NOTE, nosleep, clk())
+    assert pred == e.value.taken == NetTaken("backup", "notes:" + NOTE, "pbs1", True)
+    with pytest.raises(HvFailed):
+        b.intent(hv(), "snapshot", "bad; name", "d", facts)

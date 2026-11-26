@@ -69,6 +69,14 @@ class Backend(Protocol):
 
     def guest(self, hv: Hypervisor) -> GuestFacts: ...
 
+    def intent(
+        self, hv: Hypervisor, kind: str, name: str, description: str, guest: GuestFacts
+    ) -> NetTaken:
+        """The net `take` would create, predicted with NO I/O (from `guest`, the facts just
+        re-read): NetTaken(kind, ref, where, incomplete=True), recorded before the take so
+        prune can find whatever a take leaves behind. Raises HvFailed on a bad name."""
+        ...
+
     def take(
         self, hv: Hypervisor, kind: str, name: str, description: str, sleep: Sleep, clock: Clock
     ) -> NetTaken: ...

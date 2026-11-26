@@ -91,6 +91,15 @@ class VmwareBackend:
         where = props.config_datastore(p) or (caps[0].where if caps else "")
         return GuestFacts(uuid, where, running, dev.macs, caps, None)
 
+    def intent(
+        self, hv: Hypervisor, kind: str, name: str, description: str, guest: GuestFacts
+    ) -> NetTaken:
+        """No I/O: ref=name, where=guest.where, the same datastore `take` reports (the .vmx
+        datastore, else the first datastore the VM uses)."""
+        if kind != "snapshot":
+            raise HvFailed(f"vmware cannot take a {kind}")
+        return NetTaken(kind, snapshot_name(name), guest.where, True)
+
     def take(
         self, hv: Hypervisor, kind: str, name: str, description: str, sleep: Sleep, clock: Clock
     ) -> NetTaken:

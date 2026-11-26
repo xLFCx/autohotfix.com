@@ -3,6 +3,7 @@
 """Take a safety net through any backend, after a fresh re-check (decisions 0048, 0051)."""
 
 import hashlib
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from autohotfix.config.model import Hypervisor
@@ -30,8 +31,12 @@ def take_net(
     clock: Clock,
     *,
     host_id: str,
+    on_intent: Callable[[NetTaken], None] | None = None,
 ) -> NetTaken | None:
-    """Re-read the guest, re-plan (identity + space), then take. None when the plan is none."""
+    """Re-read the guest, re-plan (identity + space), then take. None when the plan is none.
+    `on_intent` gets the backend's predicted net (`Backend.intent`, no I/O) after the checks
+    pass and immediately before the take; if it (or intent) raises, nothing is taken and the
+    failure is NetFailed(why, None)."""
     if plan.kind == "none":
         return None
     if not isinstance(tag, str) or not TAG_RE.fullmatch(tag):
@@ -48,4 +53,11 @@ def take_net(
         raise NetFailed(f"net plan changed since planning: {plan.kind} -> {fresh.kind}", None)
     if not fresh.ok:
         raise NetFailed(fresh.why, None)
-    return backend.take(hv, plan.kind, name, f"autohotfix {tag}", sleep, clock)
+    description = f"autohotfix {tag}"
+    if on_intent is not None:
+        try:
+            on_intent(backend.intent(hv, plan.kind, name, description, guest))
+        except Exception as e:  # noqa: BLE001 - nothing was taken
+            why = getattr(e, "why", None) or f"{type(e).__name__}: {e}"
+            raise NetFailed(f"net intent not recorded: {why}"[:300], None) from None
+    return backend.take(hv, plan.kind, name, description, sleep, clock)

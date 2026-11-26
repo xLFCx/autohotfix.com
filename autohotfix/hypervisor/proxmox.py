@@ -78,6 +78,18 @@ class ProxmoxBackend:
             backup=backup_capacity(disks, storages, hv.backup_storage),
         )
 
+    def intent(
+        self, hv: Hypervisor, kind: str, name: str, description: str, guest: GuestFacts
+    ) -> NetTaken:
+        """No I/O. snapshot: ref=name, where=node. backup: the marker take_backup records for a
+        take that did not end cleanly, ref="notes:<description>", where=backup_storage."""
+        if kind == "snapshot":
+            return NetTaken(kind, names.snapshot_name(name), names.node_name(hv.node), True)
+        if kind == "backup":
+            storage = names.storage_id(hv.backup_storage)
+            return NetTaken(kind, names.NOTES_PREFIX + names.notes(description), storage, True)
+        raise HvFailed(f"proxmox cannot take a {kind}")
+
     def take(
         self, hv: Hypervisor, kind: str, name: str, description: str, sleep: Sleep, clock: Clock
     ) -> NetTaken:

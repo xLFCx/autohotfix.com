@@ -14,6 +14,7 @@ from autohotfix.apt.apply import WriteRefused
 from autohotfix.engine._run_net import (
     NO_SECRETS,
     SAFETY_NET,
+    SAFETY_NET_INTENT,
     HostNet,
     NetFns,
     take_and_record,
@@ -69,6 +70,11 @@ class FakeBackend:
         self.take_raises = take_raises
         self.guests = 0
         self.takes: list[tuple] = []
+        self.intents: list[tuple] = []
+
+    def intent(self, hv, kind, name, description, guest):
+        self.intents.append((kind, name, description))
+        return NetTaken(kind, name, guest.where, True)
 
     def guest(self, hv):
         self.guests += 1
@@ -76,7 +82,7 @@ class FakeBackend:
             raise self.guest_raises
         free = self.free.pop(0) if len(self.free) > 1 else self.free[0]
         cap = Capacity("local-zfs", free, 2 * GIB, True, "")
-        return GuestFacts(str(hv.vmid), hv.node, True, self.macs, (cap,), None)
+        return GuestFacts(str(hv.vmid), str(hv.node), True, self.macs, (cap,), None)
 
     def take(self, hv, kind, name, description, sleep, clock):
         self.takes.append((kind, name, description))
@@ -115,6 +121,11 @@ def mk(tmp_path):
     return make
 
 
+def tag_of(env):
+    (ch,) = env.rows("change_apt")
+    return ch.payload["tag"]
+
+
 def _run(env, apt, hv, secrets=True):
     kw = {"apt": apt.fns(), "net": hv.fns()}
     if secrets:
@@ -148,27 +159,32 @@ def test_risky_with_snapshot_is_apply_in_window(mk):
 
 
 def test_net_row_before_change_started(mk):
-    """decision 0048: the safety_net row is written after the take and BEFORE change_started,
-    which comes before change_apt."""
+    """decision 0048, ruling F: safety_net_intent (the predicted net, before the take) <
+    safety_net (after it) < change_started < change_apt."""
     env = mk(_apt_doc(hv="snapshot"))
     _run(env, NetApt([_risky("examplesvc")]), Hv())
-    kinds = [r.kind for r in env.rows() if r.kind in (SAFETY_NET, "change_started", "change_apt")]
-    assert kinds == [SAFETY_NET, "change_started", "change_apt"]
+    order = (SAFETY_NET_INTENT, SAFETY_NET, "change_started", "change_apt")
+    assert [r.kind for r in env.rows() if r.kind in order] == list(order)
+    (intent,) = env.rows(SAFETY_NET_INTENT)
+    (net,) = env.rows(SAFETY_NET)
+    assert intent.payload == net.payload | {"incomplete": True}  # the predicted net
 
 
 @pytest.mark.parametrize(
-    ("backend", "want"),
+    ("make", "want"),
     [
-        (FakeBackend(free=(1 * GIB,)), "not enough space on local-zfs: 1.0 GiB free, needs 2.0"),
-        (FakeBackend(macs=("bc:24:11:00:00:99",)), "guest 101 does not match host web1"),
-        (FakeBackend(guest_raises=GuestMismatch("guest 101 is on pve2, config says pve1")),
+        (lambda: FakeBackend(free=(1 * GIB,)),
+         "not enough space on local-zfs: 1.0 GiB free, needs 2.0"),
+        (lambda: FakeBackend(macs=("bc:24:11:00:00:99",)), "guest 101 does not match host web1"),
+        (lambda: FakeBackend(guest_raises=GuestMismatch("guest 101 is on pve2, config says pve1")),
          "guest 101 is on pve2, config says pve1"),
     ],
 )  # fmt: skip
-def test_risky_net_plan_not_ok_is_needs_you_with_why(mk, backend, want):
+def test_risky_net_plan_not_ok_is_needs_you_with_why(mk, make, want):
     """decision 0048 (Review Focus 2): space, identity or a guest elsewhere is needs_you with
     the why; nothing is taken and nothing applied."""
     env = mk(_apt_doc(hv="snapshot"))
+    backend = make()
     apt, hv = NetApt([_risky("examplesvc")]), Hv(backend)
     rep = _run(env, apt, hv)
     r = _row(rep, "examplesvc")
@@ -188,19 +204,21 @@ def test_backup_net_on_a_kind_without_backup_is_needs_you(mk):
 
 
 @pytest.mark.parametrize(
-    "hv",
+    "make",
     [
-        Hv(raises=SecretProblem("secret file /s/proxmox-lab.token: missing (decision 0044)")),
-        Hv(raises=HvFailed("proxmox connection failed (timed out)")),
-        Hv(FakeBackend(guest_raises=HvFailed("proxmox API GET returned HTTP 500"))),
+        lambda: Hv(
+            raises=SecretProblem("secret file /s/proxmox-lab.token: missing (decision 0044)")
+        ),
+        lambda: Hv(raises=HvFailed("proxmox connection failed (timed out)")),
+        lambda: Hv(FakeBackend(guest_raises=HvFailed("proxmox API GET returned HTTP 500"))),
     ],
 )
-def test_risky_backend_down_is_did_not_run_rows_only(mk, hv):
+def test_risky_backend_down_is_did_not_run_rows_only(mk, make):
     """decisions 0021, 0050: credentials that must not be used or a hypervisor that does not
     answer make the risky rows did_not_run with the why, not the whole host; the auto rows
     still apply. The backend is built once per host pass, for every risky row."""
     env = mk(_apt_doc(hv="snapshot"))
-    apt = NetApt([_auto("examplelib"), _risky("examplesvc"), _risky("examplesvc2")])
+    apt, hv = NetApt([_auto("examplelib"), _risky("examplesvc"), _risky("examplesvc2")]), make()
     rep = _run(env, apt, hv)
     assert _apt_rows(rep) == [("examplesvc", "did_not_run"), ("examplesvc2", "did_not_run"),
                               ("examplelib", "apply_now")]  # fmt: skip
@@ -223,20 +241,20 @@ def test_no_secrets_dir_is_needs_you(mk):
 
 
 @pytest.mark.parametrize(
-    ("err", "incomplete"),
+    ("make", "incomplete"),
     [
-        (NetFailed("proxmox task did not finish before the deadline",
-                   NetTaken("snapshot", "autohotfix-x", "pve1", True)), True),
-        (NetFailed("proxmox connection failed (timed out)"), False),
+        (lambda: NetFailed("proxmox task did not finish before the deadline",
+                           NetTaken("snapshot", "autohotfix-x", "pve1", True)), True),
+        (lambda: NetFailed("proxmox connection failed (timed out)"), False),
     ],
 )  # fmt: skip
-def test_net_failure_is_refused_before_write(mk, err, incomplete):
+def test_net_failure_is_refused_before_write(mk, make, incomplete):
     """decisions 0024, 0047, 0048: a failed take sends nothing: did_not_run with
     refused_before_write, no change_started, the breaker does not count it. A take that may
     have created something is recorded with incomplete: true (for prune); one that did not
     is not recorded."""
     env = mk(_apt_doc(hv="snapshot"))
-    apt, hv = NetApt([_risky("examplesvc")]), Hv(FakeBackend(take_raises=err))
+    apt, hv = NetApt([_risky("examplesvc")]), Hv(FakeBackend(take_raises=make()))
     rep = _run(env, apt, hv)
     r = _row(rep, "examplesvc")
     assert r.status == "did_not_run" and "safety net snapshot not taken" in r.why
@@ -246,6 +264,8 @@ def test_net_failure_is_refused_before_write(mk, err, incomplete):
     assert ch.payload["outcome"] == "did_not_run"
     assert ch.payload["refused_before_write"] is True
     assert ch.payload["install_sent"] is False and ch.payload["write_sent"] is False
+    (intent,) = env.rows(SAFETY_NET_INTENT)  # recorded before the take, either way
+    assert intent.payload["incomplete"] is True and intent.payload["tag"] == tag_of(env)
     nets = env.rows(SAFETY_NET)
     if incomplete:
         (net,) = nets
@@ -268,6 +288,7 @@ def test_space_filling_before_the_take_is_refused(mk):
     rep = _run(env, apt, Hv(backend))
     assert _row(rep, "examplesvc").status == "did_not_run"
     assert backend.takes == [] and apt.applied == [] and env.rows(SAFETY_NET) == []
+    assert env.rows(SAFETY_NET_INTENT) == [] and backend.intents == []  # refused at the re-check
     assert "not enough space on local-zfs" in apt.refused[0]
 
 
@@ -340,5 +361,76 @@ def test_a_net_not_planned_is_refused(tmp_path):
         with pytest.raises(WriteRefused, match="no safety net was planned"):
             take_and_record(ctx, store, host, hp, "run-1-2-3")
         assert backend.takes == []
+    finally:
+        store.close()
+
+
+class Flaky:
+    """A Store whose ledger_append fails for the named kinds, or whose ledger read fails."""
+
+    def __init__(self, store, fail=(), read_fails=False):
+        self.store, self.fail, self.read_fails = store, set(fail), read_fails
+
+    def ledger(self, *a, **k):
+        if self.read_fails:
+            raise OSError("database is locked")
+        return self.store.ledger(*a, **k)
+
+    def ledger_append(self, kind, host, payload):
+        if kind in self.fail:
+            raise OSError("disk I/O error")
+        return self.store.ledger_append(kind, host, payload)
+
+
+def test_intent_write_failure_takes_nothing(tmp_path):
+    """decision 0048, ruling F: a failed safety_net_intent write is a refusal; no take."""
+    store, ctx, host, hp, backend = _direct(tmp_path)
+    try:
+        with pytest.raises(WriteRefused, match="safety_net_intent row not recorded"):
+            take_and_record(ctx, Flaky(store, {SAFETY_NET_INTENT}), host, hp, "run-1-2-3")
+        assert len(backend.intents) == 1 and backend.takes == []
+        assert [r.kind for r in store.ledger()] == []
+    finally:
+        store.close()
+
+
+def test_net_taken_but_row_not_written_keeps_the_intent_for_prune(tmp_path):
+    """decision 0048, ruling F (review I1): the take succeeded but its safety_net row could
+    not be written: refused, and the intent row (written before the take) names exactly the
+    net the take returned, so prune can remove it."""
+    store, ctx, host, hp, backend = _direct(tmp_path)
+    try:
+        with pytest.raises(WriteRefused, match="prune removes it") as e:
+            take_and_record(ctx, Flaky(store, {SAFETY_NET}), host, hp, "run-1-2-3")
+        assert "by hand" not in e.value.why
+        ((kind, name, _),) = backend.takes
+        (intent,) = store.ledger()
+        assert intent.kind == SAFETY_NET_INTENT
+        p = intent.payload
+        assert (p["kind"], p["ref"], p["where"], p["incomplete"]) == (kind, name, "pve1", True)
+        assert (p["host"], p["tag"], p["conn"], p["guest"]) == ("web1", "run-1-2-3", "lab", "101")
+    finally:
+        store.close()
+
+
+def test_an_intent_only_row_refuses_a_second_net(tmp_path):
+    """decision 0048, ruling D: an existing safety_net_intent row for host+tag refuses too."""
+    store, ctx, host, hp, backend = _direct(tmp_path)
+    try:
+        store.ledger_append(SAFETY_NET_INTENT, "web1", {"host": "web1", "tag": "run-1-2-3"})
+        with pytest.raises(WriteRefused, match="already has a safety net"):
+            take_and_record(ctx, store, host, hp, "run-1-2-3")
+        assert backend.intents == [] and backend.takes == [] and backend.guests == 0
+    finally:
+        store.close()
+
+
+def test_unreadable_ledger_refuses_before_any_net(tmp_path):
+    """decisions 0021, 0048: the ruling D check cannot read the ledger: refused, no take."""
+    store, ctx, host, hp, backend = _direct(tmp_path)
+    try:
+        with pytest.raises(WriteRefused, match="cannot read the ledger"):
+            take_and_record(ctx, Flaky(store, read_fails=True), host, hp, "run-1-2-3")
+        assert backend.guests == 0 and backend.takes == []
     finally:
         store.close()

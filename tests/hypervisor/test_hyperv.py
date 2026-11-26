@@ -431,3 +431,18 @@ def test_bom_prefixed_reply_parses():
     assert "New-Object System.Text.UTF8Encoding $false" in head
     assert head.index("try {") < head.index("OutputEncoding")
     assert "[System.Text.Encoding]::UTF8" not in SCRIPTS["list"]
+
+
+def test_intent_makes_no_call_and_predicts_the_take():
+    """decision 0048, ruling F: intent() is pure (no PowerShell call); ref and where (the
+    SnapshotFileLocation of the re-read guest) equal what take returns."""
+    b, f = be(guest=[guest_reply(), guest_reply()], list=[listing(OTHER), listing(OTHER, NAME)],
+              checkpoint=[{"ok": True, "found": True, "name": NAME, "id": "x"}])  # fmt: skip
+    g = b.guest(hv())
+    n = len(f.calls)
+    pred = b.intent(hv(), "snapshot", NAME, "autohotfix change", g)
+    assert len(f.calls) == n
+    t = b.take(hv(), "snapshot", NAME, "autohotfix change", nosleep, clock)
+    assert pred == NetTaken("snapshot", t.ref, t.where, True)
+    with pytest.raises(HvFailed):
+        b.intent(hv(), "snapshot", "x'; Remove-VM", "d", g)

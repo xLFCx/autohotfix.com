@@ -32,6 +32,11 @@ class Fake:
     def __init__(self, guest=None, result=TAKEN, err=None):
         self._guest, self.result, self.err = guest or facts(), result, err
         self.takes = []
+        self.calls = []  # every method call, in order
+
+    def intent(self, hv, kind, name, description, guest):
+        self.calls.append("intent")
+        return NetTaken(kind, name, guest.where, True)
 
     def guest(self, hv):
         if isinstance(self._guest, Exception):
@@ -39,6 +44,7 @@ class Fake:
         return self._guest
 
     def take(self, hv, kind, name, description, sleep, clock):
+        self.calls.append("take")
         self.takes.append((kind, name, description))
         if self.err:
             raise self.err
@@ -174,3 +180,41 @@ def test_snapshot_name_hash_is_independent_sha256():
 
     h8 = hashlib.sha256(b"run-1").hexdigest()[:8]
     assert snapshot_name("run-1", NOW) == f"autohotfix-20261126-1030-{h8}"
+
+
+def test_on_intent_gets_the_prediction_right_before_the_take():
+    """decision 0048, ruling F: on_intent sees the backend's predicted net (incomplete)
+    after the re-checks pass and immediately before the take."""
+    be, seen = Fake(), []
+
+    def on_intent(t):
+        seen.append((t, list(be.calls)))
+
+    got = take_net(be, HV, PLAN, "run-1", NOW, frozenset({MAC}), lambda s: None, lambda: 0.0,
+                   host_id="web1", on_intent=on_intent)  # fmt: skip
+    ((t, calls_then),) = seen
+    assert calls_then == ["intent"] and be.calls == ["intent", "take"]
+    assert t == NetTaken("snapshot", snapshot_name("run-1", NOW), "pve1.example", True)
+    assert got == TAKEN
+
+
+def test_on_intent_failure_is_net_failed_and_nothing_is_taken():
+    """decision 0048, ruling F: an intent that cannot be recorded takes nothing."""
+    be = Fake()
+
+    def boom(t):
+        raise OSError("disk I/O error")
+
+    with pytest.raises(NetFailed) as e:
+        take_net(be, HV, PLAN, "run-1", NOW, frozenset({MAC}), lambda s: None, lambda: 0.0,
+                 host_id="web1", on_intent=boom)  # fmt: skip
+    assert e.value.taken is None and "disk I/O error" in e.value.why and be.takes == []
+
+
+def test_a_refusal_at_the_recheck_writes_no_intent():
+    """decision 0048 (Review Focus 4): space short at the re-check: no intent, no take."""
+    be, seen = Fake(guest=facts(free=1 * GIB)), []
+    with pytest.raises(NetFailed):
+        take_net(be, HV, PLAN, "run-1", NOW, frozenset({MAC}), lambda s: None, lambda: 0.0,
+                 host_id="web1", on_intent=seen.append)  # fmt: skip
+    assert seen == [] and be.calls == []

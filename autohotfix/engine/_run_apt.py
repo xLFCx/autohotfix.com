@@ -11,9 +11,9 @@ one-disruptive-change-per-run cap with pip/npm restarts (decisions 0029, 0030):
 - auto: admissible, not disruptive; all of them are ONE change (one `change_apt` row);
 - risky (0036): admissible and disruptive only with a rollback copy (0028) and either
   `hypervisor.pre_risky: "none"` or a net that can be taken (0048, `_run_net`); otherwise
-  needs_you with why (did_not_run when the hypervisor or its credentials cannot be read). A risky change set (`AptRow.group`,
-  rows apt upgrades together, C1) is ONE row (names space-joined) and ONE slot, and every
-  member needs a rollback copy;
+  needs_you with why (did_not_run when the hypervisor or its credentials cannot be read).
+  A risky change set (`AptRow.group`, rows apt upgrades together, C1) is ONE row (names
+  space-joined) and ONE slot, and every member needs a rollback copy;
 - reboot_work (0035), refused (excluded, origin switched off), needs_you (held back, new or
   removed packages, a change set pulling in a non-candidate: pulls_in), wait (phased
   update): final rows.
