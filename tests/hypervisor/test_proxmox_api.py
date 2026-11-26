@@ -57,10 +57,11 @@ def test_post_is_form_encoded():
     assert body == b"snapname=s+1&vmstate=0"
 
 
-def test_delete_is_form_encoded():
+def test_delete_params_in_query():
     a, h = api(ok(None))
     a.delete("/api2/json/x", force=1)
-    assert h.calls[0][0] == "DELETE" and h.calls[0][3] == b"force=1"
+    assert h.calls[0][0] == "DELETE" and h.calls[0][1] == "/api2/json/x?force=1"
+    assert h.calls[0][3] is None
 
 
 def test_non_2xx_is_hvfailed_with_status():
@@ -127,3 +128,18 @@ def test_wait_task_deadline():
     c = Clock()
     with pytest.raises(HvFailed, match="deadline"):
         wait_pve_task(a, "pve1", "u", 5, c.sleep, c.now)
+
+
+def test_pve_path_refuses_bad_segments():
+    for bad in ("", ".", ".."):
+        with pytest.raises(HvFailed, match="bad API path segment"):
+            pve_path("nodes", bad, "x")
+
+
+def test_non_ascii_credentials_refused_without_echo():
+    bad = "sec\u20acret"
+    with pytest.raises(HvFailed) as e:
+        PveApi(CONN, bad, FakeHttps())
+    assert bad not in str(e.value) and bad not in repr(e.value)
+    with pytest.raises(HvFailed):
+        PveApi(CONN, "", FakeHttps())

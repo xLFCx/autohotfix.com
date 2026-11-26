@@ -66,4 +66,41 @@ def test_connect_failure_is_hvfailed():
         raise ConnectionRefusedError("no")
 
     with pytest.raises(HvFailed, match="ConnectionRefusedError"):
-        PinnedHttps("pve1.example", 8006, PIN, connect=boom).request("GET", "/", {}, None)
+        PinnedHttps("pve1.example", 8006, PIN, connect=boom, kind="proxmox").request(
+            "GET", "/", {}, None
+        )
+
+
+def test_kind_is_required_and_validated():
+    with pytest.raises(TypeError):
+        PinnedHttps("h", 1, PIN)  # type: ignore[call-arg]
+    with pytest.raises(ValueError):
+        PinnedHttps("h", 1, PIN, kind="hyperv")
+
+
+def test_non_latin1_header_is_wrapped_without_the_secret():
+    import http.client
+
+    secret = "sec\u20acret-value"
+
+    class Real:
+        def peer_der(self):
+            return DER
+
+        def request(self, method, path, headers, body):
+            c = http.client.HTTPConnection("127.0.0.1")
+            c.putrequest(method, path)
+            for k, v in headers.items():
+                c.putheader(k, v)  # raises UnicodeEncodeError holding the value
+            raise AssertionError("unreachable")
+
+        def close(self):
+            pass
+
+    with pytest.raises(HvFailed) as e:
+        make(Real()).request("GET", "/", {"Authorization": f"PVEAPIToken=t={secret}"}, None)
+    ex = e.value
+    assert type(ex) is HvFailed and "UnicodeEncodeError" in str(ex)
+    assert ex.__cause__ is None and ex.__context__ is None
+    for blob in (str(ex), repr(ex), repr(ex.args)):
+        assert secret not in blob and "\u20ac" not in blob

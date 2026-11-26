@@ -14,18 +14,24 @@ POLL_S = 2.0
 
 
 def pve_path(*segments: object) -> str:
-    return "/api2/json/" + "/".join(urllib.parse.quote(str(s), safe="") for s in segments)
+    parts = [str(s) for s in segments]
+    if any(p in ("", ".", "..") for p in parts):
+        raise HvFailed("bad API path segment")
+    return "/api2/json/" + "/".join(urllib.parse.quote(p, safe="") for p in parts)
 
 
 class PveApi:
     def __init__(self, conn: HypervisorConn, secret: str, https: PinnedHttps) -> None:
+        for v in (conn.token_id, secret):
+            if not isinstance(v, str) or not v or not all(0x20 < ord(c) < 0x7F for c in v):
+                raise HvFailed("proxmox credentials must be printable ASCII")
         self._auth = f"PVEAPIToken={conn.token_id}={secret}"
         self._https = https
 
     def _call(self, method: str, path: str, params: dict) -> Any:
         headers = {"Authorization": self._auth, "Accept": "application/json"}
         body = None
-        if method == "GET":
+        if method != "POST":  # pveproxy reads the body only for PUT/POST
             if params:
                 path += "?" + urllib.parse.urlencode(params)
         else:

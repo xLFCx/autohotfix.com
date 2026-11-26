@@ -34,6 +34,7 @@ class Conn(Protocol):
     def close(self) -> None: ...
 
 
+KINDS = frozenset({"proxmox", "vmware"})
 Connect = Callable[[str, int, float], Any]
 
 
@@ -70,8 +71,10 @@ class PinnedHttps:
         timeout_s: float = 30.0,
         connect: Connect | None = None,
         *,
-        kind: str = "proxmox",
+        kind: str,
     ) -> None:
+        if kind not in KINDS:
+            raise ValueError("kind must be 'proxmox' or 'vmware'")
         self.host, self.port, self.fingerprint = host, port, fingerprint
         self.timeout_s, self.kind = timeout_s, kind
         self._connect: Connect = connect or _RealConn
@@ -83,17 +86,22 @@ class PinnedHttps:
             conn = self._connect(self.host, self.port, self.timeout_s)
         except (OSError, ssl.SSLError, http.client.HTTPException) as e:
             raise HvFailed(f"{self.kind} connection failed ({_what(e)})") from None
+        failure: HvFailed | None = None
         try:
             got = hashlib.sha256(conn.peer_der()).digest()
             if not hmac.compare_digest(got, self.fingerprint):
-                raise CertMismatch(self.kind)
-            return conn.request(method, path, headers, body)
+                failure = CertMismatch(self.kind)
+            else:
+                return conn.request(method, path, headers, body)
         except HvFailed:
             raise
-        except (OSError, ssl.SSLError, http.client.HTTPException) as e:
-            raise HvFailed(f"{self.kind} request failed ({_what(e)})") from None
+        except (OSError, ssl.SSLError, http.client.HTTPException, ValueError) as e:
+            # Built from the type name only; the original (which may hold the secret) is dropped.
+            failure = HvFailed(f"{self.kind} request failed ({_what(e)})")
         finally:
             conn.close()
+        # Raised outside the except block: no __context__/__cause__ carries the original.
+        raise failure
 
 
 def _what(e: BaseException) -> str:

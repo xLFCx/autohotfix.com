@@ -42,6 +42,7 @@ def test_real_tls_pin_against_local_server(tmp_path):
         capture_output=True,
     )
     seen = []
+    raw = []  # bytes waiting on each accepted connection after the handshake
 
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -50,6 +51,10 @@ def test_real_tls_pin_against_local_server(tmp_path):
             self.send_header("Content-Length", "2")
             self.end_headers()
             self.wfile.write(b"ok")
+
+        def handle(self):
+            raw.append(len(self.rfile.peek(1)))
+            super().handle()
 
         def log_message(self, *a):
             pass
@@ -63,17 +68,23 @@ def test_real_tls_pin_against_local_server(tmp_path):
     port = srv.server_address[1]
     pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(crt.read_text())).digest()
     try:
-        st, _h, body = PinnedHttps("127.0.0.1", port, pin, timeout_s=5).request(
+        st, _h, body = PinnedHttps("127.0.0.1", port, pin, timeout_s=5, kind="proxmox").request(
             "GET", "/good", {}, None
         )
         assert (st, body) == (200, b"ok") and seen == ["/good"]
         with pytest.raises(CertMismatch):
-            PinnedHttps("127.0.0.1", port, b"\x01" * 32, timeout_s=5).request(
+            PinnedHttps("127.0.0.1", port, b"\x01" * 32, timeout_s=5, kind="proxmox").request(
                 "GET", "/bad", {}, None
             )
+        srv.shutdown()
+        t.join(5)
+        assert not t.is_alive()
         assert seen == ["/good"]
+        assert len(raw) <= 2 and raw[0] > 0 and all(n == 0 for n in raw[1:])
         with pytest.raises(HvFailed):
-            PinnedHttps("127.0.0.1", 1, pin, timeout_s=1).request("GET", "/", {}, None)
+            PinnedHttps("127.0.0.1", 1, pin, timeout_s=1, kind="proxmox").request(
+                "GET", "/", {}, None
+            )
     finally:
         srv.shutdown()
         srv.server_close()
