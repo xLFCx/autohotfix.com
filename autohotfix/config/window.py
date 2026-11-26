@@ -103,3 +103,28 @@ def next_window_start(
             if cand > now_utc and (best is None or cand < best):
                 best = cand
     return best.astimezone(tz) if best is not None else None
+
+
+def window_opened(
+    windows: Windows, kind: Literal["deploy", "reboot"], now: datetime
+) -> datetime | None:
+    """The instant the window of ``kind`` that ``now`` is inside opened (UTC), None when
+    ``now`` is in none. Inside several (overlapping), the LATEST opening: each opening
+    counts. A cross-midnight window belongs to its start date, as in `next_window_start`;
+    a start in the spring-forward gap opened at the transition instant."""
+    spans = _check(windows, kind, now)
+    tz = ZoneInfo(windows.tz)
+    t = now.astimezone(tz).time().replace(tzinfo=None)
+    today = now.astimezone(tz).date()
+    best: datetime | None = None
+    for start, end in spans:
+        if start < end:
+            day = today if start <= t < end else None
+        elif t >= start:
+            day = today
+        else:
+            day = today - timedelta(days=1) if t < end else None
+        if day is not None:
+            cand = _start_instant(day, start, tz)
+            best = cand if best is None or cand > best else best
+    return best

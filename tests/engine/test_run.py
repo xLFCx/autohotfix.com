@@ -15,13 +15,17 @@ from pathlib import Path
 import pytest
 
 from autohotfix.approve import bootstrap
+from autohotfix.apt.preview import AptPlan
+from autohotfix.engine._run_apt import AptFns
+from autohotfix.engine._run_stale import StaleFns
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
 from autohotfix.engine.run import SUMMARY, RunCtx, exit_code, run_once
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.lanes.protocol import InventoryFailed
-from autohotfix.lanes.result import LaneResult
+from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.pickup.probe import UnitState
+from autohotfix.stale.detect import StaleScan
 from autohotfix.state.controls import KILL_SET, PAUSE
 from autohotfix.state.holds import HOLD, open_holds
 from autohotfix.state.lock import host_lock
@@ -131,6 +135,14 @@ class R:
         self.host = host
 
 
+def _no_apt(runner, host):
+    return AptPlan((), Step("apt-get update", True, ""), False)
+
+
+def _no_stale(runner):
+    return StaleScan({}, ())
+
+
 def _lane_res(name, new):
     d = Decision("apply", "all checks passed", None, (Change(name, "1.0.0", new),))
     return LaneResult("passed", True, d, (), (), ())
@@ -200,6 +212,8 @@ class Env:
             "change": self._change,
             "probe": lambda runner, unit: UnitState("loaded", "active", 7, 1, (), frozenset()),
             "lock_timeout_s": 0.0,
+            "apt": AptFns(plan=_no_apt),  # apt has its own tests (test_run_apt.py)
+            "stale": StaleFns(scan=_no_stale, pve_node=lambda r: False),  # test_run_stale.py
         }
         return RunCtx(**(base | kw))
 
@@ -442,8 +456,9 @@ def test_failed_change_blocks_the_rest_of_its_tree(mk):
     assert ("web1", APP, "beta", "needs_human") in _status(rep)
     env.changes.clear()
     rep2 = env.run()
-    assert env.changes == [] and {r.status for r in rep2.rows} == {"needs_human"}
-    assert all("ack it first" in r.why for r in rep2.rows)
+    pip_rows = [r for r in rep2.rows if r.tree != "apt"]  # apt waits 3 h (I4)
+    assert env.changes == [] and {r.status for r in pip_rows} == {"needs_human"}
+    assert all("ack it first" in r.why for r in pip_rows)
 
 
 def test_passed_without_every_check_is_not_a_pass(mk):

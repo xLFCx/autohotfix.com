@@ -73,3 +73,23 @@ def test_interrupt_keeps_its_type_and_carries_the_restore_errors():
 
 def test_clean_body_and_restore_pass():
     _body_then_restore(lambda: None, list)
+
+
+def test_key_copy_is_created_0600_and_never_replaces(tmp_path):
+    """T9: the lab key copy is born 0600 (no window with the umask's mode), O_EXCL."""
+    import os
+    import stat
+
+    from tests.lab.test_change_lab import copy_key_0600
+
+    src = tmp_path / "src"
+    src.write_bytes(b"KEY")
+    old = os.umask(0)
+    try:
+        copy_key_0600(src, tmp_path / "dst")
+    finally:
+        os.umask(old)
+    assert (tmp_path / "dst").read_bytes() == b"KEY"
+    assert stat.S_IMODE((tmp_path / "dst").stat().st_mode) == 0o600
+    with pytest.raises(FileExistsError):
+        copy_key_0600(src, tmp_path / "dst")

@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from autohotfix.apt.preview import AptPlan
 from autohotfix.config.access import units_for
 from autohotfix.config.model import Config, Host, Tree
 from autohotfix.engine._prewrite import DISRUPTIVE
@@ -41,6 +42,8 @@ class HostPlan:
     notes: dict[Key, str] = field(default_factory=dict)  # "newer <v> eligible at <t>"
     failed: list[str] = field(default_factory=list)  # a preview changed the target
     evidence: list[tuple[str, dict]] = field(default_factory=list)  # (kind, payload)
+    apt: AptPlan | None = None  # set by engine/_run_apt.py when apt was planned
+    stale: object | None = None  # engine/_run_stale.py StaleSeen: what the plan scan saw
 
 
 def _iso(dt: datetime) -> str:

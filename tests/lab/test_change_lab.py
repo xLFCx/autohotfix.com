@@ -53,6 +53,14 @@ def _import_name(pkg: str) -> str:
     return normalize_name(pkg.partition("==")[0]).replace("-", "_")
 
 
+def copy_key_0600(src: str | os.PathLike, dst: Path) -> None:
+    """Copy the lab key into a new file created 0600 (O_EXCL: never replaces one)."""
+    data = Path(src).read_bytes()
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
 def _body_then_restore(body: Callable[[], None], restore: Callable[[], list[str]]) -> None:
     """Run ``body``, then ALWAYS ``restore`` (once). Restore errors are never lost: with a
     body error they are reported together (pytest.fail, chained to the body error; an

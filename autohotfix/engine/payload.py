@@ -12,6 +12,7 @@ so both write exactly the same rows (needs-human, holds and the breaker read the
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable
 from dataclasses import asdict
 
@@ -20,9 +21,14 @@ from autohotfix.engine.change import ChangeResult
 from autohotfix.lanes.result import LaneResult
 
 
+def _snapshot_summary(snap: dict[str, str]) -> dict:
+    text = "".join(f"{n}\t{v}\n" for n, v in sorted(snap.items()))
+    return {"count": len(snap), "sha256": hashlib.sha256(text.encode()).hexdigest()}
+
+
 def lane_payload(res: LaneResult) -> dict:
     d = res.decision
-    return {
+    out = {
         "outcome": res.outcome,
         "all_checks_ran": res.all_checks_ran,
         "decision": None
@@ -43,12 +49,17 @@ def lane_payload(res: LaneResult) -> dict:
         "manifest_restored": res.manifest_restored,
         "artifacts": dict(res.artifacts),
     }
+    if res.pkg_snapshot:
+        out["pkg_snapshot"] = _snapshot_summary(res.pkg_snapshot)
+    return out
 
 
 def payload(res: LaneResult | ChangeResult) -> dict:
     if isinstance(res, LaneResult):
         return lane_payload(res)
     base = lane_payload(res.lane) if res.lane is not None else refusal(res.refused or "")
+    if res.refused_before_write:  # decision 0047: the marker the breaker reads
+        base["refused_before_write"] = True
     return base | {
         "outcome": res.outcome,
         "all_checks_ran": res.all_checks_ran,

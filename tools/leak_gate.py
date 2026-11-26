@@ -46,6 +46,7 @@ ALLOWED_PATH_PREFIXES = (
     "/etc/os-release",
     "/etc/apt",
     "/etc/systemd",
+    "/etc/init.d",
     "/etc/hosts",
     "/etc/passwd",
     "/etc/group",

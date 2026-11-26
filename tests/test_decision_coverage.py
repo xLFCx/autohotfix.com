@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Every decision the pip slice implements is named in at least one test docstring."""
+"""Every decision the pip slices implement is named in at least one test docstring."""
 
 from __future__ import annotations
 
@@ -23,15 +23,21 @@ REQUIRED = [
     24,
     25,
     26,
+    28,
     29,
     30,
     32,
     33,
     34,
+    35,
+    36,
+    37,
     39,
     42,
     43,
     45,
+    46,
+    47,
 ]
 _NAMED = re.compile(r"\bdecisions?\s+((?:00\d\d)(?:\s*(?:,|/|-|and)\s*00\d\d)*)", re.IGNORECASE)
 

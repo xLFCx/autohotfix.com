@@ -1,0 +1,678 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""apt in `run_once` (engine/_run_apt.py): rows, the window, the fair queue shared with
+pip/npm, halt on failure, rollback and holds. Fake apt functions (plan / apply / rollback),
+the fake runner, lanes and change of tests/engine/test_run.py, and a real Store in tmp.
+Nothing contacts a host or the network."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from autohotfix._cli_explain import explain
+from autohotfix.apt.parse import AptUpgrade
+from autohotfix.apt.preview import AptPlan, AptRow
+from autohotfix.apt.probe import AptBusy, AptProbeFailed
+from autohotfix.engine._run_apt import AptFns
+from autohotfix.engine.run import exit_code
+from autohotfix.lanes.result import LaneResult, RollbackResult, Step
+from autohotfix.pickup.probe import UnitState
+from autohotfix.pickup.run import PickupResult
+from autohotfix.state.holds import open_holds
+from autohotfix.state.needs_human import open_needs_human
+from tests.engine.test_run import APP, NOW, SVC, Env, _doc, _host, _simple
+
+DEB = "/var/cache/apt/archives/{}_{}_amd64.deb"
+NET = {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1", "guest_type": "lxc"}
+BUSY = "apt is busy (another package manager is running)"
+
+
+@pytest.fixture
+def mk(tmp_path):
+    n = iter(range(1000))
+
+    def make(doc):
+        d = tmp_path / f"env{next(n)}"
+        d.mkdir()
+        return Env(d, doc)
+
+    return make
+
+
+def _up(name, old="1.0-1", new="1.0-2"):
+    return AptUpgrade(name, old, new, "amd64", "Debian:12/stable-security")
+
+
+def _auto(name):
+    return AptRow(_up(name), "auto", "", DEB.format(name, "1.0-1"))
+
+
+def _risky(name, deb=True):
+    return AptRow(_up(name), "risky", f"{name} ships a systemd service unit",
+                  DEB.format(name, "1.0-1") if deb else None)  # fmt: skip
+
+
+class FakeApt:
+    def __init__(self, rows=(), *, raises=None, outcome="passed", rollback_ok=True, busy=False):
+        self.rows = tuple(rows)
+        self.raises = raises
+        self.outcome = outcome
+        self.rollback_ok = rollback_ok
+        self.busy = busy  # the apply hits the dpkg lock: did_not_run after on_write_start
+        self.applied: list[tuple[tuple[str, ...], str]] = []
+        self.rolled: list[LaneResult] = []
+
+    def plan(self, runner, host):
+        if self.raises is not None:
+            raise self.raises
+        return AptPlan(self.rows, Step("apt-get update", True, "W: one warning"), False)
+
+    def apply(self, runner, rows, tag, on_write_start):
+        self.applied.append((tuple(r.up.qualified for r in rows), tag))
+        on_write_start()
+        before = {r.up.qualified: r.up.old for r in rows}
+        snap = {"examplelib": "2.0\tii"}
+        if self.busy:
+            steps = (Step("apt-get install", False, "the apt/dpkg lock is held"),)
+            return LaneResult("did_not_run", True, None, steps, (), (), before=before,
+                              pkg_snapshot=snap)  # fmt: skip
+        ok = self.outcome == "passed"
+        steps = (Step("apt-get install", ok, "" if ok else "rc 100: dpkg error"),)
+        after = {r.up.qualified: r.up.new for r in rows}
+        backups = tuple(r.rollback_deb for r in rows)
+        return LaneResult(self.outcome, True, None, steps, backups, (), install_sent=True,
+                          before=before, after=after, write_sent=True,
+                          pkg_snapshot=snap)  # fmt: skip
+
+    def rollback(self, runner, res):
+        self.rolled.append(res)
+        ok = self.rollback_ok
+        return RollbackResult(ok, True, (Step("versions restored", ok, "" if ok else "x"),))
+
+    def fns(self):
+        return AptFns(plan=self.plan, apply=self.apply, rollback=self.rollback)
+
+
+def _apt_doc(hv=None, window=("10:00", "14:00"), trees=(APP,)):
+    h = _host("web1", "192.0.2.10", list(trees), window)
+    if hv is not None:
+        h["hypervisor"] = NET | {"pre_risky": hv}
+    return _doc([h])
+
+
+def _apt_rows(rep):
+    return [(r.name, r.status) for r in rep.rows if r.tree == "apt"]
+
+
+def _row(rep, name):
+    return next(r for r in rep.rows if r.tree == "apt" and r.name == name)
+
+
+def test_auto_rows_are_one_change_with_every_package(mk):
+    """decisions 0028, 0029: every auto row goes into ONE apt change (one change_started and
+    one change_apt row, tree "apt"); each package keeps its own row with installed/target."""
+    env = mk(_apt_doc())
+    apt = FakeApt([_auto("examplelib"), _auto("examplepkg")])
+    rep = env.run(apt=apt.fns())
+    assert [names for names, _ in apt.applied] == [("examplelib", "examplepkg")]
+    assert _apt_rows(rep) == [("examplelib", "apply_now"), ("examplepkg", "apply_now")]
+    r = _row(rep, "examplepkg")
+    assert (r.installed, r.target) == ("1.0-1", "1.0-2") and r.why.endswith("passed")
+    (start,) = env.rows("change_started")
+    assert start.payload["tree"] == "apt" and start.payload["lane"] == "apt"
+    (ch,) = env.rows("change_apt")
+    p = ch.payload
+    assert p["outcome"] == "passed" and p["all_checks_ran"] is True and p["tree"] == "apt"
+    assert p["tag"] == start.payload["tag"] == apt.applied[0][1]
+    assert [c["name"] for c in p["changes"]] == ["examplelib", "examplepkg"]
+    assert p["pkg_snapshot"]["count"] == 1  # only the digest reaches the ledger
+    (refresh,) = env.rows("apt_index_refresh")
+    assert refresh.payload["step"] == {"name": "apt-get update", "ok": True,
+                                       "detail": "W: one warning"}  # fmt: skip
+    assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_risky_row_with_no_hypervisor_is_needs_you_and_no_change(mk):
+    """decision 0036: a risky package needs the safety net; with none configured it is
+    needs_you (not did_not_run: exit 0) and nothing is applied."""
+    env = mk(_apt_doc())
+    apt = FakeApt([_risky("examplesvc")])
+    rep = env.run(apt=apt.fns())
+    r = _row(rep, "examplesvc")
+    assert r.status == "needs_you" and "set hypervisor.pre_risky" in r.why
+    assert apt.applied == [] and env.rows("change_started") == []
+    assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_risky_row_with_a_net_not_built_yet_is_needs_you(mk):
+    """decision 0036 + scope note: pre_risky snapshot/backup is plan 7's net."""
+    env = mk(_apt_doc(hv="snapshot"))
+    rep = env.run(apt=FakeApt([_risky("examplesvc")]).fns())
+    r = _row(rep, "examplesvc")
+    assert r.status == "needs_you" and "safety net snapshot is not built yet (plan 7)" in r.why
+
+
+def test_risky_row_without_a_rollback_copy_is_never_automatic(mk):
+    """decision 0028 (Review Focus 2): no way back means a person decides, even with
+    pre_risky none."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_risky("examplesvc", deb=False)])
+    rep = env.run(apt=apt.fns())
+    assert _row(rep, "examplesvc").status == "needs_you" and apt.applied == []
+
+
+def test_risky_with_no_net_outside_the_window_waits_for_it(mk):
+    """decisions 0029, 0036: pre_risky none, outside the window: outside_window with when."""
+    env = mk(_apt_doc(hv="none", window=("20:00", "22:00")))
+    apt = FakeApt([_risky("examplesvc")])
+    rep = env.run(apt=apt.fns())
+    r = _row(rep, "examplesvc")
+    assert r.status == "outside_window" and r.when == "2026-11-24T20:00:00+00:00"
+    assert apt.applied == []
+
+
+def test_risky_with_no_net_in_the_window_is_its_own_change(mk):
+    """decisions 0029, 0036: in the window the risky row is its own change, after the batch."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")])
+    rep = env.run(apt=apt.fns())
+    assert [n for n, _ in apt.applied] == [("examplelib",), ("examplesvc",)]
+    assert _row(rep, "examplesvc").status == "apply_in_window"
+    assert len(env.rows("change_apt")) == 2 and rep.outcome == "passed"
+
+
+def test_window_closing_before_the_risky_change_does_not_start_it(mk):
+    """decision 0029 (plan 5 I1): the window is read again right before the risky change."""
+    env = mk(_apt_doc(hv="none"))
+    clock = [NOW.replace(hour=13, minute=59)]
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")])
+    real = apt.apply
+
+    def slow(*a, **k):
+        res = real(*a, **k)
+        clock[0] = NOW.replace(hour=14, minute=10)
+        return res
+
+    apt.apply = slow
+    rep = env.run(apt=apt.fns(), now=lambda: clock[0])
+    assert [n for n, _ in apt.applied] == [("examplelib",)]
+    r = _row(rep, "examplesvc")
+    assert r.status == "outside_window" and r.when == "2026-11-25T10:00:00+00:00"
+    assert len(env.rows("change_started")) == 1
+
+
+def test_disruptive_pip_and_risky_apt_share_one_slot(mk):
+    """decision 0030 (ruling R2): one place() call per host, so a disruptive pip row and a
+    risky apt row in one window give ONE disruptive change; the other is queued."""
+    env = mk(_apt_doc(hv="none", trees=(SVC,)))
+    _simple(env, ("examplepkg",), SVC)
+    apt = FakeApt([_risky("examplesvc")])
+    rep = env.run(apt=apt.fns())
+    statuses = {(r.tree, r.name): r.status for r in rep.rows}
+    picked = [k for k, s in statuses.items() if s == "apply_in_window"]
+    queued = [k for k, s in statuses.items() if s == "queued"]
+    assert len(picked) == 1 and len(queued) == 1
+    assert set(picked + queued) == {(SVC, "examplepkg"), ("apt", "examplesvc")}
+    assert len(env.changes) + len(apt.applied) == 1
+
+
+def test_the_risky_apt_row_waiting_longest_wins_the_shared_slot(mk):
+    """decision 0030: oldest first across pip and apt. The apt row was first seen 28 h
+    earlier (outside the window), so it takes the slot over the newer pip row."""
+    env = mk(_apt_doc(hv="none", trees=(SVC,)))
+    early = FakeApt([_risky("examplesvc")])
+    first = env.run(apt=early.fns(), now=lambda: NOW - timedelta(hours=28))
+    assert _row(first, "examplesvc").status == "outside_window" and early.applied == []
+    _simple(env, ("examplepkg",), SVC)
+    apt = FakeApt([_risky("examplesvc")])
+    rep = env.run(apt=apt.fns())
+    assert _row(rep, "examplesvc").status == "apply_in_window" and env.changes == []
+    assert [n for n, _ in apt.applied] == [("examplesvc",)]
+    assert next(r for r in rep.rows if r.tree == SVC).status == "queued"
+
+
+def test_apt_busy_is_one_did_not_run_row_and_exit_2(mk):
+    """Review Focus 3: another package manager holds the lock: did_not_run, nothing retried."""
+    env = mk(_apt_doc())
+    apt = FakeApt(raises=AptBusy("lock-frontend"))
+    rep = env.run(apt=apt.fns())
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert (r.name, r.status, r.why) == ("", "did_not_run", BUSY)
+    assert apt.applied == [] and rep.outcome == "did_not_run" and exit_code(rep) == 2
+
+
+def test_apt_probe_failed_is_did_not_run_with_the_reason(mk):
+    env = mk(_apt_doc())
+    rep = env.run(apt=FakeApt(raises=AptProbeFailed("apt-get update rc 100")).fns())
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert r.status == "did_not_run" and "apt-get update rc 100" in r.why
+    assert exit_code(rep) == 2
+
+
+def test_lock_after_write_start_closes_the_start_row_and_does_not_hold(mk):
+    """decision 0026: a did_not_run apply after on_write_start (the lock path) is recorded
+    with its result row, so the change_started row is closed and the host is not held.
+    Halt on failure: the risky change does not start after a batch that did not pass."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")], busy=True)
+    rep = env.run(apt=apt.fns())
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "did_not_run"
+    assert len(env.rows("change_started")) == 1
+    s = env.store()
+    try:
+        assert open_holds(s) == {} and open_needs_human(s) == []
+    finally:
+        s.close()
+    r = _row(rep, "examplelib")
+    assert r.status == "did_not_run" and BUSY in r.why
+    assert _row(rep, "examplesvc").status == "did_not_run" and len(apt.applied) == 1
+    assert exit_code(rep) == 2
+
+
+def test_failed_apply_rolled_back_is_needs_human_and_blocks_the_next_run(mk):
+    """decisions 0028, 0023: a failed apply is rolled back from the saved packages with the
+    in-memory result; the change is failed (needs-human) and the next run's apt candidates
+    are needs_human. Halt on failure: the risky change of this run does not start."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")], outcome="failed")
+    rep = env.run(apt=apt.fns())
+    assert len(apt.rolled) == 1 and apt.rolled[0].pkg_snapshot == {"examplelib": "2.0\tii"}
+    (ch,) = env.rows("change_apt")
+    p = ch.payload
+    assert p["outcome"] == "failed" and p["rollback"] == "ok" and p["host_hold"] is False
+    assert _row(rep, "examplelib").why.endswith("failed")
+    assert _row(rep, "examplesvc").status == "needs_human" and len(apt.applied) == 1
+    assert rep.outcome == "failed" and exit_code(rep) == 1
+    nxt = FakeApt([_auto("examplelib")])
+    rep2 = env.run(apt=nxt.fns(), now=lambda: NOW + timedelta(hours=3))  # apt every 3 h (I4)
+    r = _row(rep2, "examplelib")
+    assert r.status == "needs_human" and "ack it first" in r.why and nxt.applied == []
+
+
+def test_rollback_not_proven_holds_the_host(mk):
+    """decision 0026: an unproven rollback writes the hold row first; the rest of the host
+    is held, and the next run does not touch the host."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")], outcome="failed",
+                  rollback_ok=False)  # fmt: skip
+    rep = env.run(apt=apt.fns())
+    (hold,) = env.rows("host_hold")
+    assert "rollback not proven" in hold.payload["reason"]
+    assert env.rows("change_apt")[0].payload["host_hold"] is True
+    assert _row(rep, "examplesvc").status == "held"
+    rep2 = env.run(apt=apt.fns())
+    assert [(r.tree, r.status) for r in rep2.rows] == [("", "held")]
+    assert len(apt.applied) == 1
+
+
+def test_apply_that_raises_after_its_start_holds_the_host(mk):
+    """decision 0026: rollback state unknown after a raise past the start row."""
+    env = mk(_apt_doc())
+    apt = FakeApt([_auto("examplelib")])
+
+    def boom(runner, rows, tag, on_write_start):
+        on_write_start()
+        raise RuntimeError("connection reset")
+
+    apt.apply = boom
+    rep = env.run(apt=apt.fns())
+    (hold,) = env.rows("host_hold")
+    assert "raised after it started" in hold.payload["reason"]
+    assert rep.outcome == "failed" and exit_code(rep) == 1
+
+
+def test_apt_disabled_gives_no_apt_rows_and_no_plan(mk):
+    doc = _apt_doc()
+    doc["hosts"][0]["apt"] = {"enabled": False}
+    env = mk(doc)
+    rep = env.run(apt=FakeApt(raises=AssertionError("apt must not be planned")).fns())
+    assert _apt_rows(rep) == [] and env.rows("apt_index_refresh") == []
+    assert rep.outcome == "passed"
+
+
+def test_final_row_statuses_from_the_plan(mk):
+    """decisions 0035, 0039: reboot work, refusals, held back, new and phased rows each get
+    their own status and why; none of them is did_not_run (exit 0)."""
+    env = mk(_apt_doc())
+    rows = [
+        AptRow(_up("linux-image-amd64"), "reboot_work", "kernel/bootloader/microcode: reboot"),
+        AptRow(_up("examplepkg"), "excluded", "excluded by config"),
+        AptRow(_up("exampledock"), "origin_off", "origin Example switched off"),
+        AptRow(_up("examplehold", "", ""), "held_back", "held back by apt"),
+        AptRow(_up("examplenew", "", ""), "new", "upgrade would install/remove packages: x"),
+        AptRow(_up("examplephase", "", ""), "deferred", "phased update not offered yet"),
+        AptRow(_up("exampleunk"), "origin_unknown", "origin unknown: no Origin or Label"),
+    ]
+    rep = env.run(apt=FakeApt(rows).fns())
+    assert _apt_rows(rep) == [
+        ("linux-image-amd64", "reboot_work"),
+        ("examplepkg", "refused"),
+        ("exampledock", "refused"),
+        ("examplehold", "needs_you"),
+        ("examplenew", "needs_you"),
+        ("examplephase", "wait"),
+        ("exampleunk", "needs_you"),
+    ]
+    assert _row(rep, "examplephase").why == "phased update not offered to this host yet"
+    assert _row(rep, "examplehold").installed is None
+    assert all(r.why for r in rep.rows)
+    assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_explain_shows_the_apt_rows(mk):
+    """decision 0039: explain reads the apt rows of the last run (status, why, when)."""
+    env = mk(_apt_doc(hv="none", window=("20:00", "22:00")))
+    env.run(apt=FakeApt([_auto("examplelib"), _risky("examplesvc")]).fns())
+    a = argparse.Namespace(config_dir=env.cfg, host="web1", name=None)
+    s = env.store()
+    try:
+        out = explain(a, s, NOW)
+    finally:
+        s.close()
+    got = {r["name"]: r for r in out["rows"] if r["tree"] == "apt"}
+    assert got["examplelib"]["status"] == "apply_now" and "passed" in got["examplelib"]["why"]
+    assert got["examplesvc"]["status"] == "outside_window"
+    assert got["examplesvc"]["when"] == "2026-11-24T20:00:00+00:00"
+    assert "decision 0029" in got["examplesvc"]["why"]
+
+
+def test_batch_with_a_non_auto_row_raises_before_any_write():
+    """M5 (decisions 0021, 0036): every row of the any-hour batch must be `auto` in the plan."""
+    from autohotfix.engine._run_apt_change import batch_rows
+    from autohotfix.engine.schedule import RowPlan
+
+    plan = AptPlan((_auto("examplelib"), _risky("examplesvc")), Step("u", True, ""), False)
+    ok = RowPlan("web1", "apt", "examplelib", "1.0-1", "1.0-2", "apply_now", "", None)
+    assert [a.up.name for a in batch_rows(plan, [ok])] == ["examplelib"]
+    bad = RowPlan("web1", "apt", "examplesvc", "1.0-1", "1.0-2", "apply_now", "", None)
+    with pytest.raises(ValueError, match="examplesvc"):
+        batch_rows(plan, [ok, bad])
+
+
+def _set(names, deb=True):
+    grp = tuple(sorted(names))
+    return [AptRow(_up(n), "risky", f"{n} is in the risky package class",
+                   DEB.format(n, "1.0-1") if deb or n != names[-1] else None, grp)
+            for n in names]  # fmt: skip
+
+
+def test_lockstep_risky_set_is_one_window_change_with_every_member(mk):
+    """C1 (decisions 0029, 0030, 0036): a risky change set takes ONE disruptive slot and is
+    applied as one change with every member (each member's .deb goes to the rollback)."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt(_set(["nginx", "nginx-common"]))
+    rep = env.run(apt=apt.fns())
+    assert [n for n, _ in apt.applied] == [("nginx", "nginx-common")]
+    assert _apt_rows(rep) == [("nginx nginx-common", "apply_in_window")]
+    r = _row(rep, "nginx nginx-common")
+    assert (r.installed, r.target) == ("1.0-1 1.0-1", "1.0-2 1.0-2")
+    (ch,) = env.rows("change_apt")
+    assert [c["name"] for c in ch.payload["changes"]] == ["nginx", "nginx-common"]
+
+
+def test_risky_set_with_a_member_without_rollback_copy_is_needs_you(mk):
+    """C1 (decision 0028): every member needs a way back, else the whole set waits on a person."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt(_set(["nginx", "nginx-common"], deb=False))
+    rep = env.run(apt=apt.fns())
+    assert _apt_rows(rep) == [("nginx nginx-common", "needs_you")]
+    assert "no way back" in _row(rep, "nginx nginx-common").why and apt.applied == []
+
+
+def test_pulls_in_row_is_needs_you_with_its_why(mk):
+    """C1: a change set that pulls in a non-candidate is a person's call."""
+    env = mk(_apt_doc(hv="none"))
+    why = "upgrading examplepkg also upgrades linux-image-amd64 (reboot_work)"
+    rep = env.run(apt=FakeApt([AptRow(_up("examplepkg"), "pulls_in", why)]).fns())
+    r = _row(rep, "examplepkg")
+    assert (r.status, r.why) == ("needs_you", why) and exit_code(rep) == 0
+
+
+# --- I1: a risky apt change verifies the services its packages ship (decision 0019) ---
+
+OTHER_UNIT = "exampleother.service"
+
+
+class FakePickup:
+    def __init__(self, ok=True, ran=True):
+        self.ok, self.ran, self.calls = ok, ran, []
+
+    def __call__(self, runner, plan, owner, before, health, sleep=None, clock=None,
+                 check_ports=False, ports=None):  # fmt: skip
+        self.calls.append((plan.unit, plan.action, check_ports, tuple(h.url for h in health)))
+        step = Step("unit", self.ok, "" if self.ok else "ActiveState=failed")
+        return PickupResult(plan.unit, self.ok and self.ran, self.ran, False, (step,))
+
+
+def _svc(units, deb=True):
+    return AptRow(_up("examplesvc"), "risky", "examplesvc ships a service unit",
+                  DEB.format("examplesvc", "1.0-1") if deb else None, units=units)  # fmt: skip
+
+
+def _states(*seq):
+    """A probe returning ActiveState values in order (before, after, ...)."""
+    it = iter(seq)
+
+    def probe(runner, unit):
+        v = next(it)
+        if isinstance(v, Exception):
+            raise v
+        return UnitState("loaded", v, 7, 1, (), frozenset())
+
+    return probe
+
+
+def _web_doc():
+    doc = _apt_doc(hv="none", trees=(SVC,))
+    doc["hosts"][0]["web"] = [{
+        "server": "nginx", "configtest": "nginx -t", "reload": "systemctl reload nginx",
+        "vhosts": [{"name": "a.example.lan", "health": "https://a.example.lan/health"},
+                   {"name": "b.example.lan", "health": "https://b.example.lan/"}],
+    }]  # fmt: skip
+    doc["hosts"][0]["units"].append({"name": "nginx.service", "pickup": "reload"})
+    return doc
+
+
+def test_risky_change_verifies_each_configured_unit_it_ships(mk):
+    """I1 (decision 0019): after the install's checks, each shipped unit in config goes
+    through the pickup verify (action none, listeners required, its health)."""
+    env = mk(_apt_doc(hv="none", trees=(SVC,)))
+    apt, pick = FakeApt([_svc(("exampleapp.service",))]), FakePickup()
+    rep = env.run(apt=replace(apt.fns(), pickup=pick))
+    assert pick.calls == [("exampleapp.service", "none", True, ())]
+    assert _row(rep, "examplesvc").why.endswith("passed") and apt.rolled == []
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "passed" and ch.payload["all_checks_ran"] is True
+
+
+def test_web_server_unit_verify_probes_every_vhost(mk):
+    """I1 / spec section 7: after a web-server apt upgrade every vhost health URL is probed."""
+    env = mk(_web_doc())
+    apt, pick = FakeApt([_svc(("nginx.service",))]), FakePickup()
+    env.run(apt=replace(apt.fns(), pickup=pick))
+    (call,) = pick.calls
+    assert call[3] == ("https://a.example.lan/health", "https://b.example.lan/")
+
+
+@pytest.mark.parametrize("ok, ran", [(False, True), (True, False)])
+def test_unit_verify_failure_or_not_run_fails_and_rolls_back(mk, ok, ran):
+    """I1 (decisions 0019, 0021, 0022): a failed verify, or one that could not run, is a
+    failed change and is rolled back."""
+    env = mk(_apt_doc(hv="none", trees=(SVC,)))
+    apt = FakeApt([_svc(("exampleapp.service",))])
+    rep = env.run(apt=replace(apt.fns(), pickup=FakePickup(ok=ok, ran=ran)))
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "failed" and len(apt.rolled) == 1
+    assert ch.payload["all_checks_ran"] is ran and rep.outcome == "failed"
+
+
+@pytest.mark.parametrize(
+    "states, outcome, ran",
+    [
+        (("active", "active"), "passed", True),
+        (("active", "failed"), "failed", True),
+        (("inactive", "inactive"), "passed", True),
+        (("active", RuntimeError("ssh dropped")), "failed", False),
+    ],
+)
+def test_unit_not_in_config_must_stay_active(mk, states, outcome, ran):
+    """I1: a shipped unit not in config: active before means active after."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_svc((OTHER_UNIT,))])
+    env.run(apt=replace(apt.fns(), pickup=FakePickup()), probe=_states(*states))
+    (ch,) = env.rows("change_apt")
+    assert (ch.payload["outcome"], ch.payload["all_checks_ran"]) == (outcome, ran)
+    assert len(apt.rolled) == (outcome == "failed")
+
+
+def test_unit_probe_before_the_change_failing_is_did_not_run(mk):
+    """I1 (decision 0021): no 'before' state means nothing can be verified: not started."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_svc((OTHER_UNIT,))])
+    rep = env.run(apt=apt.fns(), probe=_states(RuntimeError("no systemctl")))
+    assert apt.applied == [] and env.rows("change_started") == []
+    r = _row(rep, "examplesvc")
+    assert r.status == "did_not_run" and OTHER_UNIT in r.why
+
+
+def test_r2_a_row_taken_out_of_the_batch_is_needs_you_and_the_rest_apply(mk):
+    """R2 (decision 0029): the plan took curl out of the inconsistent batch (`pulls_in`): it
+    is a needs_you row naming the package, never a did_not_run every run; the batch that
+    is left still applies."""
+    env = mk(_apt_doc())
+    why = "upgrading curl also changes examplelib, which is not in the any-hour batch"
+    apt = FakeApt([AptRow(_up("curl"), "pulls_in", why), _auto("examplepkg")])
+    rep = env.run(apt=apt.fns())
+    assert _apt_rows(rep) == [("curl", "needs_you"), ("examplepkg", "apply_now")]
+    assert _row(rep, "curl").why == why
+    assert [names for names, _ in apt.applied] == [("examplepkg",)]
+
+
+def _probe_no_templates(seen):
+    """systemctl show of a template unit fails (it has no state): never asked."""
+
+    def probe(runner, unit):
+        seen.append(unit)
+        if unit.endswith("@.service"):
+            raise RuntimeError(f"Unit {unit} has no state (template)")
+        return UnitState("loaded", "active", 7, 1, (), frozenset())
+
+    return probe
+
+
+def test_r1_template_unit_files_are_not_verified(mk):
+    """R1 (decision 0019): a set shipping `sshd@.service` and `ssh.service` verifies
+    `ssh.service` only; the template has no state and never makes the change did_not_run."""
+    env = mk(_apt_doc(hv="none"))
+    apt, seen = FakeApt([_svc(("ssh.service", "sshd@.service"))]), []
+    rep = env.run(apt=replace(apt.fns(), pickup=FakePickup()), probe=_probe_no_templates(seen))
+    assert set(seen) == {"ssh.service"} and len(apt.applied) == 1
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "passed" and ch.payload["all_checks_ran"] is True
+    assert _row(rep, "examplesvc").why.endswith("passed")
+
+
+def test_r1_a_set_shipping_only_templates_verifies_nothing_extra(mk):
+    """R1 (decision 0019): only template unit files shipped: like a package with no unit."""
+    env = mk(_apt_doc(hv="none"))
+    apt, seen = FakeApt([_svc(("getty@.service", "example@.socket"))]), []
+    env.run(apt=replace(apt.fns(), pickup=FakePickup()), probe=_probe_no_templates(seen))
+    assert seen == [] and len(apt.applied) == 1
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "passed"
+
+
+# --- I4: apt plans every 3 h (spec section 7); stale detection stays hourly ---
+
+
+class CountingApt(FakeApt):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.plans = 0
+
+    def plan(self, runner, host):
+        self.plans += 1
+        return super().plan(runner, host)
+
+
+def test_apt_plans_at_most_every_3_hours_and_says_when_next(mk):
+    """I4: within 3 h of the host's last recorded index refresh apt is one informational
+    `wait` row whose `when` is the next eligible time; nothing is read from the host."""
+    env = mk(_apt_doc())
+    apt = CountingApt([_auto("examplelib")])
+    env.run(apt=apt.fns(), now=lambda: NOW - timedelta(hours=2))
+    rep = env.run(apt=apt.fns())
+    assert apt.plans == 1 and len(apt.applied) == 1
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert (r.name, r.status, r.when) == ("", "wait", "2026-11-24T13:00:00+00:00")
+    assert "every 3 h" in r.why and exit_code(rep) == 0
+    later = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(hours=1))
+    assert apt.plans == 2 and ("examplelib", "apply_now") in _apt_rows(later)
+
+
+def test_unreadable_ledger_is_did_not_run_for_apt(mk, monkeypatch):
+    """I4 (decision 0021): the cadence cannot be read: apt does not plan (fail closed)."""
+    from autohotfix.engine import _run_apt
+
+    def boom(store, host_id):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(_run_apt, "last_refresh", boom)
+    env = mk(_apt_doc())
+    apt = CountingApt([_auto("examplelib")])
+    rep = env.run(apt=apt.fns())
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert r.status == "did_not_run" and "database is locked" in r.why and apt.plans == 0
+
+
+def test_r3_a_short_window_missed_by_the_cadence_still_gets_one_plan(mk):
+    """R3 (decision 0029): a 1 h deploy window that opens 30 min after a plan would never
+    see a risky apt plan under the 3 h cadence; inside it, one plan runs, then the cadence
+    applies again (a second run in the same window is gated)."""
+    env = mk(_apt_doc(hv="none", window=("12:30", "13:30")))
+    apt = CountingApt([_risky("examplesvc")])
+    first = env.run(apt=apt.fns())  # 12:00, outside the window: the plan runs
+    assert apt.plans == 1 and _apt_rows(first) == [("examplesvc", "outside_window")]
+    inside = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(minutes=45))
+    assert apt.plans == 2 and _apt_rows(inside) == [("examplesvc", "apply_in_window")]
+    again = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(minutes=75))
+    (r,) = [r for r in again.rows if r.tree == "apt"]
+    assert apt.plans == 2 and (r.status, r.when) == ("wait", "2026-11-24T15:45:00+00:00")
+
+
+def test_r3_the_wait_row_says_when_the_next_window_opens_when_that_is_sooner(mk):
+    """R3 (decision 0039): gated outside a window that opens before the 3 h are up: the
+    `when` is that opening, since the plan runs then."""
+    env = mk(_apt_doc(window=("12:30", "13:30")))
+    apt = CountingApt([_auto("examplelib")])
+    env.run(apt=apt.fns())
+    rep = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(minutes=10))
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert apt.plans == 1 and (r.status, r.when) == ("wait", "2026-11-24T12:30:00+00:00")
+
+
+def test_r3_unreadable_ledger_inside_a_window_is_did_not_run(mk, monkeypatch):
+    """R3 (decision 0021): inside a window the cadence still fails closed."""
+    from autohotfix.engine import _run_apt
+
+    def boom(store, host_id):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(_run_apt, "last_refresh", boom)
+    env = mk(_apt_doc())  # NOW (12:00) is inside 10:00-14:00
+    apt = CountingApt([_auto("examplelib")])
+    rep = env.run(apt=apt.fns())
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert r.status == "did_not_run" and "database is locked" in r.why and apt.plans == 0
+
+
+def test_refresh_evidence_records_the_run_time(mk):
+    env = mk(_apt_doc())
+    env.run(apt=FakeApt([_auto("examplelib")]).fns())
+    (row,) = env.rows("apt_index_refresh")
+    assert row.payload["at"] == NOW.isoformat(timespec="seconds")

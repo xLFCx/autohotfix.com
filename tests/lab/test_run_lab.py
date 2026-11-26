@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -30,7 +29,12 @@ from autohotfix.approve import bootstrap
 from autohotfix.engine.run import RunCtx, exit_code, run_once
 from autohotfix.state.store import Store
 from autohotfix.target.runner import SshRunner
-from tests.lab.test_change_lab import HEALTH_WAIT_S, _body_then_restore, _lab_host
+from tests.lab.test_change_lab import (
+    HEALTH_WAIT_S,
+    _body_then_restore,
+    _lab_host,
+    copy_key_0600,
+)
 from tests.test_minors import _full
 
 _VARS = (
@@ -70,6 +74,7 @@ def _config(root: Path, now: datetime, *, covering: bool) -> tuple[Path, Path, P
     h = doc["hosts"][0]
     h.update(id="lab", addr=os.environ["AHF_LAB_HOST"], ssh_user="root", sudo=False)
     h.update(approved=True, paused_until=None, hypervisor=None, web=[])
+    h["apt"] = {"enabled": False}  # this file proves the pip/npm run; apt is not its scope
     h["windows"] = {"deploy": _windows(now, covering=covering), "reboot": [], "tz": TZ}
     unit, npm = os.environ["AHF_LAB_NPM_UNIT"], os.environ["AHF_LAB_NPM_TREE"]
     h["units"] = [
@@ -107,8 +112,7 @@ def _config(root: Path, now: datetime, *, covering: bool) -> tuple[Path, Path, P
     finally:
         store.close()
     keys.mkdir(mode=0o700)
-    shutil.copyfile(os.environ["AHF_LAB_KEY"], keys / "lab")
-    (keys / "lab").chmod(0o600)
+    copy_key_0600(os.environ["AHF_LAB_KEY"], keys / "lab")
     return cfg, db, keys
 
 

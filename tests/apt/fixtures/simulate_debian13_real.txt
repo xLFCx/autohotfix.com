@@ -1,0 +1,15 @@
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages will be upgraded:
+   apt (3.0.3 => 3.0.4)
+   apt-utils (3.0.3 => 3.0.4)
+   base-files (13.8+deb13u6 => 13.8+deb13u8)
+56 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
+Inst bash [5.2.37-2+b9] (5.2.37-2+b10 Debian:13.8/stable [amd64])
+Inst libsmartcols1 [2.41-5] (2.41.5-0+deb13u1 Debian-Security:13/stable-security, Debian:13.8/stable [amd64]) [util-linux:amd64 on libsmartcols1:amd64] [mount:amd64 on libsmartcols1:amd64] [util-linux:amd64 fdisk:amd64 mount:amd64 ]
+Inst examplelib [1.0] (1.1 examplerepo:lab [all])
+Conf bash (5.2.37-2+b10 Debian:13.8/stable [amd64])
+Conf libsmartcols1 (2.41.5-0+deb13u1 Debian-Security:13/stable-security, Debian:13.8/stable [amd64]) [util-linux:amd64 fdisk:amd64 mount:amd64 ]
+Conf examplelib (1.1 examplerepo:lab [all])

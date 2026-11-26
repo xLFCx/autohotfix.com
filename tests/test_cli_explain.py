@@ -69,6 +69,28 @@ def test_explain_lists_every_row_with_why_and_when(tmp_path, capsys):
     assert out["kill_switch"] is None and out["pauses"] == [] and out["holds"] == []
 
 
+def test_explain_shows_apt_and_stale_rows_and_their_needs_human(tmp_path, capsys):
+    """decision 0039: needs_you, reboot_work and outside_window rows say why (and when); an
+    apt and a stale needs-human result come through the run's own reader."""
+    env = _env(tmp_path)
+    rows = [
+        {**_row("web1", "examplelib", "needs_you", "no hypervisor to snapshot from"), "tree": "apt"},
+        {**_row("web1", "kernelpkg", "reboot_work", "left for the reboot plan"), "tree": "apt"},
+        {**_row("web2", "exampleapp.service", "outside_window", "restart; window closed",
+                "2026-11-25T10:00:00+00:00"), "tree": "stale"},
+    ]  # fmt: skip
+    _summary(env, rows)
+    for kind, host, tag in (("change_apt", "web1", "ta"), ("change_restart", "web2", "ts")):
+        env.append(kind, host, {"outcome": "failed", "all_checks_ran": True, "tag": tag,
+                                "tree": kind[7:] if kind == "change_apt" else "stale"})  # fmt: skip
+    code, out, _ = _cmd(env, capsys)
+    assert code == 0
+    assert [(r["tree"], r["status"]) for r in out["rows"]] == [
+        ("apt", "needs_you"), ("apt", "reboot_work"), ("stale", "outside_window")]  # fmt: skip
+    assert all(r["why"] for r in out["rows"]) and out["rows"][2]["when"]
+    assert sorted(n["tag"] for n in out["needs_human"]) == ["ta", "ts"]
+
+
 def test_explain_filters_by_host_and_normalized_name(tmp_path, capsys):
     """decision 0039: --host and --name (normalized) narrow the rows."""
     env = _env(tmp_path)

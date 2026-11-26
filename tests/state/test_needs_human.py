@@ -167,3 +167,51 @@ def test_tree_prefers_the_result_row_then_the_start_row_of_that_host_and_tag(sto
     _result(store, clock, tag="a", tree="/srv/own")
     _result(store, clock, tag="b")  # no start row, no tree
     assert [n.tree for n in nh.open_needs_human(store)] == ["/srv/own", ""]
+
+
+_PRE = {"kind": "change_restart", "refused_before_write": True, "install_sent": False,
+        "write_sent": False}  # fmt: skip
+
+
+def test_0047_two_precheck_refusals_do_not_trip_the_breaker(store, clock):
+    """decision 0047: a refusal proven to come before any write is needs-human, not counted."""
+    _result(store, clock, 0, tag="a", **_PRE)
+    _result(store, clock, 1, tag="b", **_PRE)
+    assert [n.tag for n in nh.open_needs_human(store)] == ["a", "b"]
+    assert nh.breaker(store, CFG, T0 + timedelta(hours=2)) is None
+    nh.record_breaker_trip(store, CFG, T0 + timedelta(hours=2))
+    assert nh.recorded_trip(store) is None
+
+
+def test_0047_one_refusal_and_one_post_write_failure_count_once(store, clock):
+    """decision 0047 / decision 0025: only the failure after a write counts."""
+    _result(store, clock, 0, tag="a", **_PRE)
+    _result(store, clock, 1, tag="b", kind="change_restart")
+    assert nh.breaker(store, CFG, T0 + timedelta(hours=2)) is None
+
+
+def test_0047_two_post_write_failures_still_trip(store, clock):
+    """decision 0025: unchanged for failures after a write; the trip records count 2."""
+    _result(store, clock, 0, tag="a", **_PRE)
+    _result(store, clock, 1, tag="b", kind="change_restart")
+    _result(store, clock, 2, tag="c", kind="change_restart")
+    f = nh.breaker(store, CFG, T0 + timedelta(hours=3))
+    assert f is not None and f.reason == "2 needs-human results within 24 h"
+    nh.record_breaker_trip(store, CFG, T0 + timedelta(hours=3))
+    assert nh.recorded_trip(store).reason == "2 needs-human results within 24 h"
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"refused_before_write": "yes"},  # only a literal True is the marker
+        {"refused_before_write": True, "install_sent": True},
+        {"refused_before_write": True, "write_sent": True},
+        {"refused": "precheck: rc 1 (refused before any write)"},  # free text is never read
+    ],
+)
+def test_0047_the_marker_is_strict_and_never_inferred(store, clock, kw):
+    """decision 0047: anything but the marker on a row that sent nothing still counts."""
+    _result(store, clock, 0, tag="a", kind="change_restart", **kw)
+    _result(store, clock, 1, tag="b", kind="change_restart", **kw)
+    assert nh.breaker(store, CFG, T0 + timedelta(hours=2)) is not None

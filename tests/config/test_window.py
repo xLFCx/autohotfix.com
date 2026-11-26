@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from autohotfix.config.model import Windows
-from autohotfix.config.window import in_window, next_window_start
+from autohotfix.config.window import in_window, next_window_start, window_opened
 
 LA = ZoneInfo("America/Los_Angeles")
 TZ = "America/Los_Angeles"
@@ -161,3 +161,33 @@ def test_next_start_strictly_after_and_tz_independent_across_transitions():
                 b = next_window_start(ws, "deploy", now_utc.astimezone(LA))
                 assert ts(a) > ts(now_utc)
                 assert ts(a) == ts(b)
+
+
+def test_window_opened_is_the_start_of_the_window_now_is_in():
+    """R3: the instant the deploy window containing ``now`` opened; None outside it."""
+    ws = w([("01:00", "05:00")])
+    assert window_opened(ws, "deploy", at(2026, 6, 1, 2, 0)) == at(2026, 6, 1, 1, 0)
+    assert window_opened(ws, "deploy", at(2026, 6, 1, 1, 0)) == at(2026, 6, 1, 1, 0)
+    assert window_opened(ws, "deploy", at(2026, 6, 1, 5, 0)) is None
+    assert window_opened(w(), "deploy", at(2026, 6, 1, 2, 0)) is None
+
+
+def test_window_opened_cross_midnight_belongs_to_its_start_date():
+    """R3: at 01:00 inside ["22:00","04:00"] the window opened yesterday at 22:00."""
+    ws = w([("22:00", "04:00")])
+    assert window_opened(ws, "deploy", at(2026, 6, 2, 1, 0)) == at(2026, 6, 1, 22, 0)
+    assert window_opened(ws, "deploy", at(2026, 6, 1, 23, 0)) == at(2026, 6, 1, 22, 0)
+
+
+def test_window_opened_overlapping_windows_takes_the_latest_opening():
+    """R3: each opening counts: inside two windows, the later start."""
+    ws = w([("01:00", "05:00"), ("03:00", "04:00")])
+    assert window_opened(ws, "deploy", at(2026, 6, 1, 3, 30)) == at(2026, 6, 1, 3, 0)
+    assert window_opened(ws, "deploy", at(2026, 6, 1, 4, 30)) == at(2026, 6, 1, 1, 0)
+
+
+def test_window_opened_spring_gap_start_maps_to_the_transition():
+    """R3: a start inside the spring-forward gap opened at the transition instant."""
+    ws = w([("02:30", "05:00")])
+    got = window_opened(ws, "deploy", at(2026, 3, 8, 4, 0))
+    assert got == next_window_start(ws, "deploy", at(2026, 3, 7, 12, 0))
