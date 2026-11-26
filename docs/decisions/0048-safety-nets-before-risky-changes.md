@@ -23,9 +23,12 @@ not deleted while a person may still need it.
    MAC the backend reports must equal a MAC the target reports. Otherwise `needs_you` "guest <ref>
    does not match host <id>: <why>" and nothing touches the guest.
 2. **Snapshot capability.** Proxmox: every disk must sit on a snapshot-capable storage (`zfspool`,
-   `lvmthin`, `rbd`, `btrfs`, or a qemu `qcow2` volume on `dir`/`nfs`/`cifs`), else `needs_you`
-   "disk <key> on <storage> (<type>) cannot be snapshotted; use pre_risky backup". VMware and
-   Hyper-V are always capable, except a VMware VM with independent or RDM disks (`needs_you`).
+   `lvmthin`, `rbd`, `btrfs`, or a qemu `qcow2` volume on `dir`/`nfs`/`cifs`). The disks that
+   count are, for qemu, `scsiN`/`virtioN`/`sataN`/`ideN`/`efidisk0`/`tpmstate0`, excluding
+   `media=cdrom` and `none`; for lxc, `rootfs` and `mpN`. Otherwise `needs_you` "disk <key> on
+   <storage> (<type>) cannot be snapshotted; use pre_risky backup". VMware and Hyper-V are always
+   capable, except that a VMware VM with independent or RDM disks is `needs_you` "VM has
+   independent/RDM disks that a snapshot does not cover".
 3. **Space**, checked at plan time and again just before the take. A snapshot needs
    `free >= max(2 GiB, 10% of the guest's disk bytes)` per storage. A Proxmox backup needs an
    active `backup_storage` with `backup` content and `free >= the sum of all disk sizes`. A

@@ -76,3 +76,20 @@ def test_commit_failure_keeps_original_error(store, write):
     store._conn.armed = True
     with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
         write(store)
+
+
+def test_statement_failure_rolls_back_and_store_stays_usable(tmp_path):
+    s = Store(tmp_path / "real.db")
+    try:
+        with pytest.raises(LookupError), s.claim_proposals([999], "approved", "op"):
+            pass
+        assert not s._conn.in_transaction
+        with pytest.raises(RuntimeError), s.transaction() as c:
+            c.execute("INSERT INTO ledger (at, kind, host_id, payload) VALUES ('t','k',NULL,'{}')")
+            raise RuntimeError("boom")
+        assert not s._conn.in_transaction
+        assert s.ledger() == []  # the insert was rolled back
+        s.ledger_append("k", None, {})
+        assert len(s.ledger()) == 1
+    finally:
+        s.close()
