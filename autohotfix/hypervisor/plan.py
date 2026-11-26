@@ -2,6 +2,7 @@
 # Copyright (C) 2026 GIGDATA LLC
 """Generic, pure net planning shared by every backend (decisions 0048, 0051)."""
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -38,8 +39,25 @@ def _space(cap: Capacity) -> str | None:
     )
 
 
+_MAC12 = re.compile(r"[0-9a-f]{12}")
+
+
+def norm_mac(s: str) -> str | None:
+    """Lowercase colon form of 12 hex digits with optional ':' or '-' separators, else None."""
+    t = s.strip().lower()
+    if re.fullmatch(r"([0-9a-f]{2}[:-]){5}[0-9a-f]{2}", t):
+        t = t.replace(":", "").replace("-", "")
+    if not _MAC12.fullmatch(t):
+        return None
+    return ":".join(t[i : i + 2] for i in range(0, 12, 2))
+
+
+def _norm_set(macs: frozenset[str]) -> frozenset[str]:
+    return frozenset(m for m in map(norm_mac, macs) if m is not None)
+
+
 def _identity(guest: GuestFacts, target_macs: frozenset[str], host_id: str) -> str | None:
-    if guest.macs & target_macs:
+    if _norm_set(guest.macs) & _norm_set(target_macs):
         return None
     why = (
         "the backend reports no MAC address"
@@ -55,7 +73,7 @@ def plan_net(
     guest: GuestFacts,
     target_macs: frozenset[str],
     *,
-    host_id: str = "?",
+    host_id: str,
 ) -> NetPlan:
     """Decide whether the configured net can be taken; ok=False is needs_you with `why`."""
     kind = hv.pre_risky
@@ -69,6 +87,8 @@ def plan_net(
     if bad:
         return NetPlan(kind, False, bad)
     if kind == "snapshot":
+        if not guest.capacity:
+            return NetPlan(kind, False, f"guest {guest.ref} reports no disks to snapshot")
         for cap in guest.capacity:
             if not cap.snapshot_ok:
                 return NetPlan(kind, False, cap.why)

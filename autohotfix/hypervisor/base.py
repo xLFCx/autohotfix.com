@@ -40,6 +40,7 @@ class GuestFacts:
     ref: str
     where: str
     running: bool
+    # Any form is fine (case, ':' or '-' separators, bare 12 hex); plan_net normalises both sides.
     macs: frozenset[str]
     capacity: tuple[Capacity, ...]
     backup: Capacity | None
