@@ -5,7 +5,8 @@
 Everything after the recorded index refresh is read-only, except that a missing rollback
 copy may be downloaded into the 0700 save directory (decision 0028). Nothing is installed.
 Each candidate's Origin/Label comes from `apt.policy`; each change's closure from
-`apt.closure` (C1): rows apt upgrades together form one change set.
+`apt.closure` (C1): rows apt upgrades together form one change set; the batch left after
+regrouping is simulated again as a whole (R2).
 `AptBusy` / `AptProbeFailed` propagate unchanged: the caller reports did_not_run for apt.
 """
 
@@ -16,7 +17,7 @@ from typing import Literal
 
 from autohotfix.apt.classify import classify, is_risky_name
 from autohotfix.apt.closure import change_sets, outside, simulate_install
-from autohotfix.apt.parse import AptUpgrade
+from autohotfix.apt.parse import AptUpgrade, SimResult
 from autohotfix.apt.policy import candidate_origins
 from autohotfix.apt.probe import pve_node, refresh_index, rollback_copy, ships_services, simulate
 from autohotfix.config.model import Host
@@ -134,19 +135,34 @@ def _problems(members: frozenset[str], pulled, by_tok) -> list[str]:
     return out
 
 
+class _Sim:
+    """`simulate_install` once per exact spec list (read-only, so a repeat may be reused)."""
+
+    def __init__(self, runner: Runner) -> None:
+        self.runner = runner
+        self.seen: dict[tuple[str, ...], SimResult] = {}
+
+    def __call__(self, rows: list[AptRow]) -> SimResult:
+        specs = tuple(_spec(r) for r in rows)
+        if specs not in self.seen:
+            self.seen[specs] = simulate_install(self.runner, list(specs))
+        return self.seen[specs]
+
+
 def _closures(runner: Runner, rows: list[AptRow]) -> list[AptRow]:
     """C1: simulate the auto batch and each risky row exactly as the apply will (read-only),
     join the rows that pull each other in, and re-mark each set: one that pulls in a
     non-candidate is `pulls_in` (a person decides); one with a risky member is ONE risky
-    window change (`group`); an all-auto set stays in the any-hour batch."""
+    window change (`group`); an all-auto set stays in the any-hour batch. Then the batch
+    that is left is checked as a whole (`_final_batch`, R2)."""
+    sim = _Sim(runner)
     autos = [r for r in rows if r.status == "auto"]
     sims = []
     if autos:
-        batch = simulate_install(runner, [_spec(r) for r in autos])
+        batch = sim(autos)
         if outside(batch, {r.up.qualified: r.up.new for r in autos}):
-            sims += [(r.up.qualified, simulate_install(runner, [_spec(r)])) for r in autos]
-    sims += [(r.up.qualified, simulate_install(runner, [_spec(r)]))
-             for r in rows if r.status == "risky"]  # fmt: skip
+            sims += [(r.up.qualified, sim([r])) for r in autos]
+    sims += [(r.up.qualified, sim([r])) for r in rows if r.status == "risky"]
     sets, pulled = change_sets(sims)
     by_tok = {r.up.qualified: r for r in rows}
     out = []
@@ -169,4 +185,44 @@ def _closures(runner: Runner, rows: list[AptRow]) -> list[AptRow]:
             out.append(replace(r, status="risky", why=why, group=cands))
         else:
             out.append(r)
-    return out
+    return _final_batch(sim, out)
+
+
+def _final_batch(sim: _Sim, rows: list[AptRow]) -> list[AptRow]:
+    """R2: simulate exactly the any-hour batch left after regrouping, as the apply's pre-send
+    check will. Each row whose own closure needs a package the batch pulls in (one that left
+    the batch for a risky change, or any other) becomes `pulls_in` naming it; the reduced
+    batch is simulated again, at most once per batch row. A simulate that fails raises
+    (did_not_run for apt). When no single row explains the gap, every row left is `pulls_in`:
+    a batch the apply would refuse is never left in place."""
+    for _ in range(sum(r.status == "auto" for r in rows) + 1):
+        batch = [r for r in rows if r.status == "auto"]
+        if not batch:
+            return rows
+        got = sim(batch)
+        if not (gap := outside(got, {r.up.qualified: r.up.new for r in batch})):
+            return rows
+        why = _gap_why(sim, batch, got, gap)
+        rows = [replace(r, status="pulls_in", why=why[r.up.qualified])
+                if r.up.qualified in why and r.status == "auto" else r for r in rows]  # fmt: skip
+    return rows  # not reached: each pass removes at least one row from the batch
+
+
+def _gap_why(sim: _Sim, batch: list[AptRow], got: SimResult, gap: list[str]) -> dict[str, str]:
+    """token -> why, for the batch rows whose own closure needs what the batch pulls in."""
+    toks = {r.up.qualified for r in batch}
+    extra = {u.qualified: u.qualified for u in got.upgrades if u.qualified not in toks}
+    extra |= {t: f"{t} (newly installed)" for t in got.new}
+    extra |= {t: f"{t} (removed)" for t in got.removed}
+    out: dict[str, str] = {}
+    for r in batch:
+        own = sim([r])
+        needs = {u.qualified for u in own.upgrades} | set(own.new) | set(own.removed)
+        if hit := sorted(needs & extra.keys()):
+            out[r.up.qualified] = (f"upgrading {r.up.qualified} also changes "
+                                   f"{', '.join(extra[t] for t in hit)}, which is not in the "
+                                   "any-hour batch")  # fmt: skip
+    if out:
+        return out
+    more = "; ".join(gap[:3]) + (f" (+{len(gap) - 3} more)" if len(gap) > 3 else "")
+    return dict.fromkeys(toks, f"the any-hour batch as a whole also changes: {more}")

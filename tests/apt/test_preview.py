@@ -202,8 +202,8 @@ def test_auto_row_pulling_a_risky_dependency_leaves_the_batch():
         names,
         [dpkg_l("libc6-dev"), dpkg_l("libc6"), have("libc6-dev"), have("libc6")],
         [
-            closure(["libc6-dev"], ["libc6-dev", "libc6"]),  # the batch pulls libc6
-            closure(["libc6-dev"], ["libc6-dev", "libc6"]),  # per auto row: who pulls it
+            # the batch pulls libc6; the per-row simulate of the same spec list is reused
+            closure(["libc6-dev"], ["libc6-dev", "libc6"]),
             closure(["libc6"]),
         ],
     )
@@ -273,3 +273,87 @@ def test_closure_simulate_that_fails_is_a_probe_failure():
     )  # fmt: skip
     with pytest.raises(AptProbeFailed, match="simulate install"):
         apt_plan(r, host())
+
+
+def test_r2_batch_inconsistent_after_regrouping_is_needs_you_for_the_row_that_needs_it():
+    """R2 (decisions 0029, 0036): the whole batch is clean, but examplesvc (risky) pulls
+    examplelib into its window change. The batch left behind ({curl, examplepkg}) is
+    simulated again: curl needs examplelib, so curl is a person's call naming examplelib;
+    examplepkg stays in the (re-simulated, now consistent) batch."""
+    names = ["curl", "examplelib", "examplepkg", "examplesvc"]
+    got = _plan(
+        inst("curl") + inst("examplelib") + inst("examplepkg") + inst("examplesvc"),
+        names,
+        [dpkg_l("curl"), dpkg_l("examplelib"), dpkg_l("examplepkg"),
+         dpkg_l("examplesvc", unit=True)]
+        + [have(n) for n in names],
+        [
+            closure(["curl", "examplelib", "examplepkg"]),  # the first batch: consistent
+            closure(["examplesvc"], ["examplesvc", "examplelib"]),  # risky pulls examplelib
+            closure(["curl", "examplepkg"], ["curl", "examplelib", "examplepkg"]),  # final
+            closure(["curl"], ["curl", "examplelib"]),  # who needs examplelib
+            closure(["examplepkg"]),  # also the reduced batch: one simulate, reused
+        ],
+    )  # fmt: skip
+    assert got["examplelib"].status == got["examplesvc"].status == "risky"
+    assert got["curl"].status == "pulls_in"
+    assert got["curl"].why == (
+        "upgrading curl also changes examplelib, which is not in the any-hour batch"
+    )
+    assert got["examplepkg"].status == "auto"
+
+
+def test_r2_batch_whose_only_row_needs_a_risky_member_empties():
+    """R2: the reduced batch is empty: no further simulate, nothing left in the batch."""
+    names = ["curl", "examplelib", "examplesvc"]
+    got = _plan(
+        inst("curl") + inst("examplelib") + inst("examplesvc"),
+        names,
+        [dpkg_l("curl"), dpkg_l("examplelib"), dpkg_l("examplesvc", unit=True)]
+        + [have(n) for n in names],
+        [
+            closure(["curl", "examplelib"]),
+            closure(["examplesvc"], ["examplesvc", "examplelib"]),
+            closure(["curl"], ["curl", "examplelib"]),  # final batch == curl's own closure
+        ],
+    )
+    assert got["curl"].status == "pulls_in" and "examplelib" in got["curl"].why
+    assert not [r for r in got.values() if r.status == "auto"]
+
+
+def test_r2_final_batch_simulate_that_fails_is_a_probe_failure():
+    """R2 (decision 0021): the re-simulate that cannot run is did_not_run for apt."""
+    names = ["curl", "examplelib", "examplesvc"]
+    r = FakeRunner(
+        head(inst("curl") + inst("examplelib") + inst("examplesvc")) + policy(*names)
+        + [dpkg_l("curl"), dpkg_l("examplelib"), dpkg_l("examplesvc", unit=True)]
+        + [have(n) for n in names]
+        + [closure(["curl", "examplelib"]),
+           closure(["examplesvc"], ["examplesvc", "examplelib"]),
+           closure(["curl"], rc=100)]
+    )  # fmt: skip
+    with pytest.raises(AptProbeFailed, match="simulate install"):
+        apt_plan(r, host())
+
+
+def test_r2_a_gap_no_single_row_explains_takes_every_row_out_of_the_batch():
+    """R2 (decision 0021): the final batch leaves examplepkg not upgraded, and neither row's
+    own closure explains it: no row of a batch the apply would refuse stays automatic."""
+    names = ["curl", "examplelib", "examplepkg", "examplesvc"]
+    got = _plan(
+        inst("curl") + inst("examplelib") + inst("examplepkg") + inst("examplesvc"),
+        names,
+        [dpkg_l("curl"), dpkg_l("examplelib"), dpkg_l("examplepkg"),
+         dpkg_l("examplesvc", unit=True)]
+        + [have(n) for n in names],
+        [
+            closure(["curl", "examplelib", "examplepkg"]),
+            closure(["examplesvc"], ["examplesvc", "examplelib"]),
+            closure(["curl", "examplepkg"], ["curl"]),
+            closure(["curl"]),
+            closure(["examplepkg"]),
+        ],
+    )  # fmt: skip
+    for n in ("curl", "examplepkg"):
+        assert got[n].status == "pulls_in"
+        assert got[n].why == "the any-hour batch as a whole also changes: examplepkg not upgraded"

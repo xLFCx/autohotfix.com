@@ -540,6 +540,19 @@ def test_unit_probe_before_the_change_failing_is_did_not_run(mk):
     assert r.status == "did_not_run" and OTHER_UNIT in r.why
 
 
+def test_r2_a_row_taken_out_of_the_batch_is_needs_you_and_the_rest_apply(mk):
+    """R2 (decision 0029): the plan took curl out of the inconsistent batch (`pulls_in`): it
+    is a needs_you row naming the package, never a did_not_run every run; the batch that
+    is left still applies."""
+    env = mk(_apt_doc())
+    why = "upgrading curl also changes examplelib, which is not in the any-hour batch"
+    apt = FakeApt([AptRow(_up("curl"), "pulls_in", why), _auto("examplepkg")])
+    rep = env.run(apt=apt.fns())
+    assert _apt_rows(rep) == [("curl", "needs_you"), ("examplepkg", "apply_now")]
+    assert _row(rep, "curl").why == why
+    assert [names for names, _ in apt.applied] == [("examplepkg",)]
+
+
 def _probe_no_templates(seen):
     """systemctl show of a template unit fails (it has no state): never asked."""
 
