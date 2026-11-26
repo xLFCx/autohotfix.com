@@ -630,6 +630,47 @@ def test_unreadable_ledger_is_did_not_run_for_apt(mk, monkeypatch):
     assert r.status == "did_not_run" and "database is locked" in r.why and apt.plans == 0
 
 
+def test_r3_a_short_window_missed_by_the_cadence_still_gets_one_plan(mk):
+    """R3 (decision 0029): a 1 h deploy window that opens 30 min after a plan would never
+    see a risky apt plan under the 3 h cadence; inside it, one plan runs, then the cadence
+    applies again (a second run in the same window is gated)."""
+    env = mk(_apt_doc(hv="none", window=("12:30", "13:30")))
+    apt = CountingApt([_risky("examplesvc")])
+    first = env.run(apt=apt.fns())  # 12:00, outside the window: the plan runs
+    assert apt.plans == 1 and _apt_rows(first) == [("examplesvc", "outside_window")]
+    inside = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(minutes=45))
+    assert apt.plans == 2 and _apt_rows(inside) == [("examplesvc", "apply_in_window")]
+    again = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(minutes=75))
+    (r,) = [r for r in again.rows if r.tree == "apt"]
+    assert apt.plans == 2 and (r.status, r.when) == ("wait", "2026-11-24T15:45:00+00:00")
+
+
+def test_r3_the_wait_row_says_when_the_next_window_opens_when_that_is_sooner(mk):
+    """R3 (decision 0039): gated outside a window that opens before the 3 h are up: the
+    `when` is that opening, since the plan runs then."""
+    env = mk(_apt_doc(window=("12:30", "13:30")))
+    apt = CountingApt([_auto("examplelib")])
+    env.run(apt=apt.fns())
+    rep = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(minutes=10))
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert apt.plans == 1 and (r.status, r.when) == ("wait", "2026-11-24T12:30:00+00:00")
+
+
+def test_r3_unreadable_ledger_inside_a_window_is_did_not_run(mk, monkeypatch):
+    """R3 (decision 0021): inside a window the cadence still fails closed."""
+    from autohotfix.engine import _run_apt
+
+    def boom(store, host_id):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(_run_apt, "last_refresh", boom)
+    env = mk(_apt_doc())  # NOW (12:00) is inside 10:00-14:00
+    apt = CountingApt([_auto("examplelib")])
+    rep = env.run(apt=apt.fns())
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert r.status == "did_not_run" and "database is locked" in r.why and apt.plans == 0
+
+
 def test_refresh_evidence_records_the_run_time(mk):
     env = mk(_apt_doc())
     env.run(apt=FakeApt([_auto("examplelib")]).fns())

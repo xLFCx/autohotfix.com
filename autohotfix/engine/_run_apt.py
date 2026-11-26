@@ -17,6 +17,7 @@ one-disruptive-change-per-run cap with pip/npm restarts (decisions 0029, 0030):
   removed packages, a change set pulling in a non-candidate: pulls_in), wait (phased
   update): final rows.
 An open needs-human result on (host, "apt") makes the candidates needs_human (0023).
+apt plans at most every 3 h per host (I4), and once per deploy-window opening (R3).
 
 The changes themselves (the apply_now batch, then the window row): `_run_apt_change`.
 """
@@ -32,6 +33,7 @@ from autohotfix.apt.preview import AptPlan, AptRow, apt_plan
 from autohotfix.apt.probe import AptBusy, AptProbeFailed
 from autohotfix.apt.rollback import rollback_apt
 from autohotfix.config.model import Config, Host
+from autohotfix.config.window import next_window_start, window_opened
 from autohotfix.engine._run_change import RunState
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.result import LaneResult, RollbackResult
@@ -105,18 +107,25 @@ def last_refresh(store: Store, host_id: str) -> datetime | None:
 
 
 def _cadence(store: Store, host: Host, now: datetime) -> RowPlan | None:
-    """A row when apt must not plan this run (I4), else None."""
+    """A row when apt must not plan this run (I4), else None. R3: inside a deploy window
+    with no index refresh since it opened, apt plans whatever the 3 h say, so a window
+    shorter than 3 h still gets a (risky) plan once per opening. Fails closed."""
     try:
         last = last_refresh(store, host.id)
+        opened = window_opened(host.windows, "deploy", now)
+        nxt_window = next_window_start(host.windows, "deploy", now)
     except Exception as e:  # noqa: BLE001 - cannot tell when apt last ran: do not plan
         return _host_row(host.id, "did_not_run", f"cannot read the last apt index refresh: "
                          f"{_exc(e)} (decision 0021)")  # fmt: skip
-    if last is None or now >= last + EVERY:
+    if last is None or now >= last + EVERY or (opened is not None and last < opened):
         return None
-    nxt = (last + EVERY).astimezone(UTC).isoformat(timespec="seconds")
-    why = (f"apt runs every 3 h; last index refresh "
+    nxt = last + EVERY
+    if nxt_window is not None and nxt_window < nxt:  # the next opening plans (R3)
+        nxt = nxt_window
+    why = (f"apt runs every 3 h and once per deploy window; last index refresh "
            f"{last.astimezone(UTC).isoformat(timespec='seconds')}")  # fmt: skip
-    return RowPlan(host.id, APT, "", None, None, "wait", why, nxt)
+    when = nxt.astimezone(UTC).isoformat(timespec="seconds")
+    return RowPlan(host.id, APT, "", None, None, "wait", why, when)
 
 
 def plan_apt(
