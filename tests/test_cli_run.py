@@ -106,3 +106,13 @@ def test_default_fetchers_cap_npm_packuments():
     f = _cli_run._make_fetchers()
     assert f["npm"].max_bytes == NPM_FETCH_MAX_BYTES
     assert set(f) == {"pip", "npm"}
+
+
+def test_secrets_dir_reaches_the_run_context(tmp_path):
+    """decision 0050: `run --secrets-dir D` hands D to the run (the hypervisor secrets);
+    without it the context has none and risky nets are needs_you."""
+    p = cli._parser()
+    base = ["run", "--config-dir", "c", "--state", "s", "--keys-dir", "k", "--known-hosts", "f"]
+    a = p.parse_args([*base, "--secrets-dir", str(tmp_path)])
+    assert _cli_run._ctx(a).secrets_dir == tmp_path
+    assert _cli_run._ctx(p.parse_args(base)).secrets_dir is None

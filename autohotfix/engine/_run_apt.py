@@ -9,8 +9,9 @@ row for apt on the host. Candidates (auto, risky) are keyed for `mark_seen`; the
 ones go into the host's ONE `place()` call (ruling R2), so a risky row shares the
 one-disruptive-change-per-run cap with pip/npm restarts (decisions 0029, 0030):
 - auto: admissible, not disruptive; all of them are ONE change (one `change_apt` row);
-- risky (0036): admissible and disruptive only with `hypervisor.pre_risky: "none"` and a
-  rollback copy (0028); otherwise needs_you with why. A risky change set (`AptRow.group`,
+- risky (0036): admissible and disruptive only with a rollback copy (0028) and either
+  `hypervisor.pre_risky: "none"` or a net that can be taken (0048, `_run_net`); otherwise
+  needs_you with why (did_not_run when the hypervisor or its credentials cannot be read). A risky change set (`AptRow.group`,
   rows apt upgrades together, C1) is ONE row (names space-joined) and ONE slot, and every
   member needs a rollback copy;
 - reboot_work (0035), refused (excluded, origin switched off), needs_you (held back, new or
@@ -35,6 +36,7 @@ from autohotfix.apt.rollback import rollback_apt
 from autohotfix.config.model import Config, Host
 from autohotfix.config.window import next_window_start, window_opened
 from autohotfix.engine._run_change import RunState
+from autohotfix.engine._run_net import net_plan_for
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.pickup.run import PickupResult, run_pickup
@@ -80,17 +82,22 @@ def _set_row(host: str, members: list[AptRow], status: Status, why: str) -> RowP
                    status, why, None)  # fmt: skip
 
 
-def _risky(host: Host, members: list[AptRow]) -> tuple[Status, str]:
-    """(apply_in_window, why) when risky work may be automatic, else (needs_you, why)."""
+def _risky(ctx, cfg: Config, host: Host, runner, hp, members: list[AptRow]):
+    """(apply_in_window, why) when risky work may be automatic, else (needs_you or
+    did_not_run, why). A net (0048) is planned once per host pass (`_run_net`)."""
     hv = host.hypervisor
     why = "; ".join(dict.fromkeys(a.why for a in members))[:300]
     if hv is None:
         return "needs_you", f"{why}; {NO_NET} (decision 0036)"
-    if hv.pre_risky != "none":
-        return "needs_you", f"{why}; safety net {hv.pre_risky} is not built yet (plan 7)"
     if bare := [a.up.qualified for a in members if not a.rollback_deb]:
         return "needs_you", (f"{why}; no way back without a rollback copy of "
                              f"{', '.join(bare)} (decision 0028)")  # fmt: skip
+    if hv.pre_risky != "none":
+        net = net_plan_for(ctx, cfg, host, runner, hp)
+        if isinstance(net, tuple):
+            return net[0], f"{why}; {net[1]}"
+        if not net.ok:
+            return "needs_you", f"{why}; safety net {net.kind}: {net.why} (decision 0048)"
     return "apply_in_window", why
 
 
@@ -129,7 +136,7 @@ def _cadence(store: Store, host: Host, now: datetime) -> RowPlan | None:
 
 
 def plan_apt(
-    ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, now: datetime
+    ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, now: datetime, hp
 ) -> tuple[list[RowPlan], list[tuple[RowPlan, bool]], AptPlan | None]:
     """(final rows, admissible (row, disruptive) pairs for `place`, the plan or None)."""
     if not host.apt.enabled:
@@ -169,7 +176,7 @@ def plan_apt(
                     continue
                 done.add(a.group)
             members = [by_tok[t] for t in a.group] if a.group else [a]
-            status, why = _risky(host, members)
+            status, why = _risky(ctx, cfg, host, runner, hp, members)
             if status == "apply_in_window":
                 admissible.append((_set_row(host.id, members, status, why), True))
             else:
@@ -194,13 +201,14 @@ def plan_into(ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, 
         plan.rows.append(_host_row(host.id, "did_not_run", why))
         plan.carry_trees.add(APT)
         return
-    rows, admissible, plan.apt = plan_apt(ctx, cfg, host, store, st, runner, now)
+    rows, admissible, plan.apt = plan_apt(ctx, cfg, host, store, st, runner, now, plan)
     plan.rows += rows
     plan.admissible += admissible
     if plan.apt is None:  # did not run: keep the waiting-since of every apt key (0030)
         plan.carry_trees.add(APT)
         return
     cands = [r for r in rows if r.status == "needs_human"] + [r for r, _ in admissible]
+    plan.carry_keys |= {(host.id, APT, r.name) for r in rows if r.status == "did_not_run"}
     plan.keys += [(host.id, APT, r.name) for r in cands]
     step = asdict(plan.apt.refreshed)
     at = now.astimezone(UTC).isoformat(timespec="seconds")  # the cadence clock (I4)

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`autohotfix run --config-dir C --state S --keys-dir K --known-hosts F`: one scheduler pass
-over every approved host (engine/run.py).
+"""`autohotfix run --config-dir C --state S --keys-dir K --known-hosts F [--secrets-dir D]`:
+one scheduler pass over every approved host (engine/run.py). D holds the hypervisor secrets
+(decision 0050); without it a risky change with a snapshot/backup net is needs_you.
 
 Stdout carries exactly one JSON object, the run summary {outcome, reason, rows, changes}.
 Exit 0 when every row reached a status and no change failed, 1 when a change failed, 2 when
@@ -30,6 +31,12 @@ def add_run_parser(sub, parser_class) -> None:
     p.add_argument("--state", required=True, type=Path)
     p.add_argument("--keys-dir", required=True, type=Path)
     p.add_argument("--known-hosts", required=True, type=Path)
+    p.add_argument(
+        "--secrets-dir",
+        type=Path,
+        default=None,
+        help="hypervisor secret files (decision 0050); needed for safety nets",
+    )
 
 
 def _make_runner(host: Host, key: Path, known_hosts: Path) -> Runner:
@@ -56,6 +63,7 @@ def _ctx(a: argparse.Namespace) -> RunCtx:
         now=_now,
         sleep=time.sleep,
         clock=time.monotonic,
+        secrets_dir=a.secrets_dir,
     )
 
 

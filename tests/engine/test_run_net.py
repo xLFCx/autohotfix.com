@@ -1,0 +1,344 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Risky apt with a safety net in `run_once` (engine/_run_net.py, decisions 0048, 0051).
+The Env and FakeApt of tests/engine/test_run_apt.py and a FakeBackend; the real plan_net and
+take_net. Nothing contacts a host, a hypervisor or the network."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from autohotfix.apt.apply import WriteRefused
+from autohotfix.engine._run_net import (
+    NO_SECRETS,
+    SAFETY_NET,
+    HostNet,
+    NetFns,
+    take_and_record,
+)
+from autohotfix.engine._run_plan import HostPlan
+from autohotfix.engine.run import exit_code
+from autohotfix.hypervisor.base import (
+    Capacity,
+    GuestFacts,
+    GuestMismatch,
+    HvFailed,
+    NetFailed,
+    NetTaken,
+)
+from autohotfix.hypervisor.plan import NetPlan
+from autohotfix.hypervisor.secret import SecretProblem
+from autohotfix.lanes.result import LaneResult, Step
+from autohotfix.state.needs_human import open_needs_human
+from autohotfix.state.store import Store
+from tests.engine.test_run import NOW, Env
+from tests.engine.test_run_apt import FakeApt, _apt_doc, _apt_rows, _auto, _risky, _row
+
+GIB = 1024**3
+MAC = "bc:24:11:00:00:01"
+
+
+class NetApt(FakeApt):
+    """FakeApt whose apply handles WriteRefused the way apply_apt does: nothing is sent."""
+
+    def apply(self, runner, rows, tag, on_write_start):
+        try:
+            return super().apply(runner, rows, tag, on_write_start)
+        except WriteRefused as e:
+            self.applied.pop()
+            self.refused.append(e.why)
+            before = {r.up.qualified: r.up.old for r in rows}
+            return LaneResult("did_not_run", True, None, (Step("safety net", False, e.why),),
+                              (), (), before=before)  # fmt: skip
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.refused: list[str] = []
+
+
+class FakeBackend:
+    kind = "proxmox"
+    supports = frozenset({"snapshot", "backup", "restart_ct"})
+
+    def __init__(self, *, free=(100 * GIB,), macs=(MAC,), guest_raises=None, take_raises=None):
+        self.free = list(free)  # one per guest() read; the last repeats
+        self.macs = frozenset(macs)
+        self.guest_raises = guest_raises
+        self.take_raises = take_raises
+        self.guests = 0
+        self.takes: list[tuple] = []
+
+    def guest(self, hv):
+        self.guests += 1
+        if self.guest_raises is not None:
+            raise self.guest_raises
+        free = self.free.pop(0) if len(self.free) > 1 else self.free[0]
+        cap = Capacity("local-zfs", free, 2 * GIB, True, "")
+        return GuestFacts(str(hv.vmid), hv.node, True, self.macs, (cap,), None)
+
+    def take(self, hv, kind, name, description, sleep, clock):
+        self.takes.append((kind, name, description))
+        if self.take_raises is not None:
+            raise self.take_raises
+        return NetTaken(kind, name, "pve1", False)
+
+
+class Hv:
+    """The NetFns fakes: a backend factory and the target's MACs."""
+
+    def __init__(self, backend=None, *, raises=None):
+        self.backend = backend or FakeBackend()
+        self.raises = raises
+        self.built: list[tuple] = []
+
+    def backend_for(self, conn, secrets_dir, known_hosts):
+        self.built.append((conn.id, secrets_dir, known_hosts))
+        if self.raises is not None:
+            raise self.raises
+        return self.backend
+
+    def fns(self):
+        return NetFns(backend_for=self.backend_for, macs=lambda runner: frozenset({MAC}))
+
+
+@pytest.fixture
+def mk(tmp_path):
+    n = iter(range(1000))
+
+    def make(doc):
+        d = tmp_path / f"env{next(n)}"
+        d.mkdir()
+        return Env(d, doc)
+
+    return make
+
+
+def _run(env, apt, hv, secrets=True):
+    kw = {"apt": apt.fns(), "net": hv.fns()}
+    if secrets:
+        kw["secrets_dir"] = env.tmp / "secrets"
+    return env.run(**kw)
+
+
+def test_risky_with_snapshot_is_apply_in_window(mk):
+    """decision 0048: pre_risky snapshot, identity and space fine: the risky row is its own
+    window change; one snapshot is taken (described "autohotfix <tag>") and recorded with
+    {host, tag, kind, ref, where, backend, conn, guest, incomplete} (ruling A)."""
+    env = mk(_apt_doc(hv="snapshot"))
+    apt, hv = NetApt([_risky("examplesvc")]), Hv()
+    rep = _run(env, apt, hv)
+    r = _row(rep, "examplesvc")
+    assert r.status == "apply_in_window"
+    assert r.why.endswith("passed")
+    ((names, tag),) = apt.applied
+    assert names == ("examplesvc",)
+    ((kind, name, desc),) = hv.backend.takes
+    assert kind == "snapshot" and desc == f"autohotfix {tag}"
+    assert name.startswith("autohotfix-20261124-1200-")
+    (net,) = env.rows(SAFETY_NET)
+    assert net.host_id == "web1"
+    assert net.payload == {"host": "web1", "tag": tag, "kind": "snapshot", "ref": name,
+                           "where": "pve1", "backend": "proxmox", "conn": "lab",
+                           "guest": "101", "incomplete": False}  # fmt: skip
+    assert hv.built == [("lab", env.tmp / "secrets", env.tmp / "kh")]
+    assert hv.backend.guests == 2  # planned, then re-read right before the take
+    assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_net_row_before_change_started(mk):
+    """decision 0048: the safety_net row is written after the take and BEFORE change_started,
+    which comes before change_apt."""
+    env = mk(_apt_doc(hv="snapshot"))
+    _run(env, NetApt([_risky("examplesvc")]), Hv())
+    kinds = [r.kind for r in env.rows() if r.kind in (SAFETY_NET, "change_started", "change_apt")]
+    assert kinds == [SAFETY_NET, "change_started", "change_apt"]
+
+
+@pytest.mark.parametrize(
+    ("backend", "want"),
+    [
+        (FakeBackend(free=(1 * GIB,)), "not enough space on local-zfs: 1.0 GiB free, needs 2.0"),
+        (FakeBackend(macs=("bc:24:11:00:00:99",)), "guest 101 does not match host web1"),
+        (FakeBackend(guest_raises=GuestMismatch("guest 101 is on pve2, config says pve1")),
+         "guest 101 is on pve2, config says pve1"),
+    ],
+)  # fmt: skip
+def test_risky_net_plan_not_ok_is_needs_you_with_why(mk, backend, want):
+    """decision 0048 (Review Focus 2): space, identity or a guest elsewhere is needs_you with
+    the why; nothing is taken and nothing applied."""
+    env = mk(_apt_doc(hv="snapshot"))
+    apt, hv = NetApt([_risky("examplesvc")]), Hv(backend)
+    rep = _run(env, apt, hv)
+    r = _row(rep, "examplesvc")
+    assert r.status == "needs_you" and want in r.why, r.why
+    assert apt.applied == [] and backend.takes == [] and env.rows(SAFETY_NET) == []
+    assert rep.outcome == "passed"
+
+
+def test_backup_net_on_a_kind_without_backup_is_needs_you(mk):
+    """decision 0051: pre_risky backup where the backend does not support it."""
+    env = mk(_apt_doc(hv="backup"))
+    backend = FakeBackend()
+    backend.supports = frozenset({"snapshot"})
+    rep = _run(env, NetApt([_risky("examplesvc")]), Hv(backend))
+    r = _row(rep, "examplesvc")
+    assert r.status == "needs_you" and "backup nets are Proxmox-only for now" in r.why
+
+
+@pytest.mark.parametrize(
+    "hv",
+    [
+        Hv(raises=SecretProblem("secret file /s/proxmox-lab.token: missing (decision 0044)")),
+        Hv(raises=HvFailed("proxmox connection failed (timed out)")),
+        Hv(FakeBackend(guest_raises=HvFailed("proxmox API GET returned HTTP 500"))),
+    ],
+)
+def test_risky_backend_down_is_did_not_run_rows_only(mk, hv):
+    """decisions 0021, 0050: credentials that must not be used or a hypervisor that does not
+    answer make the risky rows did_not_run with the why, not the whole host; the auto rows
+    still apply. The backend is built once per host pass, for every risky row."""
+    env = mk(_apt_doc(hv="snapshot"))
+    apt = NetApt([_auto("examplelib"), _risky("examplesvc"), _risky("examplesvc2")])
+    rep = _run(env, apt, hv)
+    assert _apt_rows(rep) == [("examplesvc", "did_not_run"), ("examplesvc2", "did_not_run"),
+                              ("examplelib", "apply_now")]  # fmt: skip
+    why = _row(rep, "examplesvc").why
+    assert why.startswith("examplesvc ships a systemd service unit; hypervisor lab: "), why
+    assert [n for n, _ in apt.applied] == [("examplelib",)]
+    assert len(hv.built) == 1 and env.rows(SAFETY_NET) == []
+    assert rep.outcome == "did_not_run" and exit_code(rep) == 2
+
+
+def test_no_secrets_dir_is_needs_you(mk):
+    """decision 0050: without --secrets-dir no backend is built; the risky row is needs_you."""
+    env = mk(_apt_doc(hv="snapshot"))
+    apt, hv = NetApt([_risky("examplesvc")]), Hv()
+    rep = _run(env, apt, hv, secrets=False)
+    r = _row(rep, "examplesvc")
+    assert r.status == "needs_you" and NO_SECRETS in r.why
+    assert NO_SECRETS == "hypervisor credentials not configured: run with --secrets-dir"
+    assert hv.built == [] and apt.applied == []
+
+
+@pytest.mark.parametrize(
+    ("err", "incomplete"),
+    [
+        (NetFailed("proxmox task did not finish before the deadline",
+                   NetTaken("snapshot", "autohotfix-x", "pve1", True)), True),
+        (NetFailed("proxmox connection failed (timed out)"), False),
+    ],
+)  # fmt: skip
+def test_net_failure_is_refused_before_write(mk, err, incomplete):
+    """decisions 0024, 0047, 0048: a failed take sends nothing: did_not_run with
+    refused_before_write, no change_started, the breaker does not count it. A take that may
+    have created something is recorded with incomplete: true (for prune); one that did not
+    is not recorded."""
+    env = mk(_apt_doc(hv="snapshot"))
+    apt, hv = NetApt([_risky("examplesvc")]), Hv(FakeBackend(take_raises=err))
+    rep = _run(env, apt, hv)
+    r = _row(rep, "examplesvc")
+    assert r.status == "did_not_run" and "safety net snapshot not taken" in r.why
+    assert apt.applied == [] and len(apt.refused) == 1
+    assert env.rows("change_started") == []
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "did_not_run"
+    assert ch.payload["refused_before_write"] is True
+    assert ch.payload["install_sent"] is False and ch.payload["write_sent"] is False
+    nets = env.rows(SAFETY_NET)
+    if incomplete:
+        (net,) = nets
+        assert net.payload["incomplete"] is True and net.payload["ref"] == "autohotfix-x"
+    else:
+        assert nets == []
+    s = Store(env.state)
+    try:
+        assert open_needs_human(s) == []
+    finally:
+        s.close()
+    assert rep.outcome == "did_not_run"
+
+
+def test_space_filling_before_the_take_is_refused(mk):
+    """decision 0048 (Review Focus 4): space is re-checked right before the take."""
+    env = mk(_apt_doc(hv="snapshot"))
+    backend = FakeBackend(free=(100 * GIB, 1 * GIB))
+    apt = NetApt([_risky("examplesvc")])
+    rep = _run(env, apt, Hv(backend))
+    assert _row(rep, "examplesvc").status == "did_not_run"
+    assert backend.takes == [] and apt.applied == [] and env.rows(SAFETY_NET) == []
+    assert "not enough space on local-zfs" in apt.refused[0]
+
+
+def test_pre_risky_none_takes_nothing(mk):
+    """decision 0048: pre_risky none (explicit) takes no net and builds no backend."""
+    env = mk(_apt_doc(hv="none"))
+    apt, hv = NetApt([_risky("examplesvc")]), Hv()
+    rep = _run(env, apt, hv)
+    assert _row(rep, "examplesvc").status == "apply_in_window"
+    assert [n for n, _ in apt.applied] == [("examplesvc",)]
+    assert hv.built == [] and hv.backend.takes == [] and env.rows(SAFETY_NET) == []
+
+
+def test_auto_batch_takes_no_net(mk):
+    """decision 0048: only the risky change needs the net; the any-hour batch takes none."""
+    env = mk(_apt_doc(hv="snapshot"))
+    apt, hv = NetApt([_auto("examplelib")]), Hv()
+    _run(env, apt, hv)
+    assert [n for n, _ in apt.applied] == [("examplelib",)]
+    assert hv.built == [] and env.rows(SAFETY_NET) == []
+
+
+def _direct(tmp_path, take=None):
+    store = Store(tmp_path / "s.db")
+    hvcfg = SimpleNamespace(pre_risky="snapshot", vmid=101, vm=None, node="pve1")
+    conn = SimpleNamespace(id="lab", kind="proxmox")
+    backend = FakeBackend()
+    plan = NetPlan("snapshot", True, "")
+    hp = HostPlan(net=HostNet(hvcfg, conn, backend, frozenset({MAC}), plan))
+    fns = NetFns(take=take) if take else NetFns()
+    ctx = SimpleNamespace(net=fns, now=lambda: NOW, sleep=lambda s: None, clock=lambda: 0.0)
+    host = SimpleNamespace(id="web1", hypervisor=hvcfg)
+    return store, ctx, host, hp, backend
+
+
+def test_one_net_per_change_tag(tmp_path):
+    """decision 0048, ruling D: a change tag that already has a safety_net row gets no
+    second net."""
+    store, ctx, host, hp, backend = _direct(tmp_path)
+    try:
+        store.ledger_append(SAFETY_NET, "web1", {"host": "web1", "tag": "run-1-2-3"})
+        with pytest.raises(WriteRefused, match="already has a safety net"):
+            take_and_record(ctx, store, host, hp, "run-1-2-3")
+        assert backend.takes == []
+    finally:
+        store.close()
+
+
+def test_an_incomplete_returned_take_is_recorded_and_refused(tmp_path):
+    """decision 0048: a take that returns incomplete is no net: recorded, then refused."""
+
+    def take(*a, **k):
+        return NetTaken("backup", "notes:autohotfix run-1-2-3", "pbs1", True)
+
+    store, ctx, host, hp, _ = _direct(tmp_path, take)
+    try:
+        with pytest.raises(WriteRefused, match="incomplete"):
+            take_and_record(ctx, store, host, hp, "run-1-2-3")
+        (row,) = [r for r in store.ledger() if r.kind == SAFETY_NET]
+        assert row.payload["incomplete"] is True and row.payload["where"] == "pbs1"
+    finally:
+        store.close()
+
+
+def test_a_net_not_planned_is_refused(tmp_path):
+    """decision 0048: no cached plan (or a plan that is not ok) never takes: fail closed."""
+    store, ctx, host, hp, backend = _direct(tmp_path)
+    try:
+        hp.net = ("did_not_run", "x")
+        with pytest.raises(WriteRefused, match="no safety net was planned"):
+            take_and_record(ctx, store, host, hp, "run-1-2-3")
+        assert backend.takes == []
+    finally:
+        store.close()

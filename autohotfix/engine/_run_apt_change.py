@@ -9,6 +9,9 @@ immediately before the first write, the hold row first when the rollback is not 
 (0026), then `change_apt`. A failed apply is rolled back from the saved packages
 (`rollback_apt`, decision 0028). A risky window change also verifies the services its
 packages ship (`_run_apt_verify`, decision 0019): a failure there is rolled back too.
+A risky window change takes the host's safety net first (`_run_net.take_and_record`, 0048):
+the `safety_net` row comes before `change_started`; a failed take sends nothing and is
+did_not_run with `refused_before_write` (0024, 0047).
 """
 
 from __future__ import annotations
@@ -20,12 +23,15 @@ from autohotfix.config.model import Host
 from autohotfix.engine._run_apt import APT, BUSY, _exc
 from autohotfix.engine._run_apt_verify import shipped, units_before, verify_units
 from autohotfix.engine._run_change import WAIVERS, RunState, next_tag, settle
+from autohotfix.engine._run_net import take_and_record
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
 from autohotfix.engine.record import record_start
 from autohotfix.engine.schedule import RowPlan
 from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.state.store import Store
+
+NET_STEP = "safety net"  # apply_apt's step when on_write_start raised WriteRefused
 
 
 def batch_rows(apt: AptPlan, group: list[RowPlan]) -> list[AptRow]:
@@ -48,6 +54,8 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
     wrote: list[bool] = []
 
     def on_start() -> None:
+        if group[0].status == "apply_in_window":  # a risky change: its net first (0048)
+            take_and_record(ctx, store, host, plan, tag)  # raises WriteRefused: nothing sent
         record_start(store, host.id, tag, APT, APT, WAIVERS)
         wrote.append(True)
 
@@ -79,8 +87,9 @@ def _change(ctx, runner, res: LaneResult, rows: list[AptRow]) -> ChangeResult:
     if res.outcome == "did_not_run":
         bad = next((s for s in res.steps if not s.ok), Step("apply", False, "no reason given"))
         why = BUSY if "lock is held" in bad.detail else f"{bad.name}: {bad.detail}"
+        net = bad.name == NET_STEP and not (res.install_sent or res.write_sent)  # 0047
         return ChangeResult("did_not_run", res.all_checks_ran, lane, (), "not_needed", (), why,
-                            False)  # fmt: skip
+                            False, refused_before_write=net)  # fmt: skip
     if res.outcome == "passed" or not (res.install_sent or res.write_sent):
         return ChangeResult(res.outcome, res.all_checks_ran, lane, (), "not_needed", (), None,
                             False)  # fmt: skip

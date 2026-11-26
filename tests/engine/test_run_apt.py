@@ -148,12 +148,15 @@ def test_risky_row_with_no_hypervisor_is_needs_you_and_no_change(mk):
     assert rep.outcome == "passed" and exit_code(rep) == 0
 
 
-def test_risky_row_with_a_net_not_built_yet_is_needs_you(mk):
-    """decision 0036 + scope note: pre_risky snapshot/backup is plan 7's net."""
+def test_risky_row_with_a_net_and_no_secrets_dir_is_needs_you(mk):
+    """decisions 0036, 0048, 0050: pre_risky snapshot needs the hypervisor credentials; a run
+    without --secrets-dir leaves the risky row needs_you (the net is tests/engine/test_run_net.py)."""
     env = mk(_apt_doc(hv="snapshot"))
-    rep = env.run(apt=FakeApt([_risky("examplesvc")]).fns())
+    apt = FakeApt([_risky("examplesvc")])
+    rep = env.run(apt=apt.fns())
     r = _row(rep, "examplesvc")
-    assert r.status == "needs_you" and "safety net snapshot is not built yet (plan 7)" in r.why
+    assert r.status == "needs_you" and "run with --secrets-dir" in r.why
+    assert "not built yet" not in r.why and apt.applied == []
 
 
 def test_risky_row_without_a_rollback_copy_is_never_automatic(mk):

@@ -44,6 +44,7 @@ class HostPlan:
     evidence: list[tuple[str, dict]] = field(default_factory=list)  # (kind, payload)
     apt: AptPlan | None = None  # set by engine/_run_apt.py when apt was planned
     stale: object | None = None  # engine/_run_stale.py StaleSeen: what the plan scan saw
+    net: object | None = None  # engine/_run_net.py: the host's net plan, once per pass
 
 
 def _iso(dt: datetime) -> str:
