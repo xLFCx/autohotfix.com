@@ -58,6 +58,7 @@ ENTRY = f"gnulinux-advanced-{U}>gnulinux-{K1}-advanced-{U}"
 QEMU = Hypervisor("proxmox", "lab", 101, "pve1", "qemu", "snapshot", None)
 APP = Unit("app.service", Pickup("restart", None, None), "/bin/true", (), None)
 ACTIVE = UnitState("loaded", "active", 100, 5, ("/usr/bin/app",), frozenset({8080}))
+DOWN = replace(ACTIVE, active="failed", main_pid=0, ports=frozenset())
 NET = NetTaken("snapshot", "ahf-20261126-0300-t1", "pve1/101", False)
 GRUB = GrubView(DEBIAN13, True, "")
 CALM_SCAN = StaleScan({}, ())
@@ -392,7 +393,7 @@ def test_verify_fails_uses_grub_fallback():
     <entry>` for the previous kernel, reboot, wait, verify that kernel and the units ->
     failed (needs-human), rollback ok, no hold."""
     r = Rig([*_pre(), ("apply", _lane()), ("facts", _facts(newest=K2)), ("read_grub", GRUB),
-             _reboot(), _up(), SETTLED, ("pickup", _pick(ok=False)), ("scan", CALM_SCAN),
+             _reboot(), _up(), SETTLED, ("pickup", _pick(ok=False)), ("probe", DOWN), ("scan", CALM_SCAN),
              ("run", (["grub-reboot", ENTRY], Result(0, b"", b""))), _reboot(),
              _up(boot="boot-2"), _up(boot="boot-3", running=K1), SETTLED, ("pickup", _pick())])  # fmt: skip
     res = r.go()
@@ -406,7 +407,7 @@ def test_verify_fails_uses_grub_fallback():
 def test_fallback_fails_holds(how):
     """decisions 0026, 0049 rule 6: the fallback itself failing or never answering holds."""
     head = [*_pre(), ("apply", _lane()), ("facts", _facts(newest=K2)), ("read_grub", GRUB),
-            _reboot(), _up(), SETTLED, ("pickup", _pick(ok=False)), ("scan", CALM_SCAN)]  # fmt: skip
+            _reboot(), _up(), SETTLED, ("pickup", _pick(ok=False)), ("probe", DOWN), ("scan", CALM_SCAN)]  # fmt: skip
     grub_ok = ("run", (["grub-reboot", ENTRY], Result(0, b"", b"")))
     tail = {
         "grub-reboot rc": [("run", (["grub-reboot", ENTRY], Result(1, b"", b"no grubenv")))],
@@ -434,7 +435,7 @@ def test_reboot_required_only_needs_no_fallback():
 def test_unit_inactive_after_reboot_fails():
     """decisions 0031, 0049 rule 5: a unit active before the reboot that is not active
     after it fails the change; with no new kernel booted there is no fallback: held."""
-    r = Rig([*_pre(grub=False), _reboot(), _up(running=K1), SETTLED, ("pickup", _pick(ok=False)),
+    r = Rig([*_pre(grub=False), _reboot(), _up(running=K1), SETTLED, ("pickup", _pick(ok=False)), ("probe", DOWN),
              ("scan", CALM_SCAN)])  # fmt: skip
     res = r.go(need=_need(pkgs=(), reasons=("/var/run/reboot-required is present",)))
     assert (res.outcome, res.host_hold, res.rollback) == ("failed", True, "failed")
@@ -516,7 +517,7 @@ def test_new_kernel_scan_cannot_run_holds_without_fallback():
     res = r.go()
     assert (res.outcome, res.all_checks_ran, res.host_hold) == ("failed", False, True)
     assert all(c.argv[0] != "grub-reboot" for c in r.fake.calls)
-    assert "none failed: no fallback" in hold_reason(res.rollback_steps)
+    assert "no determinate failure" in hold_reason(res.rollback_steps)
 
 
 def test_settle_timeout_holds_without_fallback():
@@ -554,7 +555,7 @@ def test_settle_polls_through_unreachable_and_degraded_counts():
 def test_determinate_unit_failure_still_falls_back():
     """ruling N, decision 0049 rule 6: a unit that is down after the settle is determinate:
     the fallback runs; afterwards the person is told the new kernel is still the default."""
-    r = Rig([*_new_kernel_head(), SETTLED, ("pickup", _pick(ok=False)), ("scan", CALM_SCAN),
+    r = Rig([*_new_kernel_head(), SETTLED, ("pickup", _pick(ok=False)), ("probe", DOWN), ("scan", CALM_SCAN),
              ("run", (["grub-reboot", ENTRY], Result(0, b"", b""))), _reboot(),
              _up(boot="boot-3", running=K1), SETTLED, ("pickup", _pick())])  # fmt: skip
     res = r.go()
@@ -589,3 +590,59 @@ def test_hold_names_the_real_snapshot(net, want):
     r = Rig([*_pre(grub=False), _reboot(), *waits], net=net)
     res = r.go(need=_need(pkgs=(), reasons=("/var/run/reboot-required is present",)))
     assert want in hold_reason(res.rollback_steps)
+
+
+@pytest.mark.parametrize("why", ["health http://127.0.0.1:8080/healthz: 503",
+                                 "ports not listening: 8080"])  # fmt: skip
+def test_unit_active_but_not_serving_holds_without_fallback(why):
+    """ruling N (round 2): after the settle the unit is ACTIVE but a health URL fails or a
+    listener is missing: a failure (ok false), but not determinate: held, no grub-reboot."""
+    serving = PickupResult("app.service", False, True, False, (Step("unit", False, why),))
+    r = Rig([*_new_kernel_head(), SETTLED, ("pickup", serving), ("probe", ACTIVE),
+             ("scan", CALM_SCAN)])  # fmt: skip
+    res = r.go()
+    assert (res.outcome, res.host_hold, res.rollback) == ("failed", True, "failed")
+    assert all(c.argv[0] != "grub-reboot" for c in r.fake.calls)
+
+
+def test_unit_inactive_after_settle_still_falls_back():
+    """ruling N (round 2): ActiveState not active after the verify window is determinate:
+    the fallback runs."""
+    r = Rig([*_new_kernel_head(), SETTLED, ("pickup", _pick(ok=False)), ("probe", DOWN),
+             ("scan", CALM_SCAN), ("run", (["grub-reboot", ENTRY], Result(0, b"", b""))),
+             _reboot(), _up(boot="boot-3", running=K1), SETTLED, ("pickup", _pick())])  # fmt: skip
+    res = r.go()
+    assert (res.outcome, res.rollback) == ("failed", "ok")
+    assert "app.service: active: ActiveState=failed" in res.rollback_steps[0].detail
+
+
+def test_settle_repolls_while_starting():
+    """ruling N (round 2): `starting` (also initializing, offline, unknown) is polled again;
+    `running` then settles."""
+    states = [b"starting\n", b"initializing\n", b"offline\n", b"unknown\n", b"running\n"]
+    polls = [("run", (SETTLE_ARGV, Result(1 if s != b"running\n" else 0, s, b"")))
+             for s in states]  # fmt: skip
+    r = Rig([*_new_kernel_head(), *polls, ("pickup", _pick()), ("scan", CALM_SCAN)])
+    res = r.go()
+    assert res.outcome == "passed"
+    assert next(s for s in res.lane.steps if s.name == "settled").detail == "system running"
+
+
+def test_cause_names_the_determinate_failure_not_the_settle():
+    """ruling N (round 2): with the settle failed AND the wrong kernel, the cause is the
+    kernel; the could-not-settle text gives the budget that was actually left."""
+    r = Rig([*_new_kernel_head()[:-1], _up(running="6.12.99+deb13-amd64"),
+             ("run", (SETTLE_ARGV, Result(1, b"maintenance\n", b""))),
+             ("run", (["grub-reboot", ENTRY], Result(0, b"", b""))), _reboot(),
+             _up(boot="boot-3", running=K1), SETTLED, ("pickup", _pick())])  # fmt: skip
+    res = r.go()
+    assert res.rollback_steps[0].detail.startswith("kernel: running 6.12.99")
+    r2 = Rig(
+        [
+            *_new_kernel_head(),
+            *[("run", (SETTLE_ARGV, Result(124, b"", b"", timed_out=True)))] * 179,
+        ]
+    )
+    res2 = r2.go()
+    settled = next(s for s in res2.lane.steps if s.name == "settled")
+    assert "within 895s" in settled.detail

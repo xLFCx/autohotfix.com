@@ -35,9 +35,11 @@ class Verified:
     ran: bool
     steps: tuple[Step, ...]
     pickups: tuple[PickupResult, ...]
-    # Ruling N: a check that RAN found a failure (wrong kernel, a unit not active or not
-    # serving, reboot-required present, a stale core unit). Only this starts the fallback.
+    # Ruling N: a check that RAN found a determinate failure (wrong kernel, a unit whose
+    # ActiveState is not active, reboot-required present, a stale core unit). Only this
+    # starts the fallback; a unit active but not serving fails without it.
     determinate: bool = False
+    cause: str | None = None  # the first determinate failure, "name: detail"
 
 
 def _exc(e: BaseException) -> str:
@@ -59,8 +61,10 @@ def units_before(fns, runner, host: Host, need: RebootNeed) -> dict[str, UnitSta
 
 
 def _unit(fns, cfg, host, runner, unit, before, sleep, clock):
-    """(steps, pickup or None, ran, bad) for one unit; bad = a determinate failure (the
-    checks ran and the unit is not active or not serving)."""
+    """(steps, pickup or None, ran, bad): bad = the determinate failure step, or None.
+    Ruling N (round 2): only a unit whose ActiveState is not active after the verify window
+    is determinate. A configured unit that is active but not serving (a listener missing, a
+    health URL failing) fails, but is not determinate: it is probed once to tell them apart."""
     conf = next((x for x in host.units if x.name == unit), None)
     if conf is not None:
         plan = PickupPlan(unit, "none", None, None, None, "reboot")
@@ -70,17 +74,26 @@ def _unit(fns, cfg, host, runner, unit, before, sleep, clock):
         steps = [replace(s, name=f"{unit}: {s.name}") for s in res.steps]
         if not res.steps or (not res.ok and all(s.ok for s in res.steps)):
             steps.append(Step(f"{unit}: verify", res.ok, "" if res.ok else "not verified"))
-        return steps, res, res.all_checks_ran, res.all_checks_ran and not res.ok
+        if res.ok or not res.all_checks_ran:
+            return steps, res, res.all_checks_ran, None
+        got, ran, bad = _active(fns, runner, unit)
+        return [*steps, got], res, ran, bad
     if before.active != "active":
-        return [Step(f"{unit}: active", True, f"was {before.active} before")], None, True, False
+        return [Step(f"{unit}: active", True, f"was {before.active} before")], None, True, None
+    got, ran, bad = _active(fns, runner, unit)
+    return [got], None, ran, bad
+
+
+def _active(fns, runner, unit) -> tuple[Step, bool, Step | None]:
+    """(the step, ran, the determinate failure step or None)."""
     try:
         now = fns.probe(runner, unit)
     except Exception as e:  # noqa: BLE001 - a check that could not run is never a pass
         why = getattr(e, "reason", None) or _exc(e)
-        return [Step(f"{unit}: active", False, f"could not probe: {why}")], None, False, False
+        return Step(f"{unit}: active", False, f"could not probe: {why}"), False, None
     ok = now.active == "active"
     step = Step(f"{unit}: active", ok, "" if ok else f"ActiveState={now.active}")
-    return [step], None, True, not ok
+    return step, True, None if ok else step
 
 
 def _stale(fns, runner, host: Host) -> tuple[Step, bool]:
@@ -106,25 +119,21 @@ def verify_boot(fns, runner, cfg: Config, host: Host, got: BootFacts, want_kerne
     if full:
         steps.append(Step("reboot-required", not got.reboot_required,
                           "still present" if got.reboot_required else "gone"))  # fmt: skip
-    bad = not all(s.ok for s in steps)  # a wrong kernel or reboot-required: determinate
+    bad = next((s for s in steps if not s.ok), None)  # kernel, reboot-required: determinate
     ran = settled
     pickups: list[PickupResult] = []
     for unit, state in before.items() if settled else ():
         try:
             st, p, r, b = _unit(fns, cfg, host, runner, unit, state, sleep, clock)
         except Exception as e:  # noqa: BLE001 - never escape after a write
-            st, p, r, b = (
-                [Step(f"{unit}: verify", False, f"could not run: {_exc(e)}")],
-                None,
-                False,
-                False,
-            )
+            st, p, r, b = [Step(f"{unit}: verify", False, f"could not run: {_exc(e)}")], None, False, None  # fmt: skip
         steps += st
         pickups += [p] if p is not None else []
         ran, bad = ran and r, bad or b
     if full and settled:
         step, r = _stale(fns, runner, host)
         steps.append(step)
-        ran, bad = ran and r, bad or (r and not step.ok)
+        ran, bad = ran and r, bad or (step if r and not step.ok else None)
     ok = ran and all(s.ok for s in steps) and all(p.ok for p in pickups)
-    return Verified(ok, ran, tuple(steps), tuple(pickups), bad)
+    cause = None if bad is None else f"{bad.name}: {bad.detail}"
+    return Verified(ok, ran, tuple(steps), tuple(pickups), bad is not None, cause)

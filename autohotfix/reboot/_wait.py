@@ -25,6 +25,7 @@ POLL_S = 5.0
 REBOOT_ARGV = ["systemctl", "reboot"]
 SETTLE_ARGV = ["systemctl", "is-system-running", "--wait"]
 _SETTLE_CALL_S = 120.0
+_BOOTING = ("starting", "initializing", "offline", "unknown")  # still booting: poll again
 _SEND_TIMEOUT = 60.0
 
 
@@ -98,9 +99,11 @@ def settle(
 ) -> Step:
     """Ruling N: wait until systemd finished booting, inside what is left of the 900 s.
     `systemctl is-system-running --wait` answering `running` or `degraded` is settled (a
-    degraded system has a failed unit: the unit checks then find it, determinately). An
-    unreachable host or a call that timed out is polled again; any other answer, or the
-    deadline, is "could not settle" (ok False: the unit checks would not be conclusive)."""
+    degraded system has a failed unit: the unit checks then find it). `starting`,
+    `initializing`, `offline` and `unknown` (still booting), an unreachable host, a call
+    that timed out or an answer with no state are polled again until the deadline. Any other
+    state (`maintenance`, `stopping`), or the deadline, is "could not settle" (ok False)."""
+    budget = max(0.0, deadline - clock())
     last = "no answer"
     while (left := deadline - clock()) > 0:
         try:
@@ -108,13 +111,16 @@ def settle(
         except Exception as e:  # noqa: BLE001 - unreachable while sshd restarts: poll again
             last = _exc(e)[:80]
         else:
-            state = res.stdout.decode("utf-8", "replace").strip().splitlines()
-            state = state[0].strip() if state else ""
-            if not res.timed_out and state in ("running", "degraded"):
+            lines = res.stdout.decode("utf-8", "replace").strip().splitlines()
+            state = lines[0].strip() if lines else ""
+            if res.timed_out or res.overflow or not state:
+                last = "timed out" if res.timed_out else f"rc {res.rc}, no state"
+            elif state in ("running", "degraded"):
                 return Step("settled", True, f"system {state}")
-            if not res.timed_out and not res.overflow and state:
+            elif state in _BOOTING:
+                last = f"system {state}"
+            else:
                 return Step("settled", False, f"could not settle: system {state}")
-            last = "timed out" if res.timed_out else f"rc {res.rc}, no state"
         if (left := deadline - clock()) > 0:
             sleep(min(POLL_S, left))
-    return Step("settled", False, f"could not settle within {UP_TIMEOUT_S:g}s (last: {last})")
+    return Step("settled", False, f"could not settle within {budget:g}s (last: {last})")

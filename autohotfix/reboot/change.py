@@ -197,11 +197,14 @@ def _reboot(c: RebootChange, pre, before, entry) -> ChangeResult:
     c.steps.extend(v.steps)
     if v.ok:
         return c.done("passed", True, pickups=v.pickups)
-    bad = c.steps[-len(v.steps) - 1 :]
-    cause = Step("cause", True, next((f"{s.name}: {s.detail}" for s in bad if not s.ok),
-                                     "verify did not run"))  # fmt: skip
+    bad = c.steps[-len(v.steps) - 1 :]  # the settle step, then the verify steps
+    first = next((f"{s.name}: {s.detail}" for s in bad if not s.ok), "verify did not run")
+    cause = Step("cause", True, v.cause or first)  # a determinate failure is named first
     if not v.determinate:  # ruling N: "could not check" never reboots the host again
-        why = "a check could not run and none failed: no fallback; verify the host by hand"
+        why = (
+            "no determinate failure (a check could not run, or a unit is active but not "
+            "serving): no fallback; verify the host by hand"
+        )
     elif got.running == pre.running or entry is None:
         why = f"no new kernel booted (running {got.running}): no fallback applies"
     else:
