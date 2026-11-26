@@ -118,6 +118,8 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
     plan = plan_host(ctx, cfg, host, runner, blocked, now)
     plan_into(ctx, cfg, host, store, st, runner, now, plan)  # apt + stale, same place()
     st.failed.extend(plan.failed)
+    if plan.reboot_need is not None:  # the reboot phase after all hosts reads it (0031)
+        st.reboot_needs[host.id] = plan.reboot_need
     for kind, payload in plan.evidence:  # 0040: keep what the preview did
         try:
             record_result(store, kind, host.id, payload | {"waivers": WAIVERS})

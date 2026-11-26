@@ -39,6 +39,7 @@ from autohotfix.stale.detect import StaleProbeFailed, StaleScan, stale_units
 from autohotfix.state.needs_human import open_needs_human
 
 STALE = "stale"
+PID1_WHY = "pid 1 holds a deleted library: needs systemctl daemon-reexec or a reboot"
 
 
 @dataclass(frozen=True)
@@ -116,8 +117,7 @@ def _classify(host: Host, scan: StaleScan, seen: StaleSeen):
         if (pid, comm) in seen.orphans:
             continue
         if pid == 1:
-            why = "pid 1 holds a deleted library: needs systemctl daemon-reexec or a reboot"
-            rows.append(_row(host.id, comm, "reboot_work", f"{why} (decision 0037)"))
+            rows.append(_row(host.id, comm, "reboot_work", f"{PID1_WHY} (decision 0037)"))
         else:
             why = f"process {comm} ({pid}) is not in a service; restart or stop it by hand"
             rows.append(_row(host.id, comm, "needs_you", why))

@@ -18,6 +18,7 @@ from autohotfix.approve import bootstrap
 from autohotfix.apt.preview import AptPlan
 from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_prune import PruneFns
+from autohotfix.engine._run_reboot_plan import RebootFns
 from autohotfix.engine._run_stale import StaleFns
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
@@ -26,6 +27,7 @@ from autohotfix.lanes._common import TAG_RE
 from autohotfix.lanes.protocol import InventoryFailed
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.pickup.probe import UnitState
+from autohotfix.reboot.facts import BootFacts
 from autohotfix.stale.detect import StaleScan
 from autohotfix.state.controls import KILL_SET, PAUSE
 from autohotfix.state.holds import HOLD, open_holds
@@ -151,6 +153,10 @@ def _no_apt(runner, host):
     return AptPlan((), Step("apt-get update", True, ""), False)
 
 
+def _calm_facts(runner):
+    return BootFacts("6.1.0-1-amd64", "boot-1", False, "6.1.0-1-amd64")
+
+
 def _no_stale(runner):
     return StaleScan({}, ())
 
@@ -227,6 +233,7 @@ class Env:
             "apt": AptFns(plan=_no_apt),  # apt has its own tests (test_run_apt.py)
             "stale": StaleFns(scan=_no_stale, pve_node=lambda r: False),  # test_run_stale.py
             "prune": PruneFns(debs=lambda runner, hours: None),  # test_run_prune.py
+            "reboot": RebootFns(facts=_calm_facts),  # test_run_reboot_plan.py
         }
         return RunCtx(**(base | kw))
 

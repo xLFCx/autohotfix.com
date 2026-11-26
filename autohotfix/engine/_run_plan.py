@@ -45,6 +45,7 @@ class HostPlan:
     apt: AptPlan | None = None  # set by engine/_run_apt.py when apt was planned
     stale: object | None = None  # engine/_run_stale.py StaleSeen: what the plan scan saw
     net: object | None = None  # engine/_run_net.py: the host's net plan, once per pass
+    reboot_need: object | None = None  # engine/_run_reboot_plan.py RebootNeed, or None
 
 
 def _iso(dt: datetime) -> str:

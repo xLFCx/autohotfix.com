@@ -36,6 +36,7 @@ from autohotfix.engine._run_change import RunChange, RunState, tag_base
 from autohotfix.engine._run_host import host_row, run_host
 from autohotfix.engine._run_net import NetFns
 from autohotfix.engine._run_prune import PruneFns
+from autohotfix.engine._run_reboot_plan import RebootFns
 from autohotfix.engine._run_stale import StaleFns
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.schedule import RowPlan
@@ -87,6 +88,7 @@ class RunCtx:
     probe: Callable = _probe
     apt: AptFns = field(default_factory=AptFns)  # plan / apply / rollback (engine/_run_apt.py)
     stale: StaleFns = field(default_factory=StaleFns)  # scan / pickup (engine/_run_stale.py)
+    reboot: RebootFns = field(default_factory=RebootFns)  # boot facts (_run_reboot_plan.py)
     net: NetFns = field(default_factory=NetFns)  # safety nets (engine/_run_net.py, 0048)
     prune: PruneFns = field(default_factory=PruneFns)  # old rollback copies (_run_prune.py)
     secrets_dir: Path | None = None  # hypervisor secrets (0050); None: risky nets needs_you

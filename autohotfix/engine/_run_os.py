@@ -22,6 +22,7 @@ from autohotfix.config.window import in_window, next_window_start
 from autohotfix.engine._run_apt import APT, apt_groups
 from autohotfix.engine._run_apt import plan_into as plan_apt_into
 from autohotfix.engine._run_apt_change import run_apt_group
+from autohotfix.engine._run_reboot_plan import plan_reboot
 from autohotfix.engine._run_stale import STALE, plan_stale, rescan_rows
 from autohotfix.engine._run_stale_change import run_stale
 from autohotfix.engine.schedule import RowPlan
@@ -32,6 +33,7 @@ OS_TREES = (APT, STALE)
 def plan_into(ctx, cfg, host, store, st, runner, now, plan) -> None:
     plan_apt_into(ctx, cfg, host, store, st, runner, now, plan)
     plan_stale(ctx, host, store, st, runner, plan)
+    plan_reboot(ctx, cfg, host, runner, plan, now)  # reasons: apt + stale reboot_work, facts
 
 
 def os_groups(placed: list[RowPlan]) -> list[list[RowPlan]]:
