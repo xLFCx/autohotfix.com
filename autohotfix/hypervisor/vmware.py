@@ -24,11 +24,11 @@ from autohotfix.hypervisor.base import (
     NetTaken,
     Sleep,
 )
+from autohotfix.hypervisor.names import valid_snapshot_name as snapshot_name
 from autohotfix.hypervisor.vmware_soap import MoRef, VimSession, kid, moref, retrieve
 from autohotfix.hypervisor.vmware_soap import wait_vim_task_why as _wait
 
 CREATE_S, REMOVE_S, REVERT_S, POWER_S = 600, 600, 600, 600
-_SNAP = re.compile(r"autohotfix-\d{8}-\d{4}-[0-9a-f]{8}")
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _GUEST_PATHS = [
     "config.hardware.device",
@@ -37,12 +37,6 @@ _GUEST_PATHS = [
     "runtime.powerState",
 ]
 _DS_PATHS = ["summary.name", "summary.freeSpace", "summary.accessible"]
-
-
-def snapshot_name(name: object) -> str:
-    if not isinstance(name, str) or not _SNAP.fullmatch(name):
-        raise HvFailed(f"refusing snapshot name {name!r}: not an autohotfix snapshot name")
-    return name
 
 
 def vm_uuid(hv: Hypervisor) -> str:

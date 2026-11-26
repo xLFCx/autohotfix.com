@@ -131,7 +131,9 @@ class PsRunner:
             raise HvFailed(f"cannot reach Hyper-V host {self.addr}")
         if len(out) > MAX_OUTPUT or len(r.stderr or b"") > MAX_OUTPUT:
             raise HvFailed(f"Hyper-V {script_id} wrote more than {MAX_OUTPUT} bytes")
-        lines = [ln for ln in out.decode("utf-8", "replace").splitlines() if ln.strip()]
+        # Windows PowerShell may start redirected stdout with a UTF-8 BOM (U+FEFF).
+        text = out.decode("utf-8-sig", "replace")
+        lines = [ln.lstrip("\ufeff") for ln in text.splitlines() if ln.strip("\ufeff \t")]
         try:
             reply = json.loads(lines[-1]) if lines else None
         except ValueError:

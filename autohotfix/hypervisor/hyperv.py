@@ -6,8 +6,9 @@ EXPERIMENTAL: there is no Hyper-V lab; it is tested against fake replies modelle
 output only.
 
 Net refs: ref=<checkpoint name>, where=<the VM's SnapshotFileLocation>. The VM id is the
-lowercase VMId GUID and the checkpoint name is checked before any call. Capacity is one entry:
-the free bytes of the volume holding SnapshotFileLocation vs need_snapshot(sum of VHD FileSize).
+lowercase VMId GUID and the checkpoint name is checked before any call. Capacity: one entry per
+volume holding a VHD (each checkpoint's .avhdx grows beside its parent), need_snapshot(sum of
+those VHDs' virtual sizes), plus the SnapshotFileLocation volume at need_snapshot(0).
 """
 
 import re
@@ -24,11 +25,11 @@ from autohotfix.hypervisor.base import (
     Sleep,
 )
 from autohotfix.hypervisor.hyperv_runner import PsRunner
+from autohotfix.hypervisor.names import valid_snapshot_name as snapshot_name
 from autohotfix.hypervisor.plan import need_snapshot
 
 READ_S, CHECKPOINT_S, REMOVE_S, RESTORE_S = 120, 600, 600, 900
 PASSTHROUGH = "VM has passthrough disks that a checkpoint does not cover"
-_SNAP = re.compile(r"autohotfix-\d{8}-\d{4}-[0-9a-f]{8}")
 _GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 # VMState values whose checkpoint list can be trusted. "Other" and every *Critical state (the
@@ -40,12 +41,6 @@ _STATES = frozenset(
         "ForceShutdown", "ForceReboot",
     }
 )  # fmt: skip
-
-
-def snapshot_name(name: object) -> str:
-    if not isinstance(name, str) or not _SNAP.fullmatch(name):
-        raise HvFailed(f"refusing snapshot name {name!r}: not an autohotfix snapshot name")
-    return name
 
 
 def vm_id(hv: Hypervisor) -> str:
@@ -74,11 +69,47 @@ def _found(reply: dict, uuid: str) -> dict:
     return reply
 
 
+def _line(d: object, key: str, what: str) -> str:
+    v = _get(d, key, str, what).strip()
+    if not v or len(v) > 1024 or _CTRL.search(v):
+        raise HvFailed(f"hyper-v returned an unreadable {what}")
+    return v
+
+
 def _where(reply: dict) -> str:
-    loc = _get(reply, "snapshot_location", str, "snapshot file location").strip()
-    if not loc or len(loc) > 1024 or _CTRL.search(loc):
-        raise HvFailed("hyper-v returned an unreadable snapshot file location")
-    return loc
+    return _line(reply, "snapshot_location", "snapshot file location")
+
+
+def _capacity(g: dict, where: str) -> tuple[Capacity, ...]:
+    """One entry per distinct VHD volume (the .avhdx grows beside its parent), need from the
+    disks' virtual sizes; plus the SnapshotFileLocation volume at the 2 GiB floor unless it is
+    one of those volumes. A passthrough disk adds an entry that is never ok."""
+    vols: dict[str, list] = {}  # volume id -> [label, free, total bytes]
+    passthrough = False
+    for d in _get(g, "disks", list, "disk list"):
+        if _get(d, "passthrough", bool, "disk kind"):
+            passthrough = True
+            continue
+        path = _line(d, "path", "VHD path")
+        size = _get(d, "size", int, "VHD size")
+        vol = _line(d, "volume", "VHD volume id")
+        free = _get(d, "volume_free", int, "VHD volume free space")
+        label = path.rsplit("\\", 1)[0] or path
+        entry = vols.setdefault(vol, [label, free, 0])
+        entry[1] = min(entry[1], free)
+        entry[2] += size
+    caps = [Capacity(lbl, free, need_snapshot(total), True, "") for lbl, free, total in
+            vols.values()]  # fmt: skip
+    snap_vol = _line(g, "snapshot_volume", "snapshot volume id")
+    free = _get(g, "free", int, "free space")
+    if snap_vol in vols:
+        i = list(vols).index(snap_vol)
+        caps[i] = Capacity(caps[i].where, min(caps[i].free, free), caps[i].need_snapshot, True, "")
+    else:
+        caps.append(Capacity(where, free, need_snapshot(0), True, ""))
+    if passthrough:
+        caps.append(Capacity("passthrough disk", 0, need_snapshot(0), False, PASSTHROUGH))
+    return tuple(caps)
 
 
 def _payload(p: object, verb: str) -> str:
@@ -114,21 +145,7 @@ class HypervBackend:
                 raise HvFailed("hyper-v returned an unreadable MAC address")
             if m.strip() and m.strip() != "000000000000":  # dynamic MAC not yet assigned
                 macs.add(m.strip())
-        disks = _get(g, "disks", list, "disk list")
-        total, passthrough = 0, False
-        for d in disks:
-            if _get(d, "passthrough", bool, "disk kind"):
-                passthrough = True
-            else:
-                total += _get(d, "file_size", int, "VHD file size")
-        free = _get(g, "free", int, "free space")
-        need = need_snapshot(total)
-        cap = (
-            Capacity(where, 0, need, False, PASSTHROUGH)
-            if passthrough
-            else Capacity(where, free, need, True, "")
-        )
-        return GuestFacts(uuid, where, running, frozenset(macs), (cap,), None)
+        return GuestFacts(uuid, where, running, frozenset(macs), _capacity(g, where), None)
 
     def take(
         self, hv: Hypervisor, kind: str, name: str, description: str, sleep: Sleep, clock: Clock

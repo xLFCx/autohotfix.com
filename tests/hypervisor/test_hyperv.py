@@ -33,6 +33,16 @@ def hv(vm=GUID):
     return Hypervisor("hyperv", "hv1", None, None, None, "snapshot", None, vm)
 
 
+VOL_C = "\\\\?\\Volume{0a0b0c0d-0000-4000-8000-00000000000c}\\"
+VOL_D = "\\\\?\\Volume{0a0b0c0d-0000-4000-8000-00000000000d}\\"
+
+
+def disk(name, size, vol=VOL_D, free=500 * GIB, folder="D:\\VMs\\web1"):
+    """One VHD as the guest script reports it: virtual Size, its volume and that volume's free."""
+    return {"path": f"{folder}\\{name}.vhdx", "passthrough": False, "size": size,
+            "volume": vol, "volume_free": free}  # fmt: skip
+
+
 def guest_reply(**kw):
     r = {
         "ok": True,
@@ -40,10 +50,8 @@ def guest_reply(**kw):
         "state": "Running",
         "snapshot_location": LOC,
         "macs": ["00155D0A0B0C", "000000000000"],
-        "disks": [
-            {"path": "D:\\VMs\\web1\\os.vhdx", "passthrough": False, "file_size": 40 * GIB},
-            {"path": "D:\\VMs\\web1\\data.vhdx", "passthrough": False, "file_size": 20 * GIB},
-        ],
+        "snapshot_volume": VOL_C,
+        "disks": [disk("os", 40 * GIB), disk("data", 20 * GIB)],
         "free": 200 * GIB,
     }
     r.update(kw)
@@ -187,14 +195,16 @@ def test_guest_facts_from_json():
     assert f.inputs(0) == {"vm": GUID}
     assert (g.ref, g.where, g.running, g.backup) == (GUID, LOC, True, None)
     assert g.macs == {"00155D0A0B0C"}
-    (c,) = g.capacity
-    assert (c.where, c.free, c.need_snapshot, c.snapshot_ok) == (LOC, 200 * GIB,
-                                                                 need_snapshot(60 * GIB), True)  # fmt: skip
+    vhd, snapvol = g.capacity
+    assert (vhd.where, vhd.free, vhd.need_snapshot, vhd.snapshot_ok) == (
+        "D:\\VMs\\web1", 500 * GIB, need_snapshot(60 * GIB), True)  # fmt: skip
+    assert (snapvol.where, snapvol.free, snapvol.need_snapshot, snapvol.snapshot_ok) == (
+        LOC, 200 * GIB, need_snapshot(0), True)  # fmt: skip
     assert b.kind == "hyperv" and b.supports == {"snapshot"}
     assert plan_net(hv(), b.supports, g, frozenset({"00:15:5d:0a:0b:0c"}), host_id="web1").ok
-    disks = [{"path": "", "passthrough": True, "file_size": 0}, *guest_reply()["disks"]]
+    disks = [{"path": "", "passthrough": True}, *guest_reply()["disks"]]
     g = be(guest=[guest_reply(disks=disks, state="Off")])[0].guest(hv())
-    assert not g.running and not g.capacity[0].snapshot_ok and g.capacity[0].why == PASSTHROUGH
+    assert not g.running and [c.why for c in g.capacity if not c.snapshot_ok] == [PASSTHROUGH]
     plan = plan_net(hv(), b.supports, g, frozenset({"00:15:5d:0a:0b:0c"}), host_id="web1")
     assert not plan.ok and plan.why == PASSTHROUGH
     with pytest.raises(HvFailed, match="container restart is not supported"):
@@ -224,7 +234,13 @@ def test_vm_not_found_is_guestmismatch():
         {"macs": "00155D0A0B0C"},
         {"macs": [None]},
         {"disks": [{"path": "x", "passthrough": False}]},
-        {"disks": [{"path": "x", "passthrough": False, "file_size": -1}]},
+        {"disks": [{**disk("os", GIB), "size": -1}]},
+        {"disks": [{**disk("os", GIB), "size": None}]},
+        {"disks": [{**disk("os", GIB), "volume": ""}]},
+        {"disks": [{**disk("os", GIB), "volume": None}]},
+        {"disks": [{**disk("os", GIB), "volume_free": "x"}]},
+        {"snapshot_volume": None},
+        {"snapshot_volume": ""},
         {"disks": ["x"]},
         {"snapshot_location": None},
         {"snapshot_location": "C:\\a\nb"},
@@ -375,3 +391,43 @@ def test_bad_json_or_ok_false_is_hvfailed(p):
     assert "\x1b" not in e.value.why
     with pytest.raises(HvFailed, match="unknown Hyper-V script"):
         PsRunner(CONN, KEY, KH, run=f).call("Remove-VM", {}, 30)
+
+
+def test_capacity_per_vhd_volume():
+    """decision 0048 rule 3: the .avhdx grows beside each parent VHD, so every VHD volume is
+    checked (need from its disks' virtual sizes) plus the SnapshotFileLocation volume (2 GiB)."""
+    full = [disk("os", 40 * GIB, free=1 * GIB), disk("data", 20 * GIB, vol=VOL_C, free=200 * GIB,
+                                                       folder="C:\\VMs")]  # fmt: skip
+    g = be(guest=[guest_reply(disks=full)])[0].guest(hv())
+    plan = plan_net(hv(), frozenset({"snapshot"}), g, frozenset({"00:15:5d:0a:0b:0c"}), host_id="w")
+    assert not plan.ok and plan.why.startswith("not enough space on D:\\VMs\\web1: 1.0 GiB free")
+    # the snapshot volume C: is the same volume as the data disk: counted once
+    assert [(c.where, c.need_snapshot) for c in g.capacity] == [
+        ("D:\\VMs\\web1", need_snapshot(40 * GIB)), ("C:\\VMs", need_snapshot(20 * GIB))]  # fmt: skip
+    roomy = be(guest=[guest_reply()])[0].guest(hv())
+    assert plan_net(
+        hv(), frozenset({"snapshot"}), roomy, frozenset({"00155d0a0b0c"}), host_id="w"
+    ).ok
+    one = be(guest=[guest_reply(snapshot_volume=VOL_D, free=500 * GIB)])[0].guest(hv())
+    assert [(c.where, c.need_snapshot) for c in one.capacity] == [
+        ("D:\\VMs\\web1", need_snapshot(60 * GIB))]  # fmt: skip
+    small_snap = be(guest=[guest_reply(free=1 * GIB)])[0].guest(hv())
+    assert not plan_net(hv(), frozenset({"snapshot"}), small_snap, frozenset({"00155d0a0b0c"}),
+                        host_id="w").ok  # fmt: skip
+    assert "[int64]$v.Size" in SCRIPTS["guest"] and "FileSize" not in SCRIPTS["guest"]
+    assert "Storage\\Get-Volume -FilePath $_.Path" in SCRIPTS["guest"]
+
+
+def test_bom_prefixed_reply_parses():
+    """decision 0051 rule 3: Windows PowerShell may put a UTF-8 BOM before redirected stdout."""
+    f = FakeRun(list=[proc(stdout=b"\xef\xbb\xbf" + json.dumps(listing(NAME)).encode() + b"\r\n")])
+    assert (
+        PsRunner(CONN, KEY, KH, run=f).call("list", {"vm": GUID}, 30)["snapshots"][0]["name"]
+        == NAME
+    )
+    f = FakeRun(list=[proc(stdout="\ufeff".encode() + b'{"ok": true}\n')])
+    assert PsRunner(CONN, KEY, KH, run=f).call("list", {"vm": GUID}, 30) == {"ok": True}
+    head = SCRIPTS["list"].split("$in = ")[0]
+    assert "New-Object System.Text.UTF8Encoding $false" in head
+    assert head.index("try {") < head.index("OutputEncoding")
+    assert "[System.Text.Encoding]::UTF8" not in SCRIPTS["list"]

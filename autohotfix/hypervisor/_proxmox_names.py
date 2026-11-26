@@ -5,8 +5,8 @@
 import re
 
 from autohotfix.hypervisor.base import HvFailed
+from autohotfix.hypervisor.names import valid_snapshot_name
 
-_SNAP = re.compile(r"autohotfix-\d{8}-\d{4}-[0-9a-f]{8}")
 _STORAGE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,62}")
 _NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}")
 _DIR_EXT = r"(tar\.zst|tar\.gz|tar\.lzo|tar|vma\.zst|vma\.gz|vma\.lzo|vma)"
@@ -14,9 +14,8 @@ NOTES_PREFIX = "notes:"
 
 
 def snapshot_name(name: object) -> str:
-    if not isinstance(name, str) or not _SNAP.fullmatch(name):
-        raise HvFailed(f"refusing snapshot name {name!r}: not an autohotfix snapshot name")
-    return name
+    """The shared rule (hypervisor.names); kept here so Proxmox callers check every name in one place."""
+    return valid_snapshot_name(name)
 
 
 def storage_id(s: object) -> str:

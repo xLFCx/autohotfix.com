@@ -18,8 +18,8 @@ from types import MappingProxyType
 
 _HEAD = r"""$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 try {
+  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
   $in = [Console]::In.ReadToEnd() | ConvertFrom-Json
   $id = [guid][string]$in.vm
   $vms = @(Hyper-V\Get-VM | Where-Object { $_.VMId -eq $id })
@@ -42,19 +42,25 @@ _ONE = r"""    $n = [string]$in.name
     if ($m.Count -ne 1) { throw ('expected one checkpoint with that name, found ' + $m.Count) }
 """
 
+# A checkpoint writes its .avhdx beside each PARENT VHD (and grows it there); SnapshotFileLocation
+# holds only the .vmcx/.vmgs/.vmrs files. So every VHD reports its own volume and free space.
+# Size is the VHD's virtual size: FileSize would measure only the newest .avhdx of a chain.
 _GUEST = r"""    $loc = [string]$vm.SnapshotFileLocation
     $disks = @(Hyper-V\Get-VMHardDiskDrive -VM $vm | ForEach-Object {
       if ($null -ne $_.DiskNumber -or -not $_.Path) {
-        @{ path = [string]$_.Path; passthrough = $true; file_size = 0 }
+        @{ path = [string]$_.Path; passthrough = $true }
       } else {
         $v = Hyper-V\Get-VHD -Path $_.Path
-        @{ path = [string]$_.Path; passthrough = $false; file_size = [int64]$v.FileSize }
+        $dv = Storage\Get-Volume -FilePath $_.Path
+        @{ path = [string]$_.Path; passthrough = $false; size = [int64]$v.Size
+          volume = [string]$dv.UniqueId; volume_free = [int64]$dv.SizeRemaining }
       }
     })
     $nics = @(Hyper-V\Get-VMNetworkAdapter -VM $vm | ForEach-Object { [string]$_.MacAddress })
     $vol = Storage\Get-Volume -FilePath $loc
     $out = @{ found = $true; state = [string]$vm.State; snapshot_location = $loc
-      macs = $nics; disks = $disks; free = [int64]$vol.SizeRemaining }
+      snapshot_volume = [string]$vol.UniqueId; macs = $nics; disks = $disks
+      free = [int64]$vol.SizeRemaining }
 """
 
 # The VM's own checkpoint type (Production/Standard) is left as configured (0051 rule 3).
