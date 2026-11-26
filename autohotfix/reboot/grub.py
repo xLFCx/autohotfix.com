@@ -5,7 +5,8 @@
 `fallback_entry` reads the text of /boot/grub/grub.cfg and returns the menuentry id path
 that `grub-reboot` takes to boot a given kernel once (`<submenu id>><entry id>` when the
 entry sits in a submenu). None means there is no fallback: the cfg has no `next_entry`
-handling, or no normal (non-recovery) entry boots that kernel.
+handling, or no version-specific, non-recovery entry boots that kernel (the version-less
+`gnulinux-simple-*` entry boots the newest kernel, so it is never a fallback).
 """
 
 from __future__ import annotations
@@ -20,6 +21,11 @@ _LINUX_RE = re.compile(r"^\s*linux(?:efi|16)?\s+(\S+)")
 def _boots(path: str, kernel: str) -> bool:
     base = path.rsplit("/", 1)[-1]
     return base in (f"vmlinuz-{kernel}", f"vmlinux-{kernel}")
+
+
+def _specific(eid: str, kernel: str) -> bool:
+    """A version-specific, non-recovery id. `gnulinux-simple-*` boots the NEWEST kernel."""
+    return kernel in eid and "recovery" not in eid and "simple" not in eid
 
 
 def fallback_entry(grub_cfg: str, kernel: str) -> str | None:
@@ -39,7 +45,7 @@ def fallback_entry(grub_cfg: str, kernel: str) -> str | None:
         depth += line.count("{") - line.count("}")
         if stack and depth <= stack[-1][2]:
             kind, eid, _, booted = stack.pop()
-            if kind == "menuentry" and booted and eid and "recovery" not in eid:
+            if kind == "menuentry" and booted and eid and _specific(eid, kernel):
                 ids = [s[1] for s in stack if s[0] == "submenu"]
                 if all(ids):
                     return ">".join([*ids, eid])

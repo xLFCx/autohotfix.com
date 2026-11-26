@@ -73,16 +73,31 @@ def test_ubuntu_grub_cfg_entry_path():
     assert fallback_entry(UBUNTU, "6.8.0-59-generic") == want
 
 
-def test_top_level_entry_has_no_submenu_prefix():
-    """decision 0049: an entry outside any submenu is its own id."""
+def test_simple_entry_is_never_a_fallback():
+    """decision 0028/0049: `gnulinux-simple-*` has no version and boots the NEWEST kernel."""
     cfg = HEADER + (
         "menuentry 'X' $menuentry_id_option 'gnulinux-simple-0a1b2c3d-0000-4000-8000-000000000003' {\n"
         "\tlinux\t/boot/vmlinuz-6.1.0-1-amd64 root=/dev/sda1 ro\n}\n"
     )
-    assert (
-        fallback_entry(cfg, "6.1.0-1-amd64")
-        == "gnulinux-simple-0a1b2c3d-0000-4000-8000-000000000003"
+    assert fallback_entry(cfg, "6.1.0-1-amd64") is None
+
+
+def test_top_level_version_specific_entry_has_no_submenu_prefix():
+    """decision 0049: an entry outside any submenu with its version in its id is its own id."""
+    eid = "gnulinux-6.1.0-1-amd64-advanced-0a1b2c3d-0000-4000-8000-000000000003"
+    cfg = HEADER + (
+        f"menuentry 'X' $menuentry_id_option '{eid}' {{\n"
+        "\tlinux\t/boot/vmlinuz-6.1.0-1-amd64 root=/dev/sda1 ro\n}\n"
     )
+    assert fallback_entry(cfg, "6.1.0-1-amd64") == eid
+
+
+def test_newest_kernel_fixtures_never_return_the_simple_entry():
+    """decision 0028/0049: for the newest kernel too, only the advanced entry is returned."""
+    d = fallback_entry(DEBIAN13, "6.12.57+deb13-amd64")
+    u = fallback_entry(UBUNTU, "6.8.0-60-generic")
+    assert d == f"gnulinux-advanced-{U}>gnulinux-6.12.57+deb13-amd64-advanced-{U}"
+    assert u is not None and "simple" not in u and "advanced" in u
 
 
 def test_no_next_entry_returns_none():

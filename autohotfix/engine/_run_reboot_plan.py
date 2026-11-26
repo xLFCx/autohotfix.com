@@ -23,7 +23,6 @@ import shlex
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from fnmatch import fnmatchcase
 from typing import Literal
 
 from autohotfix.apt.preview import AptRow
@@ -33,16 +32,13 @@ from autohotfix.config.window import in_window, next_window_start
 from autohotfix.engine._run_stale import PID1_WHY, STALE
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.reboot.facts import BootFacts, BootProbeFailed, boot_facts
+from autohotfix.state.needs_human import open_needs_human
 
 REBOOT = "reboot"
 PKG_REASON = "packages that need a reboot: "
-NO_NET = "a reboot needs a safety net; set hypervisor.pre_risky (decision 0048)"
-# Kernel and bootloader packages: no effect inside a container (decision 0049).
-KERNEL_PATTERNS = (
-    "linux-image-*", "linux-modules-*", "linux-headers-*", "linux-generic*",
-    "linux-virtual*", "linux-signed-*", "pve-kernel-*", "proxmox-kernel-*",
-    "grub*", "shim*", "systemd-boot*",
-)  # fmt: skip
+NO_NET = (
+    "a reboot needs a safety net: add a hypervisor block (or set pre_risky: none) (decision 0048)"
+)
 
 
 @dataclass(frozen=True)
@@ -59,10 +55,6 @@ class RebootNeed:
     packages: tuple[AptRow, ...]
     kind: Literal["reboot", "restart_ct", "node_steps", "refused"]
     why: str
-
-
-def _is_kernel(name: str) -> bool:
-    return any(fnmatchcase(name, p) for p in KERNEL_PATTERNS)
 
 
 def _pkg_arg(a: AptRow) -> str:
@@ -102,13 +94,10 @@ def reboot_need(
         run = f"apt-get install {exact}; reboot" if exact else "reboot"
         why = f"Proxmox node: migrate or shut down its guests, then run: {run} ({joined})"
         return RebootNeed(host.id, tuple(reasons), pkgs, "node_steps", why)
-    if lxc:
-        kern = [a for a in pkgs if _is_kernel(a.up.name)]
-        if kern:
+    if lxc:  # every reboot_work package acts on the node, not on the container (ruling L)
+        if pkgs:
             other = [r for r in reasons if not r.startswith(PKG_REASON)]
-            if extra := [a.up.qualified for a in pkgs if a not in kern]:
-                other.insert(0, PKG_REASON + ", ".join(extra))
-            names = ", ".join(a.up.qualified for a in kern)
+            names = ", ".join(a.up.qualified for a in pkgs)
             why = f"kernel packages have no effect in a container; exclude them: {names}"
             if other:
                 why += f"; the container would otherwise be restarted for: {'; '.join(other)}"
@@ -130,44 +119,71 @@ def reboot_row(host: Host, need: RebootNeed, now: datetime) -> RowPlan:
     what = "container restart" if need.kind == "restart_ct" else "reboot"
     if need.kind == "refused":
         return _row(host, "refused", need.why)
+    if need.kind == "node_steps":  # steps first: they say what a person does, never or not
+        return _row(host, "needs_you", need.why)
     if host.reboot == "never":
         return _row(host, "refused", "reboot is never for this host")
-    if need.kind == "node_steps":
-        return _row(host, "needs_you", need.why)
     if host.hypervisor is None:
         return _row(host, "needs_you", f"{need.why}; {NO_NET}")
     if host.reboot == "ask":
         cmd = f"autohotfix reboot --host {host.id} --by … --reason …"
         return _row(host, "needs_you", f"{what} needed ({need.why}); run `{cmd}`")
+    if not host.windows.reboot:
+        why = f"{what} needed ({need.why}); reboot: allowed but no reboot window is configured"
+        return _row(host, "needs_you", why)
     if in_window(host.windows, "reboot", now):
         return _row(host, "apply_in_window", f"{what} needed: {need.why} (decision 0049)")
     nxt = _iso(next_window_start(host.windows, "reboot", now))
-    why = f"{what} needed: {need.why}; outside the reboot window"
-    return _row(host, "outside_window", why if nxt else f"{why}; none configured", nxt)
+    return _row(
+        host, "outside_window", f"{what} needed: {need.why}; outside the reboot window", nxt
+    )
 
 
-def plan_reboot(ctx, cfg: Config, host: Host, runner, plan, now: datetime) -> None:
-    """Add the host's reboot row to its `HostPlan`; keep the need in `plan.reboot_need`."""
+def plan_reboot(ctx, cfg: Config, host: Host, store, st, runner, plan, now: datetime) -> None:
+    """Add the host's reboot row to its `HostPlan`. `plan.reboot_need` is set ONLY when the
+    row is `apply_in_window`: it is the hand-off to the reboot phase (decision 0031)."""
+
+    def row(status: Status, why: str) -> None:
+        plan.rows.append(_row(host, status, why))
+
+    if st.stop is not None:
+        return row("did_not_run", st.stop[1])
     try:
-        facts = ctx.reboot.facts(runner)
+        nh = [n for n in open_needs_human(store) if n.host == host.id and n.tree == REBOOT]
+    except Exception as e:  # noqa: BLE001 - cannot prove nothing is open: no more writes
+        st.stop = ("did_not_run", f"cannot read the needs-human list: {_exc(e)}")
+        return row("did_not_run", st.stop[1])
+    if nh:
+        why = (
+            f"open needs-human result {nh[-1].tag} since {nh[-1].at}: ack it first (decision 0023)"
+        )
+        return row("needs_human", why)
+    if plan.apt is None and any(r.tree == "apt" and r.status == "did_not_run" for r in plan.rows):
+        return row("did_not_run", "apt could not be planned, so the reboot reasons are incomplete")
+    try:
+        hv = hypervisor_for(cfg, host.id)
+        lxc = hv is not None and hv[1].kind == "proxmox" and hv[0].guest_type == "lxc"
+        facts = ctx.reboot.facts(runner, kernel=not lxc)  # a container has no kernel of its own
         if plan.apt is not None:
             pve = plan.apt.pve_node
         elif plan.stale is not None:
             pve = plan.stale.pve_node
         else:
             pve = ctx.stale.pve_node(runner)
-        hv = hypervisor_for(cfg, host.id)
     except BootProbeFailed as e:
-        plan.rows.append(_row(host, "did_not_run", f"boot facts: {e.reason} (decision 0021)"))
-        return
+        return row("did_not_run", f"boot facts: {e.reason} (decision 0021)")
     except Exception as e:  # noqa: BLE001 - a read that did not complete: did_not_run
-        why = f"cannot plan the reboot: {type(e).__name__}: {e}"[:300]
-        plan.rows.append(_row(host, "did_not_run", why))
-        return
-    lxc = hv is not None and hv[1].kind == "proxmox" and hv[0].guest_type == "lxc"
+        return row("did_not_run", f"cannot plan the reboot: {_exc(e)}")
     pkgs = plan.apt.rows if plan.apt is not None else ()
     stale = [r for r in plan.rows if r.tree == STALE]
     need = reboot_need(host, facts, pkgs, stale, pve, lxc)
-    plan.reboot_need = need
-    if need is not None:
-        plan.rows.append(reboot_row(host, need, now))
+    if need is None:
+        return
+    planned = reboot_row(host, need, now)
+    plan.rows.append(planned)
+    if planned.status == "apply_in_window":
+        plan.reboot_need = need
+
+
+def _exc(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"[:300]

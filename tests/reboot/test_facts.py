@@ -43,7 +43,9 @@ def test_facts_read_four_fixed_probes():
     r.assert_done()
     assert f == BootFacts("6.1.0-1-amd64", "11111111-2222-3333-4444-555555555555", False,
                           "6.1.0-2-amd64")  # fmt: skip
-    assert NEWEST_KERNEL == ["sh", "-c", "linux-version list | linux-version sort --reverse"]
+    assert NEWEST_KERNEL[:2] == ["sh", "-c"]
+    # a failing `linux-version list` must fail the pipeline, not be hidden by `sort`
+    assert "$(linux-version list) &&" in NEWEST_KERNEL[2]
 
 
 def test_reboot_required_file_present():
@@ -84,3 +86,11 @@ def test_reboot_required_other_rc_raises():
     """decision 0021: `test` rc 2 is not 'absent'."""
     with pytest.raises(BootProbeFailed):
         boot_facts(FakeRunner(_script(required=2)))
+
+
+def test_kernel_probe_can_be_skipped():
+    """decision 0049: a container has no kernel of its own: no linux-version call, newest None."""
+    r = FakeRunner(_script()[:3])
+    f = boot_facts(r, kernel=False)
+    r.assert_done()
+    assert f.newest is None

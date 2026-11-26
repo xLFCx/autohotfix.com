@@ -153,7 +153,7 @@ def _no_apt(runner, host):
     return AptPlan((), Step("apt-get update", True, ""), False)
 
 
-def _calm_facts(runner):
+def _calm_facts(runner, **kw):
     return BootFacts("6.1.0-1-amd64", "boot-1", False, "6.1.0-1-amd64")
 
 

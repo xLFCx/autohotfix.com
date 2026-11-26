@@ -33,7 +33,9 @@ OS_TREES = (APT, STALE)
 def plan_into(ctx, cfg, host, store, st, runner, now, plan) -> None:
     plan_apt_into(ctx, cfg, host, store, st, runner, now, plan)
     plan_stale(ctx, host, store, st, runner, plan)
-    plan_reboot(ctx, cfg, host, runner, plan, now)  # reasons: apt + stale reboot_work, facts
+    plan_reboot(
+        ctx, cfg, host, store, st, runner, plan, now
+    )  # reasons: apt + stale reboot_work, facts
 
 
 def os_groups(placed: list[RowPlan]) -> list[list[RowPlan]]:

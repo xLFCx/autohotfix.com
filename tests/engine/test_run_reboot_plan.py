@@ -21,6 +21,7 @@ from autohotfix.engine.schedule import RowPlan
 from autohotfix.lanes.result import Step
 from autohotfix.reboot.facts import BootFacts, BootProbeFailed
 from autohotfix.stale.detect import StaleScan
+from tests.engine.test_run import NOW as NOW_
 from tests.engine.test_run import Env, _doc, _host
 
 INSIDE = datetime(2026, 11, 24, 3, 30, tzinfo=UTC)
@@ -142,14 +143,14 @@ def test_reboot_allowed_outside_window_has_next_start():
     assert out.status == "outside_window" and out.when == "2026-11-25T03:00:00+00:00"
     assert reboot_row(_web(), n, INSIDE).status == "apply_in_window"
     none = reboot_row(_web(windows=Windows((), (), "UTC")), n, INSIDE)
-    assert none.status == "outside_window" and none.when is None
+    assert none.status == "needs_you" and "no reboot window is configured" in none.why
 
 
 def test_no_hypervisor_needs_you_no_net():
     """decisions 0048/0049: a reboot with no hypervisor block has no net: needs_you."""
     n = _need(facts=replace(CALM, reboot_required=True))
     row = reboot_row(_web(hypervisor=None), n, INSIDE)
-    assert row.status == "needs_you" and "safety net" in row.why
+    assert row.status == "needs_you" and "add a hypervisor block" in row.why
     assert isinstance(n, RebootNeed)
 
 
@@ -157,7 +158,7 @@ def test_no_hypervisor_needs_you_no_net():
 
 
 def _facts(**kw):
-    return lambda runner: replace(CALM, **kw)
+    return lambda runner, **k: replace(CALM, **kw)
 
 
 def _rows(env, **kw):
@@ -228,15 +229,15 @@ def test_run_no_reasons_no_row(mk):
 def test_linux_version_missing_is_did_not_run(mk):
     """decision 0021/0049: a failed boot-fact probe is a did_not_run reboot row."""
 
-    def boom(runner):
+    def boom(runner, **kw):
         raise BootProbeFailed("sh -c linux-version: rc 127")
 
     rows = _rows(_env(mk, hv="qemu"), reboot=RebootFns(facts=boom))
     assert [r.status for r in rows] == ["did_not_run"] and "rc 127" in rows[0].why
 
 
-def test_run_keeps_the_need_for_the_phase(mk):
-    """decision 0031: the host's need is kept in the run state for the reboot phase."""
+def _needs(env, **kw):
+    """(reboot rows, st.reboot_needs) of one run."""
     from autohotfix.engine import _run_host
 
     seen = {}
@@ -246,11 +247,159 @@ def test_run_keeps_the_need_for_the_phase(mk):
         seen.update(st.reboot_needs)
         return real(ctx, cfg, host, store, st, *a)
 
-    env = _env(mk, hv="qemu", reboot="ask")
     mp = pytest.MonkeyPatch()
     mp.setattr(_run_host, "run_changes", spy)
     try:
-        env.run(apt=_apt([_pkg("grub-pc")]), reboot=RebootFns(facts=_facts()))
+        rep = env.run(**kw)
     finally:
         mp.undo()
+    return [r for r in rep.rows if r.tree == "reboot"], seen
+
+
+def _w(h):
+    h["windows"]["reboot"] = [["11:00", "13:00"]]  # NOW is 12:00 UTC
+
+
+def test_run_keeps_only_eligible_needs_for_the_phase(mk):
+    """decision 0031/0049 (I1): only an `apply_in_window` need reaches the reboot phase."""
+    env = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))
+    rows, seen = _needs(env, apt=_apt([_pkg("grub-pc")]), reboot=RebootFns(facts=_facts()))
+    assert rows[0].status == "apply_in_window"
     assert seen["web1"].kind == "reboot" and seen["web1"].packages[0].up.name == "grub-pc"
+
+
+def _hostdoc(guest="qemu", reboot="allowed", inside=False, cluster="lab", none=False):
+    h = _host("web1", "192.0.2.10", [])
+    if inside:
+        _w(h)
+    else:
+        h["windows"]["reboot"] = [["03:00", "05:00"]]
+    h["reboot"] = reboot
+    if none:
+        return h
+    h["hypervisor"] = {"kind": "proxmox", "cluster": cluster, "vmid": 101, "node": "pve1",
+                       "guest_type": guest, "pre_risky": "snapshot"}  # fmt: skip
+    return h
+
+
+@pytest.mark.parametrize(
+    ("label", "hostdoc", "pve", "pkg"),
+    [
+        ("never", {"reboot": "never", "inside": True}, False, "grub-pc"),
+        ("ask", {"reboot": "ask", "inside": True}, False, "grub-pc"),
+        ("pve node", {"inside": True}, True, "pve-manager"),
+        ("no hypervisor", {"inside": True, "none": True}, False, "grub-pc"),
+        ("lxc kernel", {"guest": "lxc", "inside": True}, False, "linux-image-6.1.0-2-amd64"),
+        ("outside window", {"inside": False}, False, "grub-pc"),
+    ],
+)
+def test_run_hands_nothing_to_the_phase_unless_eligible(mk, label, hostdoc, pve, pkg):
+    """decision 0031/0049 (I1): never/ask/node/no-net/lxc-kernel/outside need is not handed on."""
+    env = mk(_doc([_hostdoc(**hostdoc)]))
+    rows, seen = _needs(env, apt=_apt([_pkg(pkg)], pve=pve), reboot=RebootFns(facts=_facts()))
+    assert rows and rows[0].status != "apply_in_window", label
+    assert seen == {}
+
+
+def test_run_did_not_run_hands_nothing_to_the_phase(mk):
+    """decision 0021/0031 (I1): a failed boot-fact read stores no need."""
+
+    def boom(runner, **kw):
+        raise BootProbeFailed("x")
+
+    env = mk(_doc([_hostdoc(inside=True)]))
+    rows, seen = _needs(env, reboot=RebootFns(facts=boom))
+    assert rows[0].status == "did_not_run" and seen == {}
+
+
+def _plan(host_id="web1"):
+    from autohotfix.engine._run_plan import HostPlan
+
+    return HostPlan()
+
+
+def test_open_needs_human_on_reboot_tree_blocks(mk, monkeypatch):
+    """decision 0023 (I2): an open needs-human on tree reboot: needs_human row, no need."""
+    from types import SimpleNamespace
+
+    from autohotfix.engine import _run_reboot_plan as m
+
+    nh = SimpleNamespace(host="web1", tree="reboot", tag="run-1", at="2026-11-24T00:00:00+00:00")
+    monkeypatch.setattr(m, "open_needs_human", lambda store: [nh])
+    env = mk(_doc([_hostdoc(inside=True)]))
+    ctx = env.ctx(reboot=RebootFns(facts=_facts(reboot_required=True)))
+    plan = _plan()
+    m.plan_reboot(ctx, None, _web(), None, SimpleNamespace(stop=None), None, plan, NOW_)
+    assert [r.status for r in plan.rows] == ["needs_human"] and plan.reboot_need is None
+
+
+def test_stop_flag_is_did_not_run(mk):
+    """decision 0034 (I2): a stopped run reads no facts and stores no need."""
+    from types import SimpleNamespace
+
+    from autohotfix.engine import _run_reboot_plan as m
+
+    ctx = SimpleNamespace(reboot=RebootFns(facts=lambda *a, **k: 1 / 0))
+    plan = _plan()
+    st = SimpleNamespace(stop=("did_not_run", "kill switch"))
+    m.plan_reboot(ctx, None, _web(), None, st, None, plan, NOW_)
+    assert [r.status for r in plan.rows] == ["did_not_run"] and plan.reboot_need is None
+
+
+def test_apt_plan_failed_is_did_not_run(mk):
+    """decision 0021 (I2 minor): apt enabled but its plan failed: no need from partial reasons."""
+    env = mk(_doc([_hostdoc(inside=True)]))
+
+    def bad(runner, host):
+        raise RuntimeError("boom")
+
+    rows, seen = _needs(
+        env, apt=AptFns(plan=bad), reboot=RebootFns(facts=_facts(reboot_required=True))
+    )
+    assert [r.status for r in rows] == ["did_not_run"] and seen == {}
+
+
+def _kinds(env, facts_kw=None, pkgs=(), guest_kind=None):
+    calls = []
+
+    def facts(runner, **kw):
+        calls.append(kw)
+        return replace(CALM, **(facts_kw or {}))
+
+    rows = _rows(env, apt=_apt(pkgs), reboot=RebootFns(facts=facts))
+    return rows, calls
+
+
+def test_lxc_skips_the_kernel_probe_and_refuses_every_reboot_pkg(mk):
+    """decision 0049 (I4/I5/I6): lxc facts without the kernel probe; all reboot_work refused."""
+    env = mk(_doc([_hostdoc("lxc", inside=True)]))
+    rows, calls = _kinds(env, pkgs=[_pkg("linux-image-6.1.0-2-amd64"), _pkg("dkms")])
+    assert calls == [{"kernel": False}]
+    assert (
+        rows[0].status == "refused"
+        and "exclude them: linux-image-6.1.0-2-amd64, dkms" in rows[0].why
+    )
+
+
+def test_lxc_reboot_required_is_a_container_restart(mk):
+    """decision 0049 (I6): reboot-required in an lxc is restart_ct, an eligible row."""
+    env = mk(_doc([_hostdoc("lxc", inside=True)]))
+    rows, _ = _kinds(env, {"reboot_required": True})
+    assert rows[0].status == "apply_in_window" and rows[0].why.startswith("container restart")
+
+
+@pytest.mark.parametrize("kind", ["vmware", "hyperv"])
+def test_vmware_and_hyperv_guests_through_config_are_reboots(mk, kind):
+    """decision 0049 (I6): a vmware or hyperv guest is a reboot, kernel probe included."""
+    h = _hostdoc(inside=True)
+    vm = "11111111-2222-3333-4444-555555555555"
+    h["hypervisor"] = {"kind": kind, "cluster": "hvconn", "vm": vm, "pre_risky": "snapshot"}
+    doc = _doc([h])
+    conn = ({"id": "hvconn", "kind": "vmware", "url": "https://esx1.example", "user": "svc",
+             "tls_fingerprint": "ab" * 32} if kind == "vmware"
+            else {"id": "hvconn", "kind": "hyperv", "addr": "hv1.example", "ssh_user": "svc"})  # fmt: skip
+    doc["hypervisors"] = [conn]
+    env = mk(doc)
+    rows, calls = _kinds(env, {"reboot_required": True})
+    assert calls == [{"kernel": True}]
+    assert rows[0].status == "apply_in_window" and rows[0].why.startswith("reboot needed")

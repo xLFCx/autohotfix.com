@@ -16,7 +16,11 @@ from autohotfix.target.runner import Result, Runner, TargetUnreachable
 UNAME = ["uname", "-r"]
 BOOT_ID = ["cat", "/proc/sys/kernel/random/boot_id"]
 REBOOT_REQUIRED = ["test", "-e", "/var/run/reboot-required"]
-NEWEST_KERNEL = ["sh", "-c", "linux-version list | linux-version sort --reverse"]
+NEWEST_KERNEL = [
+    "sh",
+    "-c",
+    "v=$(linux-version list) && printf '%s\\n' \"$v\" | linux-version sort --reverse",
+]
 
 
 class BootProbeFailed(Exception):
@@ -57,10 +61,13 @@ def _one_line(res: Result, what: str) -> str:
     return text
 
 
-def boot_facts(runner: Runner) -> BootFacts:
+def boot_facts(runner: Runner, kernel: bool = True) -> BootFacts:
+    """``kernel=False`` skips the newest-kernel probe (a container has no kernel of its own)."""
     running = _one_line(_run(runner, UNAME), "uname -r")
     boot_id = _one_line(_run(runner, BOOT_ID), "boot_id")
     required = _run(runner, REBOOT_REQUIRED, ok=(0, 1)).rc == 0
-    listed = _run(runner, NEWEST_KERNEL).stdout.decode("utf-8", "replace").splitlines()
-    newest = next((ln.strip() for ln in listed if ln.strip()), None)
+    newest = None
+    if kernel:
+        listed = _run(runner, NEWEST_KERNEL).stdout.decode("utf-8", "replace").splitlines()
+        newest = next((ln.strip() for ln in listed if ln.strip()), None)
     return BootFacts(running, boot_id, required, newest)
