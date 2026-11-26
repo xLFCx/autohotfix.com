@@ -54,6 +54,7 @@ from autohotfix._cli_args import (
 )
 from autohotfix._cli_controls import add_parsers, kill_record, paused_reason, run_control
 from autohotfix._cli_explain import add_explain_parser, run_explain
+from autohotfix._cli_revert import add_revert_parser, run_revert
 from autohotfix._cli_review import add_review_parsers, run_review
 from autohotfix._cli_run import add_run_parser, run_cmd
 from autohotfix.config import ConfigError, load_live
@@ -137,6 +138,7 @@ def _parser() -> argparse.ArgumentParser:
     add_review_parsers(sub, _Parser)
     add_run_parser(sub, _Parser)
     add_explain_parser(sub, _Parser)
+    add_revert_parser(sub, _Parser)  # decision 0027: a person only
     return p
 
 
@@ -286,6 +288,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_cmd(a)
     if a.cmd == "explain":
         return run_explain(a, _now(), _check_state)
+    if a.cmd == "revert":
+        return run_revert(a, _check_state)
     lane = _LANES[a.lane]
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")

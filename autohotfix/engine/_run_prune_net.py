@@ -61,7 +61,7 @@ def fingerprint(cfg: Config, host: Host) -> list | None:
     return [conn.id, hv.node, _guest(hv)]
 
 
-def _changed(cfg: Config, host: Host, p: dict) -> str | None:
+def config_changed(cfg: Config, host: Host, p: dict) -> str | None:
     """Ruling B: why the row's connection or guest no longer matches the config, or None."""
     try:
         found = hypervisor_for(cfg, host.id)
@@ -79,8 +79,9 @@ def _changed(cfg: Config, host: Host, p: dict) -> str | None:
     return None
 
 
-class _Conn:
-    """The host's backend and identity, built at most once per prune pass."""
+class GuestConn:
+    """The host's backend and identity (rules 1/8), built at most once per prune pass; also
+    the guest re-proof of `autohotfix revert apply` (`_cli_revert`)."""
 
     def __init__(self, ctx, cfg: Config, host: Host, runner) -> None:
         self.ctx, self.cfg, self.host, self.runner = ctx, cfg, host, runner
@@ -96,7 +97,7 @@ class _Conn:
         ctx, host = self.ctx, self.host
         if ctx.secrets_dir is None:
             return "needs_you", NO_SECRETS
-        hv, conn = hypervisor_for(self.cfg, host.id)  # checked by _changed first
+        hv, conn = hypervisor_for(self.cfg, host.id)  # checked by config_changed first
         try:
             backend = ctx.net.backend_for(conn, ctx.secrets_dir, ctx.known_hosts)
             macs = ctx.net.macs(self.runner)
@@ -126,9 +127,9 @@ def _lose(store: Store, cfg: Config, host: Host, p: dict, why: str) -> RowPlan:
     return row(host, ref, "needs_you", lost_why(p))
 
 
-def _one(ctx, conn: _Conn, store: Store, host: Host, p: dict, reason: str) -> RowPlan | None:
+def _one(ctx, conn: GuestConn, store: Store, host: Host, p: dict, reason: str) -> RowPlan | None:
     ref = str(p.get("ref"))
-    if changed := _changed(conn.cfg, host, p):
+    if changed := config_changed(conn.cfg, host, p):
         why = (f"config changed since the net was taken: {changed}; remove {ref} by hand "
                f"(decision 0048)")  # fmt: skip
         return row(host, ref, "needs_you", why)
@@ -158,7 +159,7 @@ def _one(ctx, conn: _Conn, store: Store, host: Host, p: dict, reason: str) -> Ro
 
 def remove(ctx, cfg: Config, host: Host, runner, store: Store, todo) -> list[RowPlan]:
     """Delete each (payload, reason) of `todo`; rows only for nets that were not removed."""
-    conn = _Conn(ctx, cfg, host, runner)
+    conn = GuestConn(ctx, cfg, host, runner)
     out = []
     for p, reason in todo:
         if (r := _one(ctx, conn, store, host, p, reason)) is not None:
