@@ -10,8 +10,10 @@
 - rule 1: re-proves the guest (the backend finds it by its configured id and at least one MAC
   matches the target's) before any delete. A MAC mismatch is `needs_you`, retried each pass.
 - ruling E: a guest that is gone (`GuestMismatch`, from the identity read or the delete) is
-  recorded once as `safety_net_lost`; later passes carry the `needs_you` row and never call the
-  backend for that net again.
+  recorded as `safety_net_lost` with the config fingerprint [conn id, node, guest id]; later
+  passes carry the `needs_you` row and do not call the backend for that net again while the
+  fingerprint is the same (ruling J: a changed fingerprint gets one new attempt, and a later
+  `needs_human_ack` of the tag closes the row; both read in `_run_prune`).
 - `safety_net_pruned` is written only after `delete` returned (a no-op when already absent).
   Any other failure is `did_not_run`: nothing is recorded and the next pass retries.
 """
@@ -43,7 +45,20 @@ def row(host: Host, ref: str, status: Status, why: str) -> RowPlan:
 def lost_why(p: dict) -> str:
     return (f"guest {p.get('guest')} not found (deleted, moved, or not visible to the "
             f"configured account); its net {p.get('ref')} cannot be removed by the appliance; "
-            f"remove it by hand if it still exists (decision 0048)")  # fmt: skip
+            f"remove it by hand if it still exists, then close this row with `autohotfix "
+            f"needs-human ack --host {p.get('host')} --tag {p.get('tag')}` (decision 0048)")  # fmt: skip
+
+
+def fingerprint(cfg: Config, host: Host) -> list | None:
+    """Ruling J: [conn id, node, guest id] of the host's CURRENT hypervisor config, or None."""
+    try:
+        found = hypervisor_for(cfg, host.id)
+    except LookupError:
+        return None
+    if found is None:
+        return None
+    hv, conn = found
+    return [conn.id, hv.node, _guest(hv)]
 
 
 def _changed(cfg: Config, host: Host, p: dict) -> str | None:
@@ -99,12 +114,12 @@ class _Conn:
         return hv, backend
 
 
-def _lose(store: Store, host: Host, p: dict, why: str) -> RowPlan:
+def _lose(store: Store, cfg: Config, host: Host, p: dict, why: str) -> RowPlan:
     ref = str(p.get("ref"))
     try:
         store.ledger_append(LOST, host.id, {
             "host": host.id, "tag": p.get("tag"), "kind": p.get("kind"), "ref": p.get("ref"),
-            "guest": p.get("guest"), "why": why[:300],
+            "guest": p.get("guest"), "why": why[:300], "fp": fingerprint(cfg, host),
         })  # fmt: skip
     except Exception as e:  # noqa: BLE001 - not recorded: the next pass tries again
         return row(host, ref, "did_not_run", f"{lost_why(p)}; not recorded: {_exc(e)}")
@@ -119,14 +134,14 @@ def _one(ctx, conn: _Conn, store: Store, host: Host, p: dict, reason: str) -> Ro
         return row(host, ref, "needs_you", why)
     got = conn.get()
     if got[0] == "lost":
-        return _lose(store, host, p, got[1])
+        return _lose(store, conn.cfg, host, p, got[1])
     if isinstance(got[0], str):
         return row(host, ref, got[0], f"safety net {ref} not removed: {got[1]}")
     hv, backend = got
     try:
         backend.delete(hv, p, ctx.sleep, ctx.clock)
     except GuestMismatch as e:
-        return _lose(store, host, p, e.why)
+        return _lose(store, conn.cfg, host, p, e.why)
     except HvFailed as e:
         return row(host, ref, "did_not_run", f"safety net {ref} not removed: {e.why}; retried")
     except Exception as e:  # noqa: BLE001 - not removed: retried next pass

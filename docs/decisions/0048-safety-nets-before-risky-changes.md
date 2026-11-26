@@ -72,6 +72,12 @@ incomplete. An intent with no `safety_net` row and no `safety_net_pruned` row fo
 orphan: prune deletes it by its predicted ref (already absent is fine) with reason
 `incomplete`. A complete `safety_net` whose tag has no `change_started` row (the start record
 failed after the take, so nothing was sent) is pruned at once like an incomplete one.
-`safety_net_pruned` is written only after the delete returned. A guest that the backend no
-longer finds is recorded once as `safety_net_lost` and stays a `needs_you` row; prune does not
-try that net again.
+`safety_net_pruned` is written only after the delete returned. While the host has an open
+hold, prune deletes nothing at all, not even incomplete or orphan nets: each is a `needs_you`
+row, pruned after `hold release`. A failed change's net becomes prunable once its needs-human
+was acknowledged after its result row; the retention period then counts from the ack. A guest
+that the backend no longer finds is recorded as `safety_net_lost` with the config fingerprint
+[connection id, node, guest id] and stays a `needs_you` row; prune does not try that net again
+while the configured fingerprint is the same. A changed fingerprint gets one new attempt (a
+second failure records the new fingerprint). A `needs_human_ack` of the tag after the lost row
+closes it: no row and no delete afterwards.

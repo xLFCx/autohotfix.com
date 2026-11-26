@@ -62,7 +62,11 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime) -> tuple[int, obj
         open_ = nh.open_needs_human(store)
         if a.action == "list":
             return 0, [asdict(n) for n in open_]
-        if not any(n.host == a.host and n.tag == a.tag for n in open_):
+        lost = any(  # 0048 ruling J: an ack also closes a lost safety net's row
+            r.kind == "safety_net_lost" and r.payload.get("tag") == a.tag
+            for r in store.ledger(a.host)
+        )
+        if not lost and not any(n.host == a.host and n.tag == a.tag for n in open_):
             return 2, f"no open needs-human result for host {a.host!r} tag {a.tag!r}"
         store.ledger_append(nh.ACK, a.host, {"tag": a.tag, "by": a.by, "reason": a.reason})
         return 0, {"acked": a.tag, "host": a.host}

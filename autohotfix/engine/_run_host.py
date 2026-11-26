@@ -128,8 +128,9 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
         why = "not started: a preview on this host changed the target (decision 0015)"
         placed = [unstarted(r, "did_not_run", why) for r in placed]
     done = run_changes(ctx, cfg, host, store, st, runner, plan, placed, OS)
-    if st.stop is not None:  # kill switch or breaker mid-run: prune deletes nothing either
-        return plan.rows + done
+    check_stops(store, cfg, ctx.now(), st, f"before prune on {host.id}")
+    if st.stop is not None:  # kill switch or breaker (read again): prune deletes nothing
+        return plan.rows + done + [host_row(host.id, *st.stop)]
     return plan.rows + done + prune_host(ctx, cfg, host, runner, store, ctx.now())
 
 

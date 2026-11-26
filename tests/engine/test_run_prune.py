@@ -208,7 +208,8 @@ def test_open_hold_keeps_net(tmp_path, at):
     p.net(age=100)
     p.add("host_hold", {"host": "web1", "tag": "x", "reason": "rollback failed"})
     (row,) = p.prune()
-    assert row.status == "needs_you" and "host held" in row.why
+    assert row.status == "needs_you" and "host held since" in row.why
+    assert f"net {SNAP} kept, pruned after `hold release`" in row.why
     assert "autohotfix revert apply --host web1" in row.why
     assert p.backend.deletes == [] and p.pruned() == [] and p.debs.calls == []
 
@@ -228,9 +229,18 @@ def test_no_result_row_keeps_net(tmp_path, at):
     """decision 0048 rule 6: a started change with no result row keeps its net."""
     p = P(tmp_path, at)
     p.net(age=100, result=None)
-    (row,) = p.prune()
-    assert row.status == "needs_you" and "no result recorded" in row.why
+    (row,) = p.prune()  # the unfinished change_started row holds the host (0026)
+    assert row.status == "needs_you" and "started and never finished" in row.why
+    assert "autohotfix revert apply --host web1" in row.why
     assert p.backend.deletes == []
+    s = p.env.store()
+    try:  # without the start-row hold the net is still kept, as "no result recorded"
+        led = _run_prune._read(s.ledger("web1"))
+    finally:
+        s.close()
+    (net,) = led.nets
+    kind, why = _run_prune._decide(p.host, led, net, [], NOW, 24)
+    assert kind == "keep" and "no result recorded" in why
 
 
 def test_refused_before_write_after_ack_is_pruned_after_retention(tmp_path, at):
@@ -393,9 +403,10 @@ def test_deb_cache_skipped_with_open_hold_or_needs_human(tmp_path, at, kind):
 
 def test_prune_imports_nothing_named_revert():
     """decision 0048 rule 7: prune never reverts; it does not even import a revert."""
+    import autohotfix.engine._run_prune_debs as debs
     import autohotfix.engine._run_prune_net as net
 
-    for mod in (_run_prune, net):
+    for mod in (_run_prune, net, debs):
         names = set(vars(mod))
         assert not any("revert" in n.lower() for n in names), mod.__name__
 
@@ -454,3 +465,168 @@ def test_unreadable_net_row_is_kept_with_a_row(tmp_path, at):
     (row,) = p.prune()
     assert row.status == "needs_you" and "unreadable" in row.why
     assert p.backend.deletes == []
+
+
+# --- fix round 1: rulings H, I, J and the minor findings ---------------------------------
+
+HOLD = {"host": "web1", "tag": "x", "reason": "rollback failed"}
+INTENT = {"host": "web1", "tag": "t9", "kind": "snapshot", "ref": SNAP, "where": "pve1",
+          "backend": "proxmox", "conn": "lab", "guest": "101", "incomplete": True}  # fmt: skip
+
+
+@pytest.mark.parametrize("case", ["incomplete", "orphan", "m6"])
+def test_held_host_deletes_nothing(tmp_path, at, case):
+    """ruling I (decision 0048): an open hold stops EVERY prune delete on the host, even of
+    an incomplete net, an orphan intent or a net whose change never started (M6)."""
+    p = P(tmp_path, at)
+    if case == "incomplete":
+        p.net(age=0, incomplete=True, started=False, result=None)
+    elif case == "m6":
+        p.net(age=0, started=False, result=None)
+    else:
+        p.add(SAFETY_NET_INTENT, INTENT)
+    p.add("host_hold", HOLD)
+    (row,) = p.prune()
+    assert row.status == "needs_you" and row.name == SNAP
+    assert "host held since" in row.why
+    assert f"net {SNAP} kept, pruned after `hold release`" in row.why
+    assert p.backend.deletes == [] and p.built == [] and p.pruned() == []
+
+
+@pytest.mark.parametrize(("ack_age", "deleted"), [(23, False), (24, True), (None, False)])
+def test_acked_failed_change_is_pruned_after_retention_from_the_ack(tmp_path, at, ack_age,
+                                                                    deleted):  # fmt: skip
+    """ruling H (decision 0048): a failed change's net is eligible once its needs-human was
+    acked after the result row; retention counts from the ack. Still open: kept with the
+    needs-human row."""
+    p = P(tmp_path, at)
+    p.net(age=100, result=("failed", True))
+    if ack_age is not None:
+        p.add("needs_human_ack", {"tag": "t1", "by": "op", "reason": "ok"}, _hours_ago(ack_age))
+    rows = p.prune()
+    if deleted:
+        assert rows == [] and p.backend.deletes == [("snapshot", SNAP)]
+        assert p.pruned() == [("t1", SNAP, "retention")]
+    elif ack_age is not None:
+        assert rows == [] and p.backend.deletes == []  # acked 23 h ago: kept silently
+    else:
+        (row,) = rows
+        assert "the change is needs-human" in row.why and p.backend.deletes == []
+
+
+def test_ack_before_the_result_does_not_count(tmp_path, at):
+    """ruling H: only an ack AFTER the result row makes the net eligible."""
+    p = P(tmp_path, at)
+    p.add("needs_human_ack", {"tag": "t1", "by": "op", "reason": "early"}, _hours_ago(200))
+    p.net(age=100, result=("failed", True))
+    (row,) = p.prune()
+    assert "needs-human" in row.why and p.backend.deletes == []
+
+
+def _lose(p):
+    p.backend.guest_raises = GuestMismatch("guest 101 not found")
+    p.net(age=100)
+    (row,) = p.prune()
+    assert "not found (deleted, moved" in row.why and p.backend.guests == 1
+    (lost,) = p.env.rows(LOST)
+    assert lost.payload["fp"] == ["lab", "pve1", "101"]
+    return row
+
+
+def test_ack_closes_a_lost_net(tmp_path, at):
+    """ruling J: a needs_human_ack of the tag later than the lost row closes it: no row, no
+    backend call, no delete afterwards."""
+    p = P(tmp_path, at)
+    _lose(p)
+    p.add("needs_human_ack", {"tag": "t1", "by": "op", "reason": "removed by hand"})
+    assert p.prune() == [] and p.prune() == []
+    assert p.backend.guests == 1 and p.backend.deletes == [] and p.built == ["proxmox"]
+
+
+def test_same_fingerprint_gives_no_retry(tmp_path, at):
+    """ruling J: the same [conn, node, guest] as the lost row: the row is carried, untried."""
+    p = P(tmp_path, at)
+    row = _lose(p)
+    assert p.prune() == [row] and p.prune() == [row]
+    assert p.backend.guests == 1 and p.built == ["proxmox"]
+
+
+def test_changed_fingerprint_gives_one_retry(tmp_path, at):
+    """ruling J: the guest was migrated and the config now says pve2: one new attempt; when it
+    fails again a new lost row records the new fingerprint, and nothing is retried after."""
+    p = P(tmp_path, at)
+    _lose(p)
+    hv = replace(p.host.hypervisor, node="pve2")
+    host = replace(p.host, hypervisor=hv)
+    cfg = replace(p.cfg, hosts=(host,))
+    (row,) = p.prune(cfg, host)
+    assert "not found (deleted, moved" in row.why and p.backend.guests == 2
+    assert [r.payload["fp"] for r in p.env.rows(LOST)] == [["lab", "pve1", "101"],
+                                                           ["lab", "pve2", "101"]]  # fmt: skip
+    assert p.prune(cfg, host) == [row] and p.backend.guests == 2  # not again
+    p.backend.guest_raises = None  # and a retry that succeeds is pruned normally
+    hv3 = replace(hv, node="pve3")
+    cfg3 = replace(cfg, hosts=(replace(host, hypervisor=hv3),))
+    assert p.prune(cfg3, cfg3.hosts[0]) == []
+    assert p.backend.deletes == [("snapshot", SNAP)] and p.pruned() == [("t1", SNAP, "retention")]
+
+
+def test_unreadable_orphan_intent_is_one_needs_you_row(tmp_path, at):
+    p = P(tmp_path, at)
+    p.add(SAFETY_NET_INTENT, INTENT | {"ref": 7})
+    (row,) = p.prune()
+    assert row.status == "needs_you" and "intent row" in row.why and "unreadable" in row.why
+    assert p.backend.deletes == [] and p.built == []
+
+
+@pytest.mark.parametrize("what", ["ledger", "open_holds", "open_needs_human"])
+def test_read_failure_deletes_nothing(tmp_path, at, monkeypatch, what):
+    p = P(tmp_path, at)
+    p.net(age=100)
+    if what == "ledger":
+        monkeypatch.setattr(store_mod.Store, "ledger", lambda *a, **k: 1 / 0)
+    else:
+        monkeypatch.setattr(_run_prune, what, lambda *a, **k: 1 / 0)
+    (row,) = p.prune()
+    assert row.status == "did_not_run" and "cannot read the ledger" in row.why
+    assert p.backend.deletes == [] and p.debs.calls == []
+
+
+def test_unparseable_at_is_never_deleted(tmp_path, at, monkeypatch):
+    """When in doubt, keep: a net row whose `at` does not parse is never old enough."""
+    import sys
+
+    monkeypatch.setattr(sys.modules[__name__], "_hours_ago", lambda h: "not a time")
+    p = P(tmp_path, at)
+    p.net(age=100)
+    (net,) = p.env.rows(SAFETY_NET)
+    assert net.at == "not a time"
+    assert p.prune() == [] and p.backend.deletes == []
+
+
+def test_plain_did_not_run_result_is_pruned_after_retention(tmp_path, at):
+    p = P(tmp_path, at)
+    p.net("young", age=23, result=("did_not_run", False), ref="autohotfix-20261123-1300-0000aaaa")
+    p.net(age=24, result=("did_not_run", False))
+    assert p.prune() == []
+    assert p.backend.deletes == [("snapshot", SNAP)]
+
+
+def test_kill_switch_after_the_last_change_stops_prune(tmp_path, monkeypatch):
+    """decision 0034: the kill switch is read again right before prune; set after the last
+    change, prune does not run."""
+    from autohotfix.engine import _run_host
+    from autohotfix.state.controls import KILL_SET
+
+    calls = []
+    monkeypatch.setattr(_run_host, "prune_host", lambda *a: calls.append(a) or [])
+    env = Env(tmp_path, _apt_doc(hv="snapshot"))
+
+    def changes(*a, **k):
+        a[3].ledger_append(KILL_SET, None, {"by": "op", "reason": "incident"})
+        return []
+
+    monkeypatch.setattr(_run_host, "run_changes", changes)
+    rep = env.run()
+    assert calls == []
+    assert any(r.status == "kill_switch" for r in rep.rows)

@@ -10,11 +10,17 @@ Which net rows count, per host and change tag (rulings F, G and M6):
   (the take may have left something): deleted by its predicted ref at once, reason incomplete;
 - a `safety_net` row with incomplete: true, or whose tag has no `change_started` row (the start
   record failed after the take: nothing was sent), is deleted at once, reason incomplete;
-- a net with a `safety_net_pruned` row is never deleted again.
+- a net with a `safety_net_pruned` row is never deleted again;
+- ruling I: while the host has an open hold NOTHING is deleted; every net is a `needs_you` row
+  "net <ref> kept, pruned after `hold release`";
+- ruling J: a `safety_net_lost` row is closed by a later `needs_human_ack` of its tag (no row,
+  no delete); one recorded under another config fingerprint gets one new attempt.
 
 A complete net is deleted (reason retention) only when its change's result row passed with
 every check run (or was did_not_run, or refused before any write, with nothing sent), it is at
-least `global.snapshot_retention_h` old, the host has no open hold and no open needs-human. It
+least `global.snapshot_retention_h` old, the host has no open hold and no open needs-human.
+Ruling H: a change that ended otherwise is eligible once its needs-human was acked after its
+result row, with the retention period counted from the ack. It
 is kept, as a `needs_you` row naming the revert command, when the change is needs-human or
 ended otherwise, the host is held or has an open needs-human, or no result row exists yet; it
 is kept silently while it is younger than the retention period.
@@ -25,51 +31,27 @@ on a host with no open hold and no open needs-human. Prune never reverts anythin
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from autohotfix.config.model import Config, Host
 from autohotfix.engine._run_net import SAFETY_NET, SAFETY_NET_INTENT
-from autohotfix.engine._run_prune_net import LOST, PRUNED, _exc, lost_why, remove, row
+from autohotfix.engine._run_prune_debs import DEB_CACHE, DEB_TREE, PruneFns, deb_argv, prune_debs
+from autohotfix.engine._run_prune_net import (
+    LOST,
+    PRUNED,
+    _exc,
+    fingerprint,
+    lost_why,
+    remove,
+    row,
+)
 from autohotfix.engine.schedule import RowPlan
 from autohotfix.state.holds import STARTED, open_holds
-from autohotfix.state.needs_human import _before_write, _is_result, open_needs_human
+from autohotfix.state.needs_human import ACK, _before_write, _is_result, open_needs_human
 from autohotfix.state.store import LedgerRow, Store
-from autohotfix.target.runner import Runner
 
-DEB_CACHE = "/var/cache/autohotfix/debs"
-DEB_TREE = "rollback copies"
-
-
-def deb_argv(retention_h: int) -> list[str]:
-    return ["find", DEB_CACHE, "-maxdepth", "1", "-type", "f", "-name", "*.deb",
-            "-mmin", f"+{retention_h * 60}", "-delete"]  # fmt: skip
-
-
-def prune_debs(runner: Runner, retention_h: int) -> str | None:
-    """Delete the rollback copies older than `retention_h`; None when done (or there is no
-    cache directory), else why it did not complete."""
-    try:
-        there = runner.run(["test", "-d", DEB_CACHE], timeout=30.0)
-        if there.timed_out or there.overflow or there.rc not in (0, 1):
-            return f"test -d {DEB_CACHE} failed (rc {there.rc})"
-        if there.rc == 1:
-            return None  # no apt rollback copy was ever saved on this host
-        res = runner.run(deb_argv(retention_h), timeout=120.0)
-    except Exception as e:  # noqa: BLE001 - TargetUnreachable and friends: retried
-        return _exc(e)
-    if res.timed_out or res.overflow or res.rc != 0:
-        tail = res.stderr.decode("utf-8", "replace").strip()[-200:]
-        return f"find -delete failed (rc {res.rc}): {tail}"
-    return None
-
-
-@dataclass(frozen=True)
-class PruneFns:
-    """The prune functions `run` calls (`RunCtx.prune`); tests inject fakes."""
-
-    debs: Callable[[Runner, int], str | None] = prune_debs
+__all__ = ["DEB_CACHE", "PruneFns", "deb_argv", "prune_debs", "prune_host"]
 
 
 @dataclass
@@ -78,9 +60,10 @@ class _Ledger:
     at: dict[int, str] = field(default_factory=dict)  # id(payload) -> its row's `at`
     intents: list[dict] = field(default_factory=list)
     pruned: set[tuple] = field(default_factory=set)  # (tag, ref)
-    lost: set[tuple] = field(default_factory=set)
+    lost: dict[tuple, LedgerRow] = field(default_factory=dict)  # (tag, ref) -> its last row
     started: set = field(default_factory=set)
-    results: dict = field(default_factory=dict)  # tag -> its last result payload
+    results: dict[str, LedgerRow] = field(default_factory=dict)  # tag -> its last result row
+    acks: dict[str, LedgerRow] = field(default_factory=dict)  # tag -> its last ack row
 
 
 def _read(rows: list[LedgerRow]) -> _Ledger:
@@ -96,11 +79,13 @@ def _read(rows: list[LedgerRow]) -> _Ledger:
         elif r.kind == PRUNED:
             led.pruned.add((tag, p.get("ref")))
         elif r.kind == LOST:
-            led.lost.add((tag, p.get("ref")))
+            led.lost[(tag, p.get("ref"))] = r
         elif r.kind == STARTED:
             led.started.add(tag)
+        elif r.kind == ACK and isinstance(tag, str):
+            led.acks[tag] = r
         elif _is_result(r) and p.get("mode") != "preview":
-            led.results[tag] = p
+            led.results[tag] = r
     return led
 
 
@@ -129,49 +114,92 @@ def _age_ok(at: str, now: datetime, hours: int) -> bool:
     return now - t >= timedelta(hours=hours)
 
 
-def _decide(host, led: _Ledger, p: dict, hold, nh, now: datetime, hours: int):
+def _unreadable(p: dict, net: bool) -> str | None:
+    ok = isinstance(p.get("tag"), str) and isinstance(p.get("ref"), str)
+    if ok and (not net or isinstance(p.get("incomplete"), bool)):
+        return None
+    what = "safety net" if net else "safety net intent"
+    return f"{what} row {p!r:.200} is unreadable: kept; remove it by hand (decision 0048)"
+
+
+def _since(led: _Ledger, p: dict, nh) -> tuple[str | None, str | None]:
+    """(the `at` retention counts from, None) when the change no longer needs its net, else
+    (None, why it is kept). Ruling H: a failed change whose needs-human was acked after its
+    result row counts from the ack."""
+    tag = p["tag"]
+    res = led.results.get(tag)
+    if res is None:
+        return None, "no result recorded for the change yet"
+    if _done(res.payload):
+        return led.at.get(id(p), ""), None
+    if any(n.tag == tag for n in nh):
+        return None, "the change is needs-human"
+    ack = led.acks.get(tag)
+    if ack is not None and ack.id > res.id:
+        return ack.at, None
+    return None, f"the change ended {res.payload.get('outcome')}"
+
+
+def _decide(host, led: _Ledger, p: dict, nh, now: datetime, hours: int):
     """One safety_net row: ("delete", reason), ("keep", why) or None (nothing to do)."""
-    tag, ref = p.get("tag"), p.get("ref")
-    if (
-        not isinstance(tag, str)
-        or not isinstance(ref, str)
-        or not isinstance(p.get("incomplete"), bool)
-    ):
-        return "keep", f"safety net row {p!r:.200} is unreadable: kept; remove it by hand"
+    if bad := _unreadable(p, True):
+        return "keep", bad
+    tag, ref = p["tag"], p["ref"]
     if p["incomplete"] or tag not in led.started:
         return "delete", "incomplete"  # M6: no change_started, nothing was sent
     kept = f"safety net {ref} of change {tag} kept"
-    res = led.results.get(tag)
-    if res is None:
-        return "keep", f"{kept}: no result recorded for the change yet; {_hint(host, p)}"
-    if not _done(res):
-        state = ("the change is needs-human" if any(n.tag == tag for n in nh)
-                 else f"the change ended {res.get('outcome')}")  # fmt: skip
-        return "keep", f"{kept}: {state}; {_hint(host, p)} (decision 0048)"
-    if hold is not None:
-        return "keep", f"{kept}: host held since {hold.since}: {hold.reason}; {_hint(host, p)}"
+    since, why = _since(led, p, nh)
+    if since is None:
+        return "keep", f"{kept}: {why}; {_hint(host, p)} (decision 0048)"
     if nh:
         why = f"open needs-human result {nh[0].tag} on the host"
         return "keep", f"{kept}: {why}; {_hint(host, p)} (decision 0048)"
-    if not _age_ok(led.at.get(id(p), ""), now, hours):
+    if not _age_ok(since, now, hours):
         return None  # younger than the retention period: kept silently
     return "delete", "retention"
 
 
-def _plan(host, led: _Ledger, hold, nh, now: datetime, hours: int):
+def _lost_row(host, led: _Ledger, p: dict, fp) -> tuple[bool, RowPlan | None]:
+    """Ruling J: (skip this net, its row). A lost row is closed by a later needs_human_ack of
+    its tag (no row, no delete); one recorded under another fingerprint gets one new try."""
+    lost = led.lost.get((p.get("tag"), p.get("ref")))
+    if lost is None:
+        return False, None
+    ack = led.acks.get(p.get("tag"))
+    if ack is not None and ack.id > lost.id:
+        return True, None
+    if lost.payload.get("fp") != fp:
+        return False, None  # the config moved since: one more attempt
+    return True, row(host, str(p.get("ref")), "needs_you", lost_why(p))
+
+
+def _plan(host, led: _Ledger, hold, nh, now: datetime, hours: int, fp):
     todo: list[tuple[dict, str]] = []
     rows: list[RowPlan] = []
     for p, orphan in [*((p, False) for p in led.nets), *((p, True) for p in _orphans(led))]:
         key = (p.get("tag"), p.get("ref"))
         if key in led.pruned:
             continue
-        if key in led.lost:  # ruling E: never tried again
-            rows.append(row(host, str(p.get("ref")), "needs_you", lost_why(p)))
+        skip, lost = _lost_row(host, led, p, fp)
+        if skip and lost is None:
+            continue  # closed by an ack (ruling J)
+        if hold is not None:  # ruling I: a held host loses nothing
+            why = (f"host held since {hold.since}: {hold.reason}; net {p.get('ref')} kept, "
+                   f"pruned after `hold release` (decision 0048)")  # fmt: skip
+            if not orphan and p.get("incomplete") is False:
+                why += f"; {_hint(host, p)}"
+            rows.append(row(host, str(p.get("ref")), "needs_you", why))
+            continue
+        if lost is not None:  # ruling E: not tried again under the same fingerprint
+            rows.append(lost)
             continue
         if orphan:
-            todo.append((p, "incomplete"))
+            if bad := _unreadable(p, False):
+                rows.append(row(host, str(p.get("ref")), "needs_you", bad))
+            else:
+                todo.append((p, "incomplete"))
             continue
-        got = _decide(host, led, p, hold, nh, now, hours)
+        got = _decide(host, led, p, nh, now, hours)
         if got is None:
             continue
         if got[0] == "delete":
@@ -202,7 +230,7 @@ def prune_host(ctx, cfg: Config, host: Host, runner, store: Store, now: datetime
         return [row(host, "", "did_not_run", f"prune: cannot read the ledger: {_exc(e)}")]
     hours = cfg.global_.snapshot_retention_h
     try:
-        todo, rows = _plan(host, led, hold, nh, now, hours)
+        todo, rows = _plan(host, led, hold, nh, now, hours, fingerprint(cfg, host))
         rows += remove(ctx, cfg, host, runner, store, todo)
     except Exception as e:  # noqa: BLE001
         return [row(host, "", "did_not_run", f"prune: unexpected error: {_exc(e)}")]

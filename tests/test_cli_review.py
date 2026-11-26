@@ -108,3 +108,15 @@ def test_real_lane_apply_row_names_its_tree(env, capsys):  # noqa: F811
     assert _run(env, capsys)[0] == 0
     (row,) = env.rows()
     assert row.kind == "change_pip" and row.payload["tree"] == TREE
+
+
+def test_ack_closes_a_lost_safety_net_row(env, capsys):  # noqa: F811
+    """decision 0048 ruling J: `needs-human ack` also accepts the tag of a safety_net_lost
+    row (its net cannot be removed by the appliance), so a person can close that row."""
+    s = Store(env.state)
+    try:
+        s.ledger_append("safety_net_lost", "web1", {"host": "web1", "tag": "t7", "ref": "x"})
+    finally:
+        s.close()
+    assert _cmd(env, capsys, "needs-human", "ack", "--host", "web1", "--tag", "t7", *WHO)[0] == 0
+    assert _kinds(env)[-1] == "needs_human_ack"
