@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""One stale-library restart in `run` (decisions 0037, 0016, 0019, 0020, 0026, 0047); the rows
-and the plan are `_run_stale`.
+"""One stale-library restart in `run` (decisions 0037, 0016, 0019, 0020, 0026, 0047); the
+rows and the plan are `_run_stale`.
 
 The unit is probed (could not, or not active: did_not_run, nothing written), then
 `change_started`, `run_pickup` with action restart (precheck as the owner of the tree that

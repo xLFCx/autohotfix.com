@@ -29,8 +29,9 @@ SVCTREE = "/srv/exampleworker"
 LIB = "/usr/lib/x86_64-linux-gnu/libexample.so.3"
 PRECHECK = "/srv/exampleworker/venv/bin/python -c 'import app'"
 ACTIVE = UnitState("loaded", "active", 7, 1, (), frozenset())
-BREAKER_CFG = SimpleNamespace(global_=SimpleNamespace(breaker=SimpleNamespace(needs_human=2,
-                                                                              per_h=24)))  # fmt: skip
+BREAKER_CFG = SimpleNamespace(
+    global_=SimpleNamespace(breaker=SimpleNamespace(needs_human=2, per_h=24))
+)
 
 
 def _unit(name, pickup="restart", precheck=PRECHECK):

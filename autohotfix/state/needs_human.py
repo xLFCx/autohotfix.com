@@ -46,7 +46,7 @@ class NeedsHuman:
     outcome: str
     all_checks_ran: bool
     row_id: int
-    counts: bool = True  # toward the breaker; False only for a 0047 refusal before a write
+    counts_toward_breaker: bool = True  # False only for a 0047 refusal before any write
 
 
 def _is_result(r: LedgerRow) -> bool:
@@ -73,7 +73,7 @@ def _needs_human(r: LedgerRow, trees: dict[tuple[str, str], str]) -> NeedsHuman 
         outcome=outcome if isinstance(outcome, str) else "unknown",
         all_checks_ran=p.get("all_checks_ran") is True,
         row_id=r.id,
-        counts=not _before_write(p),
+        counts_toward_breaker=not _before_write(p),
     )
 
 
@@ -155,7 +155,7 @@ def _recorded_reason(r: LedgerRow) -> str:
 
 def _counted(results: list[NeedsHuman], last_resume: int) -> list[NeedsHuman]:
     """The results the breaker counts: after the last resume, and not a 0047 refusal."""
-    return [n for n in results if n.row_id > last_resume and n.counts]
+    return [n for n in results if n.row_id > last_resume and n.counts_toward_breaker]
 
 
 def breaker(store: Store, cfg: Config, now: datetime) -> Flag | None:
