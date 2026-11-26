@@ -96,7 +96,7 @@ def test_proxmox_lxc_is_restart_ct_and_kernel_pkgs_refused():
     kern = _need(pkgs=[_pkg("linux-image-6.1.0-2-amd64")], lxc=True)
     row = reboot_row(_web(hypervisor=lxc), kern, INSIDE)
     assert kern.kind == "refused" and row.status == "refused"
-    assert "kernel packages have no effect in a container; exclude them" in row.why
+    assert "have no effect in a container; exclude them" in row.why and "dkms" in row.why
     mixed = _need(
         pkgs=[_pkg("linux-image-6.1.0-2-amd64")],
         facts=replace(CALM, reboot_required=True),
@@ -404,3 +404,33 @@ def test_vmware_and_hyperv_guests_through_config_are_reboots(mk, kind):
     rows, calls = _kinds(env, {"reboot_required": True})
     assert calls == [{"kernel": True}]
     assert rows[0].status == "apply_in_window" and rows[0].why.startswith("reboot needed")
+
+
+def test_failed_preview_reads_no_facts_and_hands_nothing_on(mk):
+    """decision 0015/0031: apt off, an earlier preview changed the target: did_not_run, no probe."""
+    from autohotfix.engine import _run_host
+
+    h = _hostdoc(inside=True)
+    h["apt"] = {"enabled": False}
+    env = mk(_doc([h]))
+    calls = []
+
+    def facts(runner, **kw):
+        calls.append(kw)
+        return replace(CALM, reboot_required=True)
+
+    real = _run_host.plan_host
+
+    def bad_plan(*a, **k):
+        plan = real(*a, **k)
+        plan.failed.append("web1: a preview changed the target")
+        return plan
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(_run_host, "plan_host", bad_plan)
+    try:
+        rows, seen = _needs(env, reboot=RebootFns(facts=facts))
+    finally:
+        mp.undo()
+    assert [r.status for r in rows] == ["did_not_run"] and "decision 0015" in rows[0].why
+    assert seen == {} and calls == []

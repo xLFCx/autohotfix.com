@@ -91,7 +91,8 @@ def reboot_need(
         if pkgs:
             other = [r for r in reasons if not r.startswith(PKG_REASON)]
             names = ", ".join(a.up.qualified for a in pkgs)
-            why = f"kernel packages have no effect in a container; exclude them: {names}"
+            why = ("reboot_work packages (kernel, firmware, microcode, dkms) have no effect in a "
+                   f"container; exclude them: {names}")  # fmt: skip
             if other:
                 why += f"; the container would otherwise be restarted for: {'; '.join(other)}"
             return RebootNeed(host.id, tuple(reasons), pkgs, "refused", why)
@@ -141,6 +142,9 @@ def plan_reboot(ctx, cfg: Config, host: Host, store, st, runner, plan, now: date
 
     if st.stop is not None:
         return row("did_not_run", st.stop[1])
+    if plan.failed:  # the host's state is suspect: read nothing, hand nothing on (0015)
+        return row("did_not_run", "not read: an earlier preview on this host changed the target "
+                   "(decision 0015)")  # fmt: skip
     try:
         nh = [n for n in open_needs_human(store) if n.host == host.id and n.tree == REBOOT]
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is open: no more writes
