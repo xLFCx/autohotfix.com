@@ -305,12 +305,13 @@ def test_net_lab(tmp_path):
         # 2. backup, found by its notes, pruned.
         ctx = lab_ctx(bk_cfg, bk_db, kh)
         tag = new_tag("bk")
-        taken = _take(ctx, bk_conf, host, runner, bk_db, tag, "backup")
+        bk_host = bk_conf.hosts[0]  # pre_risky backup: the snapshot config's host would refuse
+        taken = _take(ctx, bk_conf, bk_host, runner, bk_db, tag, "backup")
         observed["backup"] = taken.ref
         mine = [r for r in pve.backups(vmid, storage) if r.get("notes") == f"autohotfix {tag}"]
         assert [r.get("volid") for r in mine] == [taken.ref], mine
         assert taken.where == storage, taken
-        _prune(ctx, bk_conf, host, runner, bk_db, tag, taken.ref)
+        _prune(ctx, bk_conf, bk_host, runner, bk_db, tag, taken.ref)
         assert taken.ref not in {r.get("volid") for r in pve.backups(vmid, storage)}, "backup left"
 
         # 3. snapshot, THEN the marker; revert; the marker is gone; release the hold.
