@@ -11,7 +11,8 @@ the pending packages ship (no template unit files): a probe that cannot run rais
   (action none, its listeners and health, as `_run_apt_verify` does), any other by probe;
 - (`full`) no core unit and not pid 1 still holds a deleted library (`stale_units`).
 The fallback's verify is `full=False`: that kernel and the units (rule 6).
-A check that could not run is never a pass (decision 0021).
+A check that could not run is never a pass (decision 0021), and never a determinate failure:
+`Verified.determinate` is True only when a check that ran found something wrong (ruling N).
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from autohotfix.config.model import Config, Host
-from autohotfix.engine._run_apt_verify import _health, shipped
+from autohotfix.engine._run_apt_verify import health_for, shipped
 from autohotfix.engine._run_reboot_plan import RebootNeed
 from autohotfix.lanes.result import Step
 from autohotfix.pickup.probe import UnitState
@@ -34,6 +35,9 @@ class Verified:
     ran: bool
     steps: tuple[Step, ...]
     pickups: tuple[PickupResult, ...]
+    # Ruling N: a check that RAN found a failure (wrong kernel, a unit not active or not
+    # serving, reboot-required present, a stale core unit). Only this starts the fallback.
+    determinate: bool = False
 
 
 def _exc(e: BaseException) -> str:
@@ -55,26 +59,28 @@ def units_before(fns, runner, host: Host, need: RebootNeed) -> dict[str, UnitSta
 
 
 def _unit(fns, cfg, host, runner, unit, before, sleep, clock):
-    """(steps, pickup or None, ran) for one unit."""
+    """(steps, pickup or None, ran, bad) for one unit; bad = a determinate failure (the
+    checks ran and the unit is not active or not serving)."""
     conf = next((x for x in host.units if x.name == unit), None)
     if conf is not None:
         plan = PickupPlan(unit, "none", None, None, None, "reboot")
-        res = fns.pickup(runner, plan, host.ssh_user, before, _health(cfg, host, unit),
+        res = fns.pickup(runner, plan, host.ssh_user, before, health_for(cfg, host, unit),
                          sleep=sleep, clock=clock, check_ports=True,
                          ports=conf.ports)  # fmt: skip
         steps = [replace(s, name=f"{unit}: {s.name}") for s in res.steps]
         if not res.steps or (not res.ok and all(s.ok for s in res.steps)):
             steps.append(Step(f"{unit}: verify", res.ok, "" if res.ok else "not verified"))
-        return steps, res, res.all_checks_ran
+        return steps, res, res.all_checks_ran, res.all_checks_ran and not res.ok
     if before.active != "active":
-        return [Step(f"{unit}: active", True, f"was {before.active} before")], None, True
+        return [Step(f"{unit}: active", True, f"was {before.active} before")], None, True, False
     try:
         now = fns.probe(runner, unit)
     except Exception as e:  # noqa: BLE001 - a check that could not run is never a pass
         why = getattr(e, "reason", None) or _exc(e)
-        return [Step(f"{unit}: active", False, f"could not probe: {why}")], None, False
+        return [Step(f"{unit}: active", False, f"could not probe: {why}")], None, False, False
     ok = now.active == "active"
-    return [Step(f"{unit}: active", ok, "" if ok else f"ActiveState={now.active}")], None, True
+    step = Step(f"{unit}: active", ok, "" if ok else f"ActiveState={now.active}")
+    return [step], None, True, not ok
 
 
 def _stale(fns, runner, host: Host) -> tuple[Step, bool]:
@@ -91,25 +97,34 @@ def _stale(fns, runner, host: Host) -> tuple[Step, bool]:
 
 
 def verify_boot(fns, runner, cfg: Config, host: Host, got: BootFacts, want_kernel: str,
-                before: dict[str, UnitState], sleep, clock, full: bool = True) -> Verified:  # fmt: skip
+                before: dict[str, UnitState], sleep, clock, full: bool = True,
+                settled: bool = True) -> Verified:  # fmt: skip
+    """``settled`` False (ruling N): only the kernel (and reboot-required) are conclusive;
+    the unit and stale checks are not run and all_checks_ran is False."""
     steps = [Step("kernel", got.running == want_kernel,
                   f"running {got.running}, expected {want_kernel}")]  # fmt: skip
     if full:
         steps.append(Step("reboot-required", not got.reboot_required,
                           "still present" if got.reboot_required else "gone"))  # fmt: skip
-    ran = True
+    bad = not all(s.ok for s in steps)  # a wrong kernel or reboot-required: determinate
+    ran = settled
     pickups: list[PickupResult] = []
-    for unit, state in before.items():
+    for unit, state in before.items() if settled else ():
         try:
-            s, p, r = _unit(fns, cfg, host, runner, unit, state, sleep, clock)
+            st, p, r, b = _unit(fns, cfg, host, runner, unit, state, sleep, clock)
         except Exception as e:  # noqa: BLE001 - never escape after a write
-            s, p, r = [Step(f"{unit}: verify", False, f"could not run: {_exc(e)}")], None, False
-        steps += s
+            st, p, r, b = (
+                [Step(f"{unit}: verify", False, f"could not run: {_exc(e)}")],
+                None,
+                False,
+                False,
+            )
+        steps += st
         pickups += [p] if p is not None else []
-        ran = ran and r
-    if full:
+        ran, bad = ran and r, bad or b
+    if full and settled:
         step, r = _stale(fns, runner, host)
         steps.append(step)
-        ran = ran and r
+        ran, bad = ran and r, bad or (r and not step.ok)
     ok = ran and all(s.ok for s in steps) and all(p.ok for p in pickups)
-    return Verified(ok, ran, tuple(steps), tuple(pickups))
+    return Verified(ok, ran, tuple(steps), tuple(pickups), bad)

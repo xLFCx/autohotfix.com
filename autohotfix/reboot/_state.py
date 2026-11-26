@@ -42,7 +42,7 @@ class RebootChange:
     sent: bool = False
 
     def done(self, outcome, ran, *, rollback="not_needed", rsteps=(), refused=None,
-             hold=False, before_write=False, pickups=()) -> ChangeResult:  # fmt: skip
+             hold=False, before_write=False, pickups=(), needs_you=None) -> ChangeResult:  # fmt: skip
         changes = tuple(Change(a.up.qualified, a.up.old, a.up.new) for a in self.need.packages)
         d = Decision("apply", LANE, None, changes)
         if self.apt is None:
@@ -54,7 +54,8 @@ class RebootChange:
         if hold:  # the hold reason is the first failed step (hold_reason): it names the way back
             rsteps = self._way_back(tuple(rsteps))
         return ChangeResult(outcome, ran, lane, tuple(pickups), rollback, tuple(rsteps),
-                            refused, hold, refused_before_write=before_write)  # fmt: skip
+                            refused, hold, refused_before_write=before_write,
+                            needs_you=needs_you)  # fmt: skip
 
     def _way_back(self, rsteps: tuple[Step, ...]) -> tuple[Step, ...]:
         text = f"way back: {self.revert()}"
@@ -68,10 +69,11 @@ class RebootChange:
         """The way back a person takes (rule 8): the revert command when a net exists."""
         h, net = self.host, self.net
         kind, ref = getattr(net, "kind", None), getattr(net, "ref", None)
+        part = " (incomplete)" if getattr(net, "incomplete", False) else ""
         if kind == "snapshot" and ref:
-            return f"`autohotfix revert show --host {h.id} --snapshot {ref}`"
+            return f"`autohotfix revert show --host {h.id} --snapshot {ref}`{part}"
         if kind == "backup" and ref:
-            return f"restore backup {ref} ({getattr(net, 'where', '')}) by hand"
+            return f"restore backup {ref} ({getattr(net, 'where', '')}){part} by hand"
         hv = h.hypervisor
         if hv is not None and hv.pre_risky == "snapshot":
             return (f"`autohotfix revert show --host {h.id} --snapshot <the safety_net of "

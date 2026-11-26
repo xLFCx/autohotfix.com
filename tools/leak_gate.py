@@ -54,6 +54,7 @@ ALLOWED_PATH_PREFIXES = (
     "/etc/nginx",
     "/etc/apache2",
     "/etc/pve",
+    "/etc/kernel/proxmox-boot-uuids",  # proxmox-boot-tool's ESP list (the reboot fallback)
 )
 # A path needs at least one character after the directory, so a bare "/opt/" is not a hit.
 PATH_RE = re.compile(r"(?<![A-Za-z0-9_.~$-])/(?:var/www|opt|etc|root|home)/[^\s'\"`<>)\]},;:]+")

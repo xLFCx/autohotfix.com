@@ -434,3 +434,17 @@ def test_unreadable_ledger_refuses_before_any_net(tmp_path):
         assert backend.guests == 0 and backend.takes == []
     finally:
         store.close()
+
+
+def test_take_returns_the_recorded_net(tmp_path):
+    """decision 0048, ruling O: the take hands back the recorded net (the reboot change names
+    its ref in the revert command); pre_risky none returns None."""
+    store, ctx, host, hp, _ = _direct(tmp_path)
+    try:
+        taken = take_and_record(ctx, store, host, hp, "run-1-2-3")
+        row = [r for r in store.ledger() if r.kind == SAFETY_NET][-1].payload
+        assert taken is not None and taken.ref == row["ref"] and taken.incomplete is False
+        none = SimpleNamespace(id="web1", hypervisor=SimpleNamespace(pre_risky="none"))
+        assert take_and_record(ctx, store, none, hp, "run-1-2-4") is None
+    finally:
+        store.close()

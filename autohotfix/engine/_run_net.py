@@ -139,13 +139,14 @@ def _has_net(store: Store, host: Host, tag: str) -> bool:
         raise WriteRefused(f"cannot read the ledger for an earlier net: {_exc(e)}") from None
 
 
-def take_and_record(ctx, store: Store, host: Host, hp, tag: str) -> None:
+def take_and_record(ctx, store: Store, host: Host, hp, tag: str) -> NetTaken | None:
     """Take the host's net for change `tag`: the `safety_net_intent` row (the predicted net,
     incomplete) right before the take, then the `safety_net` row; raises WriteRefused when the
-    change must not start. A host with pre_risky none takes nothing."""
+    change must not start. Returns the recorded net (the reboot change names its ref in the
+    revert command, ruling O); None when the host takes none (pre_risky none)."""
     hv = host.hypervisor
     if hv is None or hv.pre_risky == "none":
-        return
+        return None
     net = hp.net
     if not isinstance(net, HostNet) or not net.plan.ok or net.plan.kind != hv.pre_risky:
         raise WriteRefused("no safety net was planned for this change (decision 0048)")
@@ -179,3 +180,4 @@ def take_and_record(ctx, store: Store, host: Host, hp, tag: str) -> None:
     except Exception as e:  # noqa: BLE001 - refused; the intent row lets prune remove it
         raise WriteRefused(f"safety net {kind} {taken.ref} on {taken.where} taken but not "
                            f"recorded ({_exc(e)}): {PRUNED}") from None  # fmt: skip
+    return taken

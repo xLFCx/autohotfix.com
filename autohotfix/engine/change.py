@@ -59,6 +59,9 @@ class ChangeResult:
     # Decision 0047: failed, but proven to have sent nothing (a precheck refusal). The row
     # carries `refused_before_write: true`; the breaker does not count it.
     refused_before_write: bool = False
+    # Decision 0049 rule 7 (ruling O): a did_not_run that a person must act on (the row is
+    # needs_you, not a self-closing refusal). `refused` carries the same text.
+    needs_you: str | None = None
 
     __hash__ = None  # type: ignore[assignment]  # holds a LaneResult (dicts)
 

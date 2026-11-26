@@ -9,6 +9,10 @@
 - `grub-editenv /boot/grub/grubenv list` answers rc 0 (a grubenv GRUB can load and grub-reboot
   can write). `GRUB_DEFAULT=saved` is NOT required: next_entry is read on every boot.
 A missing grub.cfg, grub-reboot or grubenv is "not supported" (needs_you, never a write).
+First, the host must actually boot through /boot/grub: a host booted by systemd-boot (its
+EFI variable `LoaderInfo-<systemd-boot vendor GUID>` exists) or through proxmox-boot-tool
+(`/etc/kernel/proxmox-boot-uuids` exists) may keep a leftover grub.cfg and grub-reboot whose
+next_entry does nothing at boot: "not supported" too.
 A probe that could not run raises `BootProbeFailed` (decision 0021).
 """
 
@@ -22,6 +26,9 @@ from autohotfix.target.runner import Runner
 GRUB_CFG = ["cat", "--", "/boot/grub/grub.cfg"]
 GRUB_REBOOT_BIN = ["test", "-x", "/usr/sbin/grub-reboot"]
 GRUB_ENV = ["grub-editenv", "/boot/grub/grubenv", "list"]
+SYSTEMD_BOOT = ["test", "-e",
+                "/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"]  # fmt: skip
+PROXMOX_BOOT = ["test", "-e", "/etc/kernel/proxmox-boot-uuids"]
 
 
 @dataclass(frozen=True)
@@ -32,6 +39,10 @@ class GrubView:
 
 
 def read_grub(runner: Runner) -> GrubView:
+    if _run(runner, SYSTEMD_BOOT, ok=(0, 1)).rc == 0:
+        return GrubView(None, False, "the host boots through systemd-boot, not GRUB")
+    if _run(runner, PROXMOX_BOOT, ok=(0, 1)).rc == 0:
+        return GrubView(None, False, "the host boots through proxmox-boot-tool, not /boot/grub")
     res = _run(runner, GRUB_CFG, ok=(0, 1))
     if res.rc == 1:
         err = res.stderr.decode("utf-8", "replace")

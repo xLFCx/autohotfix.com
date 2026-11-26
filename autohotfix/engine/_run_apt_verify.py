@@ -20,7 +20,7 @@ from dataclasses import replace
 
 from autohotfix.apt.parse import is_template_unit
 from autohotfix.apt.preview import AptRow
-from autohotfix.config.access import health_for
+from autohotfix.config.access import health_for as unit_health
 from autohotfix.config.model import Health, Host
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.pickup.run import PickupPlan
@@ -51,8 +51,9 @@ def units_before(ctx, runner, units: tuple[str, ...]) -> dict:
     return out
 
 
-def _health(cfg, host: Host, unit: str) -> tuple[Health, ...]:
-    out = list(health_for(cfg, host.id, unit))
+def health_for(cfg, host: Host, unit: str) -> tuple[Health, ...]:
+    """The unit's health (config) plus, for the web server's own unit, every vhost URL."""
+    out = list(unit_health(cfg, host.id, unit))
     for web in host.web:
         if WEB_UNITS.get(web.server) == unit:
             out += [Health(url=v.health, expect=200) for v in web.vhosts]
@@ -63,7 +64,7 @@ def _health(cfg, host: Host, unit: str) -> tuple[Health, ...]:
 def _configured(ctx, cfg, host, runner, unit, before) -> tuple[list[Step], bool]:
     u = next(x for x in host.units if x.name == unit)
     plan = PickupPlan(unit, "none", None, None, None, "apt upgrade")
-    res = ctx.apt.pickup(runner, plan, host.ssh_user, before, _health(cfg, host, unit),
+    res = ctx.apt.pickup(runner, plan, host.ssh_user, before, health_for(cfg, host, unit),
                          sleep=ctx.sleep, clock=ctx.clock, check_ports=True,
                          ports=u.ports)  # fmt: skip
     steps = [replace(s, name=f"{unit}: {s.name}") for s in res.steps]

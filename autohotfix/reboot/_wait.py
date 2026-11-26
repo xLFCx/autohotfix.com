@@ -8,6 +8,8 @@ SENT: the host may already be going down (rule 5). Only another rc is "not sent"
 `wait_boot` polls the boot facts every `POLL_S` until the boot id differs from the one
 before the reboot, up to `UP_TIMEOUT_S`. An unreachable host, a probe that cannot run and an
 answer with the old boot id are all normal while the host restarts: they keep waiting.
+`settle` then waits, inside the same budget, until systemd reports the boot finished: the
+checks run only after that (ruling N).
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ from autohotfix.target.runner import Runner, TargetUnreachable
 UP_TIMEOUT_S = 900.0
 POLL_S = 5.0
 REBOOT_ARGV = ["systemctl", "reboot"]
+SETTLE_ARGV = ["systemctl", "is-system-running", "--wait"]
+_SETTLE_CALL_S = 120.0
 _SEND_TIMEOUT = 60.0
 
 
@@ -65,10 +69,12 @@ def wait_boot(
     old_boot_id: str,
     sleep: Callable[[float], None],
     clock: Callable[[], float],
+    deadline: float | None = None,
 ) -> tuple[BootFacts | None, Step]:
-    """(the facts of the new boot, its step), or (None, a failed step) at the deadline."""
+    """(the facts of the new boot, its step), or (None, a failed step) at the deadline
+    (`clock() + UP_TIMEOUT_S` unless given: `settle` then shares the same budget)."""
     start = clock()
-    deadline = start + UP_TIMEOUT_S
+    deadline = start + UP_TIMEOUT_S if deadline is None else deadline
     last = "no answer yet"
     while (left := deadline - clock()) > 0:
         sleep(min(POLL_S, left))
@@ -82,3 +88,33 @@ def wait_boot(
         last = "still the old boot id"
     why = f"no new boot id within {UP_TIMEOUT_S:g}s (last: {last})"
     return None, Step("back up", False, why)
+
+
+def settle(
+    runner: Runner,
+    sleep: Callable[[float], None],
+    clock: Callable[[], float],
+    deadline: float,
+) -> Step:
+    """Ruling N: wait until systemd finished booting, inside what is left of the 900 s.
+    `systemctl is-system-running --wait` answering `running` or `degraded` is settled (a
+    degraded system has a failed unit: the unit checks then find it, determinately). An
+    unreachable host or a call that timed out is polled again; any other answer, or the
+    deadline, is "could not settle" (ok False: the unit checks would not be conclusive)."""
+    last = "no answer"
+    while (left := deadline - clock()) > 0:
+        try:
+            res = runner.run(list(SETTLE_ARGV), timeout=min(_SETTLE_CALL_S, left))
+        except Exception as e:  # noqa: BLE001 - unreachable while sshd restarts: poll again
+            last = _exc(e)[:80]
+        else:
+            state = res.stdout.decode("utf-8", "replace").strip().splitlines()
+            state = state[0].strip() if state else ""
+            if not res.timed_out and state in ("running", "degraded"):
+                return Step("settled", True, f"system {state}")
+            if not res.timed_out and not res.overflow and state:
+                return Step("settled", False, f"could not settle: system {state}")
+            last = "timed out" if res.timed_out else f"rc {res.rc}, no state"
+        if (left := deadline - clock()) > 0:
+            sleep(min(POLL_S, left))
+    return Step("settled", False, f"could not settle within {UP_TIMEOUT_S:g}s (last: {last})")

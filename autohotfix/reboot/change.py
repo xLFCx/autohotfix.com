@@ -8,7 +8,7 @@ Order:
    state of every unit to verify (`_verify.units_before`), and, when a new kernel will boot
    (newest known and not running, or a kernel package pending), the previous-kernel fallback:
    a version-specific GRUB entry for the RUNNING kernel and `next_entry` support
-   (`grub_read`). None: `refused` = `NO_FALLBACK` (the row is needs_you, rule 7), all checks
+   (`grub_read`). None: `needs_you` = `refused` = `NO_FALLBACK` (rule 7, ruling O), all checks
    ran, and neither `on_write_start` nor the install happens.
 2. `on_write_start` (the net and `change_started`, engine side), then the exact install of
    the pending reboot_work packages as `auto` copies (ruling C; apply_apt calls the hook
@@ -20,13 +20,17 @@ Order:
 4. `systemctl reboot` (rc 0, unreachable, timeout: sent; another rc: not sent, the install
    is rolled back). Wait for a new boot id (`_wait`); none in 900 s: failed, all_checks_ran
    false, host hold, the net kept, the reason names the revert command (rule 8).
-5. Verify (`_verify`). Passed only when every check ran and passed.
-6. Verify failed and a NEW kernel booted: `grub-reboot <entry>`, reboot, wait, verify that
-   kernel and the units (rule 6). Failed either way; rollback ok only when proven, else a
-   host hold (0026). Verify failed without a new kernel booted: no way back, held.
+5. Settle (`systemctl is-system-running --wait`: running or degraded, inside the same 900 s),
+   then verify (`_verify`). Passed only when every check ran and passed.
+6. Ruling N: the fallback runs ONLY on a determinate failure (a check that ran found a wrong
+   kernel, a unit down, reboot-required, a stale core unit) AND a NEW kernel booted:
+   `grub-reboot <entry>`, reboot, wait, settle, verify that kernel and the units (rule 6).
+   Failed either way; rollback ok only when proven (and the person is told the new kernel
+   is still the default), else a host hold (0026). A check that could not run with nothing
+   failed, or a failure without a new kernel booted: no second reboot, held.
 
-The caller checks the reboot window (and `--outside-window`). `on_write_start` may return
-the net it took (a `NetTaken`); its ref then names the revert command exactly.
+The caller checks the reboot window (and `--outside-window`). `on_write_start` returns the
+net it took (`take_and_record`'s `NetTaken`, ruling O); its ref names the revert command.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ from autohotfix.reboot._wait import (
     UP_TIMEOUT_S,
     grub_reboot,
     send_reboot,
+    settle,
     wait_boot,
 )
 from autohotfix.reboot.fns import RebootFns
@@ -82,8 +87,12 @@ def _fallback(c: RebootChange, running: str) -> tuple[str | None, str]:
     return entry, ""
 
 
+def _is_kernel(name: str) -> bool:
+    return any(fnmatchcase(name, p) for p in KERNEL_PATTERNS)
+
+
 def _kernel_pending(need: RebootNeed) -> bool:
-    return any(fnmatchcase(a.up.name, p) for a in need.packages for p in KERNEL_PATTERNS)
+    return any(_is_kernel(a.up.name) for a in need.packages)
 
 
 def reboot_host(
@@ -112,7 +121,7 @@ def reboot_host(
             entry, why = _fallback(c, pre.running)
             c.steps.append(Step("previous-kernel fallback", entry is not None, entry or why))
             if entry is None:
-                return c.done("did_not_run", True, refused=NO_FALLBACK)
+                return c.done("did_not_run", True, refused=NO_FALLBACK, needs_you=NO_FALLBACK)
     except Exception as e:  # noqa: BLE001 - BootProbeFailed or worse: nothing was sent
         c.steps.append(Step("precheck", False, exc_text(e)))
         return c.done("did_not_run", False, refused=f"precheck: {exc_text(e)}")
@@ -177,25 +186,32 @@ def _reboot(c: RebootChange, pre, before, entry) -> ChangeResult:
     if not sent.ok:
         return c.undo(sent.detail, True)
     c.sent = True
-    got, back = wait_boot(c.runner, c.fns.facts, pre.boot_id, c.sleep, c.clock)
+    deadline = c.clock() + UP_TIMEOUT_S  # the wait and the settle share it (ruling N)
+    got, back = wait_boot(c.runner, c.fns.facts, pre.boot_id, c.sleep, c.clock, deadline)
     c.steps.append(back)
     if got is None:  # rule 8: the net is kept; a person decides
         return c.done("failed", False, rollback="failed", rsteps=(back,), hold=True)
-    v = verify_boot(c.fns, c.runner, c.cfg, c.host, got, expected, before, c.sleep, c.clock)
+    c.steps.append(settle(c.runner, c.sleep, c.clock, deadline))
+    v = verify_boot(c.fns, c.runner, c.cfg, c.host, got, expected, before, c.sleep, c.clock,
+                    settled=c.steps[-1].ok)  # fmt: skip
     c.steps.extend(v.steps)
     if v.ok:
         return c.done("passed", True, pickups=v.pickups)
-    cause = Step("cause", True, next((f"{s.name}: {s.detail}" for s in v.steps if not s.ok),
+    bad = c.steps[-len(v.steps) - 1 :]
+    cause = Step("cause", True, next((f"{s.name}: {s.detail}" for s in bad if not s.ok),
                                      "verify did not run"))  # fmt: skip
-    if got.running == pre.running or entry is None:
+    if not v.determinate:  # ruling N: "could not check" never reboots the host again
+        why = "a check could not run and none failed: no fallback; verify the host by hand"
+    elif got.running == pre.running or entry is None:
         why = f"no new kernel booted (running {got.running}): no fallback applies"
-        return c.done("failed", v.ran, rollback="failed", pickups=v.pickups, hold=True,
-                      rsteps=(cause, Step("way back", False, why)))  # fmt: skip
-    return _fallback_boot(c, pre, before, entry, got, v, cause)
+    else:
+        return _fallback_boot(c, pre, before, entry, got, v, cause, expected)
+    return c.done("failed", v.ran, rollback="failed", pickups=v.pickups, hold=True,
+                  rsteps=(cause, Step("way back", False, why)))  # fmt: skip
 
 
-def _fallback_boot(c: RebootChange, pre, before, entry, got, v, cause) -> ChangeResult:
-    """Rule 6: boot the previous kernel once, wait, verify that kernel and the units."""
+def _fallback_boot(c: RebootChange, pre, before, entry, got, v, cause, new) -> ChangeResult:
+    """Rule 6: boot the previous kernel once, wait, settle, verify that kernel and the units."""
     rsteps = [cause]
 
     def held(ran: bool, pickups=v.pickups) -> ChangeResult:
@@ -208,14 +224,21 @@ def _fallback_boot(c: RebootChange, pre, before, entry, got, v, cause) -> Change
     rsteps.append(send_reboot(c.runner, "fallback reboot"))
     if not rsteps[-1].ok:
         return held(False)
-    got2, back = wait_boot(c.runner, c.fns.facts, got.boot_id, c.sleep, c.clock)
+    deadline = c.clock() + UP_TIMEOUT_S
+    got2, back = wait_boot(c.runner, c.fns.facts, got.boot_id, c.sleep, c.clock, deadline)
     rsteps.append(replace(back, name=f"fallback {back.name}"))
     if got2 is None:
         return held(False)
+    settled = settle(c.runner, c.sleep, c.clock, deadline)
+    rsteps.append(replace(settled, name=f"fallback {settled.name}"))
     v2 = verify_boot(c.fns, c.runner, c.cfg, c.host, got2, pre.running, before, c.sleep,
-                     c.clock, full=False)  # fmt: skip
+                     c.clock, full=False, settled=settled.ok)  # fmt: skip
     rsteps += [replace(s, name=f"fallback {s.name}") for s in v2.steps]
     pickups = (*v.pickups, *v2.pickups)
     if not v2.ok:
         return held(v.ran and v2.ran, pickups)
+    pkgs = [a.up.qualified for a in c.need.packages if _is_kernel(a.up.name)]
+    what = ", ".join(pkgs) or f"the package of kernel {new}"
+    rsteps.append(Step("next reboot", True, f"kernel {new} stays installed and is still the "
+                       f"default: remove or hold {what} before the next reboot"))  # fmt: skip
     return c.done("failed", v.ran and v2.ran, rollback="ok", rsteps=rsteps, pickups=pickups)
