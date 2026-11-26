@@ -120,3 +120,57 @@ def test_timeout_incomplete_propagates():
     with pytest.raises(NetFailed) as e:
         go(be)
     assert e.value is err and e.value.taken == marker
+
+
+def _backup_facts():
+    cap = Capacity("pbs1", 10 * GIB, 2 * GIB, True, "")
+    return GuestFacts("101", "pve1.example", True, frozenset({MAC}), (), cap)
+
+
+def test_plan_kind_must_match_fresh_plan_kind():
+    """decision 0048: a net other than the one checked is never taken."""
+    import dataclasses
+
+    hv_backup = dataclasses.replace(HV, pre_risky="backup")
+    for hv, plan in ((hv_backup, PLAN), (HV, NetPlan("backup", True, ""))):
+        be = Fake(guest=_backup_facts() if hv is hv_backup else facts())
+        with pytest.raises(NetFailed) as e:
+            take_net(
+                be,
+                hv,
+                plan,
+                "run-1",
+                NOW,
+                frozenset({MAC}),
+                lambda s: None,
+                lambda: 0.0,
+                host_id="web1",
+            )
+        assert e.value.why.startswith("net plan changed since planning: ")
+        assert e.value.taken is None and be.takes == []
+
+
+def test_backup_take_passes_kind_and_description():
+    import dataclasses
+
+    be = Fake(guest=_backup_facts())
+    hv = dataclasses.replace(HV, pre_risky="backup")
+    take_net(
+        be,
+        hv,
+        NetPlan("backup", True, ""),
+        "run-1",
+        NOW,
+        frozenset({MAC}),
+        lambda s: None,
+        lambda: 0.0,
+        host_id="web1",
+    )
+    assert be.takes == [("backup", snapshot_name("run-1", NOW), "autohotfix run-1")]
+
+
+def test_snapshot_name_hash_is_independent_sha256():
+    import hashlib
+
+    h8 = hashlib.sha256(b"run-1").hexdigest()[:8]
+    assert snapshot_name("run-1", NOW) == f"autohotfix-20261126-1030-{h8}"

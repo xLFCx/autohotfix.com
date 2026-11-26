@@ -44,6 +44,8 @@ def take_net(
     except HvFailed as e:
         raise NetFailed(str(e), None) from None
     fresh = plan_net(hv, backend.supports, guest, target_macs, host_id=host_id)
+    if fresh.kind != plan.kind:
+        raise NetFailed(f"net plan changed since planning: {plan.kind} -> {fresh.kind}", None)
     if not fresh.ok:
         raise NetFailed(fresh.why, None)
     return backend.take(hv, plan.kind, name, f"autohotfix {tag}", sleep, clock)
