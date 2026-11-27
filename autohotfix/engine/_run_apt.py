@@ -82,7 +82,7 @@ def _set_row(host: str, members: list[AptRow], status: Status, why: str) -> RowP
                    status, why, None)  # fmt: skip
 
 
-def _risky(ctx, cfg: Config, host: Host, runner, hp, members: list[AptRow]):
+def _risky(ctx, cfg: Config, host: Host, runner, hp, members: list[AptRow], store: Store):
     """(apply_in_window, why) when risky work may be automatic, else (needs_you or
     did_not_run, why). A net (0048) is planned once per host pass (`_run_net`)."""
     hv = host.hypervisor
@@ -93,7 +93,7 @@ def _risky(ctx, cfg: Config, host: Host, runner, hp, members: list[AptRow]):
         return "needs_you", (f"{why}; no way back without a rollback copy of "
                              f"{', '.join(bare)} (decision 0028)")  # fmt: skip
     if hv.pre_risky != "none":
-        net = net_plan_for(ctx, cfg, host, runner, hp)
+        net = net_plan_for(ctx, cfg, host, runner, hp, store)
         if isinstance(net, tuple):
             return net[0], f"{why}; {net[1]}"
         if not net.ok:
@@ -176,7 +176,7 @@ def plan_apt(
                     continue
                 done.add(a.group)
             members = [by_tok[t] for t in a.group] if a.group else [a]
-            status, why = _risky(ctx, cfg, host, runner, hp, members)
+            status, why = _risky(ctx, cfg, host, runner, hp, members, store)
             if status == "apply_in_window":
                 admissible.append((_set_row(host.id, members, status, why), True))
             else:

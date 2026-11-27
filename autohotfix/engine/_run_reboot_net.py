@@ -37,15 +37,16 @@ def _exc(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"[:300]
 
 
-def plan_turn_net(ctx, cfg: Config, host: Host, runner, hp: TurnNet) -> tuple[Status, str] | None:
+def plan_turn_net(ctx, cfg: Config, host: Host, runner, hp: TurnNet, store=None
+                  ) -> tuple[Status, str] | None:  # fmt: skip
     """None when the change may start (the net is planned, or pre_risky none); else the row's
-    (status, why). Never raises."""
+    (status, why). `store`: the backup refusal of ruling U. Never raises."""
     hv = host.hypervisor
     if hv is None:
         return "needs_you", NO_NET
     if hv.pre_risky == "none":
         return None
-    got = net_plan_for(ctx, cfg, host, runner, hp)
+    got = net_plan_for(ctx, cfg, host, runner, hp, store)
     if isinstance(got, tuple):
         return got
     if not got.ok:

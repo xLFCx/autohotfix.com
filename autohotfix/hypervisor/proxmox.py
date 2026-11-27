@@ -133,19 +133,22 @@ class ProxmoxBackend:
             r["name"] for r in rows if isinstance(r.get("name"), str) and r["name"] != "current"
         }
 
-    def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
+    def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> int:
+        """How many objects were removed (0: already gone). Refused while a task of the guest
+        is active (ruling T: a take may still be creating the net)."""
         kind = payload.get("kind")
         if kind == "backup":
-            backup.delete_backup(self._api, hv, payload, sleep, clock)
-            return
+            return backup.delete_backup(self._api, hv, payload, sleep, clock)
         if kind != "snapshot":
             raise HvFailed(f"proxmox cannot delete a {kind!r} net")
         ref = names.snapshot_name(payload.get("ref"))
         names.node_name(payload.get("where"))
+        backup.refuse_active(self._api, hv, "proxmox")
         if ref not in self._snapshot_names(hv):
-            return  # already gone: a retried prune must not fail forever
+            return 0  # already gone: a retried prune must not fail forever
         upid = self._api.delete(self._guest_path(hv, "snapshot", ref))
         self._wait_ok(hv, upid, f"delete snapshot {ref}", OTHER_S, sleep, clock)
+        return 1
 
     def revert(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
         if payload.get("kind") == "backup":

@@ -3,7 +3,9 @@
 """`autohotfix reboot --host H --by WHO --reason WHY [--outside-window]` plus run's flags
 (`--config-dir --state --keys-dir --known-hosts [--secrets-dir]`): reboot one host, or restart
 its container, now, run by a person (decision 0049 rule 10). It is the reboot phase's own
-per-host path (`_run_reboot_turn.host_turn`) for ONE host, outside of groups.
+per-host path (`_run_reboot_turn.host_turn`) for ONE host, outside of the group queue; but
+another member of its reboot group with an open hold or a change in flight refuses it
+("group G busy: H", exit 2, ruling V).
 
 Refused before anything is read from the host (exit 2): a state DB that is not ours, a config
 that does not load, an unknown or unapproved host, `reboot: never` ("reboot is never for this

@@ -14,7 +14,7 @@ import pytest
 
 from autohotfix.config.model import Hypervisor, HypervisorConn
 from autohotfix.hypervisor.base import GuestMismatch, HvFailed, NetFailed, NetTaken
-from autohotfix.hypervisor.hyperv import PASSTHROUGH, HypervBackend
+from autohotfix.hypervisor.hyperv import NO_DISKS, PASSTHROUGH, HypervBackend
 from autohotfix.hypervisor.hyperv_runner import MAX_OUTPUT, PsRunner
 from autohotfix.hypervisor.hyperv_scripts import SCRIPTS
 from autohotfix.hypervisor.plan import need_snapshot, plan_net
@@ -303,12 +303,12 @@ def test_failure_after_request_is_incomplete(after):
 def test_remove_and_restore():
     """decision 0051 rule 3: remove by exact name after a list; restore exactly one checkpoint."""
     b, f = be(list=[listing(OTHER, NAME)], remove=[{"ok": True, "found": True, "removed": 1}])
-    b.delete(hv(), SNAP, nosleep, clock)
+    assert b.delete(hv(), SNAP, nosleep, clock) == 1  # ruling T: how many it removed
     assert f.ids() == ["list", "remove"] and f.inputs(1) == {"vm": GUID, "name": NAME}
     assert "-ceq $n" in SCRIPTS["remove"] and "-IncludeAllChildSnapshots" not in SCRIPTS["remove"]
     # absent after a good listing: idempotent no-op
     b, f = be(list=[listing(OTHER)])
-    b.delete(hv(), SNAP, nosleep, clock)
+    assert b.delete(hv(), SNAP, nosleep, clock) == 0
     assert f.ids() == ["list"]
     b, f = be(list=[listing(OTHER, NAME, state="Off")],
               restore=[{"ok": True, "found": True, "was_running": False, "started": False,
@@ -446,3 +446,12 @@ def test_intent_makes_no_call_and_predicts_the_take():
     assert pred == NetTaken("snapshot", t.ref, t.where, True)
     with pytest.raises(HvFailed):
         b.intent(hv(), "snapshot", "x'; Remove-VM", "d", g)
+
+
+def test_vm_with_no_disks_is_refused():
+    """decision 0048 rule 3: a VM that reports no disks has nothing a checkpoint covers (or
+    its disk list was read wrong): the capacity carries an entry that is never ok, so the
+    plan is refused, never a checkpoint of nothing."""
+    g = be(guest=[guest_reply(disks=[])])[0].guest(hv())
+    plan = plan_net(hv(), frozenset({"snapshot"}), g, frozenset({"00155d0a0b0c"}), host_id="w")
+    assert not plan.ok and plan.why == NO_DISKS

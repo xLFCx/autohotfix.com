@@ -148,7 +148,7 @@ class VmwareBackend:
             raise HvFailed(f"vmware VM {vm.value} is {state}; its snapshot list cannot be trusted")
         return props.find_snapshot(p.get("snapshot"), ref)
 
-    def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
+    def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> int:
         _payload(payload)
         if payload.get("kind") != "snapshot":
             raise HvFailed(f"vmware cannot delete a {payload.get('kind')!r} net")
@@ -158,9 +158,10 @@ class VmwareBackend:
             vm = self._find(s, uuid)
             snap = self._snapshot(s, vm, ref)
             if snap is None:
-                return  # already gone: a retried prune must not fail forever
+                return 0  # already gone: a retried prune must not fail forever
             task = s.call("RemoveSnapshot_Task", snap, removeChildren=False)
             self._ok(s, task, f"remove snapshot {ref}", REMOVE_S, sleep, clock)
+        return 1
 
     def revert(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
         _payload(payload)

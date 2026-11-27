@@ -48,10 +48,16 @@ its disks. A take that fails or times out sends nothing to the host.
 
 **Retention and prune.** After each host's changes, a net is deleted once its change passed
 with every check and is older than `global.snapshot_retention_h` (default 24), or at once
-when it is incomplete. A net is kept while its change needs a person, its rollback failed,
+when it is incomplete. An incomplete net that is not found may still be being created by
+its take: it is retried, and only counted as gone once the take's own time limit plus
+15 minutes has passed. When a host's last backup net was incomplete and was never found on
+its storage (its notes did not come back), no further backups are taken on that host until
+a person checks the storage and runs `autohotfix needs-human ack` for that change. A net is
+kept while its change needs a person, its rollback failed,
 the host is held, or no result was recorded; each kept net is listed with its revert
-command. autohotfix's own apt rollback copies older than the retention period are
-deleted on hosts with no open hold and nothing waiting for a person.
+command. autohotfix's own apt rollback copies older than the retention period (counted
+from when they were downloaded) are deleted on hosts with no open hold, nothing waiting for
+a person and no reboot pending this run.
 
 **Revert** is only ever run by a person, never by `run`:
 
@@ -82,9 +88,11 @@ Connections are listed in the top-level `hypervisors` list; a host names its gue
 
 - **Proxmox VE** (`proxmox`): snapshots, backups and container restarts over the API, with
   the server certificate pinned by its SHA-256 fingerprint. Besides its fakes it has an
-  opt-in lab suite (`tests/lab`, skipped unless configured) that runs against a Proxmox lab:
-  snapshot, backup, prune and revert (`test_net_lab.py`), a container restart and a VM
-  reboot onto the newest kernel (`test_reboot_lab.py`).
+  opt-in lab suite (`tests/lab`, skipped unless configured). Verified on a real Proxmox
+  node: a snapshot and its prune; a backup to a directory storage, found by its notes, and
+  its prune; `revert apply`; an LXC container restart; a VM kernel reboot (`reboot_host`).
+  **Not** verified on a real node: backups to Proxmox Backup Server, and the GRUB fallback
+  after a failed verify (unit tests only).
 - **VMware ESXi / vCenter** (`vmware`, guest `vm` = the VM's `instanceUuid`):
   **experimental: tested against fakes only; there is no VMware lab.** Snapshots only.
 - **Hyper-V** (`hyperv`, guest `vm` = the VM's `VMId`, reached over OpenSSH with PowerShell):
@@ -138,7 +146,12 @@ deleted library.
   run is skipped, and a group with a member that is held or waits for a person does not
   reboot this run. Each host's turn reads the kill switch, the breaker, its holds and its
   reboot window again (a window that closed meanwhile waits for its next opening), and a
-  host that was rebooted since it was planned is not rebooted again.
+  host that was rebooted since it was planned is not rebooted again: a VM is seen by its
+  boot id or the ledger, a container only by a restart the ledger recorded (a container
+  shares its node's boot id, so a restart by hand is not seen). A host's turn also waits
+  while another member of its group is held or is being rebooted (also by `autohotfix
+  reboot`). Before installing anything the reboot checks that every package's rollback
+  copy is still on the host.
 - **The reboot.** The safety net; the pending reboot packages installed at their exact
   versions (a failed install is rolled back and nothing reboots); `systemctl reboot`; up
   to 900 s for the host to come back with a new boot id; then a check that the expected
@@ -163,7 +176,8 @@ autohotfix reboot --config-dir C --state S --keys-dir K --known-hosts F --secret
   --host web1 --by alice --reason "kernel security fix"
 ```
 
-It runs the same checks for that one host, outside of groups, and also works for hosts
+It runs the same checks for that one host, outside of the group queue (but not while
+another member of its group is held or being rebooted), and also works for hosts
 with `reboot: "ask"` (`"never"` is refused). Outside the reboot window it refuses unless
 `--outside-window` is given; who, why and `--outside-window` are recorded with the change.
 Exit 0 when the reboot passed every check, 1 when it failed after it started, 2 when

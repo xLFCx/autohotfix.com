@@ -118,5 +118,28 @@ def test_ack_closes_a_lost_safety_net_row(env, capsys):  # noqa: F811
         s.ledger_append("safety_net_lost", "web1", {"host": "web1", "tag": "t7", "ref": "x"})
     finally:
         s.close()
-    assert _cmd(env, capsys, "needs-human", "ack", "--host", "web1", "--tag", "t7", *WHO)[0] == 0
+    code, out, _ = _cmd(env, capsys, "needs-human", "ack", "--host", "web1", "--tag", "t7", *WHO)
+    assert code == 0
     assert _kinds(env)[-1] == "needs_human_ack"
+    # the output says the ack closes more than the lost row: any open needs-human of the tag
+    note = json.loads(out)["note"]
+    assert "safety_net_lost" in note and "any open needs-human result of tag t7" in note
+
+
+def test_ack_releases_a_host_parked_by_a_backup_found_nowhere(env, capsys):  # noqa: F811
+    """ruling U: a host whose last backup net was incomplete-pruned with found 0 refuses
+    backups until `needs-human ack` of that tag; the ack is accepted and says so."""
+    s = Store(env.state)
+    try:
+        s.ledger_append("safety_net", "web1", {"host": "web1", "tag": "t8", "kind": "backup",
+                                               "ref": "notes:autohotfix t8", "where": "pbs1"})  # fmt: skip
+        s.ledger_append("safety_net_pruned", "web1", {"host": "web1", "tag": "t8",
+                                                      "kind": "backup", "reason": "incomplete",
+                                                      "found": 0})  # fmt: skip
+    finally:
+        s.close()
+    code, out, _ = _cmd(env, capsys, "needs-human", "ack", "--host", "web1", "--tag", "t8", *WHO)
+    assert code == 0 and "backup" in json.loads(out)["note"]
+    assert _kinds(env)[-1] == "needs_human_ack"
+    code, _, err = _cmd(env, capsys, "needs-human", "ack", "--host", "web1", "--tag", "t9", *WHO)
+    assert code == 2 and "no open needs-human" in err

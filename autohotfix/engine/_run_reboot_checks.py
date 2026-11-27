@@ -11,8 +11,10 @@ would reboot. Unreadable: raises (the caller starts nothing).
 person may reboot the host meanwhile (`autohotfix reboot`, or by hand). Under the turn's lock
 the planned need is refused (did_not_run "rebooted since it was planned") when a
 `change_reboot` / `change_restart_ct` row for the host was recorded after the need was
-planned, or when the boot id now differs from the one it was planned on. A read that fails
-is did_not_run.
+planned (one whose outcome is did_not_run sent nothing and does not count), or when the boot
+id now differs from the one it was planned on. A read that fails is did_not_run. A container
+shares its node's boot id: a container restarted by hand is NOT seen, only one recorded in
+the ledger.
 """
 
 from __future__ import annotations
@@ -63,7 +65,9 @@ def fresh_need(ctx, store: Store, need: RebootNeed):
                               "or ledger position (ruling R)")  # fmt: skip
         try:
             later = [r for r in store.ledger(need.host)
-                     if r.id > need.ledger_id and r.kind in KINDS.values()]  # fmt: skip
+                     if r.id > need.ledger_id and r.kind in KINDS.values()
+                     and not (isinstance(r.payload, dict)
+                              and r.payload.get("outcome") == "did_not_run")]  # fmt: skip
         except Exception as e:  # noqa: BLE001 - cannot prove no reboot happened
             return reboot_row(need.host, "did_not_run", f"cannot read the ledger: {_exc(e)}")
         if later:

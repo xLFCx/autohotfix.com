@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The container restart change (autohotfix/reboot/container.py, decision 0049 rule 9):
-API restart of a Proxmox LXC guest, wait for a changed init start time, settle, verify the
+API restart of a Proxmox LXC guest, wait for a changed /proc/1 time (%Z), settle, verify the
 units. One ordered script for the runner, the seams and the backend (Task 13's `Rig`): an
 unexpected call, or one out of order, fails the test. Nothing contacts a host."""
 
@@ -81,7 +81,7 @@ def test_constants():
 
 
 def test_restart_calls_backend_and_waits_new_init():
-    """decision 0049 rule 9: net, API restart, then poll the init start time until it
+    """decision 0049 rule 9: net, API restart, then poll the /proc/1 time (%Z) until it
     changes (the old value keeps waiting; unreachable too), settle, verify: passed."""
     r = Rig([_ident("1000"), ("restart_ct", None), _ident("1000"),
              ("run", (IDENTITY_ARGV, TargetUnreachable("web1", "closed"))), _ident("2000"),
@@ -142,7 +142,7 @@ def test_task_failure_after_start_is_failed():
 
 
 def test_never_returns_holds():
-    """decision 0049 rule 9 and rule 8: no changed init start time within 900 s is failed,
+    """decision 0049 rule 9 and rule 8: no changed /proc/1 time (%Z) within 900 s is failed,
     all_checks_ran false, a hold, and the reason names the real snapshot ref."""
     waits = [_ident("1000") if i % 2 else ("run", (IDENTITY_ARGV, TargetUnreachable("w", "x")))
              for i in range(int(UP_TIMEOUT_S / POLL_S))]  # fmt: skip

@@ -377,16 +377,17 @@ def test_delete_and_revert_paths():
     r = routes(cfg=LXC_CFG, gtype="lxc", vmid=102)
     r[("GET", base + "/snapshot")] = [{"name": SNAP}, {"name": "current"}]
     r[("DELETE", base + "/snapshot/" + SNAP)] = UPID
+    r[("GET", B + "/tasks")] = []
     r[("GET", base + "/status/current")] = {"status": "running"}
     r[("POST", base + "/snapshot/" + SNAP + "/rollback")] = UPID
     r[("POST", base + "/status/start")] = UPID
     h = hv(vmid=102, gtype="lxc")
     b, a = be(r)
     snap = {"kind": "snapshot", "ref": SNAP, "where": "pve1"}
-    b.delete(h, snap, nosleep, clk())
+    assert b.delete(h, snap, nosleep, clk()) == 1  # ruling T: how many it removed
     assert a.paths("DELETE") == [base + "/snapshot/" + SNAP]
     r[("GET", base + "/snapshot")] = [{"name": "current"}]  # already gone: no DELETE
-    b.delete(h, snap, nosleep, clk())
+    assert b.delete(h, snap, nosleep, clk()) == 0
     assert len(a.paths("DELETE")) == 1
     b.revert(h, snap, nosleep, clk())
     assert base + "/status/start" in a.paths("POST")  # lxc was running: started after rollback
@@ -404,6 +405,25 @@ def test_delete_and_revert_paths():
     r2[("GET", q + "/status/current")] = {"status": "weird"}
     with pytest.raises(HvFailed, match="unreadable guest status"):
         b2.revert(hv(), snap, nosleep, clk())
+
+
+def test_snapshot_delete_refused_while_a_task_of_the_guest_is_active():
+    """ruling T (decision 0048 rule 5): a snapshot take may still be running: the delete is
+    refused (HvFailed: did_not_run, retried) while any active task of the vmid is listed;
+    nothing is read or deleted after that answer."""
+    q = B + "/qemu/101"
+    r = routes()
+    r[("GET", B + "/tasks")] = [{"upid": UPID, "type": "qmsnapshot", "id": "101"}]
+    r[("GET", q + "/snapshot")] = [{"name": "current"}]
+    b, a = be(r)
+    snap = {"kind": "snapshot", "ref": SNAP, "where": "pve1"}
+    with pytest.raises(HvFailed, match="still running"):
+        b.delete(hv(), snap, nosleep, clk())
+    assert a.paths("DELETE") == [] and q + "/snapshot" not in a.paths("GET")
+    (call,) = [c for c in a.calls if c[1] == B + "/tasks"]
+    assert call[2] == {"source": "active", "vmid": 101}
+    r[("GET", B + "/tasks")] = []
+    assert b.delete(hv(), snap, nosleep, clk()) == 0
 
 
 def test_delete_revert_refuse_bad_refs_before_any_call():
@@ -431,6 +451,7 @@ def test_failed_delete_and_revert_tasks_raise():
     bad = {"status": "stopped", "exitstatus": "ERROR: x"}
     r[("GET", q + "/snapshot")] = [{"name": SNAP}]
     r[("DELETE", q + "/snapshot/" + SNAP)] = UPID
+    r[("GET", B + "/tasks")] = []
     r[("GET", q + "/status/current")] = {"status": "stopped"}
     r[("POST", q + "/snapshot/" + SNAP + "/rollback")] = UPID
     r[("GET", TASK)] = bad
@@ -448,11 +469,11 @@ def test_backup_delete_by_volid_is_idempotent():
     r[("GET", c)] = []
     b, a = be(r)
     pay = {"kind": "backup", "ref": PBS_VOL, "where": "pbs1"}
-    b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert b.delete(hv(pre="backup"), pay, nosleep, clk()) == 0
     assert a.paths("DELETE") == []
     r[("GET", c)] = [{"volid": PBS_VOL, "vmid": 101}]
     r[("DELETE", pve_path("nodes", "pve1", "storage", "pbs1", "content", PBS_VOL))] = None
-    b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert b.delete(hv(pre="backup"), pay, nosleep, clk()) == 1
     assert len(a.paths("DELETE")) == 1
 
 
@@ -473,10 +494,10 @@ def test_prune_of_incomplete_backup_waits_for_task_then_deletes_matches():
         b.delete(hv(pre="backup"), pay, nosleep, clk())
     assert a.paths("DELETE") == []
     r[("GET", tasks)] = []
-    b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert b.delete(hv(pre="backup"), pay, nosleep, clk()) == 1
     assert a.paths("DELETE") == [pve_path("nodes", "pve1", "storage", "pbs1", "content", PBS_VOL)]
     r[("GET", c)] = []  # zero matches: no-op
-    b.delete(hv(pre="backup"), pay, nosleep, clk())
+    assert b.delete(hv(pre="backup"), pay, nosleep, clk()) == 0
     assert len(a.paths("DELETE")) == 1
 
 

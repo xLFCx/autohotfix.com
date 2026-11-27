@@ -26,7 +26,9 @@ ended otherwise, the host is held or has an open needs-human, or no result row e
 is kept silently while it is younger than the retention period.
 
 The apt rollback copies in `DEB_CACHE` older than the retention period are deleted (`debs`)
-on a host with no open hold and no open needs-human. Prune never reverts anything.
+on a host with no open hold, no open needs-human and no reboot need this run (ruling S:
+`keep_debs`, the reboot phase installs from them after the host pass). Prune never reverts
+anything.
 """
 
 from __future__ import annotations
@@ -70,10 +72,9 @@ def _read(rows: list[LedgerRow]) -> _Ledger:
     led = _Ledger()
     for r in rows:
         p = r.payload if isinstance(r.payload, dict) else {}
-        tag = p.get("tag")
+        tag, led.at[id(p)] = p.get("tag"), r.at
         if r.kind == SAFETY_NET:
             led.nets.append(p)
-            led.at[id(p)] = r.at
         elif r.kind == SAFETY_NET_INTENT:
             led.intents.append(p)
         elif r.kind == PRUNED:
@@ -92,7 +93,7 @@ def _read(rows: list[LedgerRow]) -> _Ledger:
 def _hint(host: Host, p: dict) -> str:
     ref = p.get("ref")
     if p.get("kind") == "snapshot":
-        return f"to undo the change: `autohotfix revert apply --host {host.id} --snapshot {ref}`"
+        return f"to undo the change: `autohotfix revert show --host {host.id} --snapshot {ref}`"
     return f"to undo the change, restore {ref} from Proxmox by hand"
 
 
@@ -174,7 +175,7 @@ def _lost_row(host, led: _Ledger, p: dict, fp) -> tuple[bool, RowPlan | None]:
 
 
 def _plan(host, led: _Ledger, hold, nh, now: datetime, hours: int, fp):
-    todo: list[tuple[dict, str]] = []
+    todo: list[tuple[dict, str, str]] = []  # (payload, reason, its row's `at`)
     rows: list[RowPlan] = []
     for p, orphan in [*((p, False) for p in led.nets), *((p, True) for p in _orphans(led))]:
         key = (p.get("tag"), p.get("ref"))
@@ -197,13 +198,13 @@ def _plan(host, led: _Ledger, hold, nh, now: datetime, hours: int, fp):
             if bad := _unreadable(p, False):
                 rows.append(row(host, str(p.get("ref")), "needs_you", bad))
             else:
-                todo.append((p, "incomplete"))
+                todo.append((p, "incomplete", led.at.get(id(p), "")))
             continue
         got = _decide(host, led, p, nh, now, hours)
         if got is None:
             continue
         if got[0] == "delete":
-            todo.append((p, got[1]))
+            todo.append((p, got[1], led.at.get(id(p), "")))
         else:
             rows.append(row(host, str(p.get("ref")), "needs_you", got[1]))
     return todo, rows
@@ -219,9 +220,11 @@ def _orphans(led: _Ledger) -> list[dict]:
     return list(out.values())
 
 
-def prune_host(ctx, cfg: Config, host: Host, runner, store: Store, now: datetime):
-    """Prune the host's nets and rollback copies; rows only for nets kept with a reason and
-    for deletes that did not complete. Never raises."""
+def prune_host(ctx, cfg: Config, host: Host, runner, store: Store, now: datetime,
+               keep_debs: bool = False):  # fmt: skip
+    """Prune the host's nets and rollback copies (not the copies when `keep_debs`: the host
+    has a reboot need this run); rows only for nets kept with a reason and for deletes that
+    did not complete. Never raises."""
     try:
         led = _read(store.ledger(host.id))
         hold = open_holds(store).get(host.id)
@@ -231,10 +234,10 @@ def prune_host(ctx, cfg: Config, host: Host, runner, store: Store, now: datetime
     hours = cfg.global_.snapshot_retention_h
     try:
         todo, rows = _plan(host, led, hold, nh, now, hours, fingerprint(cfg, host))
-        rows += remove(ctx, cfg, host, runner, store, todo)
+        rows += remove(ctx, cfg, host, runner, store, todo, now)
     except Exception as e:  # noqa: BLE001
         return [row(host, "", "did_not_run", f"prune: unexpected error: {_exc(e)}")]
-    if hold is None and not nh:
+    if hold is None and not nh and not keep_debs:
         try:
             bad = ctx.prune.debs(runner, hours)
         except Exception as e:  # noqa: BLE001

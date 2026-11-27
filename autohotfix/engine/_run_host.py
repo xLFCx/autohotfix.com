@@ -133,7 +133,8 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
     check_stops(store, cfg, ctx.now(), st, f"before prune on {host.id}")
     if st.stop is not None:  # kill switch or breaker (read again): prune deletes nothing
         return plan.rows + done + [host_row(host.id, *st.stop)]
-    return plan.rows + done + prune_host(ctx, cfg, host, runner, store, ctx.now())
+    keep_debs = host.id in st.reboot_needs  # ruling S: the reboot phase installs from them
+    return plan.rows + done + prune_host(ctx, cfg, host, runner, store, ctx.now(), keep_debs)
 
 
 def _place(store: Store, host: Host, plan: HostPlan, now: datetime) -> list[RowPlan]:

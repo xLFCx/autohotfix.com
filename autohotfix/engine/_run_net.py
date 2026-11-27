@@ -29,6 +29,7 @@ from typing import NoReturn
 from autohotfix.apt.apply import WriteRefused
 from autohotfix.config.access import hypervisor_for
 from autohotfix.config.model import Config, Host, Hypervisor, HypervisorConn
+from autohotfix.engine._run_net_block import backup_refusal
 from autohotfix.engine.schedule import Status
 from autohotfix.hypervisor.base import Backend, GuestMismatch, HvFailed, NetFailed, NetTaken
 from autohotfix.hypervisor.factory import backend_for
@@ -96,16 +97,22 @@ def _plan(ctx, cfg: Config, host: Host, runner) -> HostNet | tuple[Status, str]:
     return HostNet(hv, conn, backend, macs, plan)
 
 
-def net_plan_for(ctx, cfg: Config, host: Host, runner, hp) -> NetPlan | tuple[Status, str]:
+def net_plan_for(ctx, cfg: Config, host: Host, runner, hp, store: Store | None = None
+                 ) -> NetPlan | tuple[Status, str]:  # fmt: skip
     """The host's net plan, or (status, why) when it cannot be planned. Computed once per
-    host pass and cached on `hp.net` (the HostPlan). Never raises."""
+    host pass and cached on `hp.net` (the HostPlan). With `store`, a backup plan is refused
+    while the host's last backup was not found again (ruling U). Never raises."""
     if hp.net is None:
         try:
             hp.net = _plan(ctx, cfg, host, runner)
         except Exception as e:  # noqa: BLE001 - a read that did not complete: did_not_run
             hp.net = ("did_not_run", f"safety net plan failed: {_exc(e)}")
     got = hp.net
-    return got.plan if isinstance(got, HostNet) else got
+    if not isinstance(got, HostNet):
+        return got
+    if got.plan.kind == "backup" and store is not None and (bad := backup_refusal(store, host.id)):
+        return bad
+    return got.plan
 
 
 def _guest(hv: Hypervisor) -> str:
@@ -153,6 +160,8 @@ def take_and_record(ctx, store: Store, host: Host, hp, tag: str) -> NetTaken | N
     kind = net.plan.kind
     if _has_net(store, host, tag):  # ruling D: at most one net (or intent) per change tag
         raise WriteRefused(f"change {tag} already has a safety net (decision 0048)")
+    if kind == "backup" and (bad := backup_refusal(store, host.id)):  # ruling U
+        raise WriteRefused(bad[1])
     now = ctx.now()  # one time for the snapshot name, the intent and the take
 
     def on_intent(predicted: NetTaken) -> None:

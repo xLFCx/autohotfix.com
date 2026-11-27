@@ -161,3 +161,33 @@ def test_reboot_cmd_nothing_to_do_is_refused(mk, capsys):
     e.rig.fns = lambda **k: Rig.fns(e.rig, facts=calm)
     assert cli.main(_argv(e)) == 2
     assert e.rig.calls == [] and "nothing asks for a reboot" in _out(capsys)["row"]["why"]
+
+
+@pytest.mark.parametrize("how", ["held", "in_flight"])
+def test_reboot_cmd_refuses_while_a_group_member_is_busy(mk, capsys, how):
+    """ruling V (decisions 0026, 0031): under the target's lock, another member of its reboot
+    group with an open hold, or with a change in flight (a `change_started` no result
+    follows, e.g. the phase rebooting it now), refuses the turn: exit 2, nothing sent."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101, "g"), _hostdoc("web2", 102, "g")]))
+    if how == "held":
+        e.append(HOLD, "web2", {"host": "web2", "tag": "t1", "reason": "verify first"})
+    else:
+        e.append("change_started", "web2", {"host": "web2", "tag": "reboot-x-1",
+                                            "tree": "reboot", "lane": "reboot"})  # fmt: skip
+    assert cli.main(_argv(e)) == 2
+    out = _out(capsys)
+    assert e.rig.calls == [] and [r.host_id for r in e.rows("change_started")] == (
+        ["web2"] if how == "in_flight" else [])  # fmt: skip
+    assert out["row"]["status"] == "queued" and "group g busy: web2" in out["row"]["why"]
+
+
+def test_reboot_cmd_other_groups_and_finished_members_do_not_block(mk, capsys):
+    """ruling V: a hold in ANOTHER group, or a member whose change finished, does not."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101, "g"), _hostdoc("web2", 102, "g"),
+                    _hostdoc("web3", 103, "h")]))  # fmt: skip
+    e.append(HOLD, "web3", {"host": "web3", "tag": "t1", "reason": "verify first"})
+    e.append("change_started", "web2", {"host": "web2", "tag": "reboot-x-1", "tree": "reboot"})
+    e.append("change_reboot", "web2", {"outcome": "passed", "all_checks_ran": True,
+                                       "mode": "apply", "tag": "reboot-x-1", "tree": "reboot"})  # fmt: skip
+    assert cli.main(_argv(e)) == 0
+    assert [c[0] for c in e.rig.calls] == ["web1"]

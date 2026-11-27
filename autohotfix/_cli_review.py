@@ -19,6 +19,7 @@ from pathlib import Path
 from autohotfix._cli_args import one_line
 from autohotfix._cli_controls import _flag_json, host_id
 from autohotfix.config.write import load_live
+from autohotfix.engine._run_net_block import backup_block
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.state import needs_human as nh
 from autohotfix.state.store import Store
@@ -62,14 +63,25 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime) -> tuple[int, obj
         open_ = nh.open_needs_human(store)
         if a.action == "list":
             return 0, [asdict(n) for n in open_]
+        rows = store.ledger(a.host)
         lost = any(  # 0048 ruling J: an ack also closes a lost safety net's row
-            r.kind == "safety_net_lost" and r.payload.get("tag") == a.tag
-            for r in store.ledger(a.host)
+            r.kind == "safety_net_lost" and r.payload.get("tag") == a.tag for r in rows
         )
-        if not lost and not any(n.host == a.host and n.tag == a.tag for n in open_):
+        parked = (b := backup_block(rows)) is not None and b[0] == a.tag  # 0048 ruling U
+        if not (lost or parked) and not any(n.host == a.host and n.tag == a.tag for n in open_):
             return 2, f"no open needs-human result for host {a.host!r} tag {a.tag!r}"
         store.ledger_append(nh.ACK, a.host, {"tag": a.tag, "by": a.by, "reason": a.reason})
-        return 0, {"acked": a.tag, "host": a.host}
+        out: dict = {"acked": a.tag, "host": a.host}
+        notes = []
+        if lost:
+            notes.append(f"closes the safety_net_lost row of tag {a.tag} and also any open "
+                         f"needs-human result of tag {a.tag}")  # fmt: skip
+        if parked:
+            notes.append(f"backup nets are taken again on {a.host} (the backup of tag {a.tag} "
+                         f"was not found on storage {b[1]})")  # fmt: skip
+        if notes:
+            out["note"] = "; ".join(notes)
+        return 0, out
     flag = nh.breaker(store, load_live(a.config_dir)[1], now)
     if a.action == "status":
         return 0, _flag_json(flag)

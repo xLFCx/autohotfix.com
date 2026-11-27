@@ -16,6 +16,7 @@ from autohotfix.apt.rollback import rollback_apt
 from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.pickup.probe import UnitState, probe_unit
 from autohotfix.pickup.run import PickupResult, run_pickup
+from autohotfix.reboot.copies import missing_copy
 from autohotfix.reboot.facts import BootFacts, boot_facts
 from autohotfix.reboot.grub_read import GrubView, read_grub
 from autohotfix.reboot.selfguard import local_machine_id
@@ -46,3 +47,4 @@ class RebootFns:
     change: Callable = _reboot_host
     restart_ct: Callable = _restart_container
     machine_id: Callable[[], str] = local_machine_id
+    copies: Callable[..., str | None] = missing_copy  # ruling S: the rollback copies exist

@@ -448,3 +448,96 @@ def test_take_returns_the_recorded_net(tmp_path):
         assert take_and_record(ctx, store, none, hp, "run-1-2-4") is None
     finally:
         store.close()
+
+
+BTAG = "run-20261123120000-1-1"
+
+
+class BackupBackend(FakeBackend):
+    """A guest whose backup storage has room: the real plan_net plans a backup."""
+
+    def guest(self, hv):
+        g = super().guest(hv)
+        cap = Capacity("pbs1", 100 * GIB, 2 * GIB, True, "")
+        return GuestFacts(g.ref, g.where, g.running, g.macs, g.capacity, cap)
+
+
+def _lost_backup(env, *, found=0, reason="incomplete", tag=BTAG):
+    """A backup net whose prune found nothing: its notes never came back on the storage."""
+    p = {"host": "web1", "tag": tag, "kind": "backup", "ref": f"notes:autohotfix {tag}",
+         "where": "pbs1", "backend": "proxmox", "conn": "lab", "guest": "101",
+         "incomplete": True}  # fmt: skip
+    env.append(SAFETY_NET_INTENT, "web1", p)
+    env.append(SAFETY_NET, "web1", p)
+    env.append("safety_net_pruned", "web1", {"host": "web1", "tag": tag, "kind": "backup",
+                                             "ref": p["ref"], "reason": reason,
+                                             "found": found})  # fmt: skip
+
+
+def test_backup_whose_notes_never_came_back_refuses_further_backups(mk):
+    """ruling U (decision 0048): the host's last backup net was pruned as incomplete with
+    found 0 (its notes did not come back on the storage, so prune could not find it): the
+    next backup plan is needs_you, nothing is taken, until a person acks that tag."""
+    env = mk(_apt_doc(hv="backup"))
+    _lost_backup(env)
+    apt, hv = NetApt([_risky("examplesvc")]), Hv(BackupBackend())
+    r = _row(_run(env, apt, hv), "examplesvc")
+    assert r.status == "needs_you", r.why
+    assert "backup notes did not come back on storage pbs1; check the storage or use " \
+        "pre_risky: snapshot" in r.why  # fmt: skip
+    assert f"autohotfix needs-human ack --host web1 --tag {BTAG}" in r.why
+    assert hv.backend.takes == [] and apt.applied == []
+    env2 = mk(_apt_doc(hv="backup"))  # the same ledger, then the ack (a new env: apt cadence)
+    _lost_backup(env2)
+    env2.append("needs_human_ack", "web1", {"tag": BTAG, "by": "op", "reason": "storage ok"})
+    apt2, hv2 = NetApt([_risky("examplesvc")]), Hv(BackupBackend())
+    r2 = _row(_run(env2, apt2, hv2), "examplesvc")
+    assert r2.status == "apply_in_window" and [k for k, *_ in hv2.backend.takes] == ["backup"]
+
+
+@pytest.mark.parametrize(("found", "reason"), [(1, "incomplete"), (0, "retention")])
+def test_a_backup_found_by_prune_does_not_refuse(mk, found, reason):
+    """ruling U: only an incomplete prune that found NOTHING parks the host."""
+    env = mk(_apt_doc(hv="backup"))
+    _lost_backup(env, found=found, reason=reason)
+    apt, hv = NetApt([_risky("examplesvc")]), Hv(BackupBackend())
+    assert _row(_run(env, apt, hv), "examplesvc").status == "apply_in_window"
+
+
+def test_take_refuses_a_backup_after_one_whose_notes_never_came_back(tmp_path):
+    """ruling U: the take checks again (the reboot turn plans, then takes)."""
+    from autohotfix.config import load_live
+
+    env = Env(tmp_path, _apt_doc(hv="backup"))
+    _, cfg = load_live(env.cfg)
+    host = cfg.hosts[0]
+    hp = HostPlan()
+    hp.net = HostNet(host.hypervisor, cfg.hypervisors[0], BackupBackend(), frozenset({MAC}),
+                     NetPlan("backup", True, ""))  # fmt: skip
+    _lost_backup(env)
+    s = env.store()
+    try:
+        with pytest.raises(WriteRefused, match="backup notes did not come back"):
+            take_and_record(SimpleNamespace(), s, host, hp, "run-20261124120000-1-1")
+    finally:
+        s.close()
+    assert hp.net.backend.takes == []
+
+
+def test_reboot_turn_net_plan_refuses_a_backup_too(tmp_path):
+    """ruling U: the reboot turn's net plan reads the same refusal (the store is passed)."""
+    from autohotfix.config import load_live
+    from autohotfix.engine._run_reboot_net import TurnNet, plan_turn_net
+
+    env = Env(tmp_path, _apt_doc(hv="backup"))
+    _, cfg = load_live(env.cfg)
+    _lost_backup(env)
+    ctx = SimpleNamespace(secrets_dir=tmp_path / "s", known_hosts=tmp_path / "kh",
+                          net=Hv(BackupBackend()).fns())  # fmt: skip
+    s = env.store()
+    try:
+        got = plan_turn_net(ctx, cfg, cfg.hosts[0], object(), TurnNet(), s)
+        assert plan_turn_net(ctx, cfg, cfg.hosts[0], object(), TurnNet()) is None  # control
+    finally:
+        s.close()
+    assert got[0] == "needs_you" and "backup notes did not come back on storage pbs1" in got[1]

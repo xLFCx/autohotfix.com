@@ -30,6 +30,7 @@ from autohotfix.hypervisor.plan import need_snapshot
 
 READ_S, CHECKPOINT_S, REMOVE_S, RESTORE_S = 120, 600, 600, 900
 PASSTHROUGH = "VM has passthrough disks that a checkpoint does not cover"
+NO_DISKS = "VM reports no disks: a checkpoint would cover nothing"
 _GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
 # VMState values whose checkpoint list can be trusted. "Other" and every *Critical state (the
@@ -83,7 +84,8 @@ def _where(reply: dict) -> str:
 def _capacity(g: dict, where: str) -> tuple[Capacity, ...]:
     """One entry per distinct VHD volume (the .avhdx grows beside its parent), need from the
     disks' virtual sizes; plus the SnapshotFileLocation volume at the 2 GiB floor unless it is
-    one of those volumes. A passthrough disk adds an entry that is never ok."""
+    one of those volumes. A passthrough disk, or no disk at all, adds an entry that is never
+    ok."""
     vols: dict[str, list] = {}  # volume id -> [label, free, total bytes]
     passthrough = False
     for d in _get(g, "disks", list, "disk list"):
@@ -109,6 +111,8 @@ def _capacity(g: dict, where: str) -> tuple[Capacity, ...]:
         caps.append(Capacity(where, free, need_snapshot(0), True, ""))
     if passthrough:
         caps.append(Capacity("passthrough disk", 0, need_snapshot(0), False, PASSTHROUGH))
+    elif not vols:  # the snapshot volume alone would pass plan_net's "no disks" check
+        caps.append(Capacity("no disks", 0, need_snapshot(0), False, NO_DISKS))
     return tuple(caps)
 
 
@@ -184,7 +188,7 @@ class HypervBackend:
             raise NetFailed(f"checkpoint {name} is listed {count} times after the request", taken)
         return NetTaken("snapshot", name, where, False)
 
-    def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
+    def delete(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> int:
         ref = _payload(payload, "delete")
         uuid = vm_id(hv)
         try:
@@ -194,10 +198,11 @@ class HypervBackend:
         if names.count(ref) > 1:
             raise HvFailed(f"hyper-v lists more than one checkpoint named {ref}; refusing")
         if ref not in names:
-            return  # already gone: a retried prune must not fail forever
+            return 0  # already gone: a retried prune must not fail forever
         reply = self._r.call("remove", {"vm": uuid, "name": ref}, REMOVE_S)
         if _get(_found(reply, uuid), "removed", int, "remove count") != 1:
             raise HvFailed(f"hyper-v did not remove checkpoint {ref}")
+        return 1
 
     def revert(self, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
         ref = _payload(payload, "revert")

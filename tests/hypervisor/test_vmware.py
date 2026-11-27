@@ -205,12 +205,12 @@ def test_create_remove_revert_snapshot_tasks():
     assert f.methods()[-1] == "Logout"
 
     b, f = be(objs={"42": fixture("snapshot_tree.xml")})
-    b.delete(hv(), SNAP, nosleep, clock)
+    assert b.delete(hv(), SNAP, nosleep, clock) == 1  # ruling T: how many it removed
     i = f.methods().index("RemoveSnapshot_Task")
     assert f.calls[i]["this"] == ("VirtualMachineSnapshot", "42-snapshot-2")
     assert f.arg(i, "removeChildren") == "false"
     b, f = be(objs={"42": conn()})  # connected, no `snapshot` property: already gone
-    b.delete(hv(), SNAP, nosleep, clock)
+    assert b.delete(hv(), SNAP, nosleep, clock) == 0
     assert "RemoveSnapshot_Task" not in f.methods()
 
     tree = fixture("snapshot_tree.xml")

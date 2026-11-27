@@ -14,16 +14,23 @@
   passes carry the `needs_you` row and do not call the backend for that net again while the
   fingerprint is the same (ruling J: a changed fingerprint gets one new attempt, and a later
   `needs_human_ack` of the tag closes the row; both read in `_run_prune`).
-- `safety_net_pruned` is written only after `delete` returned (a no-op when already absent).
-  Any other failure is `did_not_run`: nothing is recorded and the next pass retries.
+- `delete` returns how many objects it removed (0: already absent); `safety_net_pruned`
+  records it as `found` (ruling U), and only after `delete` returned. Ruling T: an incomplete
+  net that is not there may still be being created by its take: did_not_run (retried), until
+  its row is older than that backend's take timeout + 15 min (`settled`). Proxmox refuses the
+  delete while a task of the guest is active. Any other failure is `did_not_run`: nothing is
+  recorded and the next pass retries.
 """
 
 from __future__ import annotations
+
+from datetime import UTC, datetime
 
 from autohotfix.config.access import hypervisor_for
 from autohotfix.config.model import Config, Host
 from autohotfix.engine._run_net import NO_SECRETS, _guest
 from autohotfix.engine.schedule import RowPlan, Status
+from autohotfix.hypervisor import _proxmox_backup, hyperv, proxmox, vmware
 from autohotfix.hypervisor.base import GuestMismatch, HvFailed
 from autohotfix.hypervisor.plan import identity_problem
 from autohotfix.hypervisor.secret import SecretProblem
@@ -32,10 +39,30 @@ from autohotfix.state.store import Store
 PRUNED = "safety_net_pruned"
 LOST = "safety_net_lost"
 TREE = "safety net"
+# Ruling T: the longest a take of (backend, kind) can still be creating its net.
+TAKE_S = {
+    ("proxmox", "snapshot"): proxmox.SNAPSHOT_S,
+    ("proxmox", "backup"): _proxmox_backup.BACKUP_S,
+    ("vmware", "snapshot"): vmware.CREATE_S,
+    ("hyperv", "snapshot"): hyperv.CHECKPOINT_S,
+}
+GRACE_S = 15 * 60
 
 
 def _exc(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"[:300]
+
+
+def settled(p: dict, at: str, now: datetime) -> bool:
+    """Ruling T: True once no take of this net can still be running (its row is older than the
+    backend's take timeout + GRACE_S). An unreadable time is never settled."""
+    limit = TAKE_S.get((p.get("backend"), p.get("kind")), max(TAKE_S.values())) + GRACE_S
+    try:
+        t = datetime.fromisoformat(at)
+    except (TypeError, ValueError):
+        return False
+    t = t.replace(tzinfo=UTC) if t.tzinfo is None else t
+    return (now - t).total_seconds() >= limit
 
 
 def row(host: Host, ref: str, status: Status, why: str) -> RowPlan:
@@ -127,7 +154,8 @@ def _lose(store: Store, cfg: Config, host: Host, p: dict, why: str) -> RowPlan:
     return row(host, ref, "needs_you", lost_why(p))
 
 
-def _one(ctx, conn: GuestConn, store: Store, host: Host, p: dict, reason: str) -> RowPlan | None:
+def _one(ctx, conn: GuestConn, store: Store, host: Host, item, now) -> RowPlan | None:
+    p, reason, at = item
     ref = str(p.get("ref"))
     if changed := config_changed(conn.cfg, host, p):
         why = (f"config changed since the net was taken: {changed}; remove {ref} by hand "
@@ -140,28 +168,36 @@ def _one(ctx, conn: GuestConn, store: Store, host: Host, p: dict, reason: str) -
         return row(host, ref, got[0], f"safety net {ref} not removed: {got[1]}")
     hv, backend = got
     try:
-        backend.delete(hv, p, ctx.sleep, ctx.clock)
+        found = backend.delete(hv, p, ctx.sleep, ctx.clock)
     except GuestMismatch as e:
         return _lose(store, conn.cfg, host, p, e.why)
     except HvFailed as e:
         return row(host, ref, "did_not_run", f"safety net {ref} not removed: {e.why}; retried")
     except Exception as e:  # noqa: BLE001 - not removed: retried next pass
         return row(host, ref, "did_not_run", f"safety net {ref} not removed: {_exc(e)}; retried")
+    if isinstance(found, bool) or not isinstance(found, int) or found < 0:
+        why = f"safety net {ref} not removed: the backend did not say what it deleted ({found!r})"
+        return row(host, ref, "did_not_run", f"{why}; retried")
+    if found == 0 and reason == "incomplete" and not settled(p, at, now):
+        why = (f"safety net {ref} not found yet: its take may still be creating it; retried "
+               f"(decision 0048)")  # fmt: skip
+        return row(host, ref, "did_not_run", why)
     try:
         store.ledger_append(PRUNED, host.id, {
             "host": host.id, "tag": p.get("tag"), "kind": p.get("kind"), "ref": p.get("ref"),
-            "reason": reason,
+            "reason": reason, "found": found,
         })  # fmt: skip
     except Exception as e:  # noqa: BLE001 - removed; the next pass's delete is a no-op
         return row(host, ref, "did_not_run", f"safety net {ref} removed, not recorded: {_exc(e)}")
     return None
 
 
-def remove(ctx, cfg: Config, host: Host, runner, store: Store, todo) -> list[RowPlan]:
-    """Delete each (payload, reason) of `todo`; rows only for nets that were not removed."""
+def remove(ctx, cfg: Config, host: Host, runner, store: Store, todo, now) -> list[RowPlan]:
+    """Delete each (payload, reason, its row's `at`) of `todo`; rows only for nets that were
+    not removed."""
     conn = GuestConn(ctx, cfg, host, runner)
     out = []
-    for p, reason in todo:
-        if (r := _one(ctx, conn, store, host, p, reason)) is not None:
+    for item in todo:
+        if (r := _one(ctx, conn, store, host, item, now)) is not None:
             out.append(r)
     return out

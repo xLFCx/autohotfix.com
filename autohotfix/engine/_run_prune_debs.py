@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The appliance's apt rollback copies, pruned after the retention period (decision 0048
-rule 6; called by `_run_prune.prune_host` on hosts with no open hold or needs-human)."""
+rule 6; called by `_run_prune.prune_host` on hosts with no open hold, no open needs-human and
+no reboot need this run).
+
+Ruling S: a copy is aged by its ctime (`-cmin`, when it was downloaded). `apt-get download`
+sets the mtime to the mirror's Last-Modified, often months old, so `-mmin` would delete the
+copy a pass fetched for a change that has not run yet."""
 
 from __future__ import annotations
 
@@ -17,7 +22,7 @@ DEB_TREE = "rollback copies"
 
 def deb_argv(retention_h: int) -> list[str]:
     return ["find", DEB_CACHE, "-maxdepth", "1", "-type", "f", "-name", "*.deb",
-            "-mmin", f"+{retention_h * 60}", "-delete"]  # fmt: skip
+            "-cmin", f"+{retention_h * 60}", "-delete"]  # fmt: skip
 
 
 def prune_debs(runner: Runner, retention_h: int) -> str | None:

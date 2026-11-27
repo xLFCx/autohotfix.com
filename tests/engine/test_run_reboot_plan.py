@@ -283,6 +283,20 @@ def test_run_keeps_only_eligible_needs_for_the_phase(mk):
     assert seen["web1"].kind == "reboot" and seen["web1"].packages[0].up.name == "grub-pc"
 
 
+def test_run_keeps_rollback_copies_of_a_host_with_a_reboot_need(mk, monkeypatch):
+    """ruling S (decision 0048 rule 6): the host pass tells prune to keep the deb cache when
+    the host has a reboot need this run; without one it does not."""
+    from autohotfix.engine import _run_host
+
+    calls = []
+    monkeypatch.setattr(_run_host, "prune_host", lambda *a: calls.append(a[6]) or [])
+    env = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))
+    _needs(env, apt=_apt([_pkg("grub-pc")]), reboot=RebootFns(facts=_facts()))
+    env2 = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))
+    _needs(env2, apt=_apt([]), reboot=RebootFns(facts=_facts()))
+    assert calls == [True, False]
+
+
 def _hostdoc(guest="qemu", reboot="allowed", inside=False, cluster="lab", none=False):
     h = _host("web1", "192.0.2.10", [])
     if inside:

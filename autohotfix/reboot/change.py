@@ -5,11 +5,11 @@
 
 Order:
 1. Precheck, read-only, every failure `did_not_run` before any write: the boot facts, the
-   state of every unit to verify (`_verify.units_before`), and, when a new kernel will boot
-   (newest known and not running, or a kernel package pending), the previous-kernel fallback:
-   a version-specific GRUB entry for the RUNNING kernel and `next_entry` support
-   (`grub_read`). None: `needs_you` = `refused` = `NO_FALLBACK` (rule 7, ruling O), all checks
-   ran, and neither `on_write_start` nor the install happens.
+   units to verify (`_verify.units_before`), every package's rollback copy (ruling S), and,
+   when a new kernel will boot (newest known and not running, or a kernel package pending),
+   the previous-kernel fallback: a version-specific GRUB entry for the RUNNING kernel and
+   `next_entry` support (`grub_read`). None: `needs_you` = `refused` = `NO_FALLBACK` (rule
+   7, ruling O), all checks ran, and neither `on_write_start` nor the install happens.
 2. `on_write_start` (the net and `change_started`, engine side), then the exact install of
    the pending reboot_work packages as `auto` copies (ruling C; apply_apt calls the hook
    right before its first write). No packages: the hook is called here. A failed install
@@ -116,6 +116,9 @@ def reboot_host(
         c.steps.append(Step("boot facts", True, f"running {pre.running}, newest {pre.newest}"))
         before = units_before(c.fns, runner, host, need)
         c.steps.append(Step("units before", True, f"{len(before)} unit(s) probed"))
+        if bad := c.fns.copies(runner, need.packages):
+            c.steps.append(Step("rollback copies", False, bad))
+            return c.done("did_not_run", True, refused=bad)
         entry = None
         if (pre.newest is not None and pre.newest != pre.running) or _kernel_pending(need):
             entry, why = _fallback(c, pre.running)

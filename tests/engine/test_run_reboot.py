@@ -475,6 +475,26 @@ def test_reboot_recorded_between_pass_and_phase_is_not_repeated(mk, monkeypatch)
     assert "rebooted since it was planned: change_reboot" in rows["web1"].why
 
 
+def test_a_reboot_that_did_not_run_since_planning_does_not_refuse(mk, monkeypatch):
+    """ruling R: only a reboot that may have been sent counts; a `change_reboot` row recorded
+    meanwhile whose outcome is did_not_run (nothing was sent) leaves the planned need."""
+    from autohotfix.engine import _run_reboot, run
+
+    env = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    real = _run_reboot.reboot_phase
+
+    def gap(ctx, cfg, needs, store, st):
+        env.append("change_reboot", "web1", {"outcome": "did_not_run", "all_checks_ran": True,
+                                             "mode": "apply", "tag": "reboot-x-1",
+                                             "tree": "reboot"})  # fmt: skip
+        return real(ctx, cfg, needs, store, st)
+
+    monkeypatch.setattr(run, "reboot_phase", gap)
+    rig = Rig()
+    rows = _reboot_rows(_run(env, rig))
+    assert [c[0] for c in rig.calls] == ["web1"] and rows["web1"].why.endswith("passed")
+
+
 def test_changed_boot_id_at_the_turn_is_did_not_run(mk):
     """ruling R: the boot id read under the turn's lock differs from the planned one: the host
     rebooted meanwhile, so nothing is sent."""
@@ -571,3 +591,25 @@ def test_phase_error_keeps_the_rows_already_produced(mk, monkeypatch):
     assert rows["web1"].why.endswith("passed")
     assert rows["web2"].status == "refused" and "RuntimeError: boom" in rows["web2"].why
     assert rep.outcome == "failed"
+
+
+def test_member_started_after_the_phase_read_makes_the_group_busy(mk, monkeypatch):
+    """ruling V: the phase reads its group stops once, then each turn re-reads the holds
+    under its lock: a member a person started meanwhile (`autohotfix reboot`, in flight as an
+    open change_started) makes the turn `queued` "group g busy: web1"; nothing is sent."""
+    from autohotfix.engine import _run_reboot
+
+    env = _three(mk)
+    real = _run_reboot.stopped_groups
+
+    def then_start(cfg, store):
+        out = real(cfg, store)
+        env.append("change_started", "web1", {"host": "web1", "tag": "reboot-x-1",
+                                              "tree": "reboot", "lane": "reboot"})  # fmt: skip
+        return out
+
+    monkeypatch.setattr(_run_reboot, "stopped_groups", then_start)
+    rig = Rig()
+    rows = _reboot_rows(_run(env, rig))
+    assert rig.calls == []
+    assert rows["web2"].status == "queued" and "group g busy: web1" in rows["web2"].why

@@ -79,22 +79,21 @@ def _remove(api, hv, storage, vid, sleep, clock) -> None:
         raise HvFailed(f"proxmox task failed: delete backup {vid}")
 
 
-def delete_backup(api: PveApi, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> None:
+def refuse_active(api: PveApi, hv: Hypervisor, what: str, **typefilter: str) -> None:
+    """HvFailed while a task of the guest (of `typefilter`, when given) is listed as active:
+    a take that has not ended may still create the net (ruling T)."""
+    path = pve_path("nodes", hv.node, "tasks")
+    if _rows(api.get(path, source="active", vmid=hv.vmid, **typefilter), "task list"):
+        raise HvFailed(f"a {what} task of this guest is still running; retry later")
+
+
+def delete_backup(api: PveApi, hv: Hypervisor, payload: dict, sleep: Sleep, clock: Clock) -> int:
+    """How many backups were removed (0: none was there)."""
     storage = names.storage_id(payload.get("where"))
     ref = payload.get("ref")
     if isinstance(ref, str) and ref.startswith(names.NOTES_PREFIX):
         note = names.notes(ref[len(names.NOTES_PREFIX) :])
-        active = _rows(
-            api.get(
-                pve_path("nodes", hv.node, "tasks"),
-                source="active",
-                typefilter="vzdump",
-                vmid=hv.vmid,
-            ),
-            "task list",
-        )
-        if active:
-            raise HvFailed("a backup task of this guest is still running; retry later")
+        refuse_active(api, hv, "backup", typefilter="vzdump")
         wanted = [
             names.volid(r.get("volid"), storage, int(hv.vmid))
             for r in _content(api, hv, storage)
@@ -106,3 +105,4 @@ def delete_backup(api: PveApi, hv: Hypervisor, payload: dict, sleep: Sleep, cloc
         wanted = [vid] if vid in listed else []
     for vid in wanted:
         _remove(api, hv, storage, vid, sleep, clock)
+    return len(wanted)

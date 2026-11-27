@@ -6,13 +6,15 @@
 Order:
 1. Precheck, read-only, every failure `did_not_run` before any write: the backend supports
    `restart_ct` and the guest is an lxc (a person restarts anything else: needs_you), the
-   identity probe (`stat -c %Z /proc/1`, the start time of the container's init, an int),
-   and the state of every unit to verify (`units_before`).
+   identity probe (`stat -c %Z /proc/1`, an int: procfs's time of the first lookup of
+   /proc/1 in the container's procfs mount; NOT the init's start time, but in practice a
+   new value on every container restart), and the state of every unit to verify
+   (`units_before`).
 2. `on_write_start` (the net and `change_started`; it returns the NetTaken), then
    `backend.restart_container` (the API reboot and its task). `sent` is True from the moment
    the API call is made: a failure of it leaves the container in an unknown state, so it is
    failed, a host hold and a person (the net is kept; the reason names the revert command).
-3. Poll the init start time every `POLL_S` until it differs from the one before, up to
+3. Poll that value every `POLL_S` until it differs from the one before, up to
    `UP_TIMEOUT_S`. Unreachable, a probe that cannot run and the same value keep waiting. At
    the deadline: failed, all_checks_ran false, a hold, the net kept (rule 8).
 4. Settle as the reboot change does (same 900 s), then verify the units that were active
@@ -48,8 +50,9 @@ _NET_STEP = "safety net"
 
 
 def _init_time(runner: Runner) -> int:
-    """The start time of the container's init; raises ValueError (with a reason) when the
-    probe cannot run or its answer is not an int."""
+    """`stat -c %Z /proc/1`: procfs's first-lookup time of /proc/1 (not the init's start
+    time; it changes on every container restart in practice). Raises ValueError (with a
+    reason) when the probe cannot run or its answer is not an int."""
     try:
         res = runner.run(list(IDENTITY_ARGV), timeout=_PROBE_S)
     except Exception as e:
@@ -75,7 +78,7 @@ def _wait_init(runner, old: int, sleep, clock, deadline: float) -> tuple[int | N
             continue
         if now != old:
             return now, Step("back up", True, f"new init after {clock() - start:g}s")
-        last = "still the old init start time"
+        last = "still the old /proc/1 time"
     return None, Step("back up", False, f"no new init within {UP_TIMEOUT_S:g}s (last: {last})")
 
 
@@ -106,7 +109,7 @@ def restart_container(
         return c.done("did_not_run", True, refused=f"{why}; restart it by hand", needs_you=why)
     try:
         before_init = _init_time(runner)
-        c.steps.append(Step("init start time", True, str(before_init)))
+        c.steps.append(Step("init identity", True, str(before_init)))
         before = units_before(c.fns, runner, host, need)
         c.steps.append(Step("units before", True, f"{len(before)} unit(s) probed"))
     except Exception as e:  # noqa: BLE001 - nothing was sent

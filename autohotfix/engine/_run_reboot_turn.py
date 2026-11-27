@@ -6,7 +6,11 @@ write being a row and nothing sent:
 
 1. the key check and the host lock, taken again (decision 0032); a busy lock is lock_busy;
 2. the kill switch and the breaker (`check_stops`, 0025/0034), the pause and the hold
-   (`host_stop`, 0026/0033), an open needs-human on tree `reboot` (0023);
+   (`host_stop`, 0026/0033); ruling V: another member of the target's reboot group
+   (`reboot_group`, else the host id) with an open hold, which includes a change in flight
+   (a `change_started` no result follows, `state/holds.py`), is `queued` "group G busy: H",
+   so the phase and `autohotfix reboot` never reboot two members at once; an open
+   needs-human on tree `reboot` (0023);
 3. the reboot window read NOW (0029): closed is outside_window with the next start, unless a
    person passed `--outside-window` (recorded with `--by` / `--reason`);
 4. the self-guard (ruling P), before anything else touches the target: the target's machine
@@ -30,7 +34,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import UTC
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -49,8 +53,9 @@ from autohotfix.engine._run_net import take_and_record
 from autohotfix.engine._run_reboot_net import TurnNet, ct_backend, plan_turn_net
 from autohotfix.engine._run_reboot_plan import REBOOT, RebootNeed
 from autohotfix.engine.record import record_start
-from autohotfix.engine.schedule import RowPlan, Status
+from autohotfix.engine.schedule import QUEUE_RETRY, RowPlan, Status
 from autohotfix.reboot.selfguard import self_guard
+from autohotfix.state.holds import open_holds
 from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.store import Store
@@ -114,6 +119,20 @@ def host_turn(ctx, cfg: Config, host: Host, store: Store, st: RunState, need_of,
             return _not(host.id, "did_not_run", why)
 
 
+def _group_busy(cfg: Config, host: Host, store: Store, now: datetime) -> Turn | None:
+    """Ruling V: a queued Turn when another member of the host's group has an open hold (a
+    change in flight included); None when none has. Raises when the holds cannot be read."""
+    group = host.reboot_group or host.id
+    holds = open_holds(store)
+    for h in sorted(cfg.hosts, key=lambda h: h.id):
+        if h.id != host.id and (h.reboot_group or h.id) == group and h.id in holds:
+            why = (f"group {group} busy: {h.id} (held since {holds[h.id].since}: "
+                   f"{holds[h.id].reason}) (decision 0031)")  # fmt: skip
+            retry = (now + QUEUE_RETRY).astimezone(UTC).isoformat(timespec="seconds")
+            return _not(host.id, "queued", why, retry)
+    return None
+
+
 def _locked(ctx, cfg, host: Host, store: Store, st: RunState, key: Path, need_of, person):
     now = ctx.now()
     check_stops(store, cfg, now, st, f"at the reboot of {host.id}")
@@ -122,9 +141,11 @@ def _locked(ctx, cfg, host: Host, store: Store, st: RunState, key: Path, need_of
     if (stop := host_stop(store, cfg, host.id, now, st)) is not None or st.stop is not None:
         return _not(host.id, *(stop or st.stop))
     try:
+        if (busy := _group_busy(cfg, host, store, now)) is not None:
+            return busy
         nh = [n for n in open_needs_human(store) if n.host == host.id and n.tree == REBOOT]
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is open: no more writes
-        st.stop = ("did_not_run", f"cannot read the needs-human list: {_exc(e)}")
+        st.stop = ("did_not_run", f"cannot read the holds or the needs-human list: {_exc(e)}")
         return _not(host.id, *st.stop)
     if nh:
         why = (
@@ -152,7 +173,7 @@ def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed,
     if need.kind not in KINDS or need.host != host.id:
         return _not(host.id, "refused", f"not a reboot or container restart: {need.why}")
     hp = TurnNet()
-    if (bad := plan_turn_net(ctx, cfg, host, runner, hp)) is not None:
+    if (bad := plan_turn_net(ctx, cfg, host, runner, hp, store)) is not None:
         return _not(host.id, *bad)
     backend = None
     if need.kind == "restart_ct":

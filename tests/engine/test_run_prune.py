@@ -37,6 +37,7 @@ class FakeBackend:
         self.delete_raises = delete_raises
         self.deletes: list[tuple] = []
         self.guests = 0
+        self.found = 1  # what delete reports it removed (ruling T)
 
     def guest(self, hv):
         self.guests += 1
@@ -49,6 +50,7 @@ class FakeBackend:
         self.deletes.append((payload["kind"], payload["ref"]))
         if self.delete_raises is not None:
             raise self.delete_raises
+        return self.found
 
 
 class Debs:
@@ -142,7 +144,7 @@ def test_prunes_after_retention_only(tmp_path, at):
     assert p.backend.deletes == [("snapshot", SNAP)]
     (row,) = p.env.rows(PRUNED)
     assert row.payload == {"host": "web1", "tag": "old", "kind": "snapshot", "ref": SNAP,
-                           "reason": "retention"}  # fmt: skip
+                           "reason": "retention", "found": 1}  # fmt: skip
     assert p.debs.calls == [24]
 
 
@@ -155,13 +157,59 @@ def test_incomplete_pruned_immediately(tmp_path, at):
     assert p.pruned() == [("t1", SNAP, "incomplete")]
 
 
+@pytest.mark.parametrize(("kind", "young_h", "old_h"), [
+    ("snapshot", 600 / 3600 + 0.24, 600 / 3600 + 0.26),  # proxmox SNAPSHOT_S + 15 min
+    ("backup", 3600 / 3600 + 0.24, 3600 / 3600 + 0.26),  # proxmox BACKUP_S + 15 min
+])  # fmt: skip
+def test_incomplete_net_found_absent_is_retried_until_its_take_cannot_run(
+    tmp_path, at, kind, young_h, old_h
+):
+    """ruling T (decision 0048 rule 5): an incomplete net whose delete finds nothing may still
+    be being created: did_not_run (retried), nothing recorded, until its row is older than
+    the backend's take timeout + 15 min; then it is pruned with found 0 (ruling U)."""
+    p = P(tmp_path, at)
+    p.backend.found = 0
+    p.net(age=young_h, kind=kind, incomplete=True, started=False, result=None)
+    (row,) = p.prune()
+    assert row.status == "did_not_run" and "not found yet" in row.why and "retried" in row.why
+    assert p.pruned() == []
+    (tmp_path / "b").mkdir()
+    p2 = P(tmp_path / "b", at)
+    p2.backend.found = 0
+    p2.net(age=old_h, kind=kind, incomplete=True, started=False, result=None)
+    assert p2.prune() == []
+    (pr,) = p2.env.rows(PRUNED)
+    assert (pr.payload["reason"], pr.payload["found"]) == ("incomplete", 0)
+
+
+def test_retention_net_found_absent_is_pruned_with_found_0(tmp_path, at):
+    """ruling T only holds back incomplete nets: a complete net already gone is pruned."""
+    p = P(tmp_path, at)
+    p.backend.found = 0
+    p.net(age=24)
+    assert p.prune() == []
+    (pr,) = p.env.rows(PRUNED)
+    assert (pr.payload["reason"], pr.payload["found"]) == ("retention", 0)
+
+
+@pytest.mark.parametrize("bad", [None, True, -1, "1"])
+def test_delete_that_does_not_say_what_it_removed_is_did_not_run(tmp_path, at, bad):
+    """ruling T: the backend's delete returns how many objects it removed; anything else
+    cannot be told from "found nothing": did_not_run, nothing recorded."""
+    p = P(tmp_path, at)
+    p.backend.found = bad
+    p.net(age=24)
+    (row,) = p.prune()
+    assert row.status == "did_not_run" and p.pruned() == []
+
+
 def test_needs_human_change_keeps_net_with_revert_row(tmp_path, at):
     """decision 0048 rule 6: a needs-human change keeps its net, as needs_you naming revert."""
     p = P(tmp_path, at)
     p.net(age=100, result=("failed", True))
     (row,) = p.prune()
     assert row.status == "needs_you" and row.tree == "safety net" and row.name == SNAP
-    assert f"`autohotfix revert apply --host web1 --snapshot {SNAP}`" in row.why
+    assert f"`autohotfix revert show --host web1 --snapshot {SNAP}`" in row.why
     assert "needs-human" in row.why
     assert p.backend.deletes == [] and p.pruned() == []
     assert p.debs.calls == []  # an open needs-human: rollback copies are kept too
@@ -210,7 +258,7 @@ def test_open_hold_keeps_net(tmp_path, at):
     (row,) = p.prune()
     assert row.status == "needs_you" and "host held since" in row.why
     assert f"net {SNAP} kept, pruned after `hold release`" in row.why
-    assert "autohotfix revert apply --host web1" in row.why
+    assert "autohotfix revert show --host web1" in row.why
     assert p.backend.deletes == [] and p.pruned() == [] and p.debs.calls == []
 
 
@@ -231,7 +279,7 @@ def test_no_result_row_keeps_net(tmp_path, at):
     p.net(age=100, result=None)
     (row,) = p.prune()  # the unfinished change_started row holds the host (0026)
     assert row.status == "needs_you" and "started and never finished" in row.why
-    assert "autohotfix revert apply --host web1" in row.why
+    assert "autohotfix revert show --host web1" in row.why
     assert p.backend.deletes == []
     s = p.env.store()
     try:  # without the start-row hold the net is still kept, as "no result recorded"
@@ -364,9 +412,11 @@ def test_backup_net_kept_row_names_proxmox_restore(tmp_path, at):
 
 
 def test_deb_cache_prune_argv(tmp_path):
-    """decision 0048 rule 6: exactly this argv, through the runner, for 24 h."""
+    """decision 0048 rule 6: exactly this argv, through the runner, for 24 h. Ruling S: the
+    age is the ctime (when the copy was downloaded); `apt-get download` sets the mtime to the
+    mirror's Last-Modified, months old, so `-mmin` would delete a copy fetched this pass."""
     want = ["find", DEB_CACHE, "-maxdepth", "1", "-type", "f", "-name", "*.deb",
-            "-mmin", "+1440", "-delete"]  # fmt: skip
+            "-cmin", "+1440", "-delete"]  # fmt: skip
     assert deb_argv(24) == want
     r = FakeRunner([(["test", "-d", DEB_CACHE], None, Result(0, b"", b"")),
                     (want, None, Result(0, b"", b""))])  # fmt: skip
@@ -401,6 +451,19 @@ def test_deb_cache_skipped_with_open_hold_or_needs_human(tmp_path, at, kind):
     assert p.debs.calls == []
 
 
+def test_deb_cache_kept_for_a_host_with_a_pending_reboot_need(tmp_path, at):
+    """ruling S (decision 0048 rule 6): a host with a reboot need this run keeps its rollback
+    copies: the reboot phase installs after the host pass and needs them."""
+    p = P(tmp_path, at)
+    s = p.env.store()
+    try:
+        assert prune_host(p.ctx(), p.cfg, p.host, object(), s, NOW, True) == []
+    finally:
+        s.close()
+    assert p.debs.calls == []
+    assert p.prune() == [] and p.debs.calls == [24]  # the control
+
+
 def test_prune_imports_nothing_named_revert():
     """decision 0048 rule 7: prune never reverts; it does not even import a revert."""
     import autohotfix.engine._run_prune_debs as debs
@@ -425,6 +488,7 @@ def test_run_once_prunes_an_incomplete_take_in_the_same_pass(tmp_path):
 
         def delete(self, hv, payload, sleep, clock):
             self.deletes.append((payload["kind"], payload["ref"]))
+            return 1
 
     taken = NetTaken("snapshot", "autohotfix-20261124-1200-00000000", "pve1", True)
     backend = Backend(take_raises=NetFailed("deadline", taken))

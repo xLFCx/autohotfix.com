@@ -121,6 +121,8 @@ class Rig:
         self.applied_rows = None
         self.errors: list[str] = []
         self.facts_kw: list = []
+        self.missing: str | None = None  # what the rollback-copy check reports (ruling S)
+        self.checked: list = []
         runs = [(s[1][0], None, s[1][1]) for s in self.seq if s[0] == "run"]
         self.fake = FakeRunner(runs)
 
@@ -168,7 +170,11 @@ class Rig:
         return RebootFns(facts=self._seam("facts"), read_grub=self._seam("read_grub"),
                          apply=self._apply, rollback=self._seam("rollback"),
                          pickup=self._seam("pickup"), probe=self._seam("probe"),
-                         scan=self._seam("scan"))  # fmt: skip
+                         scan=self._seam("scan"), copies=self._copies)  # fmt: skip
+
+    def _copies(self, runner, packages):
+        self.checked.append([a.rollback_deb for a in packages])
+        return self.missing
 
     def on_write_start(self):
         self.order.append("on_write_start")
@@ -211,6 +217,37 @@ def test_constants():
     """decision 0049 rule 5: wait up to 900 s, polling every 5 s; lane reboot; rule 9 kind."""
     assert (UP_TIMEOUT_S, POLL_S, LANE, KIND) == (900.0, 5.0, "reboot", "change_reboot")
     assert REBOOT_ARGV == ["systemctl", "reboot"]
+
+
+def test_missing_rollback_copy_refuses_before_any_write():
+    """ruling S (decisions 0028, 0049): the precheck proves every package's rollback copy is
+    on the host before any write; a missing one is did_not_run, no hook, no install."""
+    r = Rig([("facts", _facts()), ("probe", ACTIVE)])
+    r.missing = "rollback copy missing: /var/cache/x/a.deb"
+    res = r.go()
+    assert (res.outcome, res.refused) == ("did_not_run", r.missing)
+    assert "on_write_start" not in r.order and "apply" not in r.order
+    assert r.checked == [["/var/cache/x/a.deb"]]
+
+
+def test_rollback_copy_check_argv():
+    """ruling S: `test -f <copy>` (argv list) per package; rc 1 names the missing copy; any
+    other answer raises (the precheck's did_not_run)."""
+    from autohotfix.reboot.copies import missing_copy
+
+    a, b = _pkg(), replace(_pkg("linux-image-amd64"), rollback_deb="/var/cache/x/b.deb")
+    ok = Result(0, b"", b"")
+    r = FakeRunner([(["test", "-f", "/var/cache/x/a.deb"], None, ok),
+                    (["test", "-f", "/var/cache/x/b.deb"], None, ok)])  # fmt: skip
+    assert missing_copy(r, (a, b)) is None
+    r.assert_done()
+    r = FakeRunner([(["test", "-f", "/var/cache/x/a.deb"], None, Result(1, b"", b""))])
+    assert missing_copy(r, (a, b)) == "rollback copy missing: /var/cache/x/a.deb"
+    assert missing_copy(FakeRunner([]), (replace(a, rollback_deb=None),)) == (
+        f"rollback copy missing: none recorded for {a.up.qualified}")  # fmt: skip
+    r = FakeRunner([(["test", "-f", "/var/cache/x/a.deb"], None, Result(2, b"", b"x"))])
+    with pytest.raises(RuntimeError, match="rc 2"):
+        missing_copy(r, (a,))
 
 
 def test_happy_path_new_kernel():
