@@ -93,6 +93,15 @@ def test_find_tolerates_missing_roots_only():
     assert s.ok and s.data.trees == ()
 
 
+def test_find_tolerates_missing_roots_in_a_utf8_locale():
+    """Lab (task 13): the runner sets LANG=C.UTF-8, so GNU find quotes with U+2018/U+2019."""
+    err = "find: \u2018/var/www\u2019: No such file or directory\n".encode()
+    s = find(FakeRunner([(FIND, None, _ok(b"", err, 1))]))
+    assert s.ok and s.data.trees == ()
+    odd = "find: \u2018/srv/sub\u2019: No such file or directory\n".encode()
+    assert not find(FakeRunner([(FIND, None, _ok(b"", odd, 1))])).ok
+
+
 def _svc(name, argv=(), workdir=None):
     return ServiceFacts(name, tuple(argv), workdir, None, 1, "active", "")
 

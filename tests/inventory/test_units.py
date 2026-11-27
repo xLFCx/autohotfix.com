@@ -54,6 +54,37 @@ def test_service_with_odd_name_passes_as_one_argv_element():
     assert all(";" not in " ".join(c.argv) and "$(" not in " ".join(c.argv) for c in r.calls)
 
 
+def test_not_loaded_units_are_skipped_with_a_note():
+    """Lab (task 13): `list-units --all` lists a not-found unit (a dangling reference); its
+    `systemctl show` has no ExecStart, which must not fail the whole services section."""
+    text = _list(["app.service"]) + "auditd.service not-found inactive dead auditd.service\n"
+    text += "old.service masked inactive dead old.service\n"
+    r = FakeRunner(
+        [(LIST, None, _ok(text)), ([*HEAD, "app.service"], None, _ok(_block("app.service")))]
+    )
+    s = services(r)
+    assert s.ok and [x.name for x in s.data.services] == ["app.service"], s
+    assert "not loaded" in s.why and "auditd.service" in s.why and "old.service" in s.why
+    r.assert_done()
+
+
+def test_units_with_no_or_several_execstart_do_not_fail_the_section():
+    """Lab (task 13): stock Debian 13 has loaded units with no ExecStart (systemd-reboot) and
+    with several (man-db, initrd-parse-etc). No ExecStart is an empty command; several are
+    not read and are named in a note."""
+    names = ["app.service", "systemd-reboot.service", "man-db.service"]
+    none = "WorkingDirectory=\nUser=\nMainPID=0\nActiveState=inactive\nFragmentPath=/x\n"
+    two = "ExecStart={ argv[]=/bin/a ; }\nExecStart={ argv[]=/bin/b ; }\n" + none
+    out = "\n".join([_block("app.service"), none, two])
+    r = FakeRunner([(LIST, None, _ok(_list(names))), ([*HEAD, *names], None, _ok(out))])
+    s = services(r)
+    assert s.ok, s
+    got = {x.name: x.exec_argv for x in s.data.services}
+    assert got == {"app.service": ("/srv/app/venv/bin/python", "-m", "app"),
+                   "systemd-reboot.service": ()}  # fmt: skip
+    assert "several ExecStart" in s.why and "man-db.service" in s.why
+
+
 def test_listener_maps_by_main_pid():
     svcs = (
         ServiceFacts("web.service", (), None, None, 100, "active", ""),

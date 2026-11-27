@@ -67,7 +67,9 @@ def _find_output(runner: Runner) -> tuple[bytes | None, str]:
         return res.stdout, ""
     # rc 1 is acceptable only when every complaint is a search root that does not exist
     errs = [ln for ln in res.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
-    missing = {f"find: '{r}': No such file or directory" for r in ROOTS}
+    # GNU find quotes '...' in the C locale and \u2018...\u2019 in a UTF-8 one (LANG=C.UTF-8)
+    missing = {f"find: {q[0]}{r}{q[1]}: No such file or directory"
+               for r in ROOTS for q in ("''", "\u2018\u2019")}  # fmt: skip
     if res.rc == 1 and errs and all(ln in missing for ln in errs):
         return res.stdout, ""
     return None, f"find: rc {res.rc}" + (": " + errs[0][:80] if errs else "")

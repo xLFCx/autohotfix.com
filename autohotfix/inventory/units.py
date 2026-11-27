@@ -47,14 +47,24 @@ class Listeners:
     unattributed: tuple[str, ...] = ()
 
 
+class _SeveralExecStart(Exception):
+    """A unit with more than one ExecStart (a oneshot): its command is not read."""
+
+
 def _facts(name: str, block: str) -> ServiceFacts:
-    show = _parse_show(name, block, _KEYS)
+    """No ExecStart (e.g. systemd-reboot.service) is an empty command; several raise
+    _SeveralExecStart; every other key must appear exactly once."""
+    lines = block.splitlines()
+    execs = [ln.partition("=")[2] for ln in lines if ln.partition("=")[0] == "ExecStart"]
+    if len(execs) > 1:
+        raise _SeveralExecStart(name)
+    show = _parse_show(name, "\n".join(lines), _KEYS[1:])
     pid = show["MainPID"]
     if not (pid.isascii() and pid.isdigit()):
         raise ProbeFailed(name, "systemctl show: MainPID is not an integer")
     return ServiceFacts(
         name,
-        _exec_argv(name, show["ExecStart"]),
+        _exec_argv(name, execs[0]) if execs else (),
         show["WorkingDirectory"] or None,
         show["User"] or None,
         int(pid),
@@ -63,21 +73,33 @@ def _facts(name: str, block: str) -> ServiceFacts:
     )
 
 
+def _read_all(batch: list[str], blocks: list[str], out: list, several: list[str]) -> None:
+    for n, b in zip(batch, blocks, strict=True):
+        try:
+            out.append(_facts(n, b))
+        except _SeveralExecStart:
+            several.append(n)
+
+
 def services(runner: Runner) -> Section:
     res, why = run_ok(runner, _LIST, "list-units")
     if res is None:
         return fail(why)
     names: list[str] = []
     skipped: list[str] = []
+    unloaded: list[str] = []  # not-found, masked, ...: no unit file to read, nothing running
     for line in res.stdout.decode("utf-8", "replace").splitlines():
         cols = line.split()
         if not cols:
             continue
-        if _NAME_RE.fullmatch(cols[0]):
-            names.append(cols[0])
-        else:
+        if not _NAME_RE.fullmatch(cols[0]):
             skipped.append(cols[0][:60])
+        elif len(cols) > 1 and cols[1] != "loaded":
+            unloaded.append(cols[0])
+        else:
+            names.append(cols[0])
     out: list[ServiceFacts] = []
+    several: list[str] = []
     for i in range(0, len(names), _BATCH):
         batch = names[i : i + _BATCH]
         shown, why = run_ok(runner, [*_SHOW_HEAD, *batch], "systemctl show")
@@ -87,11 +109,17 @@ def services(runner: Runner) -> Section:
         if len(blocks) != len(batch):
             return fail(f"systemctl show: {len(blocks)} blocks for {len(batch)} units")
         try:
-            out.extend(_facts(n, b) for n, b in zip(batch, blocks, strict=True))
+            _read_all(batch, blocks, out, several)
         except ProbeFailed as e:
             return fail(str(e))
-    note = f"skipped unit names not matching the safe pattern: {sorted(skipped)}" if skipped else ""
-    return Section(True, ServiceList(tuple(out), tuple(skipped)), note)
+    notes = (
+        [f"skipped unit names not matching the safe pattern: {sorted(skipped)}"] if skipped else []
+    )
+    if unloaded:
+        notes.append(f"units not loaded, not read: {sorted(unloaded)}")
+    if several:
+        notes.append(f"units with several ExecStart, command not read: {sorted(several)}")
+    return Section(True, ServiceList(tuple(out), tuple(skipped)), "; ".join(notes))
 
 
 def _line_port_pids(line: str) -> tuple[str, set[int]]:
