@@ -1,0 +1,17 @@
+VirtualHost configuration:
+*:80                   is a NameVirtualHost
+         default server www.example.com (/etc/apache2/sites-enabled/000-default.conf:1)
+         port 80 namevhost www.example.com (/etc/apache2/sites-enabled/000-default.conf:1)
+         port 80 namevhost shop.example.net (/etc/apache2/sites-enabled/shop.conf:1)
+                 alias www.shop.example.net
+*:443                  is a NameVirtualHost
+         default server shop.example.net (/etc/apache2/sites-enabled/shop-ssl.conf:2)
+         port 443 namevhost shop.example.net (/etc/apache2/sites-enabled/shop-ssl.conf:2)
+         port 443 namevhost *.wild.example.net (/etc/apache2/sites-enabled/wild.conf:2)
+ServerRoot: "/etc/apache2"
+Main DocumentRoot: "/srv/html"
+Main ErrorLog: "/var/log/apache2/error.log"
+Mutex default: dir="/var/run/apache2/" mechanism=default
+PidFile: "/var/run/apache2/apache2.pid"
+User: name="www-data" id=33
+Group: name="www-data" id=33

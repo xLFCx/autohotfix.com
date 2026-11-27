@@ -111,13 +111,14 @@ def _fill(old: dict, new: dict) -> dict:
     return out
 
 
-def _merge_entry(key: str, old: dict, new: dict) -> dict:
+def _merge_entry(key: str, old: dict, new: dict, gone: list[str]) -> dict:
     out = _fill(old, new)
     if key == "trees":  # attach newly found importing units, keep the operator's order
         out["units"] = [*old.get("units", []), *(u for u in new.get("units", [])
                                                  if u not in old.get("units", []))]  # fmt: skip
     elif key == "web":
-        out["vhosts"] = _merge_list("vhosts", old.get("vhosts", []), new.get("vhosts", []))[0]
+        out["vhosts"], lost = _merge_list("vhosts", old.get("vhosts", []), new.get("vhosts", []))
+        gone += [f"{old['server']} vhost {n}" for n in lost]
     return out
 
 
@@ -126,11 +127,14 @@ def _merge_list(key: str, current: list, found: list) -> tuple[list, list[str]]:
     found entries fill only absent fields or are appended (decision 0054 r7)."""
     ident = "name" if key == "vhosts" else _DOCS[key][1]
     by_new = {e[ident]: e for e in found}
-    merged = [_merge_entry(key, e, by_new[e[ident]]) if e[ident] in by_new else e for e in current]
+    nested: list[str] = []  # entries missing inside a kept entry (a web server's vhosts)
+    merged = [
+        _merge_entry(key, e, by_new[e[ident]], nested) if e[ident] in by_new else e for e in current
+    ]
     have = {e[ident] for e in current}
     merged += [e for e in found if e[ident] not in have]
     gone = [e[ident] for e in current if e[ident] not in by_new]
-    return merged, gone
+    return merged, gone + nested
 
 
 def _merged(host: Host | None, key: str, value: Any) -> tuple[Any, list[str]]:
