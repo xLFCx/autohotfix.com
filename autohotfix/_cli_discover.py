@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import socket
 import sys
 from pathlib import Path
@@ -110,12 +111,17 @@ def run_discover(a: argparse.Namespace) -> int:
     # row. A closed pipe (`| head`) is not a failed scan, so it exits 0 quietly.
     try:
         _emit(rows, a.json)
+        sys.stdout.flush()  # inside the try: CPython would otherwise fail at interpreter exit
         if code == 0:
             sys.stderr.write(
                 f"autohotfix: {ctx['addresses']} addresses, {ctx['ssh_hosts']} with SSH\n"
             )
     except BrokenPipeError:
-        pass
+        # the standard CPython recipe: point stdout at devnull so the exit flush is quiet
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):  # no real descriptor (captured stdout): nothing to flush
+            pass
     return code
 
 
@@ -138,11 +144,12 @@ def _scan_and_store(
         )
         return _fail(f"did_not_run: {e}"), []
     items = [(x, probes[x], keys.get(x, ()), macs.get(x)) for x in addrs]
-    _disc.upsert_many(store, items)
+    stored = _disc.upsert_many(store, items)
     ssh_hosts = sum(1 for x in addrs if probes[x].ssh)
     ctx["ssh_hosts"] = ssh_hosts
-    store.ledger_append("discover_run", None, ctx | {"outcome": "ok"})
-    return 0, [d for x in addrs if (d := _disc.get(store, x)) and d.ssh]
+    rows = [d for d in stored if d.ssh]  # from memory: nothing is read after the ok row
+    store.ledger_append("discover_run", None, ctx | {"outcome": "ok"})  # last statement
+    return 0, rows
 
 
 def run(a: argparse.Namespace) -> int:

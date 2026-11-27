@@ -270,3 +270,68 @@ def test_output_failure_after_commit_adds_no_did_not_run_row(state, monkeypatch,
     s = Store(state)
     assert len(discovered.all(s)) == 2
     s.close()
+
+
+def test_read_back_failure_cannot_follow_the_ok_row(state, monkeypatch, capsys):
+    """The ok row is the last statement of the guarded block; nothing re-reads after it."""
+    _wire(monkeypatch, _ok_lr())
+
+    def boom(*a, **k):
+        raise RuntimeError("read back failed")
+
+    monkeypatch.setattr(_cli_discover._disc, "get", boom)
+    assert cli.main(["discover", "--state", str(state), "--cidr", "192.0.2.4/30"]) == 0
+    (run,) = _runs(state)
+    assert run.payload["outcome"] == "ok"
+    assert capsys.readouterr().out.startswith("192.0.2.5 debian-12")
+
+
+_CHILD = """
+import sys
+from autohotfix import _cli_discover, cli
+from autohotfix.localrun import FakeLocalRunner
+from autohotfix.target.runner import Result
+import base64, json
+blob = b"\\x00\\x00\\x00\\x0bssh-ed25519\\x00\\x00\\x00\\x20" + bytes(range(1, 33))
+scan = ("192.0.2.5 ssh-ed25519 " + base64.b64encode(blob).decode() + "\\n").encode()
+argv = ["ssh-keyscan", "-T", "5", "-t", "ed25519,ecdsa,rsa", "-p", "22", "--", "192.0.2.5"]
+lr = FakeLocalRunner([(argv, Result(0, scan, b"")), (["ip", "-j", "neigh"], Result(0, b"[]", b""))])
+class S:
+    def __init__(s, d): s.d = d
+    def settimeout(s, t): pass
+    def recv(s, n):
+        o, s.d = s.d[:n], s.d[n:]
+        return o
+    def close(s): pass
+def conn(t, timeout):
+    if t[0] == "192.0.2.5":
+        return S(b"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\\r\\n")
+    raise ConnectionRefusedError()
+_cli_discover._make_localrunner = lambda: lr
+_cli_discover._make_connect = lambda: conn
+sys.stdin.readline()  # the parent has closed the read end of our stdout by now
+sys.exit(cli.main(["discover", "--state", sys.argv[1], "--cidr", "192.0.2.4/30"]))
+"""
+
+
+def test_closed_stdout_pipe_exits_0_without_exception_ignored(state):
+    """A real broken pipe with short output: CPython would fail at interpreter-exit flush."""
+    import pathlib
+    import subprocess
+    import sys
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    p = subprocess.Popen(
+        [sys.executable, "-c", _CHILD, str(state)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=root,
+    )
+    p.stdout.close()  # the reader goes away (`| head -0`)
+    p.stdin.write(b"go\n")
+    p.stdin.close()
+    err = p.stderr.read().decode()
+    assert p.wait(timeout=30) == 0, err
+    assert "Exception ignored" not in err and "Traceback" not in err
+    assert len(_runs(state)) == 1

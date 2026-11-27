@@ -62,12 +62,14 @@ def upsert_many(
     store: Store,
     items: list[tuple[str, Probe, tuple[HostKey, ...], str | None]],
     now: datetime | None = None,
-) -> None:
-    """One transaction for the whole scan: a failure leaves no partial result."""
+) -> list[Discovered]:
+    """One transaction for the whole scan: a failure leaves no partial result. Returns what
+    was stored, so a caller never has to read it back."""
     at = (now or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="seconds")
     rows = [_row(a, p, k, m, at) for a, p, k, m in items]
     with store.transaction() as c:
         c.executemany(_UPSERT, rows)
+    return [_make(r) for r in rows]
 
 
 def _make(r: tuple) -> Discovered:
