@@ -73,3 +73,21 @@ def test_proposals_reject(env, capsys):
     s.close()
     assert cli.main(["proposals", "reject", "--state", str(state), "--by", "a", str(pid)]) == 2
     assert "not open" in capsys.readouterr().err
+
+
+def test_proposals_approve_oserror_exit_4(env, monkeypatch, capsys):
+    """An OSError out of approve (link ok, commit failed) names the type, says the new version
+    may exist, prints no traceback, and exits 4."""
+    from autohotfix import _cli_proposals
+
+    state, cfg, pid, _ = env
+
+    def boom(*a, **k):
+        raise OSError(5, "io")
+
+    monkeypatch.setattr(_cli_proposals, "approve", boom)
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "1", "--by", "alice", str(pid)]  # fmt: skip
+    assert cli.main(argv) == 4
+    err = capsys.readouterr().err
+    assert "OSError" in err and "may exist" in err and "Traceback" not in err

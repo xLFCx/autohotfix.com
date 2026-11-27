@@ -3,7 +3,8 @@
 """`autohotfix proposals list|approve|reject`: decide the open config proposals (spec §12.6).
 
 Exit 0 on success, 2 on a refusal (unknown id, not open, bad state), 3 when ``--base-version``
-is not the current config version (the message names the current one).
+is not the current config version (the message names the current one),
+4 when approve hit an OSError (the new version file may already exist).
 """
 
 from __future__ import annotations
@@ -73,6 +74,9 @@ def _approve(store: Store, a: argparse.Namespace) -> int:
         return _fail(f"config is at version {e.current}", 3)
     except (LookupError, ValueError, ConfigError) as e:
         return _fail(f"{type(e).__name__}: {e}")
+    except OSError as e:  # the version file may be linked while the DB commit failed
+        return _fail(f"{type(e).__name__} while approving: the new version may exist; check "
+                     "the config dir and `proposals list` before retrying", 4)  # fmt: skip
     sys.stdout.write(f"approved {len(a.ids)} proposal(s): config is now version {n}\n")
     return 0
 

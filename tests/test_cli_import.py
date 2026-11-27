@@ -297,3 +297,70 @@ def test_import_with_config_makes_proposals(world, monkeypatch, capsys):
     s.close()
     assert capsys.readouterr().out.strip() == f"{p.host_id} 192.0.2.5 imported (proposal {p.id})"
     assert p.path == f"hosts[{p.host_id}]" and not (world.cfg / "v2.json").exists()
+
+
+def _boom(*a, **k):
+    raise OSError(5, "disk on fire")
+
+
+def _assert_removal_instructions(err, addr, world):
+    assert addr in err and "SHA256:" in err and "autohotfix-h_" in err
+    assert "authorized_keys" in err and f"{world.keys}/host-h_" in err and str(world.kh) in err
+    assert "Traceback" not in err
+
+
+def test_import_config_mode_commit_failure_after_verify_exits_1(world, monkeypatch, capsys):
+    """decision 0053 r6: a proposal write that fails after the key was verified is a failure
+    after a write: exit 1, and the message says how to remove what was installed."""
+    from autohotfix import approve
+
+    s = Store(world.state)
+    host = {"id": "web1", "addr": "192.0.2.50", "ssh_user": "root", "os": "debian-12",
+            "windows": {"tz": "UTC"}}  # fmt: skip
+    approve.bootstrap(world.cfg, {"schema": 1, "hosts": [host]}, "op", s)
+    s.close()
+    _stdin(monkeypatch)
+    _mk(world.tmp, "192.0.2.5")
+    monkeypatch.setattr(_cli_import.write, "commit", _boom)
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 1
+    _assert_removal_instructions(capsys.readouterr().err, "192.0.2.5", world)
+    (row,) = _ledger(world.state, "host_import_failed")
+    assert row.payload["step"] == "write" and _ledger(world.state, "host_imported") == []
+
+
+def test_import_final_v1_write_failure_exits_1(world, monkeypatch, capsys):
+    """decision 0053 r7: the v1 write fails after every key was installed: exit 1 and
+    removal instructions for each host."""
+    _stdin(monkeypatch)
+    for a in HOSTS:
+        _mk(world.tmp, a)
+    monkeypatch.setattr(_cli_import.write, "commit", _boom)
+    assert cli.main(world.argv("192.0.2.5", "192.0.2.6", extra=["--password-stdin"])) == 1
+    err = capsys.readouterr().err
+    _assert_removal_instructions(err, "192.0.2.5", world)
+    assert "192.0.2.6" in err and "see the undo result" not in err
+    assert _ledger(world.state, "host_imported") == []
+
+
+def test_import_invalid_doc_is_refused_before_install(world, monkeypatch, capsys):
+    """decision 0053 r7: a doc the config builder rejects is refused BEFORE any write."""
+    _stdin(monkeypatch)
+    _mk(world.tmp, "192.0.2.5")
+    real = _cli_import.write.host_doc
+    monkeypatch.setattr(
+        _cli_import.write, "host_doc", lambda *a, **k: {**real(*a, **k), "ssh_user": "bad user"}
+    )
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 2
+    assert "step write" in capsys.readouterr().err
+    assert world.sessions["192.0.2.5"].ak.read_text() == OTHER + "\n"
+    assert not any(c.argv[0] == "ssh-keygen" for c in world.lr.calls)
+    assert list(world.keys.iterdir()) == []
+
+
+def test_import_ledger_failure_is_reported(world, monkeypatch, capsys):
+    _stdin(monkeypatch)
+    argv = world.argv("192.0.2.5", extra=["--password-stdin"])
+    argv[argv.index("--host-key") + 1] = "192.0.2.5=SHA256:" + "A" * 43
+    monkeypatch.setattr(_cli_import.write, "ledger_failed", _boom)
+    assert cli.main(argv) == 2
+    assert "ledger row failed: OSError" in capsys.readouterr().err

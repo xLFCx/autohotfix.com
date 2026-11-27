@@ -126,30 +126,51 @@ def _credential(a: argparse.Namespace) -> Credential:
     return Password(raw)
 
 
-def _one(a, lr, store, cred, addr, wanted, batch, work: Path):
-    """One host through the key step. Returns (doc, facts, key sha256); raises ImportRefused."""
+def _stuck(a, addr: str, hid: str, sha: str, why: str) -> ImportRefused:
+    """A failure AFTER the key was installed and verified: no undo ran, so say how to undo."""
+    msg = (f"{why}; the key {sha} is still installed on {addr} for user {a.user}. To remove it: "
+           f"delete the authorized_keys line commented autohotfix-{hid}; delete "
+           f"{a.keys_dir}/host-{hid}.key and host-{hid}.key.pub; remove the {addr} line from "
+           f"{a.known_hosts}")  # fmt: skip
+    return ImportRefused("write", msg, False, after_write=True)
+
+
+def _one(a, lr, store, cred, addr, wanted, batch: list[dict], work: Path):
+    """One host through the key step. Returns (doc, facts, key sha256, id); raises
+    ImportRefused. Everything the config write could refuse is checked BEFORE the install."""
     write.check_addr(store, a.config_dir, addr)
     kh_tmp = work / "known_hosts"
     pin_host_key(lr, store, addr, wanted, kh_tmp)
-    with _make_session(lr, addr, a.user, cred, kh_tmp) as session:
-        got = facts.read(session)
-        facts.privilege(session, a.user, got.uid)
-        hid = write.draw_host_id(store, a.config_dir, batch)
-        pub = install_key(lr, session, a.keys_dir, hid, got, kh_tmp, a.known_hosts)
-    return write.host_doc(hid, addr, a.user, got, a.tz), got, pub.sha256
+    pub = hid = None
+    try:
+        with _make_session(lr, addr, a.user, cred, kh_tmp) as session:
+            got = facts.read(session)
+            facts.privilege(session, a.user, got.uid)
+            hid = write.draw_host_id(store, a.config_dir, [d["id"] for d in batch])
+            doc = write.host_doc(hid, addr, a.user, got, a.tz)
+            write.precheck(store, a.config_dir, [*batch, doc], a.by)
+            pub = install_key(lr, session, a.keys_dir, hid, got, kh_tmp, a.known_hosts)
+    except ImportRefused:
+        raise
+    except Exception as e:  # noqa: BLE001 - one line, no traceback (frames may hold secrets)
+        if pub is None:
+            raise ImportRefused("unexpected", type(e).__name__) from None
+        raise _stuck(
+            a, addr, hid, pub.sha256, f"closing the session failed ({type(e).__name__})"
+        ) from None
+    return doc, got, pub.sha256
 
 
 def _refusal(addr: str, r: ImportRefused) -> None:
     kind = "did not run" if r.did_not_run else "refused"
-    after = " (the key was installed; see the undo result)" if r.after_write else ""
-    sys.stderr.write(f"{addr}: {kind} at step {r.step}: {r.why}{after}\n")
+    sys.stderr.write(f"{addr}: {kind} at step {r.step}: {r.why}\n")
 
 
 def _fail(store: Store, addr: str, r: ImportRefused) -> None:
     try:
         write.ledger_failed(store, addr, r)
-    except Exception:  # noqa: BLE001, S110 - the exit code and the line already say it failed
-        pass
+    except Exception as e:  # noqa: BLE001 - the exit code and the line already say it failed
+        sys.stderr.write(f"{addr}: ledger row failed: {type(e).__name__}\n")
     _refusal(addr, r)
 
 
@@ -176,11 +197,12 @@ def _run_hosts(a, store, cred, pairs) -> int:
     for addr, wanted in pairs:
         work = Path(tempfile.mkdtemp(prefix="autohotfix-import-"))  # 0700, one per attempt
         try:
-            doc, got, sha = _one(
-                a, lr, store, cred, addr, wanted, [d["id"] for d, *_ in done], work
-            )
+            doc, got, sha = _one(a, lr, store, cred, addr, wanted, [d for d, *_ in done], work)
             if cfg_exists:
-                res = write.commit(store, a.config_dir, [doc], a.by)
+                try:
+                    res = write.commit(store, a.config_dir, [doc], a.by)
+                except Exception as e:  # noqa: BLE001
+                    raise _stuck(a, addr, doc["id"], sha, _why(e)) from None
                 _imported(store, doc, got, sha)
                 _ok_line(doc, res, 0)
             else:
@@ -198,16 +220,20 @@ def _run_hosts(a, store, cred, pairs) -> int:
     return 1 if failed else 2 if refused else 0
 
 
+def _why(e: Exception) -> str:
+    return (
+        e.why if isinstance(e, ImportRefused) else f"the config write failed ({type(e).__name__})"
+    )
+
+
 def _write_all(a, store, done, lr) -> int:
     docs = [d for d, *_ in done]
     try:
         res = write.commit(store, a.config_dir, docs, a.by)
     except Exception as e:  # noqa: BLE001
-        why = e.why if isinstance(e, ImportRefused) else type(e).__name__
         for d, _g, sha in done:
-            msg = (f"the config was not written ({why}); the key {sha} stays installed on the "
-                   f"host as autohotfix-{d['id']}")  # fmt: skip
-            _fail(store, d["addr"], ImportRefused("write", msg, False, after_write=True))
+            why = f"the config was not written ({_why(e)})"
+            _fail(store, d["addr"], _stuck(a, d["addr"], d["id"], sha, why))
         return len(done)
     for i, (d, g, sha) in enumerate(done):
         _imported(store, d, g, sha)

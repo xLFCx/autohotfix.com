@@ -31,7 +31,7 @@ from autohotfix.importer.facts import ImportFacts
 from autohotfix.importer.keys import IMPORT_ID_RE
 from autohotfix.state.store import Store
 
-__all__ = ["IMPORT_ID_RE", "check_addr", "commit", "draw_host_id", "host_doc"]
+__all__ = ["IMPORT_ID_RE", "check_addr", "commit", "draw_host_id", "host_doc", "precheck"]
 
 DEPLOY = [["01:00", "05:00"]]
 REBOOT = [["03:00", "04:30"]]
@@ -122,6 +122,11 @@ def _check(store: Store, cfg_dir: Path, docs: list[dict], by: str) -> None:
         raise ImportRefused(
             "write", f"the host does not validate: {f.json_path}: {f.problem}"
         ) from None
+
+
+def precheck(store: Store, cfg_dir: Path, docs: list[dict], by: str) -> None:
+    """Everything ``commit`` would refuse, run BEFORE a key is installed (nothing is written)."""
+    _check(store, Path(cfg_dir), docs, by)
 
 
 def commit(store: Store, cfg_dir: Path, docs: list[dict], by: str) -> list[int] | int:
