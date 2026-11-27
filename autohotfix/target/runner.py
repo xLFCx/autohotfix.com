@@ -11,7 +11,6 @@ environment.
 from __future__ import annotations
 
 import os
-import re
 import stat
 import subprocess
 import time
@@ -22,6 +21,7 @@ from typing import Protocol
 from autohotfix.config.model import Host
 from autohotfix.target._capture import collect
 from autohotfix.target._ssh_common import (  # noqa: F401 - re-exported
+    _BAD_PATH_CHARS,
     DEFAULT_MAX_OUTPUT,
     REMOTE_PATH,
     Result,
@@ -29,8 +29,6 @@ from autohotfix.target._ssh_common import (  # noqa: F401 - re-exported
     TargetUnreachable,
     _check,
 )
-
-_BAD_PATH_CHARS = re.compile(r'[\s%"\0]')
 
 
 class Runner(Protocol):

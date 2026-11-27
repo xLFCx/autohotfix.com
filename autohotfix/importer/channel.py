@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -72,12 +73,22 @@ class FifoChannel:
         check_password(secret)
         self.finish()  # never two copies waiting
         # O_RDWR: opening never waits for a reader, and askpass's read never sees EOF early.
-        fd = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+        flags = os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            fd = os.open(self.fifo, flags)
+        except OSError:
+            raise ImportRefused("login", "the askpass FIFO is missing or replaced", True) from None
         buf = bytearray(secret)
         buf += b"\n"
         try:
+            if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+                raise ImportRefused("login", "the askpass FIFO is missing or replaced", True)
             # <= PIPE_BUF bytes into an empty pipe: atomic, and with O_NONBLOCK never a wait.
-            if os.write(fd, buf) != len(buf):
+            try:
+                written = os.write(fd, buf)
+            except OSError:
+                written = -1
+            if written != len(buf):
                 raise ImportRefused("login", "cannot hand the password to askpass", True)
         except BaseException:
             os.close(fd)

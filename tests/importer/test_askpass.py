@@ -146,3 +146,47 @@ def test_prepare_after_close_is_refused():
     ch.close()
     with pytest.raises(RuntimeError):
         ch.prepare(bytearray(b"pw"))
+
+
+@pytest.mark.parametrize("kind", ["regular", "symlink"])
+def test_prepare_refuses_a_fifo_path_that_is_not_a_fifo(tmp_path, kind):
+    """The parent writes only into its own FIFO: a swapped path is refused, nothing written."""
+    ch = FifoChannel()
+    target = tmp_path / "target"
+    target.write_bytes(b"")
+    try:
+        ch.fifo.unlink()
+        if kind == "regular":
+            ch.fifo.write_bytes(b"")
+        else:
+            ch.fifo.symlink_to(target)
+        with pytest.raises(ImportRefused) as e:
+            ch.prepare(bytearray(b"pw-swapped"))
+        assert e.value.step == "login" and e.value.did_not_run
+        assert ch._fd is None
+        written = ch.fifo.read_bytes() if kind == "regular" else b""
+        assert written == b"" and target.read_bytes() == b""
+    finally:
+        ch.close()
+
+
+def test_prepare_write_error_is_a_refusal(monkeypatch):
+    from autohotfix.importer import channel
+
+    def fail(fd, data):
+        raise BlockingIOError("full")
+
+    ch = FifoChannel()
+    try:
+        monkeypatch.setattr(channel.os, "write", fail)
+        with pytest.raises(ImportRefused) as e:
+            ch.prepare(bytearray(b"pw"))
+        monkeypatch.undo()
+        assert (e.value.step, e.value.why, e.value.did_not_run) == (
+            "login",
+            "cannot hand the password to askpass",
+            True,
+        )
+        assert ch._fd is None
+    finally:
+        ch.close()

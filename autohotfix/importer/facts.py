@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import ipaddress
-import re
 import shlex
 from dataclasses import dataclass
 from typing import Protocol
@@ -14,6 +13,7 @@ from autohotfix.config.addr import canonical
 from autohotfix.hypervisor.base import HvFailed
 from autohotfix.hypervisor.identity import target_macs
 from autohotfix.importer import ImportRefused
+from autohotfix.target._ssh_common import _USER_RE
 from autohotfix.target.runner import Result, Runner
 
 _OS = {
@@ -22,7 +22,6 @@ _OS = {
     ("ubuntu", "22.04"): "ubuntu-22.04",
     ("ubuntu", "24.04"): "ubuntu-24.04",
 }
-_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 # decision 0053 r4: a line of `sudo -n -l` must be exactly one of these (an entry with
 # exceptions such as `ALL, !/usr/bin/su` is not ALL).
 _NOPASSWD_ALL = frozenset({"(ALL : ALL) NOPASSWD: ALL", "(ALL) NOPASSWD: ALL"})

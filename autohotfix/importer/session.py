@@ -28,11 +28,10 @@ from autohotfix.importer.channel import FifoChannel, check_password
 from autohotfix.localrun import CLEAN_ENV, LocalRunner
 from autohotfix.state import discovered
 from autohotfix.state.store import Store
+from autohotfix.target._ssh_common import _BAD_PATH_CHARS, _USER_RE
 from autohotfix.target.runner import DEFAULT_MAX_OUTPUT, Result, SshCommon, TargetUnreachable
 
 _FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
-_USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-_BAD_PATH_CHARS = re.compile(r'[\s%"\0]')
 # A fixed remote string with no config value in it (decision 0043). It is not wrapped in
 # `env -i`, because that would clear the variable it reads.
 SSH_CONNECTION_CMD = "printf '%s\\n' \"$SSH_CONNECTION\""
@@ -79,7 +78,12 @@ def pin_host_key(lr: LocalRunner, store: Store, addr: str, wanted: str, tmp: Pat
         raise ImportRefused(
             "host_key", f"{addr} no longer serves {wanted}: the host key changed since discovery"
         )
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        raise ImportRefused(
+            "host_key", "cannot create the temporary known_hosts (the path already exists)", True
+        ) from None
     try:
         os.fchmod(fd, 0o600)
         os.write(fd, (lines[0] + "\n").encode("ascii"))

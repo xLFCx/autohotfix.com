@@ -95,6 +95,22 @@ def test_host_key_rescan_that_did_not_run_is_refused(store, tmp_path):
     assert e.value.step == "host_key" and "did not run" in e.value.why
 
 
+@pytest.mark.parametrize("kind", ["regular", "symlink"])
+def test_pin_refuses_an_existing_path(store, tmp_path, kind):
+    kh, target = tmp_path / "kh", tmp_path / "target"
+    target.write_text("keep\n")
+    if kind == "regular":
+        kh.write_text("keep\n")
+    else:
+        kh.symlink_to(target)
+    with pytest.raises(ImportRefused) as e:
+        sess.pin_host_key(FakeLocalRunner([_scan(ED_A)]), store, ADDR, FP_A, kh)
+    assert e.value.step == "host_key" and e.value.did_not_run
+    assert target.read_text() == "keep\n"
+    if kind == "regular":
+        assert kh.read_text() == "keep\n"
+
+
 def test_pin_writes_only_the_wanted_key_0600(store, tmp_path):
     kh = tmp_path / "kh"
     sess.pin_host_key(FakeLocalRunner([_scan(RSA, ED_A)]), store, ADDR, FP_A, kh)
@@ -352,6 +368,13 @@ SCENARIOS = {
     "privilege_failure": lambda: _host(sudo_l=b"    (ALL) NOPASSWD: /usr/bin/apt-get\n"),
     "exception_mid_call": lambda: _host(boom_on="/etc/os-release"),
 }
+# What each scenario must end with: (exception type, ImportRefused step) or None.
+EXPECTED = {
+    "success": None,
+    "auth_failure": (ImportRefused, "login"),
+    "privilege_failure": (ImportRefused, "privilege"),
+    "exception_mid_call": (RuntimeError, None),
+}
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
@@ -373,7 +396,13 @@ def test_password_never_recorded_on_any_path(kh, name):
         errors.append(e)
     finally:
         s.close()
-    assert bool(errors) == (name != "success")
+    want = EXPECTED[name]
+    if want is None:
+        assert errors == []
+    else:
+        (err,) = errors
+        assert type(err) is want[0]
+        assert getattr(err, "step", None) == want[1]
     assert not d.exists()
     if name != "auth_failure":
         assert got and all(g == SENTINEL.encode() + b"\n" for g in got)  # it went via the FIFO

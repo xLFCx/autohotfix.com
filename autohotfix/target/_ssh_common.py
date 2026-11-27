@@ -16,6 +16,8 @@ from dataclasses import dataclass
 
 # Same shape as the config loader's ssh_user rule (autohotfix.config._validate._USER_RE).
 _USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+# Characters ssh would expand or split in a path given as an option value.
+_BAD_PATH_CHARS = re.compile(r'[\s%"\0]')
 # coreutils timeout: 124 = timed out, 137 = killed by -k after the grace period.
 _REMOTE_TIMEOUT_RCS = (124, 137)
 # Client-side ssh lines that only appear when ssh fails BEFORE a session runs the
