@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Whole-host proposal paths: a final hosts[<id>] segment inserts or replaces (decision 0054 r7)."""
+"""Whole-host proposal paths (decision 0053 r7: import proposes a whole host)."""
 
 import pytest
 

@@ -45,6 +45,7 @@ REQUIRED = [
     49,
     50,
     51,
+    53,
 ]
 _NAMED = re.compile(r"\bdecisions?\s+((?:00\d\d)(?:\s*(?:,|/|-|and)\s*00\d\d)*)", re.IGNORECASE)
 

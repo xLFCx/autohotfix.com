@@ -28,7 +28,7 @@ the web server's own reload) and lets a person edit them at sign-off.
    - `apachectl -S` / `nginx -T` (nginx: only `server_name`, `listen`, `root`, `proxy_pass` lines
      are kept);
    - `systemctl list-timers --all --no-legend`, `crontab -l` per tree owner, and the names of the
-     files in the system `cron.d` directory;
+     files in `/etc/cron.d`;
    - `command -v docker podman`.
 
    It never reads file contents beyond these, nor logs.

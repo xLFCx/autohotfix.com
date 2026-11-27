@@ -45,6 +45,7 @@ ALLOWED_PATH_PREFIXES = (
     "/etc/ssh",
     "/etc/os-release",
     "/etc/apt",
+    "/etc/cron.d",
     "/etc/systemd",
     "/etc/init.d",
     "/etc/hosts",
