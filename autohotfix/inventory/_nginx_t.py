@@ -119,6 +119,13 @@ def _port(arg: str) -> int | None:
     return int(tail) if tail.isascii() and tail.isdigit() and int(tail) <= 65535 else None
 
 
+def _has_include(nodes: list[Node]) -> bool:
+    return any(
+        (nd[0] == "s" and nd[1][0] == "include") or (nd[0] == "b" and _has_include(nd[2]))
+        for nd in nodes
+    )
+
+
 class _Dump:
     def __init__(self, text: str) -> None:
         marks = list(_MARKER.finditer(text))
@@ -127,6 +134,8 @@ class _Dump:
         if not marks:  # no markers: the whole text is the main file
             self.order.append("")
             self.files[""] = _tree(text)
+            if _has_include(self.files[""]):
+                raise ValueError("nginx -T: no file markers, includes cannot be resolved")
         for k, m in enumerate(marks):
             end = marks[k + 1].start() if k + 1 < len(marks) else len(text)
             path = m.group(1)
@@ -190,7 +199,7 @@ def _server(dump: _Dump, nodes: list[Node]) -> NginxServer:
                     if top and proxy is None:
                         proxy = sub[1][1]
                     elif not top:
-                        notes.append(f"proxy_pass in location {' '.join(loc)} not linked")
+                        notes.append("proxy_pass in a non-root location not linked")
                 elif sub[1][0] == "root" and top:
                     loc_root = True
     if root is None and loc_root:

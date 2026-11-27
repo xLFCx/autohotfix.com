@@ -104,7 +104,8 @@ def test_nginx_proxy_pass_links_unit_health():
     assert by["static.example.net"].health == "http://static.example.net:8080/"
     # a proxy in `location /api` links nothing and is named in a note
     assert "x.service" not in s.data.unit_health
-    assert "proxy_pass in location /api not linked" in s.why
+    assert "proxy_pass in a non-root location not linked" in s.why
+    assert "/api" not in s.why
     # unix-only listener: no URL, noted; stream server and the unreached file are not vhosts
     assert "sock.example.net" not in by and "db.example.net" not in by
     assert "sock.example.net: listens only on a unix socket" in s.why
@@ -342,3 +343,25 @@ def test_configured_server_and_tree_not_found_are_listed(store, tmp_path):
     props = {p.path.rsplit(".", 1)[1]: p for p in store.open_proposals("web1")}
     assert sorted(props["trees"].evidence["configured, not found"]) == ["/srv/app", "/srv/site"]
     assert props["web"].evidence["configured, not found"] == ["apache"]
+
+
+def test_location_argument_never_reaches_why_notes_or_evidence():
+    text = (
+        "http { server { listen 80; server_name a.example;"
+        " location ~ ^/hook-SENTINEL_LOC_TOKEN { proxy_pass http://127.0.0.1:7000; } } }"
+    )
+    ls = Listeners({"u.service": (7000,)})
+    s, _ = _run(
+        [_present("apachectl", False), _present("nginx"), (["nginx", "-T"], None, _ok(text))], ls
+    )
+    assert s.ok and "non-root location" in s.why and s.data.unit_health == {}
+    blob = repr(s.data) + s.why + repr(web.evidence(s.data))
+    assert "SENTINEL_LOC_TOKEN" not in blob and "hook-" not in blob
+
+
+def test_markerless_dump_with_include_fails_not_partial():
+    text = "http { include sites/*; server { listen 80; server_name a.example; } }"
+    s, _ = _run(
+        [_present("apachectl", False), _present("nginx"), (["nginx", "-T"], None, _ok(text))]
+    )
+    assert not s.ok and s.data is None and "no file markers" in s.why
