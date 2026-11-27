@@ -13,6 +13,7 @@ import binascii
 import hashlib
 import ipaddress
 import json
+import re
 import socket
 import time
 from collections.abc import Callable
@@ -56,7 +57,8 @@ def _read_line(sock: socket.socket, read_timeout: float) -> bytes:
         if not chunk:
             break
         buf += chunk
-    return buf
+    nl = buf.find(b"\n")
+    return buf if nl < 0 else buf[: nl + 1]  # anything after the line is not ours
 
 
 def probe_one(
@@ -104,14 +106,40 @@ def fingerprint(blob: bytes) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
 
-def host_keys(lr: LocalRunner, addr: str) -> tuple[HostKey, ...]:
+_MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+_TYPE_RE = re.compile(r"^[a-z0-9@._-]{1,64}$")
+
+
+def _blob_type(blob: bytes) -> str | None:
+    """The key type string a wire-format blob starts with, or None if malformed."""
+    if len(blob) < 4:
+        return None
+    n = int.from_bytes(blob[:4], "big")
+    if n > 64 or len(blob) < 4 + n:
+        return None
+    try:
+        return blob[4 : 4 + n].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+
+
+def host_keys(lr: LocalRunner, addr: str, strict: bool = False) -> tuple[HostKey, ...]:
+    """Host keys of addr, sorted by (type, sha256) and de-duplicated.
+
+    Lenient (discovery): a failed or empty scan is ``()``. Strict (re-scan before an
+    import): anything but a clean run with at least one valid key raises DidNotRun,
+    so an empty result can never read as "the keys match".
+    """
     ipaddress.IPv4Address(addr)  # validates the shape before it goes into argv
     r = lr.run(["ssh-keyscan", "-T", "5", "-t", KEY_TYPES, "-p", "22", "--", addr], timeout=20.0)
     if r.rc == 127:
         raise DidNotRun("ssh-keyscan is not installed")
-    if r.rc != 0 or r.timed_out:
+    if r.rc != 0 or r.timed_out or r.overflow:
+        if strict:
+            why = "timed out" if r.timed_out else "output overflow" if r.overflow else f"rc {r.rc}"
+            raise DidNotRun(f"ssh-keyscan did not complete: {why}")
         return ()  # one host's failure is a host-level fact, not a scan failure
-    keys: list[HostKey] = []
+    keys: set[HostKey] = set()
     for raw in r.stdout.decode("ascii", "replace").splitlines():
         parts = raw.split()
         if len(parts) < 3 or parts[0].startswith("#"):
@@ -119,11 +147,15 @@ def host_keys(lr: LocalRunner, addr: str) -> tuple[HostKey, ...]:
         try:
             blob = base64.b64decode(parts[2], validate=True)
         except (binascii.Error, ValueError):
+            blob = b""
+        if not _TYPE_RE.fullmatch(parts[1]) or _blob_type(blob) != parts[1]:
+            if strict:
+                raise DidNotRun("ssh-keyscan returned a malformed key line")
             continue
-        k = HostKey(parts[1], fingerprint(blob))
-        if k not in keys:
-            keys.append(k)
-    return tuple(keys)
+        keys.add(HostKey(parts[1], fingerprint(blob)))
+    if strict and not keys:
+        raise DidNotRun("ssh-keyscan returned no host keys")
+    return tuple(sorted(keys, key=lambda k: (k.type, k.sha256)))
 
 
 def neighbour_macs(lr: LocalRunner) -> dict[str, str]:
@@ -134,11 +166,15 @@ def neighbour_macs(lr: LocalRunner) -> dict[str, str]:
         entries = json.loads(r.stdout)
         out: dict[str, str] = {}
         for e in entries:
-            mac, dst = e.get("lladdr"), e.get("dst")
-            if not mac or not dst or {"FAILED", "INCOMPLETE"} & set(e.get("state", [])):
-                continue
-            if ipaddress.ip_address(dst).version == 4:
-                out[dst] = mac.lower()
+            try:
+                mac, dst = e.get("lladdr"), e.get("dst")
+                if not mac or not dst or {"FAILED", "INCOMPLETE"} & set(e.get("state", [])):
+                    continue
+                if not (isinstance(dst, str) and isinstance(mac, str) and _MAC_RE.fullmatch(mac)):
+                    continue
+                out[str(ipaddress.IPv4Address(dst))] = mac.lower()
+            except (ValueError, TypeError, AttributeError):
+                continue  # one malformed entry never hides the rest of the table
         return out
-    except (ValueError, TypeError, AttributeError) as e:
+    except (ValueError, TypeError) as e:
         raise DidNotRun(f"ip -j neigh output unreadable: {type(e).__name__}") from None

@@ -36,3 +36,14 @@ def test_fake_records_everything_and_checks_script():
     )
     assert seen and lr.calls[1].env is None
     lr.assert_done()
+
+
+def test_subprocess_runner_exec_permission_error_is_rc_126(monkeypatch):
+    import subprocess
+
+    def boom(*a, **k):
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    r = SubprocessRunner().run(["tool-x"])
+    assert r.rc == 126 and b"tool-x" in r.stderr

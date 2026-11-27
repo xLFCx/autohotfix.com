@@ -13,18 +13,27 @@ from autohotfix.target.runner import Result
 
 
 def test_scan_over_limit_sends_nothing():
-    """decision 0052: a /19 is refused before any connect."""
+    """decision 0052: a /19 is refused at planning, so the prober gets nothing to connect to."""
     calls = []
 
     def connect(a, p, t):
         calls.append(a)
         raise AssertionError("must not connect")
 
+    planned: list[str] = []
     with pytest.raises(cidr.ScanTooLarge) as ei:
-        cidr.plan(["198.51.100.0/19"], [])
-        probe_all(["x"], connect)
+        planned = cidr.plan(["198.51.100.0/19"], [])
     assert str(ei.value) == "scan too large: 8190 addresses, limit 4096"
+    assert planned == []
+    assert probe_all(planned, connect) == {}
     assert calls == []
+
+
+def test_limit_boundary_4096_allowed_4097_refused():
+    assert len(cidr.plan(["198.51.100.0/20", "203.0.113.0/30"], [])) == 4096
+    with pytest.raises(cidr.ScanTooLarge) as ei:
+        cidr.plan(["198.51.100.0/20", "203.0.113.0/30", "192.0.2.9/32"], [])
+    assert ei.value.n == 4097
 
 
 def test_own_subnets_count_toward_the_limit():

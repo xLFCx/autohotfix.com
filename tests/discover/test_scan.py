@@ -5,6 +5,7 @@
 import base64
 import hashlib
 import json
+import struct
 import threading
 
 import pytest
@@ -145,3 +146,110 @@ def test_neighbour_missing_ip_is_did_not_run():
     lr = FakeLocalRunner([(["ip", "-j", "neigh"], Result(127, b"", b""))])
     with pytest.raises(scan.DidNotRun):
         scan.neighbour_macs(lr)
+
+
+_DEB = b"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"
+
+
+def test_banner_with_coalesced_binary_tail_is_still_ssh():
+    s = FakeSock(_DEB + b"\r\n" + b"\x00\x00\x01\xcc\x06\x14" + b"\xff" * 100)
+    got = scan.probe_all(["192.0.2.5"], lambda a, p, t: s)["192.0.2.5"]
+    assert got.ssh and got.banner.os_guess == "debian-12"
+
+
+def test_banner_with_a_second_line_keeps_only_the_first():
+    s = FakeSock(_DEB + b"\r\nSSH-2.0-x\r\n")
+    got = scan.probe_all(["192.0.2.5"], lambda a, p, t: s)["192.0.2.5"]
+    assert got.ssh and got.banner.comment == "Debian-2+deb12u3"
+
+
+def test_newline_past_255_bytes_is_refused():
+    s = FakeSock(b"SSH-2.0-" + b"A" * 300 + b"\r\n")
+    got = scan.probe_all(["192.0.2.5"], lambda a, p, t: s)["192.0.2.5"]
+    assert got.open and not got.ssh
+
+
+def test_read_uses_an_overall_deadline():
+    s = FakeSock(_DEB + b"\r\n")
+    scan.probe_all(["192.0.2.5"], lambda a, p, t: s, read_timeout=3.0)
+    assert s.timeouts and 0 < s.timeouts[0] <= 3.0
+
+
+def test_slow_drip_is_cut_off_by_the_deadline(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(scan.time, "monotonic", lambda: now[0])
+
+    class Drip(FakeSock):
+        def recv(self, n):
+            now[0] += 1.0
+            return b"S"
+
+    got = scan.probe_all(["192.0.2.5"], lambda a, p, t: Drip(), read_timeout=3.0)["192.0.2.5"]
+    assert got.open and not got.ssh and "no identification line" in got.why
+
+
+def _blob(kind: bytes) -> bytes:
+    return struct.pack(">I", len(kind)) + kind + b"\x00\x00\x00\x04abcd"
+
+
+def _keyscan(lines: str, rc=0, **kw):
+    return FakeLocalRunner([(_ARGV, Result(rc, lines.encode(), b"", **kw))])
+
+
+def _line(typ: str, blob: bytes) -> str:
+    return f"192.0.2.5 {typ} {base64.b64encode(blob).decode()}\n"
+
+
+def test_host_keys_sorted_and_deduplicated():
+    a, b = _line("ssh-rsa", _blob(b"ssh-rsa")), _line("ssh-ed25519", _blob(b"ssh-ed25519"))
+    keys = scan.host_keys(_keyscan(a + b + a), "192.0.2.5")
+    assert [k.type for k in keys] == ["ssh-ed25519", "ssh-rsa"]
+    assert keys == tuple(sorted(keys, key=lambda k: (k.type, k.sha256)))
+
+
+def test_host_keys_lenient_returns_empty_on_overflow_and_failures():
+    good = _line("ssh-ed25519", _blob(b"ssh-ed25519"))
+    assert scan.host_keys(_keyscan(good, overflow=True), "192.0.2.5") == ()
+    assert scan.host_keys(_keyscan(good, rc=1), "192.0.2.5") == ()
+    assert scan.host_keys(_keyscan("# only comments\n"), "192.0.2.5") == ()
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"lines": "", "rc": 124, "timed_out": True},
+        {"lines": "", "rc": 1},
+        {"lines": _line("ssh-ed25519", _blob(b"ssh-ed25519")), "overflow": True},
+        {"lines": "# only comments\n"},
+        {"lines": _line("ssh-rsa", _blob(b"ssh-ed25519"))},
+        {"lines": _line("bad type!", _blob(b"bad type!"))},
+    ],
+)
+def test_host_keys_strict_raises_did_not_run(kw):
+    with pytest.raises(scan.DidNotRun):
+        scan.host_keys(_keyscan(**kw), "192.0.2.5", strict=True)
+
+
+def test_host_keys_strict_ok_when_keys_parse():
+    good = _line("ssh-ed25519", _blob(b"ssh-ed25519"))
+    assert len(scan.host_keys(_keyscan(good), "192.0.2.5", strict=True)) == 1
+
+
+def test_host_keys_skips_type_mismatch_and_bad_type_when_lenient():
+    mism = _line("ssh-rsa", _blob(b"ssh-ed25519"))
+    bad = _line("bad type!", _blob(b"bad type!"))
+    good = _line("ssh-ed25519", _blob(b"ssh-ed25519"))
+    keys = scan.host_keys(_keyscan(mism + bad + good), "192.0.2.5")
+    assert [k.type for k in keys] == ["ssh-ed25519"]
+
+
+def test_neighbour_malformed_entry_is_skipped_not_fatal():
+    doc = [
+        {"dst": "not-an-ip", "lladdr": "02:00:00:00:00:01", "state": ["REACHABLE"]},
+        {"dst": "192.0.2.8", "lladdr": "zz", "state": ["REACHABLE"]},
+        {"dst": 5, "lladdr": "02:00:00:00:00:03"},
+        "junk",
+        {"dst": "192.0.2.5", "lladdr": "02:00:00:AA:BB:CC", "state": ["REACHABLE"]},
+    ]
+    lr = FakeLocalRunner([(["ip", "-j", "neigh"], Result(0, json.dumps(doc).encode(), b""))])
+    assert scan.neighbour_macs(lr) == {"192.0.2.5": "02:00:00:aa:bb:cc"}

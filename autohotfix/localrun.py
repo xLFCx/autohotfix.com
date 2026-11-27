@@ -55,6 +55,8 @@ class SubprocessRunner:
             return Result(124, e.stdout or b"", e.stderr or b"", timed_out=True)
         except FileNotFoundError:
             return Result(127, b"", f"{argv[0]}: command not found".encode())
+        except PermissionError:
+            return Result(126, b"", f"{argv[0]}: permission denied".encode())
         return Result(p.returncode, p.stdout, p.stderr)
 
 

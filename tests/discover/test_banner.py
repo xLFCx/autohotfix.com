@@ -39,3 +39,8 @@ def test_banner_garbage_is_not_ssh():
 def test_banner_over_255_bytes_refused():
     assert not parse(b"SSH-2.0-" + b"A" * 248 + b"\r\n").ok  # 258
     assert parse(b"SSH-2.0-" + b"A" * 245 + b"\r\n").ok  # 255
+
+
+def test_banner_os_guards_need_the_distro_comment():
+    assert parse(b"SSH-2.0-OpenSSH_9.6p1\r\n").os_guess == "unknown"
+    assert parse(b"SSH-2.0-OpenSSH_9.6p1 Debian-1\r\n").os_guess == "unknown"
