@@ -43,22 +43,32 @@ def _pinned(known_hosts_tmp: Path) -> str:
     return lines[0]
 
 
+def _check_pinned(known_hosts_file: Path, addr: str, pinned: str) -> None:
+    try:
+        known_hosts.check(known_hosts_file, addr, pinned)
+    except ValueError:
+        raise ImportRefused(
+            "known_hosts", "the pinned key is not one '<addr> <type> <base64>' line", True
+        ) from None
+
+
 def _undo(
     session: LoginSession, line: str, pub: keys.PubKey, keys_dir: Path, host_id: str,
     e: ImportRefused,
 ) -> ImportRefused:  # fmt: skip
     try:
-        install.remove(session, session.user, line)
-        removed = True
+        removed = install.remove(session, session.user, line)  # "removed" | "absent"
     except Exception:  # noqa: BLE001 - any failure of the remove is reported, never raised
-        removed = False
+        removed = ""
     try:
         keys.delete(keys_dir, host_id)
         local = "the local key was deleted"
     except OSError as oe:
         local = f"deleting the local key failed ({oe.strerror})"
-    if removed:
+    if removed == "removed":
         why = f"{e.why}; the installed line was removed and {local}"
+    elif removed == "absent":
+        why = f"{e.why}; the installed line was not found in authorized_keys and {local}"
     else:
         why = (f"{e.why}; the undo FAILED: remove the authorized_keys line of key {pub.sha256} "
                f"(comment autohotfix-{host_id}) by hand; {local}")  # fmt: skip
@@ -77,7 +87,7 @@ def install_key(
     """Install and prove the appliance's own key for one host; raises ImportRefused."""
     addr, user = session.addr, session.user
     pinned = _pinned(known_hosts_tmp)
-    known_hosts.check(known_hosts_file, addr, pinned)
+    _check_pinned(known_hosts_file, addr, pinned)
     pub = keys.generate(lr, keys_dir, host_id)
     try:
         line = install.authorized_line(facts.from_addr, pub.line)

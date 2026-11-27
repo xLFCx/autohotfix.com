@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The two constant ``sh -c`` texts of ``install`` (decision 0043): ``$1`` is the user, the
+authorized_keys line arrives on stdin. See ``install`` for what they guarantee.
+
+Exit 0 ends with one marker line on stdout; exit 3 is a refusal BEFORE any change (a fixed
+``autohotfix-refused: <code>`` on stderr); exit 4 is a failure (``autohotfix-failed: <code>``)
+after which authorized_keys may have changed.
+"""
+
+from __future__ import annotations
+
+_COMMON = r"""set -u
+export LC_ALL=C
+umask 077
+refuse() { printf 'autohotfix-refused: %s\n' "$1" >&2; exit 3; }
+fail() { printf 'autohotfix-failed: %s\n' "$1" >&2; exit 4; }
+u=$1
+line=$(cat) || fail stdin
+case $line in ''|*'
+'*) refuse bad-line ;; esac
+[ "$(id -un)" = "$u" ] || refuse not-the-user
+me=$(id -u) || fail id
+pw=$(getent passwd -- "$u") || refuse no-user
+h=$(printf '%s\n' "$pw" | cut -d: -f6)
+case $h in /*) ;; *) refuse bad-home ;; esac
+[ -d "$h" ] || refuse bad-home
+d=$h/.ssh
+f=$d/authorized_keys
+[ ! -L "$d" ] || refuse dir-symlink
+if [ -e "$d" ]; then
+  [ -d "$d" ] || refuse dir-not-dir
+  [ "$(stat -c %u -- "$d")" = "$me" ] || refuse dir-owner
+fi
+[ ! -L "$f" ] || refuse file-symlink
+if [ -e "$f" ]; then
+  [ -f "$f" ] || refuse file-not-regular
+  [ "$(stat -c %u -- "$f")" = "$me" ] || refuse file-owner
+fi
+lastbyte() { tail -c 1 -- "$1" | od -An -tx1 | tr -d ' \n'; }
+"""
+ADD_SCRIPT = (
+    _COMMON
+    + r"""if [ -e "$f" ]; then
+  grep -aqxF -e "$line" -- "$f"; rc=$?
+  [ "$rc" -ne 0 ] || { echo 'autohotfix-install: present'; exit 0; }
+  [ "$rc" -eq 1 ] || fail grep
+  b=$f.bak.$(date +%Y%m%d)-autohotfix
+  if [ ! -e "$b" ] && [ ! -L "$b" ]; then
+    (set -C; cat -- "$f" > "$b") || { rm -f -- "$b"; fail backup; }
+    chmod --reference="$f" -- "$b" && touch -r "$f" -- "$b" || fail backup-mode
+  fi
+  made=0
+else
+  [ -e "$d" ] || mkdir -m 700 -- "$d" || fail mkdir
+  (set -C; : > "$f") || fail create
+  chmod 600 -- "$f" || { rm -f -- "$f"; fail chmod; }
+  made=1
+fi
+size=$(stat -c %s -- "$f") || fail stat
+nl=
+if [ "$size" -gt 0 ] && [ "$(lastbyte "$f")" != 0a ]; then nl=y; fi
+if ! { [ -z "$nl" ] || printf '\n'; printf '%s\n' "$line"; } | tee -a -- "$f" > /dev/null; then
+  if [ "$made" = 1 ]; then rm -f -- "$f" || fail append-undo
+  else truncate -s "$size" -- "$f" || fail append-undo
+  fi
+  fail append
+fi
+grep -aqxF -e "$line" -- "$f" || fail not-added
+echo 'autohotfix-install: added'
+"""
+)
+# The remove proves before its mv that it dropped ONLY our lines. `grep -av` prints the
+# lines it keeps verbatim, in order, each with a newline (a kept unterminated last line gets
+# one, which is cut off again). Its output is therefore a subsequence of the file's lines;
+# if its byte size is exactly the file's size minus the n removed lines (n = `grep -ac`,
+# each len(line)+1 bytes, our unterminated last line len(line)), no other line can be
+# missing (every kept line is at least one byte), so the result is byte-exact. The
+# newline count and a zero count of our line in the result are checked as well. Any
+# mismatch removes the temp file and refuses: authorized_keys is untouched.
+REMOVE_SCRIPT = (
+    _COMMON
+    + r"""[ -e "$f" ] || { echo 'autohotfix-remove: absent'; exit 0; }
+n=$(grep -acxF -e "$line" -- "$f"); rc=$?
+[ "$rc" -ne 1 ] || { echo 'autohotfix-remove: absent'; exit 0; }
+[ "$rc" -eq 0 ] || fail grep
+size=$(stat -c %s -- "$f") || fail stat
+lines=$(wc -l < "$f") || fail wc
+open=0
+lastours=0
+if [ "$size" -gt 0 ] && [ "$(lastbyte "$f")" != 0a ]; then
+  open=1
+  [ "$(tail -n 1 -- "$f" | grep -acxF -e "$line")" != 1 ] || lastours=1
+fi
+t=$(mktemp -- "$d/.authorized_keys.autohotfix.XXXXXX") || fail mktemp
+grep -avxF -e "$line" -- "$f" > "$t"; rc=$?
+[ "$rc" -le 1 ] || { rm -f -- "$t"; fail grep; }
+if [ "$open" = 1 ] && [ "$lastours" = 0 ]; then
+  truncate -s -1 -- "$t" || { rm -f -- "$t"; fail truncate; }
+fi
+want=$((size - n * (${#line} + 1) + lastours))
+want_lines=$((lines - n + lastours))
+got=$(stat -c %s -- "$t") || { rm -f -- "$t"; fail stat; }
+got_lines=$(wc -l < "$t") || { rm -f -- "$t"; fail wc; }
+left=$(grep -acxF -e "$line" -- "$t")
+if [ "$got" != "$want" ] || [ "$got_lines" != "$want_lines" ] || [ "$left" != 0 ]; then
+  rm -f -- "$t"
+  refuse unproven
+fi
+chmod --reference="$f" -- "$t" || { rm -f -- "$t"; fail mode; }
+chgrp --reference="$f" -- "$t" || { rm -f -- "$t"; fail group; }
+mv -f -- "$t" "$f" || { rm -f -- "$t"; fail mv; }
+grep -aqxF -e "$line" -- "$f"; rc=$?
+[ "$rc" -eq 1 ] || fail still-present
+echo 'autohotfix-remove: removed'
+"""
+)

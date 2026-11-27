@@ -174,3 +174,28 @@ def test_ledger_host_imported_has_no_secret(store):
     }
     text = json.dumps([ok.payload, bad.payload])
     assert "PRIVATE" not in text and "ssh-ed25519 " not in text and "restrict" not in text
+
+
+def test_bootstrap_refusal_with_no_version_is_raised_not_turned_into_proposals(
+    store, tmp_path, monkeypatch
+):
+    def boom(*a, **kw):
+        raise ValueError("something else")
+
+    monkeypatch.setattr(write, "bootstrap", boom)
+    with pytest.raises(ValueError, match="something else"):
+        write.commit(store, tmp_path / "cfg", [_doc()], "alice")
+    assert store.open_proposals() == []
+
+
+def test_version_appearing_during_bootstrap_turns_into_proposals(store, tmp_path, monkeypatch):
+    cfg = tmp_path / "cfg"
+    real = write.bootstrap
+
+    def race(d, doc, by, st):
+        _existing(st, d)  # another writer made v1 first
+        return real(d, doc, by, st)  # refused: versions exist
+
+    monkeypatch.setattr(write, "bootstrap", race)
+    ids = write.commit(store, cfg, [_doc()], "alice")
+    assert isinstance(ids, list) and [p.id for p in store.open_proposals()] == ids

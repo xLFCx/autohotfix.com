@@ -1341,3 +1341,16 @@ def test_lock_is_released_after_the_run(env, capsys):
     assert code == 0
     with _take_lock(env):  # would raise LockTimeout if the run had kept it
         pass
+
+
+def test_lane_keys_dir_with_missing_host_key_is_did_not_run(env, capsys):
+    """decisions 0021, 0053 r5: `--keys-dir` with no key for the host: exit 2, nothing sent."""
+    kd = env.tmp / "keys"
+    kd.mkdir()
+    argv = env.argv()
+    i = argv.index("--key")
+    argv[i : i + 2] = ["--keys-dir", str(kd)]
+    assert cli.main(argv) == 2
+    out, err = capsys.readouterr()
+    assert f"no key for host web1 in {kd}" in out + err
+    assert env.runner.calls == []

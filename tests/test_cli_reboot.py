@@ -211,3 +211,14 @@ def test_reboot_cmd_rechecks_the_group_after_its_own_start(mk, capsys, monkeypat
     assert cli.main(_argv(e)) == 2
     assert _out(capsys)["row"]["status"] == "did_not_run"
     assert len(spy.refusals) == 1 and spy.refusals[0].startswith("group g busy: web2")
+
+
+def test_reboot_cmd_missing_host_key_is_did_not_run(mk, capsys):
+    """decisions 0021, 0053 r5: no `K/host-<id>.key`: exit 2, the host is never contacted."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    (e.keys / "host-web1.key").unlink()
+    assert cli.main(_argv(e)) == 2
+    assert e.rig.calls == [] and e.rows("change_started") == []
+    out = _out(capsys)
+    assert out["row"]["why"] == f"no key for host web1 in {e.keys}"
+    assert out["row"]["status"] == "did_not_run"

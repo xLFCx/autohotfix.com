@@ -167,3 +167,44 @@ def test_install_that_may_have_written_runs_the_undo(tmp_path):
         flow.install_key(lr, e.s, e.keys, HID, e.facts, e.kh_tmp, e.kh)
     assert ex.value.step == "install" and ex.value.after_write
     assert e.s.ak.read_text() == OTHER + "\n" and list(e.keys.iterdir()) == []
+
+
+def test_undo_of_a_line_never_written_says_it_was_absent(tmp_path):
+    """The undo reports truthfully: an uncertain install that wrote nothing is "not found",
+    never "removed"."""
+    e = Env(tmp_path)
+    real_run = e.s.run
+
+    def run(argv, **kw):
+        if argv[2] == flow.install.ADD_SCRIPT:
+            return Result(-1, b"", b"timeout", True)  # the script never ran
+        return real_run(argv, **kw)
+
+    e.s.run = run
+    with pytest.raises(ImportRefused) as ex:
+        flow.install_key(FakeLocalRunner([fake_keygen()]), e.s, e.keys, HID, e.facts,
+                         e.kh_tmp, e.kh)  # fmt: skip
+    why = ex.value.why
+    assert ex.value.after_write and "was removed" not in why
+    assert "the installed line was not found in authorized_keys" in why
+
+
+def test_unreadable_new_key_is_named_and_nothing_is_sent(tmp_path):
+    lr = FakeLocalRunner([])
+    kh_tmp = tmp_path / "kh.tmp"
+    kh_tmp.write_text(PINNED + "\n")
+    with pytest.raises(ImportRefused) as ex:
+        flow.install.verify(lr, ADDR, USER, tmp_path / "missing.key", kh_tmp, UID)
+    assert ex.value.step == "verify" and lr.calls == []
+    assert ex.value.why == "the new key file is not a readable regular file; nothing was sent"
+
+
+@pytest.mark.parametrize("pinned", [PINNED + " a-comment", "garbage", PINNED + "\n" + PINNED])
+def test_bad_pinned_line_is_did_not_run_before_any_write(tmp_path, pinned):
+    e = Env(tmp_path)
+    e.kh_tmp.write_text(pinned + "\n")
+    lr = FakeLocalRunner([])
+    with pytest.raises(ImportRefused) as ex:
+        flow.install_key(lr, e.s, e.keys, HID, e.facts, e.kh_tmp, e.kh)
+    assert ex.value.step == "known_hosts" and ex.value.did_not_run
+    assert not ex.value.after_write and lr.calls == [] and e.s.calls == []

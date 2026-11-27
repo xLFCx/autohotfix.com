@@ -10,6 +10,16 @@ never ``~user`` expansion. ``.ssh`` or ``authorized_keys`` that is a symlink, is
 directory / regular file, or is not owned by the user refuses before any change (exit 3, a
 fixed code on stderr, mapped here to a fixed text; host text is never shown).
 
+Both scripts run under ``LC_ALL=C`` with ``grep -a``: a text-mode grep treats a file with a
+NUL or invalid UTF-8 as binary and silently drops lines. The remove proves before its ``mv``
+that only our lines went (see ``_scripts.REMOVE_SCRIPT``) and otherwise refuses with the
+file untouched. A failed append is cut back to the old size (a file the install created is removed), so no
+fragment is left. The backup is taken with noclobber, never through a planted symlink.
+
+The remove REPLACES the file's inode (a temp file in the same directory, then ``mv``): the
+mode and group are kept (GNU ``chmod``/``chgrp --reference``, fine for the Debian/Ubuntu
+scope), but ACLs, extended attributes and hard links are not.
+
 The scripts run AS the login user, never through sudo: the file is the login user's own
 (``~<ssh_user>/.ssh/authorized_keys``), so the user's own rights are enough, new files are
 the user's without a chown, and a symlink planted in that directory can never steer a root
@@ -23,6 +33,7 @@ import re
 from pathlib import Path
 
 from autohotfix.importer import ImportRefused, LoginKey
+from autohotfix.importer._scripts import ADD_SCRIPT, REMOVE_SCRIPT
 from autohotfix.importer.known_hosts import remember as remember_host_key  # noqa: F401
 from autohotfix.importer.session import LoginSession
 from autohotfix.localrun import LocalRunner
@@ -33,72 +44,6 @@ from autohotfix.target.runner import Result, Runner, TargetUnreachable
 _LINE_RE = re.compile(
     r'\Afrom="(?P<addr>[0-9A-Fa-f:.]{2,45})",restrict ssh-ed25519 [A-Za-z0-9+/]{68} '
     r"autohotfix-h_[0-9a-f]{8}\Z"
-)
-_COMMON = r"""set -u
-umask 077
-refuse() { printf 'autohotfix-refused: %s\n' "$1" >&2; exit 3; }
-fail() { printf 'autohotfix-failed: %s\n' "$1" >&2; exit 4; }
-u=$1
-line=$(cat) || fail stdin
-case $line in ''|*'
-'*) refuse bad-line ;; esac
-[ "$(id -un)" = "$u" ] || refuse not-the-user
-me=$(id -u) || fail id
-pw=$(getent passwd -- "$u") || refuse no-user
-h=$(printf '%s\n' "$pw" | cut -d: -f6)
-case $h in /*) ;; *) refuse bad-home ;; esac
-[ -d "$h" ] || refuse bad-home
-d=$h/.ssh
-f=$d/authorized_keys
-[ ! -L "$d" ] || refuse dir-symlink
-if [ -e "$d" ]; then
-  [ -d "$d" ] || refuse dir-not-dir
-  [ "$(stat -c %u -- "$d")" = "$me" ] || refuse dir-owner
-fi
-[ ! -L "$f" ] || refuse file-symlink
-if [ -e "$f" ]; then
-  [ -f "$f" ] || refuse file-not-regular
-  [ "$(stat -c %u -- "$f")" = "$me" ] || refuse file-owner
-fi
-"""
-ADD_SCRIPT = (
-    _COMMON
-    + r"""if [ -e "$f" ]; then
-  grep -qxF -e "$line" -- "$f"; rc=$?
-  [ "$rc" -ne 0 ] || { echo 'autohotfix-install: present'; exit 0; }
-  [ "$rc" -eq 1 ] || fail grep
-  b=$f.bak.$(date +%Y%m%d)-autohotfix
-  if [ ! -e "$b" ] && [ ! -L "$b" ]; then cp -p -- "$f" "$b" || fail backup; fi
-  if [ -s "$f" ]; then
-    last=$(tail -c 1 -- "$f" | od -An -tx1 | tr -d ' \n')
-    [ "$last" = 0a ] || printf '\n' >> "$f" || fail append
-  fi
-  printf '%s\n' "$line" >> "$f" || fail append
-else
-  [ -e "$d" ] || mkdir -m 700 -- "$d" || fail mkdir
-  (set -C; printf '%s\n' "$line" > "$f") || fail create
-  chmod 600 -- "$f" || fail chmod
-fi
-grep -qxF -e "$line" -- "$f" || fail not-added
-echo 'autohotfix-install: added'
-"""
-)
-REMOVE_SCRIPT = (
-    _COMMON
-    + r"""[ -e "$f" ] || { echo 'autohotfix-remove: absent'; exit 0; }
-grep -qxF -e "$line" -- "$f"; rc=$?
-[ "$rc" -ne 1 ] || { echo 'autohotfix-remove: absent'; exit 0; }
-[ "$rc" -eq 0 ] || fail grep
-t=$(mktemp -- "$d/.authorized_keys.autohotfix.XXXXXX") || fail mktemp
-grep -vxF -e "$line" -- "$f" > "$t"; rc=$?
-[ "$rc" -le 1 ] || { rm -f -- "$t"; fail grep; }
-chmod --reference="$f" -- "$t" || { rm -f -- "$t"; fail mode; }
-chgrp --reference="$f" -- "$t" || { rm -f -- "$t"; fail group; }
-mv -f -- "$t" "$f" || { rm -f -- "$t"; fail mv; }
-grep -qxF -e "$line" -- "$f"; rc=$?
-[ "$rc" -eq 1 ] || fail still-present
-echo 'autohotfix-remove: removed'
-"""
 )
 _AK = "~{u}/.ssh/authorized_keys"
 _REFUSALS = {
@@ -112,6 +57,9 @@ _REFUSALS = {
     "file-symlink": _AK + " is a symlink",
     "file-not-regular": _AK + " is not a regular file",
     "file-owner": _AK + " is not owned by {u}",
+    "unproven": "the remove could not prove that every other line is kept; "
+    + _AK
+    + " was not changed",
 }
 _FAIL_RE = re.compile(r"\Aautohotfix-failed: ([a-z-]{1,20})\Z")
 
@@ -188,12 +136,14 @@ def add(runner: Runner, user: str, line: str) -> None:
     )
 
 
-def remove(runner: Runner, user: str, line: str) -> None:
-    """Remove exactly ``line`` (every exact copy of it) and nothing else; absent is fine."""
+def remove(runner: Runner, user: str, line: str) -> str:
+    """Remove exactly ``line`` (every exact copy of it) and nothing else. Returns
+    ``"removed"`` or ``"absent"`` (the line was not there: nothing changed)."""
     _check(user, line)
     r = _run(runner, REMOVE_SCRIPT, user, line, "undo")
-    if _ok(r, "autohotfix-remove: removed", "autohotfix-remove: absent"):
-        return
+    for word in ("removed", "absent"):
+        if _ok(r, f"autohotfix-remove: {word}"):
+            return word
     if why := _refusal(r, user):
         raise ImportRefused("undo", why)
     raise ImportRefused("undo", f"the remove did not complete ({_how(r)})")
@@ -216,7 +166,13 @@ def verify(
 ) -> None:
     """A fresh ssh with the new key only runs ``id -u``, which must be ``uid`` (0053 r6)."""
     try:
-        r = _NewKeySession(lr, addr, user, key, known_hosts_tmp).run(["id", "-u"], timeout=30.0)
+        s = _NewKeySession(lr, addr, user, key, known_hosts_tmp)
+    except ImportRefused:  # refused before any ssh call
+        raise ImportRefused(
+            "verify", "the new key file is not a readable regular file; nothing was sent"
+        ) from None
+    try:
+        r = s.run(["id", "-u"], timeout=30.0)
     except ImportRefused as e:
         why = {
             "login": "the target did not accept the new key",

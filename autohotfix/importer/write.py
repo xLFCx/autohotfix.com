@@ -137,8 +137,10 @@ def commit(store: Store, cfg_dir: Path, docs: list[dict], by: str) -> list[int] 
     if not (cfg_dir.is_dir() and config_dir_versions(cfg_dir)):
         try:
             return bootstrap(cfg_dir, {"schema": 1, "hosts": copy.deepcopy(docs)}, by, store)
-        except ValueError:  # a version appeared meanwhile: the hosts become proposals
-            _check(store, cfg_dir, docs, by)
+        except ValueError:
+            if not (cfg_dir.is_dir() and config_dir_versions(cfg_dir)):
+                raise
+            _check(store, cfg_dir, docs, by)  # a version appeared meanwhile: proposals
     evidence = {"by": by, "imported_at": utc_now_iso()}
     return [store.add_proposal("import", d["id"], f"hosts[{d['id']}]", d, evidence) for d in docs]
 

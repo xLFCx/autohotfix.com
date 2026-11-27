@@ -320,3 +320,137 @@ def test_remove_refuses_a_symlinked_file(tmp_path):
         install.remove(r, USER, LINE)
     assert e.value.step == "undo" and "symlink" in e.value.why
     assert real.read_text() == LINE + "\n"
+
+
+# ---- fix round 1: bytes a text-mode grep would drop (binary-looking files) ----
+
+LATIN1 = b"ssh-rsa AAAAB3Nza jos\xe9@web1.example"
+NUL = b"ssh-ed25519 AAAAC3Nz with\x00nul"
+CRLF = b"ssh-rsa AAAAB3Nza crlf@web1.example\r"
+OURS = LINE.encode()
+
+ODD_FILES = {
+    "latin1": [LATIN1, OURS, b"tail"],
+    "nul": [b"head", NUL, OURS, b"after-the-nul"],
+    "crlf": [CRLF, OURS, CRLF],
+    "ours-twice": [b"a", OURS, b"b", OURS, b"c"],
+    "near-misses": [OURS + b"\r", OURS + b" ", b" " + OURS, OURS + b"\x00", OURS, b"z"],
+    "empty-lines": [b"", OURS, b"", b""],
+}
+
+
+def _body(lines, terminated=True):
+    return b"\n".join(lines) + (b"\n" if terminated else b"")
+
+
+def _without_ours(lines, terminated=True):
+    """The exact expected result: our lines gone, every other byte kept."""
+    kept = [ln for ln in lines if ln != OURS]
+    if not terminated and lines[-1] == OURS:
+        return b"".join(ln + b"\n" for ln in kept)
+    return _body(kept, terminated) if kept else b""
+
+
+@pytest.mark.parametrize("terminated", [True, False])
+@pytest.mark.parametrize("name", sorted(ODD_FILES))
+def test_remove_keeps_every_other_byte_of_a_binary_looking_file(tmp_path, name, terminated):
+    """decision 0053 r6: a Latin-1 comment, a NUL, CRLF lines, an unterminated last line or
+    our line twice: the remove drops only our exact line and keeps every other byte."""
+    r = ShRunner(tmp_path)
+    _ssh(r)
+    lines = ODD_FILES[name]
+    r.ak.write_bytes(_body(lines, terminated))
+    install.remove(r, USER, LINE)
+    assert r.ak.read_bytes() == _without_ours(lines, terminated)
+
+
+def test_remove_of_our_unterminated_last_line(tmp_path):
+    r = ShRunner(tmp_path)
+    _ssh(r)
+    r.ak.write_bytes(LATIN1 + b"\n" + OURS)
+    install.remove(r, USER, LINE)
+    assert r.ak.read_bytes() == LATIN1 + b"\n"
+
+
+@pytest.mark.parametrize("name", sorted(ODD_FILES))
+def test_add_dedups_and_keeps_bytes_in_a_binary_looking_file(tmp_path, name):
+    """The add's exact-line test is byte-exact too: our line already there is found (no
+    duplicate), and a new line is appended after the file's own bytes."""
+    r = ShRunner(tmp_path)
+    _ssh(r)
+    body = _body(ODD_FILES[name])
+    r.ak.write_bytes(body)
+    install.add(r, USER, LINE)
+    assert r.ak.read_bytes() == body  # already present
+    r.ak.write_bytes(_without_ours(ODD_FILES[name], False))
+    before = r.ak.read_bytes()
+    install.add(r, USER, LINE)
+    sep = b"" if before.endswith(b"\n") or not before else b"\n"
+    assert r.ak.read_bytes() == before + sep + OURS + b"\n"
+
+
+def test_remove_that_cannot_prove_survival_refuses_and_changes_nothing(tmp_path):
+    """A `grep` that drops a line (as a text-mode grep does with a binary file) is caught
+    before the mv: the file stays byte-identical and the remove refuses."""
+    shim = (
+        'case " $* " in *" -avxF "*) /usr/bin/grep "$@" | /usr/bin/head -n 1; exit 0;; esac\n'
+        'exec /usr/bin/grep "$@"'
+    )
+    r = ShRunner(tmp_path, {"grep": shim})
+    _ssh(r)
+    body = _body([b"a", OURS, b"b", b"c"])
+    r.ak.write_bytes(body)
+    with pytest.raises(ImportRefused) as e:
+        install.remove(r, USER, LINE)
+    assert e.value.step == "undo" and "not changed" in e.value.why
+    assert r.ak.read_bytes() == body
+    assert [p.name for p in (r.home / ".ssh").iterdir()] == ["authorized_keys"]
+
+
+def test_scripts_read_bytes_not_text():
+    """Every grep is -a under LC_ALL=C (a text-mode grep drops invalid UTF-8 and NULs)."""
+    for s in (install.ADD_SCRIPT, install.REMOVE_SCRIPT):
+        assert "export LC_ALL=C" in s.splitlines()[:3]
+        flags = re.findall(r"\bgrep (-\S+)", s)
+        assert len(flags) >= 2 and all(f.startswith("-a") for f in flags), flags
+
+
+@pytest.mark.parametrize("existed", [True, False])
+def test_failed_append_leaves_no_fragment(tmp_path, existed):
+    """An append that writes part of the line and fails is cut back to the old size (a
+    file the install created is removed), so no unterminated fragment is left."""
+    shim = 'printf \'from="198.51.100.7",restr\' >> "$3"\nexit 1'
+    r = ShRunner(tmp_path, {"tee": shim})
+    _ssh(r)
+    if existed:
+        r.ak.write_bytes(LATIN1)  # unterminated: the newline goes too
+    with pytest.raises(ImportRefused) as e:
+        install.add(r, USER, LINE)
+    assert e.value.after_write and "append" in e.value.why
+    if existed:
+        assert r.ak.read_bytes() == LATIN1
+    else:
+        assert not r.ak.exists()
+
+
+def test_backup_is_never_written_through_a_planted_symlink(tmp_path):
+    """The backup is taken with noclobber: a symlink at the backup name is not followed."""
+    r = ShRunner(tmp_path)
+    _ssh(r)
+    r.ak.write_text(OTHER + "\n")
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n")
+    day = subprocess.run(["date", "+%Y%m%d"], capture_output=True, check=True).stdout.decode()
+    day = day.strip()
+    (r.home / ".ssh" / f"authorized_keys.bak.{day}-autohotfix").symlink_to(victim)
+    install.add(r, USER, LINE)  # backup exists (as a link): skipped, never followed
+    assert victim.read_text() == "keep\n"
+    assert "cp -p" not in install.ADD_SCRIPT and "set -C" in install.ADD_SCRIPT
+
+
+def test_remove_reports_removed_or_absent(tmp_path):
+    r = ShRunner(tmp_path)
+    _ssh(r)
+    r.ak.write_text(f"{OTHER}\n{LINE}\n")
+    assert install.remove(r, USER, LINE) == "removed"
+    assert install.remove(r, USER, LINE) == "absent"
