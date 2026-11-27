@@ -94,3 +94,33 @@ def test_apt_failure_is_a_failed_part_others_kept():
     assert not s.ok and s.why == "apt list --upgradable: rc 100"
     assert s.data["apt"] == {"ok": False, "why": "apt list --upgradable: rc 100"}
     assert s.data["timers"]["ok"] and s.data["containers"]["ok"]
+
+
+def _words(crontab: str) -> dict:
+    run = [(["crontab", "-l", "-u", "app-owner"], None, _ok(crontab))]
+    s = info.read(FakeRunner(_script(cron=run)), ("app-owner",))
+    return s.data["cron"]["data"]["owners"]["app-owner"]
+
+
+def test_backslash_escaped_env_value_is_never_a_command_word():
+    """`TOKEN=abc\\ part2 cmd`: part2 belongs to the value (decision 0044)."""
+    got = _words(f"* * * * * TOKEN={CRON_SECRET}\\ part2 /bin/cmd --x\n"
+                 f"* * * * * K=a\\\\ /bin/two\n")  # fmt: skip
+    assert got == {"entries": 2, "commands": ["/bin/cmd", "/bin/two"]}
+    assert "part2" not in json.dumps(got) and CRON_SECRET not in json.dumps(got)
+
+
+def test_quoted_env_value_with_spaces_is_never_a_command_word():
+    got = _words(f"* * * * * PASS=\"x {CRON_SECRET} y\" /usr/bin/q\n"
+                 f"@hourly A='p {CRON_SECRET}' B=\"c d\" /usr/bin/r\n")  # fmt: skip
+    assert got == {"entries": 2, "commands": ["/usr/bin/q", "/usr/bin/r"]}
+    assert CRON_SECRET not in json.dumps(got)
+
+
+def test_unparseable_shell_syntax_is_a_fixed_placeholder():
+    got = _words(f"* * * * * T=\"{CRON_SECRET} /bin/a\n"
+                 f"* * * * * T=$(cat /x) /bin/b\n"
+                 f"* * * * * T=`id` /bin/c\n"
+                 f"* * * *\n")  # fmt: skip
+    assert got == {"entries": 4, "commands": ["(unparsed)"] * 4}
+    assert CRON_SECRET not in json.dumps(got)

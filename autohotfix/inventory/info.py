@@ -11,6 +11,7 @@ the rest of every command line are dropped, never stored or shown (decision 0044
 from __future__ import annotations
 
 import re
+import shlex
 
 from autohotfix.config._validate import _USER_RE
 from autohotfix.inventory.probes import Section, run_ok
@@ -22,6 +23,10 @@ CRON_D = ["find", "/etc/cron.d", "-mindepth", "1", "-maxdepth", "1", "-printf", 
 APT = ["apt", "list", "--upgradable"]
 _UNIT_RE = re.compile(r"[A-Za-z0-9:_.@-]+\.(timer|service|target)")
 _ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\s*=")
+_SCHED_RE = re.compile(r"(?:@\S+|(?:\S+\s+){4}\S+)\s+(.*)")
+_PCT_RE = re.compile(r"(?<!\\)%")
+_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+UNPARSED = "(unparsed)"
 _WORD_RE = re.compile(r"[A-Za-z0-9_./+-]{1,64}")
 _UPGRADABLE_RE = re.compile(r"[^\s/]+/\S+\s")
 _NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
@@ -46,18 +51,28 @@ def _timers(runner: Runner) -> tuple[dict | None, str]:
 
 
 def _first_word(line: str) -> str | None:
-    """The first word of a crontab line's command; None for blank, comment and env lines."""
+    """The first word of a crontab line's command; None for blank, comment and env lines.
+
+    The command is split as the shell would (quotes, backslash escapes), so a quoted or
+    escaped assignment value never becomes the word. Syntax that cannot be split safely
+    (an unbalanced quote, `$(`, a backtick) or a short line gives UNPARSED, never a guess.
+    """
     s = line.strip()
     if not s or s.startswith("#") or _ENV_RE.match(s):
         return None
-    toks = s.split()
-    cmd = toks[1:] if toks[0].startswith("@") else toks[5:]
-    while cmd and "=" in cmd[0]:  # `NAME=value cmd`: the assignment is never kept
-        cmd = cmd[1:]
-    if not cmd:
+    m = _SCHED_RE.fullmatch(s)
+    if m is None or "$(" in s or "`" in s:
+        return UNPARSED
+    cmd = _PCT_RE.split(m.group(1), maxsplit=1)[0]  # an unescaped % starts cron's stdin
+    try:
+        toks = shlex.split(cmd)
+    except ValueError:
+        return UNPARSED
+    while toks and _ASSIGN_RE.match(toks[0]):  # `NAME=value cmd`: never kept
+        toks = toks[1:]
+    if not toks:
         return "(none)"
-    word = cmd[0].split("%", 1)[0]
-    return word if _WORD_RE.fullmatch(word) else "(other)"
+    return toks[0] if _WORD_RE.fullmatch(toks[0]) else "(other)"
 
 
 def _crontab(runner: Runner, owner: str) -> tuple[dict | None, str]:

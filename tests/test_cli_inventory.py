@@ -131,3 +131,28 @@ def test_listing_is_read_once_per_connection(env, capsys, monkeypatch):
     monkeypatch.setattr(_cli_inventory, "_make_backend", lambda conn, d, kh: hv)
     assert cli.main(argv) == 0
     assert calls == [1]
+
+
+def test_unexpected_error_after_probes_still_stores_the_doc(env, capsys, monkeypatch):
+    """Type only, no message, no traceback; the outcome is did_not_run (decision 0054 r8)."""
+    state, *_, argv, _, _ = env
+
+    class Boom(FakeHv):
+        def guest(self, hv):
+            raise RuntimeError("boom-SENTINEL")
+
+    monkeypatch.setattr(_cli_inventory, "_make_backend", lambda conn, d, kh: Boom())
+    assert cli.main([*argv, "--host", "web1", "--json"]) == 2
+    out = capsys.readouterr()
+    row = json.loads(out.out)[0]
+    assert row["outcome"] == "did_not_run" and row["notes"] == ["inventory failed (RuntimeError)"]
+    s = Store(state)
+    try:
+        doc = docs.latest(s, "web1")
+        assert doc["outcome"] == "did_not_run" and doc["sections"]["os"]["ok"] is True
+        assert doc["sections"]["inventory"] == {"ok": False,
+                                                "why": "inventory failed (RuntimeError)"}  # fmt: skip
+        blob = json.dumps([doc, [r.payload for r in s.ledger()]])
+    finally:
+        s.close()
+    assert "boom-SENTINEL" not in out.out + out.err + blob and "Traceback" not in out.err

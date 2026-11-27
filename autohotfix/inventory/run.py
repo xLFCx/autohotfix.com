@@ -77,8 +77,10 @@ def _sec(s: Section, data: Any = None) -> dict:
     return {"ok": True, "data": data, **({"note": s.why} if s.why else {})}
 
 
-def _probe(w: _Watch) -> dict[str, Section]:
-    s: dict[str, Section] = {"os": probes.os_facts(w), "services": units.services(w)}
+def _probe(w: _Watch, s: dict[str, Section]) -> None:
+    """Fills `s` section by section, so an unexpected error keeps what was read."""
+    s["os"] = probes.os_facts(w)
+    s["services"] = units.services(w)
     svcs = s["services"].data.services if s["services"].ok else ()
     s["listeners"] = (units.listeners(w, svcs) if s["services"].ok
                       else fail("not read: the services section failed"))  # fmt: skip
@@ -94,10 +96,13 @@ def _probe(w: _Watch) -> dict[str, Section]:
         s["info"] = Section(
             False, parts, "; ".join(filter(None, [s["info"].why, "cron: no trees"]))
         )
-    return s
 
 
 def _doc_sections(s: dict[str, Section]) -> dict:
+    """Every section read so far; one that was never reached reads as "not read"."""
+    s = dict(s)
+    for k in ("os", "services", "listeners", "trees", "web"):
+        s.setdefault(k, fail("not read"))
     d = {k: _sec(s[k]) for k in s}
     if s["os"].ok:
         d["os"]["data"] = asdict(s["os"].data)
@@ -116,6 +121,8 @@ def _doc_sections(s: dict[str, Section]) -> dict:
         d["trees"]["data"] = {"found": [asdict(t) for t in tl.trees], "skipped": list(tl.skipped)}
     if s["web"].ok:
         d["web"]["data"] = web.evidence(s["web"].data)
+    if "info" not in s:
+        return d
     d["info"] = {"ok": s["info"].ok, "parts": s["info"].data, **({"why": s["info"].why}
                  if s["info"].why else {})}  # fmt: skip
     return d
@@ -187,22 +194,38 @@ def inventory_host(
     backends: dict[str, Backend],
     errors: dict[str, str] | None = None,
 ) -> InventoryResult:
-    """`errors`: connection id -> why its backend could not be built (a note, never a stop)."""
+    """`errors`: connection id -> why its backend could not be built (a note, never a stop).
+
+    An unexpected error stores the document gathered so far with a section naming only the
+    exception's type (no message, no traceback: decision 0044) and is did_not_run.
+    """
     w = _Watch(runner, host.id)
-    s = _probe(w)
+    s: dict[str, Section] = {}
     doc: dict[str, Any] = {"host": host.id, "addr": host.addr}
-    if w.lost is not None:
-        doc["sections"] = _doc_sections(s)
-        res = InventoryResult("did_not_run", [], [f"unreachable: {w.lost}"])
-        return _finish(store, host, doc, res)
-    hv = _hv_match.propose(host, w, backends, errors or {})
-    if w.lost is not None:  # lost while reading the MACs
-        doc["sections"] = {**_doc_sections(s), "hypervisor": hv.section}
-        return _finish(
-            store, host, doc, InventoryResult("did_not_run", [], [f"unreachable: {w.lost}"])
-        )
-    notes = [*_notes(s), *hv.notes]
-    values, ev = _values(s, hv, notes)
-    ids = propose.write(store, cfg, host.id, values, ev)
-    doc["sections"] = {**_doc_sections(s), "hypervisor": hv.section}
+    hv: _hv_match.HvOutcome | None = None
+    try:
+        _probe(w, s)
+        if w.lost is None:
+            hv = _hv_match.propose(host, w, backends, errors or {})
+        if w.lost is not None:
+            doc["sections"] = _sections(s, hv)
+            res = InventoryResult("did_not_run", [], [f"unreachable: {w.lost}"])
+            return _finish(store, host, doc, res)
+        assert hv is not None
+        notes = [*_notes(s), *hv.notes]
+        values, ev = _values(s, hv, notes)
+        ids = propose.write(store, cfg, host.id, values, ev, base=host)
+    except Exception as e:  # noqa: BLE001 - recorded by type only, then did_not_run
+        why = f"inventory failed ({type(e).__name__})"
+        doc["sections"] = {**_sections(s, hv), "inventory": {"ok": False, "why": why}}
+        return _finish(store, host, doc, InventoryResult("did_not_run", [], [why]))
+    doc["sections"] = _sections(s, hv)
     return _finish(store, host, doc, InventoryResult("passed", ids, notes))
+
+
+def _sections(s: dict[str, Section], hv: _hv_match.HvOutcome | None) -> dict:
+    try:
+        d = _doc_sections(s)
+    except Exception as e:  # noqa: BLE001 - a section that cannot be rendered is named only
+        d = {"sections": {"ok": False, "why": f"not rendered ({type(e).__name__})"}}
+    return d if hv is None else {**d, "hypervisor": hv.section}

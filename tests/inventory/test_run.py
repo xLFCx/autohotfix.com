@@ -313,3 +313,35 @@ def test_equal_values_are_not_reproposed(tmp_path, store):
         assert res.proposal_ids == [] and store2.open_proposals() == []
     finally:
         store2.close()
+
+
+def _proposal_only(tmp_path, store, doc):
+    from autohotfix.inventory.run import proposed_hosts
+
+    cfg = config(tmp_path, store)
+    store.add_proposal("import", doc["id"], f"hosts[{doc['id']}]", doc, {"by": "alice"})
+    ((hid, host, why),) = proposed_hosts(store, cfg)
+    assert hid == doc["id"]
+    assert why == "" and host is not None
+    return cfg, host
+
+
+def test_proposal_only_host_equal_os_is_not_reproposed(tmp_path, store):
+    """The host proposal's own value is the merge base (decision 0054 r7)."""
+    cfg, host = _proposal_only(tmp_path, store, {**HOST, "id": "h_new", "addr": "192.0.2.11"})
+    inventory_host(store, cfg, host, HostFake(), {})
+    paths = {p.path for p in store.open_proposals("h_new")}
+    assert "hosts[h_new].os" not in paths and "hosts[h_new].units" in paths
+
+
+def test_proposal_only_host_keeps_operator_unit_fields(tmp_path, store):
+    mine = {"name": "app-web.service", "pickup": "graceful:kill -HUP 1",
+            "health": [{"url": "https://app.example/healthz", "expect": 204}]}  # fmt: skip
+    doc = {**HOST, "id": "h_new", "addr": "192.0.2.11", "units": [mine]}
+    cfg, host = _proposal_only(tmp_path, store, doc)
+    inventory_host(store, cfg, host, HostFake(), {})
+    (p,) = [p for p in store.open_proposals("h_new") if p.path == "hosts[h_new].units"]
+    units = {u["name"]: u for u in p.value}
+    assert units["app-web.service"]["pickup"] == "graceful:kill -HUP 1"
+    assert units["app-web.service"]["health"] == mine["health"]
+    assert "site.service" in units

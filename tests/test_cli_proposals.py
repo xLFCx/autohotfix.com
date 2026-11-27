@@ -113,8 +113,9 @@ def test_subpath_of_unapproved_host_is_refused_with_a_clear_message(env, capsys)
 
 
 def test_whole_host_applies_before_its_subpaths_in_one_call(env, capsys):
-    """A re-import supersedes hosts[<id>] with a NEWER id than the inventory sub-path; one
-    approve of both still inserts the host first, then the sub-path (decision 0054 r7)."""
+    """A store-level supersession guard: a newer hosts[<id>] proposal than the sub-path (a real
+    import cannot reach this today) still inserts the host first, then the sub-path, in one
+    approve (decision 0054 r7)."""
     state, cfg, pid, _ = env
     s = Store(state)
     sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS, {"x": 1})

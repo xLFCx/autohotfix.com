@@ -154,7 +154,12 @@ def _equal(host: Host | None, key: str, value: Any) -> bool:
 
 
 def write(
-    store: Store, cfg: Config | None, host_id: str, values: dict[str, Any], evidence: dict
+    store: Store,
+    cfg: Config | None,
+    host_id: str,
+    values: dict[str, Any],
+    evidence: dict,
+    base: Host | None = None,
 ) -> list[int]:
     """One open proposal per key at `hosts[<host_id>].<key>`; ids in `KEYS` order.
 
@@ -162,6 +167,8 @@ def write(
     `evidence` is keyed like `values` and must hold a non-empty dict for every key in `values`
     (r7: evidence = the facts); a missing one raises ValueError before anything is written.
     Configured entries that were not found are kept and listed as `configured, not found`.
+    `base` is the merge base for a host that is not in `cfg` (one built from its open
+    `hosts[<id>]` proposal); a host in `cfg` always merges onto the config.
     """
     bad = sorted(set(values) - set(KEYS))
     if bad:
@@ -170,6 +177,8 @@ def write(
     if lacking:
         raise ValueError(f"no evidence for key(s): {lacking}")
     host = next((h for h in cfg.hosts if h.id == host_id), None) if cfg else None
+    if host is None and base is not None and base.id == host_id:
+        host = base  # a host only in an open hosts[<id>] proposal: that value is the base
     ids: list[int] = []
     for key in KEYS:
         if key not in values:
