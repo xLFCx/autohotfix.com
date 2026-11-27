@@ -44,7 +44,10 @@ INSTALL_STEP = "apt-get install"
 
 
 class WriteRefused(Exception):
-    """Raised by on_write_start when the safety net cannot be taken: nothing is sent (0048)."""
+    """Raised by the write-start hook (on_write_start) when the change must not start: a safety
+    net that cannot be taken (0048) or a reboot group that is busy (0031). Nothing is sent.
+    The step is still recorded as "safety net" (reboot/change.py reads that name to tell a
+    refusal before any write; renaming it would touch both and their tests)."""
 
     def __init__(self, why: str) -> None:
         super().__init__(why)

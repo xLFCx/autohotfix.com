@@ -29,6 +29,7 @@ HOLD = "host_hold"
 RELEASE = "host_hold_release"
 CHANGE_PREFIX = "change_"
 STARTED = "change_started"
+IN_FLIGHT = "started and never finished"  # the reason text of an open start row
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,7 @@ def _opening(row: LedgerRow, p: dict) -> Hold | None:
     if row.kind == HOLD:
         reason = p.get("reason")
     elif row.kind == STARTED:
-        reason = f"change {_tag(p)} started and never finished (process stopped?)"
+        reason = f"change {_tag(p)} {IN_FLIGHT} (process stopped?)"
     elif row.kind.startswith(CHANGE_PREFIX) and p.get("host_hold") is True:
         reason = p.get("hold_reason")
     else:

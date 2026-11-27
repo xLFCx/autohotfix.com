@@ -9,6 +9,7 @@ machine-id read. Nothing contacts a host, a hypervisor or the network."""
 from __future__ import annotations
 
 import argparse
+import re
 from datetime import timedelta
 
 import pytest
@@ -660,15 +661,20 @@ def test_concurrent_group_turns_both_refuse(mk, monkeypatch):
     _peer_starts_before_own_start(monkeypatch, env)
     rig = _SpyRig()
     rows = _reboot_rows(_run(env, rig))
-    assert len(rig.refusals) == 1 and rig.refusals[0].startswith("group g1 busy: ")
+    assert len(rig.refusals) == 1 and re.fullmatch(
+        r"group g1 busy: web2 \(held since \S+: change reboot-peer-1 in flight "
+        r"\(or stopped\)\) \(decision 0031\)",
+        rig.refusals[0],
+    ), rig.refusals
     first = rig.calls[0][0]
     assert rows[first].status == "did_not_run" and "did not run" in rows[first].why
     assert env.rows("change_reboot")[0].payload["outcome"] == "did_not_run"
 
 
 def test_recheck_ignores_own_start(mk):
-    """decision 0031: the re-check after the claim ignores this turn's own start; a member
-    alone reboots normally."""
+    """decision 0031: the re-check after the claim ignores this turn's own start (the own-host
+    skip in `_group_busy` covers it; `ignore_tag` is defence in depth); a member alone
+    reboots normally."""
     env = mk(_cfgdoc([_hostdoc("web1", 101, "g1"), _hostdoc("web2", 102, "g1")]))
     rig = _SpyRig()
     rows = _reboot_rows(_run(env, rig))
@@ -692,3 +698,59 @@ def test_busy_text_for_in_flight_start(mk, monkeypatch):
     monkeypatch.setattr(_run_reboot, "stopped_groups", then_start)
     why = _reboot_rows(_run(env, Rig()))["web2"].why
     assert "in flight (or stopped)" in why and "never finished" not in why
+
+
+def test_real_reboot_change_sends_nothing_when_the_recheck_refuses(mk, monkeypatch):
+    """decision 0031 claim-then-check, through the REAL `reboot_host`: a peer's start lands
+    between the busy check and this turn's record_start. The target fake (T) asserts that only
+    the self-guard's machine-id read ever reaches it, so no install, grub or reboot command was
+    sent; the result is did_not_run "group g1 busy: web2". (No packages: the install path
+    `apply_apt` is not entered; its hook refusal is covered in tests/apt.)"""
+    from autohotfix.reboot.change import reboot_host
+
+    env = mk(_cfgdoc([_hostdoc("web1", 101, "g1"), _hostdoc("web2", 102, "g1")]))
+    from autohotfix.engine import _run_reboot_turn as turn
+
+    real = turn.record_start
+
+    def start(store, hid, tag, tree, lane, waivers):
+        if hid == "web1":
+            env.append("change_started", "web2", {"host": "web2", "tag": "reboot-peer-1",
+                                                  "tree": "reboot", "lane": "reboot"})  # fmt: skip
+        return real(store, hid, tag, tree, lane, waivers)
+
+    monkeypatch.setattr(turn, "record_start", start)
+    t1 = T("web1")
+    fns = RebootFns(facts=lambda runner, **kw: NEEDY, machine_id=lambda: MINE,
+                    change=reboot_host)  # fmt: skip
+    rep = env.run(reboot=fns, make_runner=lambda h, k, kh: t1 if h.id == "web1" else T(h.id))
+    row = _reboot_rows(rep)["web1"]
+    assert t1.calls == [MACHINE_ID_ARGV]  # nothing else was sent
+    assert row.status == "did_not_run" and "group g1 busy: web2" in row.why
+    p = env.rows("change_reboot")[0].payload
+    assert p["outcome"] == "did_not_run" and p["refused"].startswith("group g1 busy: web2")
+
+
+def test_busy_peer_before_the_take_takes_no_net(mk, monkeypatch):
+    """decision 0031: the advisory check before the net take refuses a busy group early, so
+    no snapshot or backup is wasted."""
+    from autohotfix.engine import _run_reboot_turn as turn
+
+    env = mk(_cfgdoc([_hostdoc("web1", 101, "g1"), _hostdoc("web2", 102, "g1")]))
+    real = turn.take_and_record
+    taken = []
+    monkeypatch.setattr(turn, "take_and_record",
+                        lambda *a, **k: (taken.append(1), real(*a, **k))[1])  # fmt: skip
+    real_plan = turn.plan_turn_net
+
+    def plan(ctx, cfg, host, runner, hp, store):
+        out = real_plan(ctx, cfg, host, runner, hp, store)
+        env.append("change_started", "web2", {"host": "web2", "tag": "reboot-peer-1",
+                                              "tree": "reboot", "lane": "reboot"})  # fmt: skip
+        return out
+
+    monkeypatch.setattr(turn, "plan_turn_net", plan)
+    rig = _SpyRig()
+    _run(env, rig)
+    assert taken == [] and rig.refusals and rig.refusals[0].startswith("group g1 busy: web2")
+    assert env.rows("safety_net_intent") == [] and env.rows("change_started")[0].host_id == "web2"

@@ -56,7 +56,7 @@ from autohotfix.engine._run_reboot_plan import REBOOT, RebootNeed
 from autohotfix.engine.record import record_start
 from autohotfix.engine.schedule import QUEUE_RETRY, RowPlan, Status
 from autohotfix.reboot.selfguard import self_guard
-from autohotfix.state.holds import open_holds
+from autohotfix.state.holds import IN_FLIGHT, open_holds
 from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.store import Store
@@ -125,8 +125,9 @@ def _group_busy(
 ) -> str | None:
     """Ruling V: why another member of the host's group blocks it ("group G busy: H (...)"),
     None when none does. A member's open hold counts, a change in flight included; a hold
-    whose tag is `ignore_tag` (this turn's own start) is skipped. Raises when the holds
-    cannot be read."""
+    whose tag is `ignore_tag` is skipped. This turn's own start is already skipped by the
+    own-host test (`h.id != host.id`); `ignore_tag` is defence in depth. Raises when the
+    holds cannot be read."""
     group = host.reboot_group or host.id
     holds = open_holds(store)
     for h in sorted(cfg.hosts, key=lambda h: h.id):
@@ -135,7 +136,7 @@ def _group_busy(
             continue
         if ignore_tag is not None and hold.tag == ignore_tag:
             continue
-        if "started and never finished" in hold.reason:  # an in-flight start row, no result yet
+        if IN_FLIGHT in hold.reason:  # an in-flight start row, no result yet
             what = f"change {hold.tag} in flight (or stopped)"
         else:
             what = hold.reason
@@ -180,6 +181,18 @@ def _locked(ctx, cfg, host: Host, store: Store, st: RunState, key: Path, need_of
     return _change(ctx, cfg, host, store, st, runner, need, person)
 
 
+def _advisory_group_check(store: Store, cfg: Config, host: Host) -> None:
+    """Before the net is taken: refuse early when a peer is already busy, so no snapshot or
+    backup is wasted. Advisory only: a clear read here proves nothing (a peer may start next),
+    and a failed read is ignored; `_claim_then_check` after the start row is the authority."""
+    try:
+        busy = _group_busy(store, cfg, host)
+    except Exception:  # noqa: BLE001 - advisory: the claim-then-check reads again, closed
+        return
+    if busy is not None:
+        raise WriteRefused(busy)
+
+
 def _claim_then_check(store: Store, cfg: Config, host: Host, tag: str) -> None:
     """Decision 0031 "claim, then check": this turn's `change_started` is written, so a peer
     that checks now sees it. Re-read the group; another member open (own tag ignored) is a
@@ -210,6 +223,7 @@ def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed,
     results: list = []
 
     def on_start():
+        _advisory_group_check(store, cfg, host)  # saves a wasted net; never a pass
         taken = take_and_record(ctx, store, host, hp, tag)  # raises WriteRefused: nothing sent
         record_start(store, host.id, tag, REBOOT, need.kind, rec)
         wrote.append(True)
