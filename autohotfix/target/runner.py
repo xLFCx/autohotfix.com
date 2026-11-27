@@ -96,7 +96,81 @@ def _check(argv: object, as_user: str | None, home: str | None) -> list[str]:
     return argv
 
 
-class SshRunner:
+class SshCommon:
+    """The remote command and the rc-255 classification every ssh runner shares.
+
+    Subclasses (SshRunner; the import's LoginSession) give ``_ident()`` and ``max_output``
+    and run the ssh argv their own way.
+    """
+
+    max_output: int = DEFAULT_MAX_OUTPUT
+
+    def _ident(self) -> tuple[str, str, str, bool]:
+        """(host_id, addr, ssh_user, sudo)."""
+        raise NotImplementedError
+
+    def _user_wrap(self, as_user: str | None) -> list[str]:
+        host_id, _, ssh_user, sudo = self._ident()
+        root = ssh_user == "root"
+        if as_user is None:
+            return ["sudo", "-n", "--"] if (not root and sudo) else []
+        if root:
+            return ["runuser", "-u", as_user, "--"]
+        if not sudo:
+            raise PermissionError(
+                f"{host_id}: cannot switch to {as_user!r}: ssh user is not root and sudo is off"
+            )
+        return ["sudo", "-n", "-H", "-u", as_user, "--"]
+
+    def _pre_session(self, stdout: bytes, err: str) -> bool:
+        """True when an rc-255 run provably failed before a session started."""
+        if stdout:
+            return False
+        _, a, u, _ = self._ident()
+        markers = (
+            f"ssh: connect to host {a} port ",
+            f"ssh: Could not resolve hostname {a}:",
+            f"{u}@{a}: Permission denied (",
+            *_SSH_PRESESSION_STATIC,
+        )
+        return any(ln.startswith(markers) for ln in err.splitlines())
+
+    def _remote(
+        self, argv: list[str], as_user: str | None, timeout: float, home: str | None
+    ) -> str:
+        """The validated remote string: ``env -i`` + PATH, ``timeout``, the user switch, argv."""
+        _check(argv, as_user, home)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError(f"timeout must be a finite number > 0: {timeout!r}")
+        tmo = ["sh", "-c", 'timeout -k 5 "$@"; exit $?', "sh", str(math.ceil(timeout))]
+        home_wrap = ["env", "HOME=" + home] if home is not None else []
+        wrapped = [
+            "env", "-i", f"PATH={REMOTE_PATH}", "LANG=C.UTF-8",
+            *tmo, *self._user_wrap(as_user), *home_wrap, *argv,
+        ]  # fmt: skip
+        return shlex.join(wrapped)
+
+    def _classify(
+        self, rc: int, stdout: bytes, stderr: bytes, overflow: bool, t0: float, timeout: float
+    ) -> Result:
+        """Map a finished ssh run to a Result, or raise TargetUnreachable (see SshRunner)."""
+        if rc in _REMOTE_TIMEOUT_RCS:
+            return Result(-1, stdout, stderr or b"timeout", True, overflow)
+        err = stderr.decode("utf-8", "replace")
+        late = time.monotonic() - t0 >= timeout
+        if rc == 255 and late and not self._pre_session(stdout, err):
+            return Result(-1, stdout, stderr or b"timeout", True, overflow)
+        if rc == 255:
+            raise TargetUnreachable(self._ident()[0], err)
+        return Result(rc, stdout, stderr, False, overflow)
+
+
+class SshRunner(SshCommon):
     """Runs argv on a host over OpenSSH.
 
     The remote string is ``shlex.join`` of ``env -i ... [runuser|sudo ...] argv``.
@@ -156,31 +230,9 @@ class SshRunner:
         self.known_hosts = Path(known_hosts)
         self.connect_timeout = connect_timeout
 
-    def _user_wrap(self, as_user: str | None) -> list[str]:
+    def _ident(self) -> tuple[str, str, str, bool]:
         h = self.host
-        root = h.ssh_user == "root"
-        if as_user is None:
-            return ["sudo", "-n", "--"] if (not root and h.sudo) else []
-        if root:
-            return ["runuser", "-u", as_user, "--"]
-        if not h.sudo:
-            raise PermissionError(
-                f"{h.id}: cannot switch to {as_user!r}: ssh user is not root and sudo is off"
-            )
-        return ["sudo", "-n", "-H", "-u", as_user, "--"]
-
-    def _pre_session(self, stdout: bytes, err: str) -> bool:
-        """True when an rc-255 run provably failed before a session started."""
-        if stdout:
-            return False
-        a, u = self.host.addr, self.host.ssh_user
-        markers = (
-            f"ssh: connect to host {a} port ",
-            f"ssh: Could not resolve hostname {a}:",
-            f"{u}@{a}: Permission denied (",
-            *_SSH_PRESESSION_STATIC,
-        )
-        return any(ln.startswith(markers) for ln in err.splitlines())
+        return h.id, h.addr, h.ssh_user, h.sudo
 
     def run(
         self,
@@ -191,21 +243,7 @@ class SshRunner:
         timeout: float = 120.0,
         home: str | None = None,
     ) -> Result:
-        _check(argv, as_user, home)
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            raise ValueError(f"timeout must be a finite number > 0: {timeout!r}")
-        tmo = ["sh", "-c", 'timeout -k 5 "$@"; exit $?', "sh", str(math.ceil(timeout))]
-        home_wrap = ["env", "HOME=" + home] if home is not None else []
-        wrapped = [
-            "env", "-i", f"PATH={REMOTE_PATH}", "LANG=C.UTF-8",
-            *tmo, *self._user_wrap(as_user), *home_wrap, *argv,
-        ]  # fmt: skip
-        remote = shlex.join(wrapped)
+        remote = self._remote(argv, as_user, timeout, home)
         cmd = [
             "ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
             "-o", f"UserKnownHostsFile={self.known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
@@ -227,16 +265,7 @@ class SshRunner:
             got = collect(proc, input, self.max_output, timeout + self.connect_timeout + 5 + 10)
         if got.timed_out:
             return Result(-1, got.stdout, b"timeout", True, got.overflow)
-        rc, stdout, stderr, over = got.rc, got.stdout, got.stderr, got.overflow
-        if rc in _REMOTE_TIMEOUT_RCS:
-            return Result(-1, stdout, stderr or b"timeout", True, over)
-        err = stderr.decode("utf-8", "replace")
-        late = time.monotonic() - t0 >= timeout
-        if rc == 255 and late and not self._pre_session(stdout, err):
-            return Result(-1, stdout, stderr or b"timeout", True, over)
-        if rc == 255:
-            raise TargetUnreachable(self.host.id, err)
-        return Result(rc, stdout, stderr, False, over)
+        return self._classify(got.rc, got.stdout, got.stderr, got.overflow, t0, timeout)
 
     def _local_argv(self, cmd: list[str]) -> list[str]:
         """The argv actually executed locally. A test seam: a subclass swaps in a local command."""

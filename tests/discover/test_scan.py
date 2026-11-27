@@ -253,3 +253,25 @@ def test_neighbour_malformed_entry_is_skipped_not_fatal():
     ]
     lr = FakeLocalRunner([(["ip", "-j", "neigh"], Result(0, json.dumps(doc).encode(), b""))])
     assert scan.neighbour_macs(lr) == {"192.0.2.5": "02:00:00:aa:bb:cc"}
+
+
+def test_host_key_lines_strict_returns_known_hosts_lines():
+    """decision 0053 r2: the import pins a key from the re-scan's own line."""
+    a, b = _line("ssh-rsa", _blob(b"ssh-rsa")), _line("ssh-ed25519", _blob(b"ssh-ed25519"))
+    got = scan.host_key_lines(_keyscan("# c\n" + a + b + a), "192.0.2.5")
+    assert [k.type for k, _ in got] == ["ssh-ed25519", "ssh-rsa"]
+    assert [ln + "\n" for _, ln in got] == [b, a]
+    assert got[0][0].sha256 == scan.fingerprint(_blob(b"ssh-ed25519"))
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"lines": "", "rc": 124, "timed_out": True},
+        {"lines": "# only comments\n"},
+        {"lines": _line("ssh-rsa", _blob(b"ssh-ed25519"))},
+    ],
+)
+def test_host_key_lines_is_always_strict(kw):
+    with pytest.raises(scan.DidNotRun):
+        scan.host_key_lines(_keyscan(**kw), "192.0.2.5")

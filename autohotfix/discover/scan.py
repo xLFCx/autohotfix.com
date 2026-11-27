@@ -130,6 +130,15 @@ def host_keys(lr: LocalRunner, addr: str, strict: bool = False) -> tuple[HostKey
     import): anything but a clean run with at least one valid key raises DidNotRun,
     so an empty result can never read as "the keys match".
     """
+    return tuple(k for k, _ in _scan(lr, addr, strict))
+
+
+def host_key_lines(lr: LocalRunner, addr: str) -> tuple[tuple[HostKey, str], ...]:
+    """Strict re-scan: each key with its known_hosts line ``<addr> <type> <base64>``, sorted."""
+    return _scan(lr, addr, True)
+
+
+def _scan(lr: LocalRunner, addr: str, strict: bool) -> tuple[tuple[HostKey, str], ...]:
     ipaddress.IPv4Address(addr)  # validates the shape before it goes into argv
     r = lr.run(["ssh-keyscan", "-T", "5", "-t", KEY_TYPES, "-p", "22", "--", addr], timeout=20.0)
     if r.rc == 127:
@@ -139,7 +148,7 @@ def host_keys(lr: LocalRunner, addr: str, strict: bool = False) -> tuple[HostKey
             why = "timed out" if r.timed_out else "output overflow" if r.overflow else f"rc {r.rc}"
             raise DidNotRun(f"ssh-keyscan did not complete: {why}")
         return ()  # one host's failure is a host-level fact, not a scan failure
-    keys: set[HostKey] = set()
+    keys: dict[HostKey, str] = {}
     for raw in r.stdout.decode("ascii", "replace").splitlines():
         parts = raw.split()
         if len(parts) < 3 or parts[0].startswith("#"):
@@ -152,10 +161,12 @@ def host_keys(lr: LocalRunner, addr: str, strict: bool = False) -> tuple[HostKey
             if strict:
                 raise DidNotRun("ssh-keyscan returned a malformed key line")
             continue
-        keys.add(HostKey(parts[1], fingerprint(blob)))
+        # The line is rebuilt from the validated parts, never copied from the host's output.
+        line = f"{addr} {parts[1]} {base64.b64encode(blob).decode()}"
+        keys.setdefault(HostKey(parts[1], fingerprint(blob)), line)
     if strict and not keys:
         raise DidNotRun("ssh-keyscan returned no host keys")
-    return tuple(sorted(keys, key=lambda k: (k.type, k.sha256)))
+    return tuple(sorted(keys.items(), key=lambda kv: (kv[0].type, kv[0].sha256)))
 
 
 def neighbour_macs(lr: LocalRunner) -> dict[str, str]:

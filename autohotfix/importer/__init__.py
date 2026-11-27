@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Import: a one-time login installs the appliance's own key for a host (decision 0053).
+
+The person's credential is used for one session and leaves no trace (decision 0044): a
+Password's bytes live only in a bytearray, never in a ``str``, and no repr shows them.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class ImportRefused(Exception):
+    """The import stops at ``step``; ``why`` is a fixed text that never holds a secret."""
+
+    def __init__(self, step: str, why: str) -> None:
+        super().__init__(f"{step}: {why}")
+        self.step = step
+        self.why = why
+
+
+class Password:
+    """A login password. Only ``value`` holds it; ``wipe()`` zeroes it after the session."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: bytearray) -> None:
+        if not isinstance(value, bytearray):
+            raise TypeError("a password is a bytearray, never str or bytes")
+        self.value = value
+
+    def wipe(self) -> None:
+        self.value[:] = bytes(len(self.value))
+
+    def __repr__(self) -> str:
+        return "Password(<hidden>)"
+
+    __str__ = __repr__
+
+    def __reduce__(self):  # never pickled, so never written anywhere by accident
+        raise TypeError("a Password cannot be pickled")
+
+
+@dataclass(frozen=True)
+class LoginKey:
+    """The person's own private key, used in place and never copied (decision 0053 r1)."""
+
+    path: Path
+
+
+Credential = Password | LoginKey
