@@ -34,10 +34,11 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC
 from pathlib import Path
 from typing import Literal
 
+from autohotfix.apt.apply import WriteRefused
 from autohotfix.config.model import Config, Host
 from autohotfix.config.window import in_window, next_window_start
 from autohotfix.engine._run_change import (
@@ -119,17 +120,26 @@ def host_turn(ctx, cfg: Config, host: Host, store: Store, st: RunState, need_of,
             return _not(host.id, "did_not_run", why)
 
 
-def _group_busy(cfg: Config, host: Host, store: Store, now: datetime) -> Turn | None:
-    """Ruling V: a queued Turn when another member of the host's group has an open hold (a
-    change in flight included); None when none has. Raises when the holds cannot be read."""
+def _group_busy(
+    store: Store, cfg: Config, host: Host, *, ignore_tag: str | None = None
+) -> str | None:
+    """Ruling V: why another member of the host's group blocks it ("group G busy: H (...)"),
+    None when none does. A member's open hold counts, a change in flight included; a hold
+    whose tag is `ignore_tag` (this turn's own start) is skipped. Raises when the holds
+    cannot be read."""
     group = host.reboot_group or host.id
     holds = open_holds(store)
     for h in sorted(cfg.hosts, key=lambda h: h.id):
-        if h.id != host.id and (h.reboot_group or h.id) == group and h.id in holds:
-            why = (f"group {group} busy: {h.id} (held since {holds[h.id].since}: "
-                   f"{holds[h.id].reason}) (decision 0031)")  # fmt: skip
-            retry = (now + QUEUE_RETRY).astimezone(UTC).isoformat(timespec="seconds")
-            return _not(host.id, "queued", why, retry)
+        hold = holds.get(h.id)
+        if h.id == host.id or (h.reboot_group or h.id) != group or hold is None:
+            continue
+        if ignore_tag is not None and hold.tag == ignore_tag:
+            continue
+        if "started and never finished" in hold.reason:  # an in-flight start row, no result yet
+            what = f"change {hold.tag} in flight (or stopped)"
+        else:
+            what = hold.reason
+        return f"group {group} busy: {h.id} (held since {hold.since}: {what}) (decision 0031)"
     return None
 
 
@@ -141,8 +151,9 @@ def _locked(ctx, cfg, host: Host, store: Store, st: RunState, key: Path, need_of
     if (stop := host_stop(store, cfg, host.id, now, st)) is not None or st.stop is not None:
         return _not(host.id, *(stop or st.stop))
     try:
-        if (busy := _group_busy(cfg, host, store, now)) is not None:
-            return busy
+        if (busy := _group_busy(store, cfg, host)) is not None:
+            retry = (now + QUEUE_RETRY).astimezone(UTC).isoformat(timespec="seconds")
+            return _not(host.id, "queued", busy, retry)
         nh = [n for n in open_needs_human(store) if n.host == host.id and n.tree == REBOOT]
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is open: no more writes
         st.stop = ("did_not_run", f"cannot read the holds or the needs-human list: {_exc(e)}")
@@ -169,6 +180,18 @@ def _locked(ctx, cfg, host: Host, store: Store, st: RunState, key: Path, need_of
     return _change(ctx, cfg, host, store, st, runner, need, person)
 
 
+def _claim_then_check(store: Store, cfg: Config, host: Host, tag: str) -> None:
+    """Decision 0031 "claim, then check": this turn's `change_started` is written, so a peer
+    that checks now sees it. Re-read the group; another member open (own tag ignored) is a
+    WriteRefused: nothing is sent, did_not_run. Fails closed when the holds cannot be read."""
+    try:
+        busy = _group_busy(store, cfg, host, ignore_tag=tag)
+    except Exception as e:  # noqa: BLE001 - cannot prove the group is free: send nothing
+        raise WriteRefused(f"cannot read the group's holds: {_exc(e)} (decision 0031)") from None
+    if busy is not None:
+        raise WriteRefused(busy)
+
+
 def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed, person) -> Turn:
     if need.kind not in KINDS or need.host != host.id:
         return _not(host.id, "refused", f"not a reboot or container restart: {need.why}")
@@ -190,6 +213,7 @@ def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed,
         taken = take_and_record(ctx, store, host, hp, tag)  # raises WriteRefused: nothing sent
         record_start(store, host.id, tag, REBOOT, need.kind, rec)
         wrote.append(True)
+        _claim_then_check(store, cfg, host, tag)  # decision 0031: claim, then check
         return taken
 
     def change():

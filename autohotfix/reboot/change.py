@@ -57,6 +57,7 @@ from autohotfix.reboot._wait import (
     settle,
     wait_boot,
 )
+from autohotfix.reboot.copies import UNRECORDED
 from autohotfix.reboot.fns import RebootFns
 from autohotfix.reboot.grub import fallback_entry
 from autohotfix.target.runner import Runner
@@ -118,7 +119,12 @@ def reboot_host(
         c.steps.append(Step("units before", True, f"{len(before)} unit(s) probed"))
         if bad := c.fns.copies(runner, need.packages):
             c.steps.append(Step("rollback copies", False, bad))
-            return c.done("did_not_run", True, refused=bad)
+            return c.done(
+                "did_not_run",
+                True,
+                refused=bad,
+                needs_you=bad if bad.startswith(UNRECORDED) else None,
+            )
         entry = None
         if (pre.newest is not None and pre.newest != pre.running) or _kernel_pending(need):
             entry, why = _fallback(c, pre.running)

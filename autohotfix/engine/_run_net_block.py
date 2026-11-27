@@ -55,6 +55,7 @@ def backup_refusal(store: Store, host_id: str) -> tuple[Status, str] | None:
     tag, storage = got
     return "needs_you", (
         f"backup notes did not come back on storage {storage}; check the storage or use "
-        f"pre_risky: snapshot; then `autohotfix needs-human ack --host {host_id} --tag {tag}` "
+        f"pre_risky: snapshot (the net may still be there, or an earlier prune removed it but "
+        f"could not record it); then `autohotfix needs-human ack --host {host_id} --tag {tag}` "
         f"(decision 0048)"
     )

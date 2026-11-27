@@ -173,6 +173,8 @@ class Rig:
                          scan=self._seam("scan"), copies=self._copies)  # fmt: skip
 
     def _copies(self, runner, packages):
+        if getattr(self, "fns_copies", None):
+            return self.fns_copies(runner, packages)
         self.checked.append([a.rollback_deb for a in packages])
         return self.missing
 
@@ -230,6 +232,20 @@ def test_missing_rollback_copy_refuses_before_any_write():
     assert r.checked == [["/var/cache/x/a.deb"]]
 
 
+def test_reboot_work_package_without_copy_is_needs_you():
+    """decision 0049 ruling S: a package with no RECORDED copy needs a person to re-plan
+    (needs_you, nothing sent); a recorded copy missing on disk stays a plain did_not_run."""
+    from autohotfix.reboot.copies import missing_copy
+
+    pkg = replace(_pkg(), rollback_deb=None)
+    want = f"no rollback copy was recorded for {pkg.up.qualified}; re-run the plan"
+    r = Rig([("facts", _facts()), ("probe", ACTIVE)])
+    r.fns_copies = lambda runner, packages: missing_copy(FakeRunner([]), packages)
+    res = r.go(need=_need((pkg,)))
+    assert (res.outcome, res.refused, res.needs_you) == ("did_not_run", want, want)
+    assert "on_write_start" not in r.order and "apply" not in r.order
+
+
 def test_rollback_copy_check_argv():
     """ruling S: `test -f <copy>` (argv list) per package; rc 1 names the missing copy; any
     other answer raises (the precheck's did_not_run)."""
@@ -244,7 +260,7 @@ def test_rollback_copy_check_argv():
     r = FakeRunner([(["test", "-f", "/var/cache/x/a.deb"], None, Result(1, b"", b""))])
     assert missing_copy(r, (a, b)) == "rollback copy missing: /var/cache/x/a.deb"
     assert missing_copy(FakeRunner([]), (replace(a, rollback_deb=None),)) == (
-        f"rollback copy missing: none recorded for {a.up.qualified}")  # fmt: skip
+        f"no rollback copy was recorded for {a.up.qualified}; re-run the plan")  # fmt: skip
     r = FakeRunner([(["test", "-f", "/var/cache/x/a.deb"], None, Result(2, b"", b"x"))])
     with pytest.raises(RuntimeError, match="rc 2"):
         missing_copy(r, (a,))

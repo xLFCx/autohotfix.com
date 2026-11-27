@@ -16,7 +16,7 @@ from autohotfix import _cli_run, cli
 from autohotfix.state.controls import KILL_SET
 from autohotfix.state.holds import HOLD
 from tests.engine.test_run import NOW, Env
-from tests.engine.test_run_reboot import Rig, T, _cfgdoc, _hostdoc, _res
+from tests.engine.test_run_reboot import Rig, T, _cfgdoc, _hostdoc, _res, _SpyRig
 
 OUTSIDE = ("03:00", "05:00")  # NOW is 12:00 UTC
 
@@ -191,3 +191,23 @@ def test_reboot_cmd_other_groups_and_finished_members_do_not_block(mk, capsys):
                                        "mode": "apply", "tag": "reboot-x-1", "tree": "reboot"})  # fmt: skip
     assert cli.main(_argv(e)) == 0
     assert [c[0] for c in e.rig.calls] == ["web1"]
+
+
+def test_reboot_cmd_rechecks_the_group_after_its_own_start(mk, capsys, monkeypatch):
+    """decision 0031 claim-then-check, the CLI caller: a member that starts between the busy
+    check and this command's own start refuses it before anything is sent (exit 2)."""
+    from autohotfix.engine import _run_reboot_turn as turn
+
+    spy = _SpyRig()
+    e = mk(_cfgdoc([_hostdoc("web1", 101, "g"), _hostdoc("web2", 102, "g")]), spy)
+    real = turn.record_start
+
+    def start(store, hid, tag, tree, lane, waivers):
+        e.append("change_started", "web2", {"host": "web2", "tag": "reboot-peer-1",
+                                            "tree": "reboot", "lane": "reboot"})  # fmt: skip
+        return real(store, hid, tag, tree, lane, waivers)
+
+    monkeypatch.setattr(turn, "record_start", start)
+    assert cli.main(_argv(e)) == 2
+    assert _out(capsys)["row"]["status"] == "did_not_run"
+    assert len(spy.refusals) == 1 and spy.refusals[0].startswith("group g busy: web2")

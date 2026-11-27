@@ -541,3 +541,12 @@ def test_reboot_turn_net_plan_refuses_a_backup_too(tmp_path):
     finally:
         s.close()
     assert got[0] == "needs_you" and "backup notes did not come back on storage pbs1" in got[1]
+
+
+def test_backup_park_hint_mentions_unrecorded_prune(mk):
+    """decision 0048: the parked-backup text also names an earlier prune that removed the
+    net but could not record it."""
+    env = mk(_apt_doc(hv="backup"))
+    _lost_backup(env)
+    r = _row(_run(env, NetApt([_risky("examplesvc")]), Hv(BackupBackend())), "examplesvc")
+    assert "or an earlier prune removed it but could not record it" in r.why

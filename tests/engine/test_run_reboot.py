@@ -613,3 +613,82 @@ def test_member_started_after_the_phase_read_makes_the_group_busy(mk, monkeypatc
     rows = _reboot_rows(_run(env, rig))
     assert rig.calls == []
     assert rows["web2"].status == "queued" and "group g busy: web1" in rows["web2"].why
+
+
+class _SpyRig(Rig):
+    """A Rig that keeps the text of the WriteRefused its hook raised."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.refusals: list[str] = []
+
+    def _one(self, kind, host, need, tag, on_write_start):
+        def hook():
+            try:
+                return on_write_start()
+            except WriteRefused as e:
+                self.refusals.append(e.why)
+                raise
+
+        return super()._one(kind, host, need, tag, hook)
+
+
+def _peer_starts_before_own_start(monkeypatch, env):
+    """Append the other member's change_started right before a turn records its own: the
+    peer passed its busy check at the same moment (decision 0031 claim-then-check)."""
+    from autohotfix.engine import _run_reboot_turn as turn
+
+    real = turn.record_start
+    done = []
+
+    def start(store, hid, tag, tree, lane, waivers):
+        if not done:
+            done.append(hid)
+            peer = "web2" if hid == "web1" else "web1"
+            env.append("change_started", peer, {"host": peer, "tag": "reboot-peer-1",
+                                                "tree": "reboot", "lane": "reboot"})  # fmt: skip
+        return real(store, hid, tag, tree, lane, waivers)
+
+    monkeypatch.setattr(turn, "record_start", start)
+
+
+def test_concurrent_group_turns_both_refuse(mk, monkeypatch):
+    """decision 0031 claim-then-check: the peer's start lands between this turn's busy check
+    and its own record_start; the re-check after the claim sees it: WriteRefused
+    "group g1 busy: web2", did_not_run, nothing sent to the guest."""
+    env = mk(_cfgdoc([_hostdoc("web1", 101, "g1"), _hostdoc("web2", 102, "g1")]))
+    _peer_starts_before_own_start(monkeypatch, env)
+    rig = _SpyRig()
+    rows = _reboot_rows(_run(env, rig))
+    assert len(rig.refusals) == 1 and rig.refusals[0].startswith("group g1 busy: ")
+    first = rig.calls[0][0]
+    assert rows[first].status == "did_not_run" and "did not run" in rows[first].why
+    assert env.rows("change_reboot")[0].payload["outcome"] == "did_not_run"
+
+
+def test_recheck_ignores_own_start(mk):
+    """decision 0031: the re-check after the claim ignores this turn's own start; a member
+    alone reboots normally."""
+    env = mk(_cfgdoc([_hostdoc("web1", 101, "g1"), _hostdoc("web2", 102, "g1")]))
+    rig = _SpyRig()
+    rows = _reboot_rows(_run(env, rig))
+    assert rig.refusals == [] and rows["web1"].why.endswith("passed")
+
+
+def test_busy_text_for_in_flight_start(mk, monkeypatch):
+    """decision 0031: an in-flight start row says "in flight (or stopped)", not "never
+    finished"; other hold kinds keep their reason."""
+    from autohotfix.engine import _run_reboot
+
+    env = _three(mk)
+    real = _run_reboot.stopped_groups
+
+    def then_start(cfg, store):
+        out = real(cfg, store)
+        env.append("change_started", "web1", {"host": "web1", "tag": "reboot-x-1",
+                                              "tree": "reboot", "lane": "reboot"})  # fmt: skip
+        return out
+
+    monkeypatch.setattr(_run_reboot, "stopped_groups", then_start)
+    why = _reboot_rows(_run(env, Rig()))["web2"].why
+    assert "in flight (or stopped)" in why and "never finished" not in why
