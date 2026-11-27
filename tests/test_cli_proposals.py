@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""`autohotfix proposals list|approve|reject` (decision 0053 r7; spec §12.6)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from autohotfix import approve, cli
+from autohotfix.config.load import load_config
+from autohotfix.state.store import Store
+
+HOST = {"id": "web1", "addr": "192.0.2.10", "ssh_user": "root", "os": "debian-12",
+        "windows": {"tz": "UTC"}}  # fmt: skip
+
+
+@pytest.fixture
+def env(tmp_path):
+    state, cfg = tmp_path / "state.db", tmp_path / "cfg"
+    s = Store(state)
+    approve.bootstrap(cfg, {"schema": 1, "hosts": [HOST]}, "op", s)
+    new = {**HOST, "id": "h_1a2b3c4d", "addr": "192.0.2.11"}
+    pid = s.add_proposal("import", "h_1a2b3c4d", "hosts[h_1a2b3c4d]", new, {"by": "alice"})
+    other = s.add_proposal("inventory", "web1", "hosts[web1].os", "debian-13", {})
+    s.close()
+    return state, cfg, pid, other
+
+
+def test_proposals_list_json(env, capsys):
+    state, _, pid, other = env
+    assert cli.main(["proposals", "list", "--state", str(state), "--json"]) == 0
+    got = json.loads(capsys.readouterr().out)
+    assert [g["id"] for g in got] == [pid, other]
+    assert got[0]["source"] == "import" and got[0]["value"]["addr"] == "192.0.2.11"
+    assert cli.main(["proposals", "list", "--state", str(state), "--host", "web1"]) == 0
+    assert capsys.readouterr().out.split()[:3] == [str(other), "inventory", "web1"]
+
+
+def test_proposals_approve_writes_new_version(env, capsys):
+    state, cfg, pid, _ = env
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "1", "--by", "alice", str(pid)]  # fmt: skip
+    assert cli.main(argv) == 0
+    assert "version 2" in capsys.readouterr().out
+    assert sorted(h.id for h in load_config(cfg / "v2.json").hosts) == ["h_1a2b3c4d", "web1"]
+
+
+def test_proposals_approve_stale_base_exit_3(env, capsys):
+    state, cfg, pid, _ = env
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "0", "--by", "alice", str(pid)]  # fmt: skip
+    assert cli.main(argv) == 3
+    assert "config is at version 1" in capsys.readouterr().err
+    assert not (cfg / "v2.json").exists()
+
+
+def test_proposals_approve_unknown_id_exit_2(env, capsys):
+    state, cfg, *_ = env
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "1", "--by", "alice", "999"]  # fmt: skip
+    assert cli.main(argv) == 2
+    assert "999" in capsys.readouterr().err
+
+
+def test_proposals_reject(env, capsys):
+    state, _cfg, pid, other = env
+    assert cli.main(["proposals", "reject", "--state", str(state), "--by", "alice", str(pid)]) == 0
+    s = Store(state)
+    assert s.get_proposal(pid).status == "rejected"
+    assert [p.id for p in s.open_proposals()] == [other]
+    s.close()
+    assert cli.main(["proposals", "reject", "--state", str(state), "--by", "a", str(pid)]) == 2
+    assert "not open" in capsys.readouterr().err

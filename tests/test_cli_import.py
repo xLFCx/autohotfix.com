@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""`autohotfix import` (decision 0053): fake ssh sessions and a fake local runner end to end."""
+
+from __future__ import annotations
+
+import base64
+import io
+import os
+import struct
+import sys
+from pathlib import Path
+
+import pytest
+
+from autohotfix import _cli_import, cli
+from autohotfix.config.load import load_config
+from autohotfix.discover.banner import parse
+from autohotfix.discover.scan import HostKey, Probe, fingerprint
+from autohotfix.importer import LoginKey, Password
+from autohotfix.localrun import LocalCall
+from autohotfix.state import discovered
+from autohotfix.state.store import Store
+from autohotfix.target.runner import Result
+from tests.importer.test_facts import DEB12, ETH0
+from tests.importer.test_install import OTHER, USER, ShRunner
+from tests.importer.test_keygen import B64
+
+SECRET = "pw-SENTINEL-c0ffee"
+CONN = "198.51.100.7 51234 192.0.2.5 22\n"
+
+
+def _blob(tag: bytes) -> bytes:
+    kind = b"ssh-ed25519"
+    return struct.pack(">I", len(kind)) + kind + struct.pack(">I", 32) + tag * 32
+
+
+HOSTS = {"192.0.2.5": _blob(b"A"), "192.0.2.6": _blob(b"B")}
+
+
+def _hk(addr: str) -> str:
+    return f"{addr}={fingerprint(HOSTS[addr])}"
+
+
+class Session(ShRunner):
+    """A target session: the facts commands answer fixed text, the install scripts run for real."""
+
+    def __init__(self, tmp, addr):
+        super().__init__(tmp)
+        self.addr, self.user = addr, USER
+        (self.home / ".ssh").mkdir(mode=0o700)
+        self.ak.write_text(OTHER + "\n")
+
+    def run(self, argv, **kw):
+        if argv == ["id", "-u"]:
+            return Result(0, b"0\n", b"")
+        if argv == ["cat", "/etc/os-release"]:
+            return Result(0, DEB12.encode(), b"")
+        if argv == ["ip", "-o", "link"]:
+            return Result(0, ETH0.encode(), b"")
+        return super().run(argv, **kw)
+
+    def ssh_connection(self):
+        return Result(0, CONN.encode(), b"")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+
+class LocalFake:
+    """ssh-keyscan, ssh-keygen and the verify ssh, keyed by what each call asks for."""
+
+    def __init__(self, verify_uid="0\n"):
+        self.calls: list[LocalCall] = []
+        self.verify_uid = verify_uid
+
+    def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
+        self.calls.append(LocalCall(list(argv), stdin, timeout, env, pass_fds))
+        if argv[0] == "ssh-keyscan":
+            a = argv[-1]
+            b64 = base64.b64encode(HOSTS[a]).decode()
+            return Result(0, f"{a} ssh-ed25519 {b64}\n".encode(), b"")
+        if argv[0] == "ssh-keygen":
+            f, c = argv[argv.index("-f") + 1], argv[argv.index("-C") + 1]
+            Path(f).write_text("PRIVATE\n")
+            os.chmod(f, 0o600)
+            Path(f + ".pub").write_text(f"ssh-ed25519 {B64} {c}\n")
+            return Result(0, b"", b"")
+        assert argv[0] == "ssh"  # the verify with the new key
+        return Result(0, self.verify_uid.encode(), b"")
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    state = tmp_path / "state.db"
+    s = Store(state)
+    s.ledger_append("config_bootstrap", None, {"version": 1})
+    probe = Probe(True, True, parse(b"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n"))
+    for addr, blob in HOSTS.items():
+        discovered.upsert(s, addr, probe, (HostKey("ssh-ed25519", fingerprint(blob)),), None)
+    s.close()
+    w = type("W", (), {})()
+    w.state, w.tmp, w.lr, w.sessions, w.creds = state, tmp_path, LocalFake(), {}, []
+    w.cfg, w.keys, w.kh = tmp_path / "cfg", tmp_path / "keys", tmp_path / "known_hosts"
+
+    def make_session(lr, addr, user, cred, kh):
+        w.creds.append(cred)
+        assert kh.exists() and oct(kh.parent.stat().st_mode & 0o777) == "0o700"
+        w.sessions[addr] = Session(tmp_path / f"t-{addr}", addr)
+        (tmp_path / f"t-{addr}").mkdir(exist_ok=True)
+        return w.sessions[addr]
+
+    monkeypatch.setattr(_cli_import, "_make_localrunner", lambda: w.lr)
+    monkeypatch.setattr(_cli_import, "_make_session", make_session)
+    w.argv = lambda *addrs, extra=(): [
+        "import", "--state", str(state), "--config-dir", str(w.cfg), "--keys-dir", str(w.keys),
+        "--known-hosts", str(w.kh), "--tz", "UTC", "--user", USER, "--by", "alice",
+        *[x for a in addrs for x in ("--host-key", _hk(a))], *extra, *addrs,
+    ]  # fmt: skip
+    return w
+
+
+def _stdin(monkeypatch, text=SECRET + "\n"):
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(text.encode())))
+
+
+def _ledger(state, kind):
+    s = Store(state)
+    try:
+        return [r for r in s.ledger() if r.kind == kind]
+    finally:
+        s.close()
+
+
+def _mk(tmp, addr):
+    (tmp / f"t-{addr}").mkdir(exist_ok=True)
+
+
+def test_import_cli_end_to_end_fake(world, monkeypatch, capsys):
+    """decision 0053: one host imported; its id is printed and v1 holds it."""
+    _stdin(monkeypatch)
+    for a in HOSTS:
+        _mk(world.tmp, a)
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 0
+    out = capsys.readouterr().out
+    cfg = load_config(world.cfg / "v1.json")
+    (h,) = cfg.hosts
+    assert out.strip() == f"{h.id} 192.0.2.5 imported (v1)"
+    assert (world.keys / f"host-{h.id}.key").exists()
+    (row,) = _ledger(world.state, "host_imported")
+    assert row.payload["host"] == h.id and "key_sha256" in row.payload
+    assert bytes(world.creds[0].value) == bytes(len(SECRET))  # wiped
+
+
+def test_import_refused_exit_2_names_step(world, monkeypatch, capsys):
+    """decision 0053: a refusal before any write exits 2 and names the step."""
+    _stdin(monkeypatch)
+    argv = world.argv("192.0.2.5", extra=["--password-stdin"])
+    argv[argv.index("--host-key") + 1] = "192.0.2.5=SHA256:" + "A" * 43
+    assert cli.main(argv) == 2
+    err = capsys.readouterr().err
+    assert "192.0.2.5: refused at step host_key" in err
+    assert not (world.cfg / "v1.json").exists()
+    (row,) = _ledger(world.state, "host_import_failed")
+    assert row.payload["step"] == "host_key"
+
+
+def test_import_two_hosts_one_credential_v1_has_both(world, monkeypatch, capsys):
+    _stdin(monkeypatch)
+    for a in HOSTS:
+        _mk(world.tmp, a)
+    assert cli.main(world.argv("192.0.2.5", "192.0.2.6", extra=["--password-stdin"])) == 0
+    cfg = load_config(world.cfg / "v1.json")
+    assert sorted(h.addr for h in cfg.hosts) == ["192.0.2.5", "192.0.2.6"]
+    assert len(capsys.readouterr().out.strip().splitlines()) == 2
+    assert len(world.creds) == 2 and world.creds[0] is world.creds[1]
+    assert len(_ledger(world.state, "host_imported")) == 2
+
+
+def test_import_one_refused_one_ok_writes_v1_with_one(world, monkeypatch, capsys):
+    _stdin(monkeypatch)
+    for a in HOSTS:
+        _mk(world.tmp, a)
+    argv = world.argv("192.0.2.5", "192.0.2.6", extra=["--password-stdin"])
+    argv[argv.index("--host-key") + 1] = "192.0.2.5=SHA256:" + "A" * 43
+    assert cli.main(argv) == 2
+    cap = capsys.readouterr()
+    assert "192.0.2.5: refused at step host_key" in cap.err and "192.0.2.6" in cap.out
+    assert [h.addr for h in load_config(world.cfg / "v1.json").hosts] == ["192.0.2.6"]
+
+
+def test_import_failure_after_install_exits_1(world, monkeypatch, capsys):
+    """decision 0053: the key was installed and the verify failed (undo ran): exit 1."""
+    _stdin(monkeypatch)
+    _mk(world.tmp, "192.0.2.5")
+    world.lr.verify_uid = "1000\n"  # the verify ssh answers the wrong uid
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 1
+    err = capsys.readouterr().err
+    assert "step verify" in err and "the installed line was removed" in err
+    assert not (world.cfg / "v1.json").exists() and list(world.keys.iterdir()) == []
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "extra", "malformed"])
+def test_import_addr_without_host_key_is_usage_error(world, monkeypatch, capsys, case):
+    """decision 0053: the --host-key mapping is checked before any call: argparse-style exit 2."""
+    _stdin(monkeypatch)
+    base = world.argv("192.0.2.5", extra=["--password-stdin"])
+    fp = fingerprint(HOSTS["192.0.2.5"])
+    argv = {
+        "missing": base[: base.index("--host-key")] + base[base.index("--host-key") + 2 :],
+        "duplicate": [*base, "--host-key", f"::ffff:192.0.2.5={fp}"],
+        "extra": [*base, "--host-key", _hk("192.0.2.6")],
+        "malformed": [*base, "--host-key", "192.0.2.6"],
+    }[case]
+    with pytest.raises(SystemExit) as e:
+        cli.main(argv)
+    assert e.value.code == 2
+    assert world.lr.calls == [] and "autohotfix:" in capsys.readouterr().err
+
+
+def test_import_password_stdin_not_echoed_or_logged(world, monkeypatch, capsys):
+    """decision 0044: the password reaches the session as a wiped bytearray and appears
+    nowhere: not stdout, not stderr, not the state DB (ledger included), not the local calls."""
+    _stdin(monkeypatch)
+    _mk(world.tmp, "192.0.2.5")
+    seen = []
+    real = _cli_import._make_session
+
+    def spy(lr, addr, user, cred, kh):
+        assert isinstance(cred, Password) and bytes(cred.value) == SECRET.encode()
+        seen.append(cred)
+        return real(lr, addr, user, cred, kh)
+
+    monkeypatch.setattr(_cli_import, "_make_session", spy)
+    argv = world.argv("192.0.2.5", extra=["--password-stdin"])
+    assert cli.main(argv) == 0
+    cap = capsys.readouterr()
+    assert SECRET not in cap.out + cap.err and SECRET not in repr(seen[0])
+    assert bytes(seen[0].value) == bytes(len(SECRET))  # zeroed
+    blob = b"".join(p.read_bytes() for p in world.tmp.glob("state.db*"))
+    assert SECRET.encode() not in blob
+    assert SECRET not in repr([c.argv for c in world.lr.calls])
+
+
+def test_import_wipes_password_when_interrupted(world, monkeypatch):
+    _stdin(monkeypatch)
+    _mk(world.tmp, "192.0.2.5")
+    seen = []
+
+    def boom(lr, addr, user, cred, kh):
+        seen.append(cred)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(_cli_import, "_make_session", boom)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(world.argv("192.0.2.5", extra=["--password-stdin"]))
+    assert bytes(seen[0].value) == bytes(len(SECRET))
+
+
+def test_import_unexpected_error_is_one_line_no_secret(world, monkeypatch, capsys):
+    _stdin(monkeypatch)
+
+    def boom(lr, addr, user, cred, kh):
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(_cli_import, "_make_session", boom)
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 2
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and SECRET not in err and "RuntimeError" in err
+
+
+def test_import_login_key_is_not_read(world, monkeypatch):
+    k = world.tmp / "login.key"
+    k.write_text("x")
+    _mk(world.tmp, "192.0.2.5")
+    assert cli.main(world.argv("192.0.2.5", extra=["--login-key", str(k)])) == 0
+    assert world.creds == [LoginKey(k)]
+
+
+def test_import_with_config_makes_proposals(world, monkeypatch, capsys):
+    """decision 0053 r7: with a config each host is a hosts[<id>] proposal; ids are printed."""
+    from autohotfix import approve
+
+    s = Store(world.state)
+    host = {"id": "web1", "addr": "192.0.2.50", "ssh_user": "root", "os": "debian-12",
+            "windows": {"tz": "UTC"}}  # fmt: skip
+    approve.bootstrap(world.cfg, {"schema": 1, "hosts": [host]}, "op", s)
+    s.close()
+    _stdin(monkeypatch)
+    _mk(world.tmp, "192.0.2.5")
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 0
+    s = Store(world.state)
+    (p,) = s.open_proposals()
+    s.close()
+    assert capsys.readouterr().out.strip() == f"{p.host_id} 192.0.2.5 imported (proposal {p.id})"
+    assert p.path == f"hosts[{p.host_id}]" and not (world.cfg / "v2.json").exists()

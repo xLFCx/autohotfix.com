@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""`autohotfix proposals list|approve|reject`: decide the open config proposals (spec §12.6).
+
+Exit 0 on success, 2 on a refusal (unknown id, not open, bad state), 3 when ``--base-version``
+is not the current config version (the message names the current one).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from autohotfix.approve import VersionConflict, approve
+from autohotfix.config.load import ConfigError
+from autohotfix.state.check import check_state
+from autohotfix.state.store import Proposal, Store
+
+
+def add_parsers(sub, parser_class) -> None:
+    p = sub.add_parser("proposals", help="list, approve or reject config proposals")
+    ps = p.add_subparsers(dest="action", required=True, parser_class=parser_class)
+    ls = ps.add_parser("list")
+    ls.add_argument("--state", required=True, type=Path)
+    ls.add_argument("--host", default=None)
+    ls.add_argument("--json", action="store_true")
+    ap = ps.add_parser("approve")
+    ap.add_argument("--state", required=True, type=Path)
+    ap.add_argument("--config-dir", required=True, type=Path)
+    ap.add_argument("--base-version", required=True, type=int)
+    ap.add_argument("--by", required=True)
+    ap.add_argument("ids", nargs="+", type=int, metavar="ID")
+    rj = ps.add_parser("reject")
+    rj.add_argument("--state", required=True, type=Path)
+    rj.add_argument("--by", required=True)
+    rj.add_argument("ids", nargs="+", type=int, metavar="ID")
+
+
+def _view(p: Proposal) -> dict:
+    return {
+        "id": p.id,
+        "created_at": p.created_at,
+        "source": p.source,
+        "host_id": p.host_id,
+        "path": p.path,
+        "value": p.value,
+        "evidence": p.evidence,
+        "status": p.status,
+    }
+
+
+def _fail(msg: str, code: int = 2) -> int:
+    sys.stderr.write(f"autohotfix: {msg}\n")
+    return code
+
+
+def _list(store: Store, a: argparse.Namespace) -> int:
+    views = [_view(p) for p in store.open_proposals(a.host)]
+    if a.json:
+        sys.stdout.write(json.dumps(views, sort_keys=True) + "\n")
+    else:
+        for v in views:
+            sys.stdout.write(f"{v['id']} {v['source']} {v['host_id'] or '-'} {v['path']}\n")
+    return 0
+
+
+def _approve(store: Store, a: argparse.Namespace) -> int:
+    try:
+        n = approve(store, a.config_dir, a.ids, a.by, a.base_version)
+    except VersionConflict as e:
+        return _fail(f"config is at version {e.current}", 3)
+    except (LookupError, ValueError, ConfigError) as e:
+        return _fail(f"{type(e).__name__}: {e}")
+    sys.stdout.write(f"approved {len(a.ids)} proposal(s): config is now version {n}\n")
+    return 0
+
+
+def _reject(store: Store, a: argparse.Namespace) -> int:
+    try:
+        store.set_proposal_status(a.ids, "rejected", a.by)
+    except (LookupError, ValueError) as e:
+        return _fail(f"{type(e).__name__}: {e}")
+    sys.stdout.write(f"rejected {len(a.ids)} proposal(s)\n")
+    return 0
+
+
+def run(a: argparse.Namespace) -> int:
+    if bad := check_state(a.state):
+        return _fail(bad)
+    try:
+        store = Store(a.state)
+    except Exception as e:  # noqa: BLE001
+        return _fail(f"{type(e).__name__}: {e}")
+    try:
+        return {"list": _list, "approve": _approve, "reject": _reject}[a.action](store, a)
+    finally:
+        store.close()
