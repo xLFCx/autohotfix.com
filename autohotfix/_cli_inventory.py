@@ -4,7 +4,8 @@
 
 Covers every host in the live config and every host that exists only in an open
 ``hosts[<id>]`` proposal (built with the loader's own host builder, decision 0042). Each
-host's key is ``<keys-dir>/host-<id>.key`` (decision 0053 r5). Hypervisor secrets come from
+host's key is ``<keys-dir>/host-<id>.key``, or ``--key F`` for every host (the same group as
+run and lane, decision 0053 r5). Hypervisor secrets come from
 ``--secrets-dir``; a connection that cannot be built is a note on every host, never a stop.
 
 Prints per host its outcome, the proposal ids and the notes (``--json``: one JSON list). Exit
@@ -19,6 +20,7 @@ import json
 import sys
 from pathlib import Path
 
+from autohotfix._cli_args import add_key_args
 from autohotfix.config.load import ConfigError
 from autohotfix.config.model import Config, Host
 from autohotfix.config.write import load_live
@@ -36,7 +38,7 @@ def add_parsers(sub, parser_class) -> None:
     p = sub.add_parser("inventory", help="read hosts and propose config (decision 0054)")
     p.add_argument("--state", required=True, type=Path)
     p.add_argument("--config-dir", required=True, type=Path)
-    p.add_argument("--keys-dir", required=True, type=Path)
+    add_key_args(p)  # --key | --keys-dir, as run and lane (decision 0053 r5)
     p.add_argument("--known-hosts", required=True, type=Path)
     p.add_argument("--secrets-dir", type=Path, default=None)
     p.add_argument("--host", action="append", default=[], metavar="ID")
@@ -103,7 +105,7 @@ def _backends(cfg: Config, a) -> tuple[dict[str, Backend], dict[str, str]]:
 def _one(store, cfg, host: Host, a, backends, errors) -> InventoryResult:
     runner: Runner
     try:
-        runner = _make_runner(host, key_for(host, None, a.keys_dir), a.known_hosts)
+        runner = _make_runner(host, key_for(host, a.key, a.keys_dir), a.known_hosts)
     except TargetUnreachable as e:
         runner = _NoKey(e)
     try:

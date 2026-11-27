@@ -156,3 +156,31 @@ def test_unexpected_error_after_probes_still_stores_the_doc(env, capsys, monkeyp
     finally:
         s.close()
     assert "boom-SENTINEL" not in out.out + out.err + blob and "Traceback" not in out.err
+
+
+def test_key_gives_one_key_for_every_host(env, capsys, monkeypatch, tmp_path):
+    """Minor 9: inventory takes the same `--key | --keys-dir` group as run and lane
+    (decision 0053 r5)."""
+    *_, argv, _, _ = env
+    one = tmp_path / "one.key"
+    seen = []
+
+    def runner(host, key, kh):
+        seen.append((host.id, key))
+        return HostFake()
+
+    monkeypatch.setattr(_cli_inventory, "_make_runner", runner)
+    i = argv.index("--keys-dir")
+    argv = [*argv[:i], "--key", str(one), *argv[i + 2 :]]
+    assert cli.main(argv) == 0
+    assert seen == [("web1", one), ("h_1a2b3c4d", one)]
+
+
+@pytest.mark.parametrize("drop", ["both", "neither"])
+def test_key_and_keys_dir_are_exactly_one(env, capsys, drop):
+    *_, argv, _, _ = env
+    i = argv.index("--keys-dir")
+    argv = [*argv, "--key", "k"] if drop == "both" else [*argv[:i], *argv[i + 2 :]]
+    with pytest.raises(SystemExit) as e:
+        cli.main(argv)
+    assert e.value.code == 2 and "--key" in capsys.readouterr().err
