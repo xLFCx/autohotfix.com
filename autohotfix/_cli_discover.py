@@ -91,27 +91,39 @@ def run_discover(a: argparse.Namespace) -> int:
         store = Store(a.state)
     except Exception as e:  # noqa: BLE001
         return _fail(f"{type(e).__name__}: {e}")
+    ctx: dict = {"cidrs": list(a.cidr), "own": [], "addresses": None}
     try:
-        return _scan_and_store(a, store)
-    except Exception as e:  # noqa: BLE001 - no traceback; the scan did not complete
-        reason = f"{type(e).__name__}: {e}"[:200]
-        try:  # best effort: the ledger itself may be what failed
-            store.ledger_append(
-                "discover_run",
-                None,
-                {"cidrs": list(a.cidr), "outcome": "did_not_run", "reason": reason},
-            )
-        except Exception:  # noqa: BLE001, S110 - already failing; the exit code says so
-            pass
-        return _fail(reason)
+        try:
+            code, rows = _scan_and_store(a, store, ctx)
+        except Exception as e:  # noqa: BLE001 - no traceback; the scan did not complete
+            reason = f"{type(e).__name__}: {e}"[:200]
+            try:  # best effort: the ledger itself may be what failed
+                store.ledger_append(
+                    "discover_run", None, ctx | {"outcome": "did_not_run", "reason": reason}
+                )
+            except Exception:  # noqa: BLE001, S110 - already failing; the exit code says so
+                pass
+            return _fail(reason)
     finally:
         store.close()
+    # Output comes after the commit and the ok row: a failure here must not add a did_not_run
+    # row. A closed pipe (`| head`) is not a failed scan, so it exits 0 quietly.
+    try:
+        _emit(rows, a.json)
+        if code == 0:
+            sys.stderr.write(
+                f"autohotfix: {ctx['addresses']} addresses, {ctx['ssh_hosts']} with SSH\n"
+            )
+    except BrokenPipeError:
+        pass
+    return code
 
 
-def _scan_and_store(a: argparse.Namespace, store: Store) -> int:
+def _scan_and_store(
+    a: argparse.Namespace, store: Store, ctx: dict
+) -> tuple[int, list[_disc.Discovered]]:
     lr = _make_localrunner()
-    own: list[str] = []
-    ctx: dict = {"cidrs": list(a.cidr), "own": own}
+    own: list[str] = ctx["own"]
     try:
         if a.own_subnets:
             own.extend(_cidr.own_subnets(lr))
@@ -124,18 +136,13 @@ def _scan_and_store(a: argparse.Namespace, store: Store) -> int:
         store.ledger_append(
             "discover_run", None, ctx | {"outcome": "did_not_run", "reason": str(e)}
         )
-        return _fail(f"did_not_run: {e}")
+        return _fail(f"did_not_run: {e}"), []
     items = [(x, probes[x], keys.get(x, ()), macs.get(x)) for x in addrs]
     _disc.upsert_many(store, items)
     ssh_hosts = sum(1 for x in addrs if probes[x].ssh)
-    store.ledger_append(
-        "discover_run",
-        None,
-        ctx | {"outcome": "ok", "addresses": len(addrs), "ssh_hosts": ssh_hosts},
-    )
-    _emit([d for x in addrs if (d := _disc.get(store, x)) and d.ssh], a.json)
-    sys.stderr.write(f"autohotfix: scanned {len(addrs)} addresses, {ssh_hosts} with SSH\n")
-    return 0
+    ctx["ssh_hosts"] = ssh_hosts
+    store.ledger_append("discover_run", None, ctx | {"outcome": "ok"})
+    return 0, [d for x in addrs if (d := _disc.get(store, x)) and d.ssh]
 
 
 def run(a: argparse.Namespace) -> int:

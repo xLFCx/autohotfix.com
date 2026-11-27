@@ -129,6 +129,7 @@ def test_discover_over_limit_exit_2_and_no_rows(state, monkeypatch, capsys):
     s.close()
     (run,) = _runs(state)
     assert run.payload["outcome"] == "did_not_run" and run.payload["reason"]
+    assert "too large" in run.payload["reason"]
 
 
 def test_discover_positive_control_zero_hosts_exit_0(state, monkeypatch, capsys):
@@ -184,12 +185,14 @@ def test_discover_refuses_a_state_that_is_not_ours(tmp_path, capsys):
     assert not (tmp_path / "nope.db").exists()
 
 
-def _assert_did_not_run(state, capsys):
+def _assert_did_not_run(state, capsys, why=""):
     s = Store(state)
     assert discovered.all(s) == []
     s.close()
     (run,) = _runs(state)
     assert run.payload["outcome"] == "did_not_run" and run.payload["reason"]
+    assert why in run.payload["reason"]
+    assert {"cidrs", "own", "addresses"} <= run.payload.keys()
 
 
 _ADDR_ARGV = ["ip", "-j", "-4", "addr"]
@@ -197,19 +200,23 @@ _NEIGH_ARGV = ["ip", "-j", "neigh"]
 
 
 @pytest.mark.parametrize(
-    "args,script",
+    "args,script,why",
     [
-        (["--cidr", "not-a-cidr"], []),
-        (["--cidr", "2001:db8::/64"], []),
-        (["--own-subnets"], [(_ADDR_ARGV, Result(1, b"", b"boom"))]),
-        (["--cidr", "192.0.2.8/30"], [(_NEIGH_ARGV, Result(1, b"", b"boom"))]),
+        (["--cidr", "not-a-cidr"], [], "bad CIDR"),
+        (["--cidr", "2001:db8::/64"], [], "IPv6"),
+        (["--own-subnets"], [(_ADDR_ARGV, Result(1, b"", b"boom"))], "ip -j -4 addr failed"),
+        (
+            ["--cidr", "192.0.2.8/30"],
+            [(_NEIGH_ARGV, Result(1, b"", b"boom"))],
+            "ip -j neigh failed",
+        ),
     ],
 )
-def test_discover_did_not_run_paths_exit_2(state, monkeypatch, capsys, args, script):
+def test_discover_did_not_run_paths_exit_2(state, monkeypatch, capsys, args, script, why):
     """decision 0052 rule 7: every local failure is did_not_run with a ledger row."""
     _wire(monkeypatch, FakeLocalRunner(script))
     assert cli.main(["discover", "--state", str(state), *args]) == 2
-    _assert_did_not_run(state, capsys)
+    _assert_did_not_run(state, capsys, why)
 
 
 def test_unexpected_error_in_probe_still_writes_did_not_run(state, monkeypatch, capsys):
@@ -220,8 +227,9 @@ def test_unexpected_error_in_probe_still_writes_did_not_run(state, monkeypatch, 
 
     monkeypatch.setattr(_cli_discover._scan, "probe_all", boom)
     assert cli.main(["discover", "--state", str(state), "--cidr", "192.0.2.4/30"]) == 2
-    _assert_did_not_run(state, capsys)
-    assert _runs(state)[0].payload["reason"].startswith("OSError")
+    _assert_did_not_run(state, capsys, "OSError: disk on fire")
+    p = _runs(state)[0].payload
+    assert (p["cidrs"], p["own"], p["addresses"]) == (["192.0.2.4/30"], [], 2)
 
 
 def test_failure_inside_upsert_many_writes_did_not_run_and_no_rows(state, monkeypatch, capsys):
@@ -232,7 +240,7 @@ def test_failure_inside_upsert_many_writes_did_not_run_and_no_rows(state, monkey
 
     monkeypatch.setattr(_cli_discover._disc, "upsert_many", boom)
     assert cli.main(["discover", "--state", str(state), "--cidr", "192.0.2.4/30"]) == 2
-    _assert_did_not_run(state, capsys)
+    _assert_did_not_run(state, capsys, "RuntimeError")
     assert len(_runs(state)[0].payload["reason"]) <= 300
 
 
@@ -242,4 +250,23 @@ def test_discovered_list_text_includes_seen_at(state, monkeypatch, capsys):
     capsys.readouterr()
     cli.main(["discovered", "list", "--state", str(state)])
     line = capsys.readouterr().out.splitlines()[0]
-    assert "seen_at=20" in line
+    s = Store(state)
+    stored = discovered.get(s, "192.0.2.5").seen_at
+    s.close()
+    assert line.endswith(f" seen_at={stored}")
+
+
+def test_output_failure_after_commit_adds_no_did_not_run_row(state, monkeypatch, capsys):
+    """A closed pipe after the commit is not a failed scan: one ok row, exit 0."""
+    _wire(monkeypatch, _ok_lr())
+
+    def pipe(*a, **k):
+        raise BrokenPipeError()
+
+    monkeypatch.setattr(_cli_discover, "_emit", pipe)
+    assert cli.main(["discover", "--state", str(state), "--cidr", "192.0.2.4/30"]) == 0
+    (run,) = _runs(state)
+    assert run.payload["outcome"] == "ok"
+    s = Store(state)
+    assert len(discovered.all(s)) == 2
+    s.close()
