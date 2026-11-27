@@ -5,7 +5,10 @@
 Timers, cron per managed-tree owner, the names in `/etc/cron.d`, container runtimes and the
 `apt list --upgradable` count. Crontab text is reduced as it is read to an entry count and
 the first word of each scheduled command: env lines (`NAME=value`), inline assignments and
-the rest of every command line are dropped, never stored or shown (decision 0044).
+the rest of every command line are dropped, never stored or shown (decision 0044). A host
+with no `crontab` command (rc 127, or sudo's "command not found") has zero entries and a
+note, and a missing `/etc/cron.d` (either of find's quote styles) is no files: neither is a
+failure.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import shlex
 
 from autohotfix.config._validate import _USER_RE
 from autohotfix.inventory.probes import Section, run_ok
+from autohotfix.inventory.trees import missing_lines
 from autohotfix.inventory.web import _present
 from autohotfix.target.runner import Runner, TargetUnreachable
 
@@ -30,6 +34,8 @@ UNPARSED = "(unparsed)"
 _WORD_RE = re.compile(r"[A-Za-z0-9_./+-]{1,64}")
 _UPGRADABLE_RE = re.compile(r"[^\s/]+/\S+\s")
 _NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+_CRON_D_MISSING = missing_lines(["/etc/cron.d"])
+NO_CRONTAB = "crontab not installed: no user crontabs"
 
 
 def _timers(runner: Runner) -> tuple[dict | None, str]:
@@ -85,6 +91,8 @@ def _crontab(runner: Runner, owner: str) -> tuple[dict | None, str]:
         return None, f"{what}: " + ("timed out" if res.timed_out else "output larger than the cap")
     if res.rc == 1 and b"no crontab for" in res.stderr:
         return {"entries": 0, "commands": []}, ""
+    if res.rc == 127 or (res.rc == 1 and res.stderr.strip() == b"sudo: crontab: command not found"):
+        return None, NO_CRONTAB  # no cron installed: zero entries, a note (final review I5)
     if res.rc != 0:
         return None, f"{what}: rc {res.rc}"
     words = [w for w in map(_first_word, res.stdout.decode("utf-8", "replace").splitlines()) if w]
@@ -96,6 +104,8 @@ def _cron(runner: Runner, owners: tuple[str, ...]) -> tuple[dict | None, str]:
     skipped = sorted({o for o in owners if not _USER_RE.fullmatch(o)})
     for owner in sorted({o for o in owners if _USER_RE.fullmatch(o)}):
         got, why = _crontab(runner, owner)
+        if got is None and why == NO_CRONTAB:
+            return {"owners": {}, "installed": False}, NO_CRONTAB  # ok, with a note
         if got is None:
             return None, why
         per[owner] = got
@@ -112,7 +122,7 @@ def _cron_d(runner: Runner) -> tuple[dict | None, str]:
     if res.timed_out or res.overflow:
         return None, "cron.d: " + ("timed out" if res.timed_out else "output larger than the cap")
     err = res.stderr.decode("utf-8", "replace").strip()
-    if res.rc == 1 and err == "find: '/etc/cron.d': No such file or directory":
+    if res.rc == 1 and err in _CRON_D_MISSING:  # either quote style (C or UTF-8 locale)
         return {"files": [], "missing": True}, ""
     if res.rc != 0:
         return None, f"cron.d: rc {res.rc}"
@@ -143,6 +153,7 @@ def read(runner: Runner, owners: tuple[str, ...]) -> Section:
     """Every part is kept with its own ok and reason; the Section is ok only when all ran."""
     parts: dict[str, dict] = {}
     whys: list[str] = []
+    notes: list[str] = []  # a part that ran, with something to say (no crontab installed)
     for name, probe in (
         ("timers", lambda: _timers(runner)),
         ("cron", lambda: _cron(runner, owners)),
@@ -151,7 +162,10 @@ def read(runner: Runner, owners: tuple[str, ...]) -> Section:
         ("apt", lambda: _apt(runner)),
     ):
         data, why = probe()
-        parts[name] = {"ok": True, "data": data} if data is not None else {"ok": False, "why": why}
         if data is None:
+            parts[name] = {"ok": False, "why": why}
             whys.append(why)
-    return Section(not whys, parts, "; ".join(whys))
+        else:
+            parts[name] = {"ok": True, "data": data, **({"note": why} if why else {})}
+            notes += [why] if why else []
+    return Section(not whys, parts, "; ".join([*whys, *notes]))

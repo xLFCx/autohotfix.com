@@ -54,6 +54,15 @@ def _printable(raw: bytes) -> bool:
     return raw.startswith(b"/") and all(0x20 <= b < 0x7F for b in raw)
 
 
+# GNU find quotes '...' in the C locale and \u2018...\u2019 in a UTF-8 one (LANG=C.UTF-8)
+FIND_QUOTES = ("''", "\u2018\u2019")
+
+
+def missing_lines(roots) -> set[str]:
+    """Every form of GNU find's "a search root does not exist" line for ``roots``."""
+    return {f"find: {q[0]}{r}{q[1]}: No such file or directory" for r in roots for q in FIND_QUOTES}
+
+
 def _find_output(runner: Runner) -> tuple[bytes | None, str]:
     try:
         res = runner.run(FIND, timeout=_FIND_TIMEOUT)
@@ -67,9 +76,7 @@ def _find_output(runner: Runner) -> tuple[bytes | None, str]:
         return res.stdout, ""
     # rc 1 is acceptable only when every complaint is a search root that does not exist
     errs = [ln for ln in res.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
-    # GNU find quotes '...' in the C locale and \u2018...\u2019 in a UTF-8 one (LANG=C.UTF-8)
-    missing = {f"find: {q[0]}{r}{q[1]}: No such file or directory"
-               for r in ROOTS for q in ("''", "\u2018\u2019")}  # fmt: skip
+    missing = missing_lines(ROOTS)
     if res.rc == 1 and errs and all(ln in missing for ln in errs):
         return res.stdout, ""
     return None, f"find: rc {res.rc}" + (": " + errs[0][:80] if errs else "")

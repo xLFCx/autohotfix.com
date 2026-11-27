@@ -4,6 +4,8 @@
 
 import json
 
+import pytest
+
 from autohotfix.inventory import info
 from autohotfix.target.runner import FakeRunner, Result
 
@@ -34,13 +36,13 @@ def _present(binary, there=True):
     return (["sh", "-c", 'command -v "$1"', "sh", binary], None, Result(rc, b"", b"", False, False))
 
 
-def _script(cron=None, apt=None):
+def _script(cron=None, apt=None, cron_d=None):
     if cron is None:
         cron = [(["crontab", "-l", "-u", "app-owner"], None, _ok(CRONTAB))]
     return [
         (info.TIMERS, None, _ok(TIMERS)),
         *cron,
-        (info.CRON_D, None, _ok(b"e2scrub_all\0php\0")),
+        (info.CRON_D, None, cron_d or _ok(b"e2scrub_all\0php\0")),
         _present("docker"),
         _present("podman", False),
         (info.APT, None, apt or _ok(APT, b"WARNING: apt does not have a stable CLI interface.\n")),
@@ -79,6 +81,59 @@ def test_no_crontab_is_zero_entries_not_a_failure():
     s = info.read(FakeRunner(_script(cron=[(["crontab", "-l", "-u", "app-owner"], None, none)])),
                   ("app-owner",))  # fmt: skip
     assert s.ok and s.data["cron"]["data"]["owners"]["app-owner"] == {"entries": 0, "commands": []}
+
+
+@pytest.mark.parametrize("quote", ["''", "\u2018\u2019"])
+def test_missing_cron_d_is_no_files_in_either_locale(quote):
+    """Final review I5: GNU find quotes the root as '...' (C) or \u2018...\u2019 (UTF-8);
+    neither form of "No such file or directory" is a failure."""
+    path = "/etc/cron.d"
+    err = f"find: {quote[0]}{path}{quote[1]}: No such file or directory\n".encode()
+    s = info.read(FakeRunner(_script(cron_d=Result(1, b"", err, False, False))), ("app-owner",))
+    assert s.ok and s.data["cron_d"]["data"] == {"files": [], "missing": True}
+
+
+def test_a_cron_d_failure_with_another_message_still_fails():
+    err = b"find: '/etc/cron.d': Permission denied\n"
+    s = info.read(FakeRunner(_script(cron_d=Result(1, b"", err, False, False))), ("app-owner",))
+    assert not s.ok and s.data["cron_d"] == {"ok": False, "why": "cron.d: rc 1"}
+
+
+@pytest.mark.parametrize(
+    "res",
+    [Result(127, b"", b"env: 'crontab': No such file or directory\n", False, False),
+     Result(1, b"", b"sudo: crontab: command not found\n", False, False)],
+)  # fmt: skip
+def test_no_crontab_command_is_zero_entries_and_a_note(res):
+    """Final review I5: cron not installed (rc 127 as root, sudo's message otherwise) is zero
+    entries with a note, never a failure; no further owner is asked."""
+    r = FakeRunner(_script(cron=[(["crontab", "-l", "-u", "app-owner"], None, res)]))
+    s = info.read(r, ("app-owner", "site-owner"))
+    assert s.ok and s.why == "crontab not installed: no user crontabs"
+    assert s.data["cron"] == {"ok": True, "data": {"owners": {}, "installed": False},
+                              "note": "crontab not installed: no user crontabs"}  # fmt: skip
+    r.assert_done()
+
+
+def test_crontab_rc_127_note_reaches_the_inventory_notes(tmp_path):
+    from autohotfix.approve import bootstrap
+    from autohotfix.config.write import load_live
+    from autohotfix.inventory.run import inventory_host
+    from autohotfix.state.store import Store
+    from tests.inventory.test_run import CONN, HOST, FakeHv, HostFake, host_answers
+
+    answers = host_answers()
+    answers[("crontab", "-l", "-u", "app-owner")] = Result(127, b"", b"", False, False)
+    del answers[("crontab", "-l", "-u", "site-owner")]
+    store = Store(tmp_path / "state.db")
+    try:
+        bootstrap(tmp_path / "c", {"schema": 1, "hypervisors": [CONN], "hosts": [HOST]}, "op",
+                  store)  # fmt: skip
+        cfg = load_live(tmp_path / "c")[1]
+        res = inventory_host(store, cfg, cfg.hosts[0], HostFake(answers), {"lab": FakeHv()})
+    finally:
+        store.close()
+    assert res.outcome == "passed" and "info: crontab not installed: no user crontabs" in res.notes
 
 
 def test_bad_owner_never_reaches_argv_and_section_is_incomplete():
