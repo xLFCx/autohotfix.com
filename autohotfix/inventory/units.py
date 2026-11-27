@@ -18,6 +18,7 @@ from autohotfix.target.runner import Runner
 
 _PID_RE = re.compile(r"pid=(\d+)")
 _NAME_RE = re.compile(r"[A-Za-z0-9:_.@-]+\.service")
+# ExecStart must stay FIRST: _facts reads every other key as _KEYS[1:].
 _KEYS = ("ExecStart", "WorkingDirectory", "User", "MainPID", "ActiveState", "FragmentPath")
 _BATCH = 50
 _SHOW_HEAD = ["systemctl", "show", "--no-pager", "-p", ",".join(_KEYS), "--"]
@@ -58,6 +59,7 @@ def _facts(name: str, block: str) -> ServiceFacts:
     execs = [ln.partition("=")[2] for ln in lines if ln.partition("=")[0] == "ExecStart"]
     if len(execs) > 1:
         raise _SeveralExecStart(name)
+    # _KEYS[1:] is every key but ExecStart: this relies on ExecStart staying first in _KEYS.
     show = _parse_show(name, "\n".join(lines), _KEYS[1:])
     pid = show["MainPID"]
     if not (pid.isascii() and pid.isdigit()):
@@ -87,17 +89,26 @@ def services(runner: Runner) -> Section:
         return fail(why)
     names: list[str] = []
     skipped: list[str] = []
-    unloaded: list[str] = []  # not-found, masked, ...: no unit file to read, nothing running
+    unloaded: list[str] = []  # not-found, masked, ...: no unit file to read, and inactive
+    running: list[str] = []  # not loaded but still running: its tree mapping is unknown
     for line in res.stdout.decode("utf-8", "replace").splitlines():
         cols = line.split()
         if not cols:
             continue
+        if len(cols) < 4:  # UNIT LOAD ACTIVE SUB [DESCRIPTION]
+            return fail(f"list-units: unexpected line shape ({len(cols)} columns)")
         if not _NAME_RE.fullmatch(cols[0]):
             skipped.append(cols[0][:60])
-        elif len(cols) > 1 and cols[1] != "loaded":
+        elif cols[1] != "loaded" and cols[2] != "inactive":
+            running.append(f"{cols[1][:20]} but {cols[2][:20]}: {cols[0]}")
+        elif cols[1] != "loaded":
             unloaded.append(cols[0])
         else:
             names.append(cols[0])
+    if running:
+        # Its command cannot be read, so any tree may be imported by it: no tree or unit
+        # proposal can be complete (fix round 1; a partial result must not read as complete).
+        return fail(f"units not loaded but running, command unknown: {sorted(running)}")
     out: list[ServiceFacts] = []
     several: list[str] = []
     for i in range(0, len(names), _BATCH):

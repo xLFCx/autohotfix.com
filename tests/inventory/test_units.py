@@ -85,6 +85,37 @@ def test_units_with_no_or_several_execstart_do_not_fail_the_section():
     assert "several ExecStart" in s.why and "man-db.service" in s.why
 
 
+def _one_app(extra):
+    text = _list(["app.service"]) + extra
+    return FakeRunner(
+        [(LIST, None, _ok(text)), ([*HEAD, "app.service"], None, _ok(_block("app.service")))]
+    )
+
+
+def test_not_found_but_active_unit_fails_the_section():
+    """Fix round 1: a unit whose file was deleted while it runs may import a tree; skipping it
+    would propose that tree with no unit, so nothing would ever restart it."""
+    s = services(_one_app("gone.service not-found active running gone.service\n"))
+    assert not s.ok and "gone.service" in s.why and "not-found but active" in s.why, s
+
+
+def test_masked_but_active_unit_fails_the_section():
+    s = services(_one_app("old.service masked active running old.service\n"))
+    assert not s.ok and "old.service" in s.why and "masked but active" in s.why, s
+
+
+def test_masked_inactive_unit_is_only_a_note():
+    r = _one_app("old.service masked inactive dead old.service\n")
+    s = services(r)
+    assert s.ok and "units not loaded, not read: ['old.service']" in s.why, s
+    r.assert_done()
+
+
+def test_short_list_units_line_fails_the_section():
+    s = services(FakeRunner([(LIST, None, _ok(_list(["app.service"]) + "odd.service loaded\n"))]))
+    assert not s.ok and "list-units" in s.why, s
+
+
 def test_listener_maps_by_main_pid():
     svcs = (
         ServiceFacts("web.service", (), None, None, 100, "active", ""),
