@@ -45,7 +45,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
-from autohotfix import _cli_discover, _cli_import, _cli_proposals
+from autohotfix import _cli_discover, _cli_import, _cli_inventory, _cli_proposals
 from autohotfix._cli_args import (
     add_key_args,
     add_waiver_args,
@@ -148,6 +148,7 @@ def _parser() -> argparse.ArgumentParser:
     _cli_discover.add_parsers(sub, _Parser)
     _cli_import.add_parsers(sub, _Parser)
     _cli_proposals.add_parsers(sub, _Parser)
+    _cli_inventory.add_parsers(sub, _Parser)
     return p
 
 
@@ -307,6 +308,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cli_import.run(a)
     if a.cmd == "proposals":
         return _cli_proposals.run(a)
+    if a.cmd == "inventory":
+        return _cli_inventory.run(a)
     lane = _LANES[a.lane]
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")

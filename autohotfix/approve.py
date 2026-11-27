@@ -67,6 +67,36 @@ def _locked_current(store: Store, d: Path) -> int:
     return cur
 
 
+def _segs(path: str) -> list:
+    try:
+        return _path.parse(path)
+    except _path.PathError:
+        return []  # apply names the problem
+
+
+def _whole_host(path: str) -> str | None:
+    segs = _segs(path)
+    return segs[0][1] if len(segs) == 1 and segs[0][0] == "hosts" else None
+
+
+def _order(p) -> tuple[bool, int]:
+    """Whole-host proposals first, so a host is inserted before its sub-paths are applied."""
+    return (_whole_host(p.path) is None, p.id)
+
+
+def _no_host(store: Store, doc: dict, path: str) -> str | None:
+    """A clear refusal for a sub-path of a host that is only in an open proposal (0054 r7)."""
+    segs = _segs(path)
+    hid = segs[0][1] if len(segs) > 1 and segs[0][0] == "hosts" else None
+    hosts = doc.get("hosts") if isinstance(doc.get("hosts"), list) else []
+    if hid is None or any(isinstance(h, dict) and h.get("id") == hid for h in hosts):
+        return None
+    ids = [q.id for q in store.open_proposals(hid) if _whole_host(q.path) == hid]
+    first = f"approve its hosts[{hid}] proposal ({ids[0]}) first, or in the same call" if ids \
+        else f"no open hosts[{hid}] proposal exists"  # fmt: skip
+    return f"host {hid} is not in the config: {first}"
+
+
 def approve(
     store: Store, cfg_dir: Path, proposal_ids: list[int], by: str, base_version: int
 ) -> int:
@@ -101,7 +131,7 @@ def approve(
         if base_version != current:
             raise VersionConflict(current)
         with store.claim_proposals(ids, "approved", by) as claim:
-            props = sorted(claim.proposals, key=lambda p: p.id)
+            props = sorted(claim.proposals, key=_order)
             paths = [p.path for p in props]
             if len(set(paths)) != len(paths):
                 raise ValueError("two proposals set the same path")
@@ -112,7 +142,9 @@ def approve(
                 try:
                     old = _path.apply(doc, p.path, copy.deepcopy(p.value))
                 except _path.PathError as e:
-                    raise ConfigError(str(src), p.path, str(e)) from None
+                    raise ConfigError(
+                        str(src), p.path, _no_host(store, doc, p.path) or str(e)
+                    ) from None
                 diff.append({"path": p.path, "old": old, "new": p.value})
             number = next_number(cfg_dir)
             claim.ledger(

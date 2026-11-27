@@ -91,3 +91,39 @@ def test_proposals_approve_oserror_exit_4(env, monkeypatch, capsys):
     assert cli.main(argv) == 4
     err = capsys.readouterr().err
     assert "OSError" in err and "may exist" in err and "Traceback" not in err
+
+
+UNITS = [{"name": "app.service", "pickup": "restart"}]
+
+
+def test_subpath_of_unapproved_host_is_refused_with_a_clear_message(env, capsys):
+    """A host only in an open hosts[<id>] proposal: its inventory sub-path proposals cannot
+    be approved alone (decision 0054 r7); the message names the proposal to approve first."""
+    state, cfg, pid, _ = env
+    s = Store(state)
+    sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS, {"x": 1})
+    s.close()
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "1", "--by", "alice", str(sub)]  # fmt: skip
+    assert cli.main(argv) == 2
+    err = capsys.readouterr().err
+    assert "host h_1a2b3c4d is not in the config" in err
+    assert f"approve its hosts[h_1a2b3c4d] proposal ({pid}) first, or in the same call" in err
+    assert not (cfg / "v2.json").exists()
+
+
+def test_whole_host_applies_before_its_subpaths_in_one_call(env, capsys):
+    """A re-import supersedes hosts[<id>] with a NEWER id than the inventory sub-path; one
+    approve of both still inserts the host first, then the sub-path (decision 0054 r7)."""
+    state, cfg, pid, _ = env
+    s = Store(state)
+    sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS, {"x": 1})
+    again = s.get_proposal(pid).value
+    newer = s.add_proposal("import", "h_1a2b3c4d", "hosts[h_1a2b3c4d]", again, {"by": "bob"})
+    s.close()
+    assert newer > sub
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "1", "--by", "alice", str(sub), str(newer)]  # fmt: skip
+    assert cli.main(argv) == 0, capsys.readouterr().err
+    host = next(h for h in load_config(cfg / "v2.json").hosts if h.id == "h_1a2b3c4d")
+    assert [u.name for u in host.units] == ["app.service"]

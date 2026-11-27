@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Informational inventory facts (decision 0054 r1, r6): stored, never proposed.
+
+Timers, cron per managed-tree owner, the names in `/etc/cron.d`, container runtimes and the
+`apt list --upgradable` count. Crontab text is reduced as it is read to an entry count and
+the first word of each scheduled command: env lines (`NAME=value`), inline assignments and
+the rest of every command line are dropped, never stored or shown (decision 0044).
+"""
+
+from __future__ import annotations
+
+import re
+
+from autohotfix.config._validate import _USER_RE
+from autohotfix.inventory.probes import Section, run_ok
+from autohotfix.inventory.web import _present
+from autohotfix.target.runner import Runner, TargetUnreachable
+
+TIMERS = ["systemctl", "list-timers", "--all", "--no-legend"]
+CRON_D = ["find", "/etc/cron.d", "-mindepth", "1", "-maxdepth", "1", "-printf", "%f\\0"]
+APT = ["apt", "list", "--upgradable"]
+_UNIT_RE = re.compile(r"[A-Za-z0-9:_.@-]+\.(timer|service|target)")
+_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\s*=")
+_WORD_RE = re.compile(r"[A-Za-z0-9_./+-]{1,64}")
+_UPGRADABLE_RE = re.compile(r"[^\s/]+/\S+\s")
+_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def _timers(runner: Runner) -> tuple[dict | None, str]:
+    res, why = run_ok(runner, TIMERS, "list-timers")
+    if res is None:
+        return None, why
+    out: list[dict] = []
+    other = 0
+    for line in res.stdout.decode("utf-8", "replace").splitlines():
+        cols = line.split()
+        if not cols:
+            continue
+        if len(cols) >= 2 and _UNIT_RE.fullmatch(cols[-2]) and cols[-2].endswith(".timer"):
+            act = cols[-1] if _UNIT_RE.fullmatch(cols[-1]) else "(other)"
+            out.append({"timer": cols[-2], "activates": act})
+        else:
+            other += 1
+    return {"timers": out, "unreadable_lines": other}, ""
+
+
+def _first_word(line: str) -> str | None:
+    """The first word of a crontab line's command; None for blank, comment and env lines."""
+    s = line.strip()
+    if not s or s.startswith("#") or _ENV_RE.match(s):
+        return None
+    toks = s.split()
+    cmd = toks[1:] if toks[0].startswith("@") else toks[5:]
+    while cmd and "=" in cmd[0]:  # `NAME=value cmd`: the assignment is never kept
+        cmd = cmd[1:]
+    if not cmd:
+        return "(none)"
+    word = cmd[0].split("%", 1)[0]
+    return word if _WORD_RE.fullmatch(word) else "(other)"
+
+
+def _crontab(runner: Runner, owner: str) -> tuple[dict | None, str]:
+    what = f"crontab -l -u {owner}"
+    try:
+        res = runner.run(["crontab", "-l", "-u", owner], timeout=30.0)
+    except TargetUnreachable:
+        return None, f"{what}: unreachable"
+    if res.timed_out or res.overflow:
+        return None, f"{what}: " + ("timed out" if res.timed_out else "output larger than the cap")
+    if res.rc == 1 and b"no crontab for" in res.stderr:
+        return {"entries": 0, "commands": []}, ""
+    if res.rc != 0:
+        return None, f"{what}: rc {res.rc}"
+    words = [w for w in map(_first_word, res.stdout.decode("utf-8", "replace").splitlines()) if w]
+    return {"entries": len(words), "commands": words}, ""
+
+
+def _cron(runner: Runner, owners: tuple[str, ...]) -> tuple[dict | None, str]:
+    per: dict[str, dict] = {}
+    skipped = sorted({o for o in owners if not _USER_RE.fullmatch(o)})
+    for owner in sorted({o for o in owners if _USER_RE.fullmatch(o)}):
+        got, why = _crontab(runner, owner)
+        if got is None:
+            return None, why
+        per[owner] = got
+    if skipped:  # never into argv; the section is then incomplete
+        return None, f"crontab: owner name(s) not a POSIX user name, not read: {len(skipped)}"
+    return {"owners": per}, ""
+
+
+def _cron_d(runner: Runner) -> tuple[dict | None, str]:
+    try:
+        res = runner.run(CRON_D, timeout=30.0)
+    except TargetUnreachable:
+        return None, "cron.d: unreachable"
+    if res.timed_out or res.overflow:
+        return None, "cron.d: " + ("timed out" if res.timed_out else "output larger than the cap")
+    err = res.stderr.decode("utf-8", "replace").strip()
+    if res.rc == 1 and err == "find: '/etc/cron.d': No such file or directory":
+        return {"files": [], "missing": True}, ""
+    if res.rc != 0:
+        return None, f"cron.d: rc {res.rc}"
+    names = [n.decode("ascii", "replace") for n in res.stdout.split(b"\0") if n]
+    good = sorted(n for n in names if _NAME_RE.fullmatch(n))
+    return {"files": good, "other_names": len(names) - len(good)}, ""
+
+
+def _containers(runner: Runner) -> tuple[dict | None, str]:
+    out: dict[str, bool] = {}
+    for binary in ("docker", "podman"):
+        there, why = _present(runner, binary)
+        if there is None:
+            return None, why
+        out[binary] = there
+    return out, ""
+
+
+def _apt(runner: Runner) -> tuple[dict | None, str]:
+    res, why = run_ok(runner, APT, "apt list --upgradable")
+    if res is None:
+        return None, why
+    lines = res.stdout.decode("utf-8", "replace").splitlines()
+    return {"upgradable": sum(1 for ln in lines if _UPGRADABLE_RE.match(ln))}, ""
+
+
+def read(runner: Runner, owners: tuple[str, ...]) -> Section:
+    """Every part is kept with its own ok and reason; the Section is ok only when all ran."""
+    parts: dict[str, dict] = {}
+    whys: list[str] = []
+    for name, probe in (
+        ("timers", lambda: _timers(runner)),
+        ("cron", lambda: _cron(runner, owners)),
+        ("cron_d", lambda: _cron_d(runner)),
+        ("containers", lambda: _containers(runner)),
+        ("apt", lambda: _apt(runner)),
+    ):
+        data, why = probe()
+        parts[name] = {"ok": True, "data": data} if data is not None else {"ok": False, "why": why}
+        if data is None:
+            whys.append(why)
+    return Section(not whys, parts, "; ".join(whys))
