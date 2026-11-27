@@ -256,9 +256,57 @@ def test_import_wipes_password_when_interrupted(world, monkeypatch):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(_cli_import, "_make_session", boom)
-    with pytest.raises(KeyboardInterrupt):
-        cli.main(world.argv("192.0.2.5", extra=["--password-stdin"]))
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 130
     assert bytes(seen[0].value) == bytes(len(SECRET))
+    assert _ledger(world.state, "host_import_failed") == []  # nothing was installed
+
+
+def test_ctrl_c_on_the_next_host_reports_the_installed_one(world, monkeypatch, capsys):
+    """Minor 7a: host 1's key is installed and waits for the v1 write when Ctrl-C hits host
+    2: host 1 gets host_import_failed and the removal steps, exit 130, no v1 (decision 0053)."""
+    _stdin(monkeypatch)
+    for a in HOSTS:
+        _mk(world.tmp, a)
+    real = _cli_import._make_session
+
+    def second_interrupts(lr, addr, user, cred, kh):
+        if addr == "192.0.2.6":
+            raise KeyboardInterrupt
+        return real(lr, addr, user, cred, kh)
+
+    monkeypatch.setattr(_cli_import, "_make_session", second_interrupts)
+    assert cli.main(world.argv("192.0.2.5", "192.0.2.6", extra=["--password-stdin"])) == 130
+    err = capsys.readouterr().err
+    (row,) = _ledger(world.state, "host_import_failed")
+    hid = next(world.keys.glob("host-h_*.key")).name[5:-4]
+    assert row.payload["addr"] == "192.0.2.5" and row.payload["step"] == "write"
+    why = row.payload["why"]
+    assert why.startswith("interrupted (Ctrl-C); the key SHA256:") and "is still installed on " \
+        f"192.0.2.5 for user {USER}. To remove it: delete the authorized_keys line commented " \
+        f"autohotfix-{hid}; delete {world.keys}/host-{hid}.key" in why  # fmt: skip
+    assert f"192.0.2.5: refused at step write: {why}\n" in err
+    assert err.endswith("autohotfix: interrupted\n") and SECRET not in err
+    assert not (world.cfg / "v1.json").exists()
+
+
+def test_ctrl_c_after_the_install_reports_the_current_host(world, monkeypatch, capsys):
+    """Minor 7a: Ctrl-C while the session closes, after this host's key was installed."""
+    _stdin(monkeypatch)
+    _mk(world.tmp, "192.0.2.5")
+
+    class ClosesInterrupted(Session):
+        def __exit__(self, *exc):
+            if exc[0] is None:
+                raise KeyboardInterrupt
+
+    def closes_interrupted(lr, addr, user, cred, kh):
+        return ClosesInterrupted(world.tmp / f"t-{addr}", addr)
+
+    monkeypatch.setattr(_cli_import, "_make_session", closes_interrupted)
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 130
+    (row,) = _ledger(world.state, "host_import_failed")
+    assert row.payload["why"].startswith("interrupted (Ctrl-C); the key SHA256:")
+    assert "is still installed on 192.0.2.5" in row.payload["why"]
 
 
 def test_import_unexpected_error_is_one_line_no_secret(world, monkeypatch, capsys):
@@ -365,3 +413,31 @@ def test_import_ledger_failure_is_reported(world, monkeypatch, capsys):
     monkeypatch.setattr(_cli_import.write, "ledger_failed", _boom)
     assert cli.main(argv) == 2
     assert "ledger row failed: OSError" in capsys.readouterr().err
+
+
+def test_rejecting_an_imported_host_prints_how_to_remove_its_key(world, monkeypatch, capsys):
+    """Minor 7b: into an existing config the host is a hosts[<id>] proposal whose evidence
+    records the removal facts; rejecting it prints the steps (the key stays installed)."""
+    for a in HOSTS:
+        _mk(world.tmp, a)
+    _stdin(monkeypatch)
+    assert cli.main(world.argv("192.0.2.5", extra=["--password-stdin"])) == 0
+    _stdin(monkeypatch)
+    assert cli.main(world.argv("192.0.2.6", extra=["--password-stdin"])) == 0
+    hid, _, _, _, pid = capsys.readouterr().out.splitlines()[-1].split()
+    s = Store(world.state)
+    try:
+        ev = s.get_proposal(int(pid[:-1])).evidence
+    finally:
+        s.close()
+    sha = ev["key_sha256"]
+    assert ev["addr"] == "192.0.2.6" and ev["key_comment"] == f"autohotfix-{hid}"
+    assert ev["keys_dir"] == str(world.keys) and ev["known_hosts"] == str(world.kh)
+    assert cli.main(["proposals", "reject", "--state", str(world.state), "--by", "alice",
+                     pid[:-1]]) == 0  # fmt: skip
+    assert capsys.readouterr().out == (
+        f"rejected 1 proposal(s)\nproposal {pid[:-1]}: the key {sha} is still installed on "
+        f"192.0.2.6 for user {USER}. To remove it: delete the authorized_keys line commented "
+        f"autohotfix-{hid}; delete {world.keys}/host-{hid}.key and host-{hid}.key.pub; remove "
+        f"the 192.0.2.6 line from {world.kh}\n"
+    )

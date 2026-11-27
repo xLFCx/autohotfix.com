@@ -4,7 +4,8 @@
 
 Exit 0 when every host was imported; 1 when any host failed AFTER its key was installed (the
 undo ran, or the line is named for hand removal); 2 when any was refused before a write and
-none failed, or on a usage error. Hosts run one after another. With no config version the
+none failed, or on a usage error; 130 on Ctrl-C, after every host whose key may be installed
+but is not in the config got its ``host_import_failed`` row and its removal steps. Hosts run one after another. With no config version the
 verified hosts are written together as v1 at the end (only when at least one verified); with
 one, each host becomes a ``hosts[<id>]`` proposal as soon as it verifies.
 
@@ -26,13 +27,14 @@ from pathlib import Path
 
 from autohotfix.config.addr import canonical
 from autohotfix.config.write import config_dir_versions
-from autohotfix.importer import Credential, ImportRefused, LoginKey, Password, facts, write
+from autohotfix.importer import Credential, ImportRefused, LoginKey, Password, facts, undo, write
 from autohotfix.importer.flow import install_key
 from autohotfix.importer.session import LoginSession, pin_host_key
 from autohotfix.localrun import LocalRunner, SubprocessRunner
 from autohotfix.state.check import check_state
 from autohotfix.state.store import Store
 from autohotfix.target._ssh_common import _USER_RE
+from autohotfix.target.keys import key_file
 
 _FP_RE = re.compile(r"^SHA256:[A-Za-z0-9+/]{43}$")
 
@@ -111,6 +113,8 @@ def _validate(a: argparse.Namespace) -> list[tuple[str, str]]:
 
 
 def _credential(a: argparse.Namespace) -> Credential:
+    """The bytes/str that stdin and getpass return are immutable copies that cannot be wiped
+    (see ``autohotfix.importer``); only the bytearray is."""
     if a.login_key is not None:
         return LoginKey(a.login_key)
     if a.password_stdin:
@@ -126,18 +130,30 @@ def _credential(a: argparse.Namespace) -> Credential:
     return Password(raw)
 
 
-def _stuck(a, addr: str, hid: str, sha: str, why: str) -> ImportRefused:
+def _stuck(a, addr: str, hid: str, sha: str | None, why: str, sure=True) -> ImportRefused:
     """A failure AFTER the key was installed and verified: no undo ran, so say how to undo."""
-    msg = (f"{why}; the key {sha} is still installed on {addr} for user {a.user}. To remove it: "
-           f"delete the authorized_keys line commented autohotfix-{hid}; delete "
-           f"{a.keys_dir}/host-{hid}.key and host-{hid}.key.pub; remove the {addr} line from "
-           f"{a.known_hosts}")  # fmt: skip
+    msg = f"{why}; " + undo.steps(addr, a.user, hid, sha, a.keys_dir, a.known_hosts, sure)
     return ImportRefused("write", msg, False, after_write=True)
 
 
-def _one(a, lr, store, cred, addr, wanted, batch: list[dict], work: Path):
+def _undo_ev(a, doc: dict, sha: str) -> dict[str, dict]:
+    return {doc["id"]: undo.evidence(doc, sha, a.keys_dir, a.known_hosts)}
+
+
+def _interrupted(a, store: Store, done: list, cur: dict) -> None:
+    """Ctrl-C (Minor 7a): every host whose key was installed but not written to config gets
+    its host_import_failed row and the removal steps; nothing is undone automatically."""
+    stuck = [(d["addr"], d["id"], sha, True) for d, _g, sha in done]
+    if cur.get("hid") is not None and key_file(a.keys_dir, cur["hid"]).exists():
+        stuck.append((cur["addr"], cur["hid"], cur.get("sha"), cur.get("sha") is not None))
+    for addr, hid, sha, sure in stuck:
+        _fail(store, addr, _stuck(a, addr, hid, sha, "interrupted (Ctrl-C)", sure))
+
+
+def _one(a, lr, store, cred, addr, wanted, batch: list[dict], work: Path, cur: dict):
     """One host through the key step. Returns (doc, facts, key sha256, id); raises
-    ImportRefused. Everything the config write could refuse is checked BEFORE the install."""
+    ImportRefused. Everything the config write could refuse is checked BEFORE the install.
+    ``cur`` records the host id and, once installed, the key's fingerprint (for a Ctrl-C)."""
     write.check_addr(store, a.config_dir, addr)
     kh_tmp = work / "known_hosts"
     pin_host_key(lr, store, addr, wanted, kh_tmp)
@@ -147,9 +163,11 @@ def _one(a, lr, store, cred, addr, wanted, batch: list[dict], work: Path):
             got = facts.read(session)
             facts.privilege(session, a.user, got.uid)
             hid = write.draw_host_id(store, a.config_dir, [d["id"] for d in batch])
+            cur.update(addr=addr, hid=hid)
             doc = write.host_doc(hid, addr, a.user, got, a.tz)
             write.precheck(store, a.config_dir, [*batch, doc], a.by)
             pub = install_key(lr, session, a.keys_dir, hid, got, kh_tmp, a.known_hosts)
+            cur["sha"] = pub.sha256
     except ImportRefused:
         raise
     except Exception as e:  # noqa: BLE001 - one line, no traceback (frames may hold secrets)
@@ -193,20 +211,33 @@ def _run_hosts(a, store, cred, pairs) -> int:
     a.keys_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg_exists = a.config_dir.is_dir() and bool(config_dir_versions(a.config_dir))
     done: list[tuple[dict, object, str]] = []  # key installed, config write pending
+    cur: dict = {}  # the host in progress (Ctrl-C)
+    try:
+        return _loop(a, lr, store, cred, pairs, cfg_exists, done, cur)
+    except KeyboardInterrupt:
+        _interrupted(a, store, done, cur)
+        raise
+
+
+def _loop(a, lr, store, cred, pairs, cfg_exists: bool, done: list, cur: dict) -> int:
     refused = failed = 0
     for addr, wanted in pairs:
+        cur.clear()
         work = Path(tempfile.mkdtemp(prefix="autohotfix-import-"))  # 0700, one per attempt
         try:
-            doc, got, sha = _one(a, lr, store, cred, addr, wanted, [d for d, *_ in done], work)
+            batch = [d for d, *_ in done]
+            doc, got, sha = _one(a, lr, store, cred, addr, wanted, batch, work, cur)
             if cfg_exists:
                 try:
-                    res = write.commit(store, a.config_dir, [doc], a.by)
+                    res = write.commit(store, a.config_dir, [doc], a.by, _undo_ev(a, doc, sha))
                 except Exception as e:  # noqa: BLE001
                     raise _stuck(a, addr, doc["id"], sha, _why(e)) from None
+                cur.clear()  # written: a proposal, its key is meant to stay
                 _imported(store, doc, got, sha)
                 _ok_line(doc, res, 0)
             else:
                 done.append((doc, got, sha))
+                cur.clear()
         except ImportRefused as r:
             failed, refused = failed + r.after_write, refused + 1
             _fail(store, addr, r)
@@ -228,14 +259,19 @@ def _why(e: Exception) -> str:
 
 def _write_all(a, store, done, lr) -> int:
     docs = [d for d, *_ in done]
+    ev: dict[str, dict] = {}
+    for d, _g, sha in done:
+        ev |= _undo_ev(a, d, sha)
     try:
-        res = write.commit(store, a.config_dir, docs, a.by)
+        res = write.commit(store, a.config_dir, docs, a.by, ev)
     except Exception as e:  # noqa: BLE001
-        for d, _g, sha in done:
+        written, done[:] = list(done), []  # reported here: not again by a Ctrl-C
+        for d, _g, sha in written:
             why = f"the config was not written ({_why(e)})"
             _fail(store, d["addr"], _stuck(a, d["addr"], d["id"], sha, why))
-        return len(done)
-    for i, (d, g, sha) in enumerate(done):
+        return len(written)
+    written, done[:] = list(done), []
+    for i, (d, g, sha) in enumerate(written):
         _imported(store, d, g, sha)
         _ok_line(d, res, i)
     return 0
@@ -257,6 +293,9 @@ def run(a: argparse.Namespace) -> int:
     except OSError as e:
         sys.stderr.write(f"autohotfix: {type(e).__name__}: {e.strerror}\n")
         return 2
+    except KeyboardInterrupt:  # rows and removal steps are already written (Minor 7a)
+        sys.stderr.write("autohotfix: interrupted\n")
+        return 130
     finally:
         if isinstance(cred, Password):
             cred.wipe()

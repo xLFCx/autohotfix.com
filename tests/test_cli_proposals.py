@@ -35,7 +35,35 @@ def test_proposals_list_json(env, capsys):
     assert [g["id"] for g in got] == [pid, other]
     assert got[0]["source"] == "import" and got[0]["value"]["addr"] == "192.0.2.11"
     assert cli.main(["proposals", "list", "--state", str(state), "--host", "web1"]) == 0
-    assert capsys.readouterr().out.split()[:3] == [str(other), "inventory", "web1"]
+    assert capsys.readouterr().out == f'{other} inventory web1 hosts[web1].os "debian-13"\n'
+
+
+def test_proposals_list_text_shows_values_cut_at_200(env, capsys):
+    """Minor 12: the text list shows each value as JSON, cut at 200 characters with "…"."""
+    state, _, _, other = env
+    s = Store(state)
+    trees = [{"path": f"/srv/app{i}", "kind": "pip"} for i in range(9)]
+    long = s.add_proposal("inventory", "web1", "hosts[web1].trees", trees, {"x": 1})
+    s.close()
+    assert cli.main(["proposals", "list", "--state", str(state), "--host", "web1"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    head = f"{long} inventory web1 hosts[web1].trees "
+    assert lines[0] == f'{other} inventory web1 hosts[web1].os "debian-13"'
+    assert lines[1].startswith(head + '[{"kind": "pip", "path": "/srv/app0"}, ')
+    assert len(lines[1]) == len(head) + 200 and lines[1].endswith("\u2026")
+
+
+def test_rejecting_an_old_import_proposal_still_names_the_key(env, capsys):
+    """Minor 7b: a hosts[<id>] import proposal without the removal facts in its evidence."""
+    state, _, pid, other = env
+    assert cli.main(["proposals", "reject", "--state", str(state), "--by", "op", str(pid),
+                     str(other)]) == 0  # fmt: skip
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["rejected 2 proposal(s)", (
+        f"proposal {pid}: the key commented autohotfix-h_1a2b3c4d is still installed on "
+        f"192.0.2.11 for user {HOST['ssh_user']}; this proposal does not record the keys dir "
+        "or known_hosts file the import used: remove that authorized_keys line, the key files "
+        "host-h_1a2b3c4d.key(.pub) and the known_hosts line by hand")]  # fmt: skip
 
 
 def test_proposals_approve_writes_new_version(env, capsys):
@@ -101,8 +129,9 @@ def test_subpath_of_unapproved_host_is_refused_with_a_clear_message(env, capsys)
     be approved alone (decision 0054 r7); the message names the proposal to approve first."""
     state, cfg, pid, _ = env
     s = Store(state)
-    sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS,
-                         {"x": 1, "base_version": 1})
+    sub = s.add_proposal(
+        "inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS, {"x": 1, "base_version": 1}
+    )
     s.close()
     argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
             "--base-version", "1", "--by", "alice", str(sub)]  # fmt: skip
@@ -119,8 +148,9 @@ def test_whole_host_applies_before_its_subpaths_in_one_call(env, capsys):
     approve (decision 0054 r7)."""
     state, cfg, pid, _ = env
     s = Store(state)
-    sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS,
-                         {"x": 1, "base_version": 1})
+    sub = s.add_proposal(
+        "inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS, {"x": 1, "base_version": 1}
+    )
     again = s.get_proposal(pid).value
     newer = s.add_proposal("import", "h_1a2b3c4d", "hosts[h_1a2b3c4d]", again, {"by": "bob"})
     s.close()

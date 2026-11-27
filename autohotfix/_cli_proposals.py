@@ -2,6 +2,10 @@
 # Copyright (C) 2026 GIGDATA LLC
 """`autohotfix proposals list|approve|reject`: decide the open config proposals (spec §12.6).
 
+`list` prints one line per open proposal: id, source, host, path and the value as JSON, cut
+at 200 characters with "…" (`--json` gives everything). `reject` of an imported host's
+``hosts[<id>]`` proposal also prints how to remove the key the import installed on it.
+
 Exit 0 on success, 2 on a refusal (unknown id, not open, bad state), 3 when ``--base-version``
 is not the current config version (the message names the current one),
 4 when approve hit an OSError (the new version file may already exist), 5 when an
@@ -18,8 +22,11 @@ from pathlib import Path
 
 from autohotfix.approve import StaleProposal, VersionConflict, approve
 from autohotfix.config.load import ConfigError
+from autohotfix.importer import undo
 from autohotfix.state.check import check_state
 from autohotfix.state.store import Proposal, Store
+
+VALUE_MAX = 200
 
 
 def add_parsers(sub, parser_class) -> None:
@@ -59,13 +66,20 @@ def _fail(msg: str, code: int = 2) -> int:
     return code
 
 
+def _short(value) -> str:
+    """The value as one line of JSON, cut at VALUE_MAX characters (Minor 12)."""
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    return text if len(text) <= VALUE_MAX else text[: VALUE_MAX - 1] + "\u2026"
+
+
 def _list(store: Store, a: argparse.Namespace) -> int:
     views = [_view(p) for p in store.open_proposals(a.host)]
     if a.json:
         sys.stdout.write(json.dumps(views, sort_keys=True) + "\n")
     else:
         for v in views:
-            sys.stdout.write(f"{v['id']} {v['source']} {v['host_id'] or '-'} {v['path']}\n")
+            head = f"{v['id']} {v['source']} {v['host_id'] or '-'} {v['path']}"
+            sys.stdout.write(f"{head} {_short(v['value'])}\n")
     return 0
 
 
@@ -91,6 +105,13 @@ def _reject(store: Store, a: argparse.Namespace) -> int:
     except (LookupError, ValueError) as e:
         return _fail(f"{type(e).__name__}: {e}")
     sys.stdout.write(f"rejected {len(a.ids)} proposal(s)\n")
+    for pid in a.ids:  # a rejected imported host keeps its key: say how to remove it (M7b)
+        try:
+            steps = undo.from_proposal(store.get_proposal(pid))
+        except LookupError:
+            continue
+        if steps:
+            sys.stdout.write(f"proposal {pid}: {steps}\n")
     return 0
 
 

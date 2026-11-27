@@ -28,6 +28,8 @@ def _read_line(path: str) -> bytearray | None:
             return None
         os.set_blocking(fd, True)  # no writer left means EOF, never a wait
         while len(buf) <= MAX_LINE and b"\n" not in buf:
+            # `chunk` is an immutable bytes copy that cannot be wiped (Minor 10); it lives
+            # only in this short-lived helper process, which exits right after the write.
             chunk = os.read(fd, MAX_LINE + 1 - len(buf))
             if not chunk:
                 break

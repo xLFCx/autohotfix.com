@@ -129,9 +129,13 @@ def precheck(store: Store, cfg_dir: Path, docs: list[dict], by: str) -> None:
     _check(store, Path(cfg_dir), docs, by)
 
 
-def commit(store: Store, cfg_dir: Path, docs: list[dict], by: str) -> list[int] | int:
+def commit(
+    store: Store, cfg_dir: Path, docs: list[dict], by: str, undo: dict[str, dict] | None = None
+) -> list[int] | int:
     """Write ``docs``: v1 (returns 1) when no config version exists, else one proposal per
-    host (returns their ids). Raises ImportRefused before anything is written."""
+    host (returns their ids). Raises ImportRefused before anything is written. ``undo`` (host
+    id -> ``importer.undo.evidence``) goes into each proposal's evidence, so rejecting it can
+    print how to remove the installed key."""
     if not docs:
         raise ValueError("no hosts to write")
     for d in docs:
@@ -147,7 +151,8 @@ def commit(store: Store, cfg_dir: Path, docs: list[dict], by: str) -> list[int] 
                 raise
             _check(store, cfg_dir, docs, by)  # a version appeared meanwhile: proposals
     evidence = {"by": by, "imported_at": utc_now_iso()}
-    return [store.add_proposal("import", d["id"], f"hosts[{d['id']}]", d, evidence) for d in docs]
+    return [store.add_proposal("import", d["id"], f"hosts[{d['id']}]", d,
+                               evidence | (undo or {}).get(d["id"], {})) for d in docs]  # fmt: skip
 
 
 def ledger_imported(store: Store, doc: dict, facts: ImportFacts, key_sha256: str) -> None:

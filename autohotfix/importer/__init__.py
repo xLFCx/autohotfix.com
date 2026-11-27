@@ -4,6 +4,14 @@
 
 The person's credential is used for one session and leaves no trace (decision 0044): a
 Password's bytes live only in a bytearray, never in a ``str``, and no repr shows them.
+
+What the wipe cannot reach (Minor 10): Python hands the password over in IMMUTABLE objects
+before it reaches the bytearray, and those cannot be zeroed. ``sys.stdin.buffer.read()``
+(``--password-stdin``) returns a ``bytes`` (and the buffered reader keeps its own buffer);
+``getpass.getpass()`` returns a ``str`` (and its ``.encode()`` another ``bytes``); the
+askpass helper's ``os.read`` returns a ``bytes`` per chunk. They stay in this process's
+memory until the allocator reuses it. Nothing writes them anywhere: they never reach argv,
+the environment, a file, the ledger, a log or output. ``wipe()`` zeroes only our bytearray.
 """
 
 from __future__ import annotations
