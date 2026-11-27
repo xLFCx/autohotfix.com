@@ -20,6 +20,7 @@ import json
 import sys
 from pathlib import Path
 
+from autohotfix._text import safe
 from autohotfix.approve import StaleProposal, VersionConflict, approve
 from autohotfix.config.load import ConfigError
 from autohotfix.importer import undo
@@ -68,7 +69,7 @@ def _fail(msg: str, code: int = 2) -> int:
 
 def _short(value) -> str:
     """The value as one line of JSON, cut at VALUE_MAX characters (Minor 12)."""
-    text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    text = safe(json.dumps(value, sort_keys=True, ensure_ascii=False))
     return text if len(text) <= VALUE_MAX else text[: VALUE_MAX - 1] + "\u2026"
 
 

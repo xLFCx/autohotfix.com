@@ -60,3 +60,8 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0053](0053-import.md) | Import | I. Onboarding |
 | [0054](0054-inventory.md) | Inventory | I. Onboarding |
 | [0055](0055-matching-hosts-to-hypervisor-guests.md) | Matching hosts to hypervisor guests | I. Onboarding |
+| [0056](0056-observation.md) | Observation | I. Onboarding |
+| [0057](0057-window-proposals-from-observation.md) | Window proposals from observation | I. Onboarding |
+| [0058](0058-low-risk-changes-during-the-watch.md) | Low-risk changes during the watch | I. Onboarding |
+| [0059](0059-a-state-db-and-its-config-dir-are-paired.md) | A state DB and its config dir are paired | A. Foundation |
+| [0060](0060-proposals-a-person-adds.md) | Proposals a person adds | I. Onboarding |

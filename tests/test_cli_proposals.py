@@ -160,3 +160,13 @@ def test_whole_host_applies_before_its_subpaths_in_one_call(env, capsys):
     assert cli.main(argv) == 0, capsys.readouterr().err
     host = next(h for h in load_config(cfg / "v2.json").hosts if h.id == "h_1a2b3c4d")
     assert [u.name for u in host.units] == ["app.service"]
+
+
+def test_proposals_list_text_has_no_raw_bidi(env, capsys):
+    state, _, _, _ = env
+    s = Store(state)
+    s.add_proposal("inventory", "web1", "hosts[web1].os", "debian" + chr(0x202E) + "13", {})
+    s.close()
+    assert cli.main(["proposals", "list", "--state", str(state), "--host", "web1"]) == 0
+    out = capsys.readouterr().out
+    assert chr(0x202E) not in out and chr(92) + "u202e" in out
