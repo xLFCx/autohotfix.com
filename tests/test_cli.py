@@ -1353,4 +1353,6 @@ def test_lane_keys_dir_with_missing_host_key_is_did_not_run(env, capsys):
     assert cli.main(argv) == 2
     out, err = capsys.readouterr()
     assert f"no key for host web1 in {kd}" in out + err
+    assert json.loads(out)["outcome"] == "did_not_run"
+    assert env.rows()[-1].payload["outcome"] == "did_not_run"
     assert env.runner.calls == []

@@ -47,8 +47,16 @@ ADD_SCRIPT = (
   [ "$rc" -eq 1 ] || fail grep
   b=$f.bak.$(date +%Y%m%d)-autohotfix
   if [ ! -e "$b" ] && [ ! -L "$b" ]; then
-    (set -C; cat -- "$f" > "$b") || { rm -f -- "$b"; fail backup; }
-    chmod --reference="$f" -- "$b" && touch -r "$f" -- "$b" || fail backup-mode
+    bt=$(mktemp -- "$d/.authorized_keys.bak.autohotfix.XXXXXX") || fail backup
+    if ! { cat -- "$f" > "$bt" && chmod --reference="$f" -- "$bt" && touch -r "$f" -- "$bt"; }
+    then rm -f -- "$bt"; fail backup
+    fi
+    mv -n -- "$bt" "$b"
+    if [ -e "$bt" ] || [ -L "$bt" ]; then
+      rm -f -- "$bt"
+      if [ -e "$b" ] || [ -L "$b" ]; then refuse backup-appeared; fi
+      fail backup
+    fi
   fi
   made=0
 else
@@ -70,17 +78,23 @@ grep -aqxF -e "$line" -- "$f" || fail not-added
 echo 'autohotfix-install: added'
 """
 )
-# The remove proves before its mv that it dropped ONLY our lines. `grep -av` prints the
-# lines it keeps verbatim, in order, each with a newline (a kept unterminated last line gets
-# one, which is cut off again). Its output is therefore a subsequence of the file's lines;
-# if its byte size is exactly the file's size minus the n removed lines (n = `grep -ac`,
-# each len(line)+1 bytes, our unterminated last line len(line)), no other line can be
-# missing (every kept line is at least one byte), so the result is byte-exact. The
-# newline count and a zero count of our line in the result are checked as well. Any
-# mismatch removes the temp file and refuses: authorized_keys is untouched.
+# The remove proves before its mv that it dropped ONLY our lines:
+# - size: `grep -av` prints the lines it keeps, each with a newline (a kept unterminated
+#   last line gets one, which is cut off again). If its byte size is exactly the file's
+#   size minus the n removed lines (n = `grep -ac`, each len(line)+1 bytes, our
+#   unterminated last line len(line)), and the newline count matches, no line can be
+#   MISSING -- but only on the assumption that grep's output is an in-order subsequence of
+#   its input lines (grep -v's contract): a grep that reordered would pass this check.
+# - position, so that assumption is not needed: `sed` deletes exactly the line numbers
+#   `grep -anxF` reported, and its output must `cmp` equal to grep's. Two tools that
+#   select lines differently (number vs content) must agree byte for byte.
+# - the file itself: its size, mtime and inode are read before the first grep and again
+#   just before the mv; a concurrent writer (whose line the mv would lose) refuses.
+# Any mismatch removes the temp files and refuses: authorized_keys is untouched.
 REMOVE_SCRIPT = (
     _COMMON
     + r"""[ -e "$f" ] || { echo 'autohotfix-remove: absent'; exit 0; }
+st0=$(stat -c '%s %y %i' -- "$f") || fail stat
 n=$(grep -acxF -e "$line" -- "$f"); rc=$?
 [ "$rc" -ne 1 ] || { echo 'autohotfix-remove: absent'; exit 0; }
 [ "$rc" -eq 0 ] || fail grep
@@ -103,12 +117,20 @@ want_lines=$((lines - n + lastours))
 got=$(stat -c %s -- "$t") || { rm -f -- "$t"; fail stat; }
 got_lines=$(wc -l < "$t") || { rm -f -- "$t"; fail wc; }
 left=$(grep -acxF -e "$line" -- "$t")
-if [ "$got" != "$want" ] || [ "$got_lines" != "$want_lines" ] || [ "$left" != 0 ]; then
+nums=$(grep -anxF -e "$line" -- "$f" | cut -d: -f1)
+prog=
+for k in $nums; do prog="$prog${k}d;"; done
+s=$(mktemp -- "$d/.authorized_keys.autohotfix.XXXXXX") || { rm -f -- "$t"; fail mktemp; }
+sed -e "$prog" -- "$f" > "$s" && cmp -s -- "$s" "$t"; same=$?
+rm -f -- "$s"
+if [ "$got" != "$want" ] || [ "$got_lines" != "$want_lines" ] || [ "$left" != 0 ] ||
+   [ "$same" != 0 ]; then
   rm -f -- "$t"
   refuse unproven
 fi
 chmod --reference="$f" -- "$t" || { rm -f -- "$t"; fail mode; }
 chgrp --reference="$f" -- "$t" || { rm -f -- "$t"; fail group; }
+if [ "$(stat -c '%s %y %i' -- "$f")" != "$st0" ]; then rm -f -- "$t"; refuse changed; fi
 mv -f -- "$t" "$f" || { rm -f -- "$t"; fail mv; }
 grep -aqxF -e "$line" -- "$f"; rc=$?
 [ "$rc" -eq 1 ] || fail still-present

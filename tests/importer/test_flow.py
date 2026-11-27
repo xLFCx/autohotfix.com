@@ -208,3 +208,20 @@ def test_bad_pinned_line_is_did_not_run_before_any_write(tmp_path, pinned):
         flow.install_key(lr, e.s, e.keys, HID, e.facts, e.kh_tmp, e.kh)
     assert ex.value.step == "known_hosts" and ex.value.did_not_run
     assert not ex.value.after_write and lr.calls == [] and e.s.calls == []
+
+
+def test_partial_append_undo_failure_is_not_reported_as_not_found(tmp_path):
+    e = Env(tmp_path)
+    for name, body in {
+        "tee": 'printf \'from="198.51\' >> "$3"\nexit 1',
+        "truncate": "exit 1",
+    }.items():
+        p = e.s.bin / name
+        p.write_text(f"#!/bin/sh\n{body}\n")
+        p.chmod(0o755)
+    with pytest.raises(ImportRefused) as ex:
+        flow.install_key(FakeLocalRunner([fake_keygen()]), e.s, e.keys, HID, e.facts,
+                         e.kh_tmp, e.kh)  # fmt: skip
+    why = ex.value.why
+    assert ex.value.after_write and "a partial autohotfix line may remain" in why
+    assert "not found" not in why and "the local key was deleted" in why

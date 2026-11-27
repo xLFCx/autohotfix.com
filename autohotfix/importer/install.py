@@ -12,9 +12,14 @@ fixed code on stderr, mapped here to a fixed text; host text is never shown).
 
 Both scripts run under ``LC_ALL=C`` with ``grep -a``: a text-mode grep treats a file with a
 NUL or invalid UTF-8 as binary and silently drops lines. The remove proves before its ``mv``
-that only our lines went (see ``_scripts.REMOVE_SCRIPT``) and otherwise refuses with the
-file untouched. A failed append is cut back to the old size (a file the install created is removed), so no
-fragment is left. The backup is taken with noclobber, never through a planted symlink.
+that only our lines went (see ``_scripts.REMOVE_SCRIPT``): its size check holds only if
+grep's output is an in-order subsequence of its input lines (grep -v's contract), so the
+result must also ``cmp`` equal to a positional ``sed`` delete of the line numbers ``grep -n``
+reported, and the file must not have changed (size, mtime, inode) since the first read.
+Otherwise it refuses with the file untouched. A failed append is cut back to the old size
+(a file the install created is removed); if that fails, the refusal says a partial line may
+remain. The backup is copied into a private ``mktemp`` file and renamed with ``mv -n``: a
+file or symlink at the backup name is never written through, replaced or deleted.
 
 The remove REPLACES the file's inode (a temp file in the same directory, then ``mv``): the
 mode and group are kept (GNU ``chmod``/``chgrp --reference``, fine for the Debian/Ubuntu
@@ -57,10 +62,15 @@ _REFUSALS = {
     "file-symlink": _AK + " is a symlink",
     "file-not-regular": _AK + " is not a regular file",
     "file-owner": _AK + " is not owned by {u}",
+    "backup-appeared": _AK + ".bak.<date>-autohotfix appeared during the backup; it was kept",
+    "changed": _AK + " changed while the remove ran; it was not changed by the remove",
     "unproven": "the remove could not prove that every other line is kept; "
     + _AK
     + " was not changed",
 }
+PARTIAL_LINE = (
+    "the undo FAILED; a partial autohotfix line may remain in authorized_keys; remove it by hand"
+)
 _FAIL_RE = re.compile(r"\Aautohotfix-failed: ([a-z-]{1,20})\Z")
 
 
@@ -98,10 +108,14 @@ def _refusal(r: Result, user: str) -> str:
     return _REFUSALS[known[0]].format(u=user) if known else ""
 
 
+def _fail_codes(r: Result) -> list[str]:
+    return [m.group(1) for ln in _lines(r.stderr) if (m := _FAIL_RE.fullmatch(ln))]
+
+
 def _how(r: Result) -> str:
     if r.timed_out:
         return "timed out"
-    codes = [m.group(1) for ln in _lines(r.stderr) if (m := _FAIL_RE.fullmatch(ln))]
+    codes = _fail_codes(r)
     return f"rc {r.rc}" + (f", {codes[0]}" if codes else "")
 
 
@@ -129,6 +143,8 @@ def add(runner: Runner, user: str, line: str) -> None:
         return
     if why := _refusal(r, user):
         raise ImportRefused("install", f"{why}; nothing was changed")
+    if "append-undo" in _fail_codes(r):
+        raise ImportRefused("install", PARTIAL_LINE, after_write=True)
     raise ImportRefused(
         "install",
         f"the install did not complete ({_how(r)}); authorized_keys may have changed",
@@ -138,7 +154,10 @@ def add(runner: Runner, user: str, line: str) -> None:
 
 def remove(runner: Runner, user: str, line: str) -> str:
     """Remove exactly ``line`` (every exact copy of it) and nothing else. Returns
-    ``"removed"`` or ``"absent"`` (the line was not there: nothing changed)."""
+    ``"removed"`` or ``"absent"`` (the line was not there: nothing changed).
+
+    The byte-count proof assumes grep's output is an in-order subsequence of its input
+    lines; the positional ``sed``/``cmp`` cross-check removes that assumption."""
     _check(user, line)
     r = _run(runner, REMOVE_SCRIPT, user, line, "undo")
     for word in ("removed", "absent"):

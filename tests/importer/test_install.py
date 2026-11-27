@@ -454,3 +454,100 @@ def test_remove_reports_removed_or_absent(tmp_path):
     r.ak.write_text(f"{OTHER}\n{LINE}\n")
     assert install.remove(r, USER, LINE) == "removed"
     assert install.remove(r, USER, LINE) == "absent"
+
+
+# ---- fix round 2 ----
+
+
+def _today() -> str:
+    return (
+        subprocess.run(["date", "+%Y%m%d"], capture_output=True, check=True).stdout.decode().strip()
+    )
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_existing_backup_path_is_left_untouched(tmp_path, kind):
+    r = ShRunner(tmp_path)
+    _ssh(r)
+    r.ak.write_text(OTHER + "\n")
+    b = r.home / ".ssh" / f"authorized_keys.bak.{_today()}-autohotfix"
+    target = tmp_path / "target"
+    target.write_text("theirs\n")
+    if kind == "file":
+        b.write_text("theirs\n")
+    else:
+        b.symlink_to(target)
+    install.add(r, USER, LINE)
+    assert target.read_text() == "theirs\n"
+    assert b.is_symlink() if kind == "symlink" else b.read_text() == "theirs\n"
+    assert r.ak.read_text() == f"{OTHER}\n{LINE}\n"
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_backup_path_that_appears_mid_copy_is_never_overwritten_or_deleted(tmp_path, kind):
+    """A backup name placed between the check and the rename: the copy goes to a private
+    temp file and is renamed with `mv -n`; theirs is kept, nothing else changed (refused)."""
+    b = f'"$(dirname "$2")"/authorized_keys.bak.{_today()}-autohotfix'
+    place = f"printf 'theirs\\n' > {b}" if kind == "file" else f"ln -s /dev/null {b}"
+    shim = f'case "$1" in -r) {place};; esac\nexec /usr/bin/touch "$@"'
+    r = ShRunner(tmp_path, {"touch": shim})
+    _ssh(r)
+    r.ak.write_text(OTHER + "\n")
+    with pytest.raises(ImportRefused) as e:
+        install.add(r, USER, LINE)
+    assert not e.value.after_write and "backup" in e.value.why
+    bp = r.home / ".ssh" / f"authorized_keys.bak.{_today()}-autohotfix"
+    if kind == "file":
+        assert bp.read_text() == "theirs\n"
+    else:
+        assert bp.is_symlink() and os.readlink(bp) == "/dev/null"
+    assert r.ak.read_text() == OTHER + "\n"
+    assert sorted(p.name for p in (r.home / ".ssh").iterdir()) == ["authorized_keys", bp.name]
+
+
+def test_failed_append_undo_says_a_partial_line_may_remain(tmp_path):
+    shims = {
+        "tee": 'printf \'from="198.51.100.7",restr\' >> "$3"\nexit 1',
+        "truncate": "exit 1",
+    }
+    r = ShRunner(tmp_path, shims)
+    _ssh(r)
+    r.ak.write_text(OTHER + "\n")
+    with pytest.raises(ImportRefused) as e:
+        install.add(r, USER, LINE)
+    assert e.value.after_write
+    assert e.value.why == (
+        "the undo FAILED; a partial autohotfix line may remain in authorized_keys; "
+        "remove it by hand"
+    )
+
+
+def test_concurrent_writer_during_remove_is_refused_and_their_line_kept(tmp_path):
+    """The file changing between the grep and the mv refuses: no write, theirs kept."""
+    shim = (
+        'case "$1" in --reference=*) printf "ssh-rsa AAAA theirs@web1.example\\n" >> '
+        '"${1#--reference=}";; esac\nexec /usr/bin/chmod "$@"'
+    )
+    r = ShRunner(tmp_path, {"chmod": shim})
+    _ssh(r)
+    r.ak.write_text(f"{OTHER}\n{LINE}\n")
+    with pytest.raises(ImportRefused) as e:
+        install.remove(r, USER, LINE)
+    assert e.value.step == "undo" and "changed" in e.value.why
+    assert r.ak.read_text() == f"{OTHER}\n{LINE}\nssh-rsa AAAA theirs@web1.example\n"
+    assert [p.name for p in (r.home / ".ssh").iterdir()] == ["authorized_keys"]
+
+
+def test_remove_that_reorders_is_refused(tmp_path):
+    """The positional cross-check: a grep that keeps every line but reorders them is caught."""
+    shim = (
+        'case " $* " in *" -avxF "*) /usr/bin/grep "$@" | /usr/bin/tac; exit 0;; esac\n'
+        'exec /usr/bin/grep "$@"'
+    )
+    r = ShRunner(tmp_path, {"grep": shim})
+    _ssh(r)
+    body = _body([b"a", OURS, b"b", b"c"])
+    r.ak.write_bytes(body)
+    with pytest.raises(ImportRefused) as e:
+        install.remove(r, USER, LINE)
+    assert "not changed" in e.value.why and r.ak.read_bytes() == body

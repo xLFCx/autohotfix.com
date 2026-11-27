@@ -129,6 +129,8 @@ def check(known_hosts: Path, addr: str, key_line: str) -> None:
         return
     try:
         text = _read(fd).decode("utf-8", "replace")
+    except OSError:
+        raise ImportRefused(_STEP, f"cannot read {known_hosts}", True) from None
     finally:
         os.close(fd)
     if _state(text, addr, want) == "conflict":

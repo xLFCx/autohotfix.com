@@ -114,3 +114,17 @@ def test_bad_key_line_refused(tmp_path, bad):
     with pytest.raises(ValueError):
         install.remember_host_key(tmp_path / "kh", ADDR, bad)
     assert not (tmp_path / "kh").exists()
+
+
+def test_read_error_in_check_is_did_not_run(tmp_path, monkeypatch):
+    p = tmp_path / "known_hosts"
+    p.write_text(OTHER + "\n")
+
+    def boom(fd):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(kh, "_read", boom)
+    with pytest.raises(ImportRefused) as e:
+        kh.check(p, ADDR, A)
+    assert e.value.step == "known_hosts" and e.value.did_not_run
+    assert e.value.why == f"cannot read {p}"

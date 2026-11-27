@@ -67,6 +67,8 @@ def _undo(
         local = f"deleting the local key failed ({oe.strerror})"
     if removed == "removed":
         why = f"{e.why}; the installed line was removed and {local}"
+    elif removed == "absent" and e.why == install.PARTIAL_LINE:
+        why = f"{e.why}; {local}"  # the full line was never there; the fragment may be
     elif removed == "absent":
         why = f"{e.why}; the installed line was not found in authorized_keys and {local}"
     else:
