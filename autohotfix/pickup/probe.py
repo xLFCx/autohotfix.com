@@ -72,16 +72,16 @@ def _run(runner: Runner, unit: str, argv: list[str], what: str, timeout: float =
     return res.stdout.decode("utf-8", "replace")
 
 
-def _parse_show(unit: str, text: str) -> dict[str, str]:
+def _parse_show(unit: str, text: str, keys: tuple[str, ...] = _SHOW_KEYS) -> dict[str, str]:
     found: dict[str, str] = {}
     for line in text.splitlines():
         key, sep, value = line.partition("=")
-        if not sep or key not in _SHOW_KEYS:
+        if not sep or key not in keys:
             continue
         if key in found:
             raise ProbeFailed(unit, f"systemctl show: {key} appears twice")
         found[key] = value
-    missing = [k for k in _SHOW_KEYS if k not in found]
+    missing = [k for k in keys if k not in found]
     if missing:
         raise ProbeFailed(unit, f"systemctl show: missing {','.join(missing)}")
     return found
