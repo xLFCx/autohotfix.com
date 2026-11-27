@@ -9,6 +9,82 @@ services left running on stale libraries, and kernel reboots.
 
 > Status: early. The code is being prepared for public release.
 
+## Onboarding: discover, import, inventory, proposals
+
+A host reaches the config in four steps. Only `import` logs in with a person's credential,
+and nothing is patched until a person approves the host.
+
+1. **Discover** scans for SSH and never logs in or writes config:
+
+   ```sh
+   autohotfix discover --state S --cidr 192.0.2.0/28 --json
+   ```
+
+   Each host with an SSH banner is printed with an OS guess from the banner and the SHA-256
+   fingerprints of its host keys. Every probed address is stored, so `discovered list` shows
+   them again later.
+2. **Import** installs the appliance's own key, one per host:
+
+   ```sh
+   autohotfix import --state S --config-dir C --keys-dir K --known-hosts F --tz UTC \
+     --user admin --host-key 192.0.2.10=SHA256:<fingerprint discover printed> \
+     --password-stdin 192.0.2.10
+   ```
+
+   Use `--password-stdin`, or no flag for a prompt with no echo, or `--login-key <file>` for
+   your own key, which is read in place. The host key must be one that discovery recorded
+   and that the host still serves, so a key is confirmed by you, never trusted on first use.
+   The credential is used for this one session. It never reaches argv, the environment, a
+   file, the ledger, logs or output.
+   - **Privilege.** The login user must be root, or have `sudo` with `NOPASSWD: ALL`; the
+     import checks with `sudo -n true` and `sudo -n -l`. Anything less is refused with what is
+     missing. Only Debian 12/13 and Ubuntu 22.04/24.04 are accepted.
+   - **The key line.** It is appended to `~<user>/.ssh/authorized_keys`, restricted to the
+     appliance's address as the host sees it:
+
+     ```text
+     from="192.0.2.1",restrict ssh-ed25519 <key> autohotfix-h_1a2b3c4d
+     ```
+
+     Before the first change the file is copied to `authorized_keys.bak.<YYYYMMDD>-autohotfix`.
+     A missing `~/.ssh` (0700) and file (0600) are created. No other line is ever edited or
+     removed. A fresh login with only the new key must answer the same uid, or the line is
+     removed again and the import fails. The private key stays in `K/host-<id>.key`.
+   - **Where it is written.** With no config yet, the imported hosts become version 1.
+     Otherwise each becomes a `hosts[<id>]` proposal. An imported host is `approved: false`.
+3. **Inventory** reads each host and writes proposals, never config:
+
+   ```sh
+   autohotfix inventory --state S --config-dir C --keys-dir K --known-hosts F --secrets-dir D
+   ```
+
+   It reads services, listeners, Python and Node.js trees under `/srv`, `/opt`, `/var/www` and
+   `/home`, web servers, timers and crontabs. It proposes `trees`, `units` (pickup `restart`,
+   ports by the unit's main process), `web` and `os`. With a hypervisor connection configured,
+   it also proposes `hypervisor` for the one guest that shares a MAC address with the host.
+   Connections are not proposed: add the `hypervisors` entry yourself, in a new config version.
+   Anything it could not read is a note, never a guess.
+4. **Proposals** are approved or rejected by a person:
+
+   ```sh
+   autohotfix proposals list --state S --host h_1a2b3c4d
+   autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 1 2 3
+   ```
+
+**Lab coverage.** The opt-in lab suite (`tests/lab/test_onboard_lab.py`) runs on a real
+Proxmox node:
+- discover of two /32s;
+- a password import of an LXC container as a sudo user, into a fresh config;
+- inventory proposing its pip and npm trees, a unit with its port, and the guest match;
+- approving every proposal;
+- a `--login-key` import of a VM as root, proved by a login with only the new key.
+
+Each run removes its line again. Not covered on a real host: Ubuntu, web server vhosts
+(unit tests only), and imports into an existing config.
+
+**Known gap.** No command yet creates an empty state DB on a new appliance. Every command,
+`discover` included, refuses a state DB that has no `config_bootstrap` row.
+
 ## Configuration: apt
 
 apt is **on** for every host unless its config says `"apt": {"enabled": false}`.
