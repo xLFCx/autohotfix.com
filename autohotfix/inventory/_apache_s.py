@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 _NAMEVHOST = re.compile(r"^\s+port (\d{1,5}) namevhost (\S+) \(")
 _SINGLE = re.compile(r"^\S+:(\d{1,5})\s+(\S+) \(")  # 2.4 single-vhost form: `*:80  name (file:1)`
+_ALIAS = re.compile(r"^\s+alias (\S+)\s*$")
 _MAIN_ROOT = re.compile(r'^Main DocumentRoot: "([^"]*)"\s*$')
 
 
@@ -27,12 +28,18 @@ def parse(text: str) -> ApacheS:
     vhosts: list[tuple[str, int]] = []
     main_root: str | None = None
     seen = False
+    last: int | None = None
     for line in text.splitlines():
         if line.startswith(("VirtualHost configuration", "ServerRoot:")):
             seen = True
         m = _NAMEVHOST.match(line) or _SINGLE.match(line)
         if m and m.group(2) != "is" and int(m.group(1)) <= 65535:
-            vhosts.append((m.group(2), int(m.group(1))))
+            last = int(m.group(1))
+            vhosts.append((m.group(2), last))
+            continue
+        a = _ALIAS.match(line)
+        if a and last is not None:  # a ServerAlias is a name of the vhost above it
+            vhosts.append((a.group(1), last))
             continue
         r = _MAIN_ROOT.match(line)
         if r:

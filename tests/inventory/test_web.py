@@ -34,7 +34,7 @@ def _ok(out="", rc=0):
 
 def _present(name, there=True):
     return (
-        ["command", "-v", name],
+        ["sh", "-c", 'command -v "$1"', "sh", name],
         None,
         _ok(f"/usr/sbin/{name}\n" if there else "", 0 if there else 1),
     )
@@ -48,12 +48,12 @@ def _run(script, listeners=_NOLS, trees=TREES):
     return web.read(r, trees, listeners), r
 
 
-def test_apache_s_vhosts_with_docroot_tree():
+def test_apache_s_vhosts_aliases_and_no_inferred_root():
     p = apache_parse(APACHE)
     assert p.main_root == "/srv/html"
     assert sorted(p.vhosts) == [
         ("*.wild.example.net", 443), ("shop.example.net", 80), ("shop.example.net", 443),
-        ("www.example.com", 80),
+        ("www.example.com", 80), ("www.shop.example.net", 80),
     ]  # fmt: skip
     s, r = _run([
         _present("apachectl"), (["apachectl", "-S"], None, _ok(APACHE)), _present("nginx", False),
@@ -66,7 +66,13 @@ def test_apache_s_vhosts_with_docroot_tree():
         "apachectl graceful",
     )
     byname = {v.name: v for v in a.vhosts}
-    assert sorted(byname) == ["shop.example.net", "www.example.com"]
+    # a ServerAlias line is a name of the vhost above it (same server, same port)
+    assert sorted(byname) == ["shop.example.net", "www.example.com", "www.shop.example.net"]
+    assert byname["www.shop.example.net"].health == "http://www.shop.example.net/"
+    assert web.APACHE_NOTE == (
+        "apache -S shows no DocumentRoot/ProxyPass: tree and unit link not inferred"
+    )
+    assert web.APACHE_NOTE in s.why and web.APACHE_NOTE in web.evidence(s.data)["notes"]
     shop = byname["shop.example.net"]
     # -S shows no per-vhost DocumentRoot: root and tree stay None, never the main one
     assert (shop.port, shop.root, shop.tree) == (443, None, None)
@@ -77,7 +83,7 @@ def test_apache_s_vhosts_with_docroot_tree():
 
 
 def test_nginx_proxy_pass_links_unit_health():
-    ls = Listeners({"shop.service": (8000,), "api.service": (9100, 9101)})
+    ls = Listeners({"shop.service": (8000,), "api.service": (9200,), "x.service": (9100,)})
     s, r = _run(
         [_present("apachectl", False), _present("nginx"), (["nginx", "-T"], None, _ok(NGINX))], ls
     )
@@ -85,12 +91,25 @@ def test_nginx_proxy_pass_links_unit_health():
     (n,) = s.data.servers
     assert (n.server, n.configtest, n.reload) == ("nginx", "nginx -t", "systemctl reload nginx")
     by = {v.name: v for v in n.vhosts}
-    assert sorted(by) == ["shop.example", "static.example.net", "www.shop.example"]
+    assert sorted(by) == [
+        "api.example.net", "shop.example", "static.example.net", "www.shop.example"
+    ]  # fmt: skip
     assert by["shop.example"].health == "https://shop.example/"
     assert by["shop.example"].proxy_port == 8000
     assert by["www.shop.example"].health == "http://www.shop.example/"
     assert s.data.unit_health["shop.service"] == "https://shop.example/"
-    assert s.data.unit_health["api.service"] == "http://static.example.net/"
+    # a non-default port stays in the URL; ssl on that listen picks https
+    assert by["api.example.net"].health == "https://api.example.net:8443/"
+    assert s.data.unit_health["api.service"] == "https://api.example.net:8443/"
+    assert by["static.example.net"].health == "http://static.example.net:8080/"
+    # a proxy in `location /api` links nothing and is named in a note
+    assert "x.service" not in s.data.unit_health
+    assert "proxy_pass in location /api not linked" in s.why
+    # unix-only listener: no URL, noted; stream server and the unreached file are not vhosts
+    assert "sock.example.net" not in by and "db.example.net" not in by
+    assert "sock.example.net: listens only on a unix socket" in s.why
+    assert "orphan.example" not in by
+    assert "context unknown: 1 server block(s) in /etc/nginx/orphan.d/x.conf" in s.why
     # root under the managed tree links it; the root-owned tree never could
     assert by["static.example.net"].root == "/srv/site/public"
     assert by["static.example.net"].tree == "/srv/site"
@@ -99,7 +118,9 @@ def test_nginx_proxy_pass_links_unit_health():
 
 def test_nginx_t_keeps_only_listed_directives():
     servers = nginx_parse(NGINX)
-    assert len(servers) == 3  # the stream server is not a web vhost
+    # servers come from included files, under http only: shop x2, static, api, sock
+    assert len(servers.servers) == 5
+    assert len(servers.unknown) == 1
     blob = repr(servers)
     for secret in ("SENTINEL", "ssl_certificate", "auth_basic", "Bearer", "return 301"):
         assert secret not in blob
@@ -146,7 +167,8 @@ def test_present_but_failing_probe_is_not_empty(which):
 
 
 def test_unreachable_and_unparseable_fail():
-    s, _ = _run([(["command", "-v", "apachectl"], None, TargetUnreachable("x", ""))])
+    probe = ["sh", "-c", 'command -v "$1"', "sh", "apachectl"]
+    s, _ = _run([(probe, None, TargetUnreachable("x", ""))])
     assert not s.ok
     s, _ = _run([_present("apachectl"), (["apachectl", "-S"], None, _ok("garbage\n"))])
     assert not s.ok
@@ -154,8 +176,12 @@ def test_unreachable_and_unparseable_fail():
         [_present("apachectl", False), _present("nginx"), (["nginx", "-T"], None, _ok("http {\n"))]
     )
     assert not s.ok
-    s, _ = _run([(["command", "-v", "apachectl"], None, _ok("", 127))])
-    assert not s.ok and "127" in s.why
+    s, _ = _run([(probe, None, _ok("", 2))])  # neither absent (1, 127) nor present
+    assert not s.ok and "rc 2" in s.why
+    s, _ = _run([(probe, None, Result(-1, b"", b"", True, False))])
+    assert not s.ok and "timed out" in s.why
+    s, _ = _run([(probe, None, _ok("", 127)), _present("nginx", False)])
+    assert s.ok and s.data.servers == ()  # sh reports a missing binary as 127: absent
 
 
 def test_configtest_and_reload_are_never_run():
@@ -164,8 +190,8 @@ def test_configtest_and_reload_are_never_run():
         _present("nginx"), (["nginx", "-T"], None, _ok(NGINX)),
     ])  # fmt: skip
     assert [c.argv for c in r.calls] == [
-        ["command", "-v", "apachectl"], ["apachectl", "-S"],
-        ["command", "-v", "nginx"], ["nginx", "-T"],
+        ["sh", "-c", 'command -v "$1"', "sh", "apachectl"], ["apachectl", "-S"],
+        ["sh", "-c", 'command -v "$1"', "sh", "nginx"], ["nginx", "-T"],
     ]  # fmt: skip
 
 
@@ -198,6 +224,43 @@ def test_proxy_without_owner_or_unattributed_adds_no_link():
     assert by["a.example"].proxy_port == 7000 and by["c.example"].proxy_port is None
 
 
+def test_include_resolution_and_context():
+    main = "# configuration file /etc/nginx/nginx.conf:\nhttp { include sites/*; }\n"
+    one = "# configuration file /etc/nginx/sites/a:\nserver { listen 80; server_name a.example; }\n"
+    two = "# configuration file /etc/nginx/other/b:\nserver { listen 80; server_name b.example; }\n"
+    r = nginx_parse(main + one + two)  # relative include resolves against the main file's dir
+    assert [s.names for s in r.servers] == [("a.example",)]
+    assert len(r.unknown) == 1 and "other/b" in r.unknown[0]
+
+
+def test_tokenizer_hash_inside_token_and_escapes():
+    text = "http { server { listen 80; server_name a.example; return 301 https://x/#a; } }"
+    assert nginx_parse(text).servers[0].names == ("a.example",)
+    text = (
+        "http { server { server_name a.example; set $x ab#c; }\n"
+        " server { server_name b.example; } }"  # the `#` is mid-token: no comment swallows the `}`
+    )
+    assert [s.names for s in nginx_parse(text).servers] == [("a.example",), ("b.example",)]
+    text = (
+        r"http { server { server_name a.example; set $x a\;b; } server { server_name c.example; } }"
+    )
+    assert [s.names for s in nginx_parse(text).servers] == [("a.example",), ("c.example",)]
+
+
+def test_location_root_only_is_noted_and_loopback_v6_links():
+    text = (
+        "http { server { server_name a.example; location / { root /srv/site; }"
+        " location = / { proxy_pass http://[::1]:7000; } } }"
+    )
+    ls = Listeners({"u.service": (7000,)})
+    s, _ = _run(
+        [_present("apachectl", False), _present("nginx"), (["nginx", "-T"], None, _ok(text))], ls
+    )
+    assert "root only in location /: tree not inferred" in s.why
+    assert s.data.unit_health == {"u.service": "http://a.example/"}  # no listen: default 80
+    assert s.data.servers[0].vhosts[0].tree is None
+
+
 def test_web_values_have_the_config_shape():
     ls = Listeners({"shop.service": (8000,)})
     s, _ = _run(
@@ -207,7 +270,7 @@ def test_web_values_have_the_config_shape():
     assert set(w) == {"server", "configtest", "reload", "vhosts"}
     assert {
         "name": "static.example.net",
-        "health": "http://static.example.net/",
+        "health": "http://static.example.net:8080/",
         "tree": "/srv/site",
     } in w["vhosts"]
     assert {"name": "shop.example", "health": "https://shop.example/"} in w["vhosts"]

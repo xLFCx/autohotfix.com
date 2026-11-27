@@ -4,31 +4,59 @@ nginx: configuration file /etc/nginx/nginx.conf test is successful
 user www-data;
 events { worker_connections 768; }
 http {
-    include /etc/nginx/mime.types;  # a comment with a ; and a { inside
-    upstream backend { server 192.0.2.50:9000; }
-    server {
-        listen 80;
-        listen [::]:80;
-        server_name shop.example www.shop.example;
-        return 301 https://shop.example$request_uri;
-    }
-    server {
-        listen 443 ssl;
-        server_name shop.example;
-        ssl_certificate /srv/tls/shop.pem;
-        ssl_certificate_key /srv/tls/SENTINEL_KEY_PATH.key;
-        auth_basic_user_file /etc/nginx/SENTINEL_HTPASSWD;
-        add_header X-Secret "SENTINEL_TOKEN_abc123";
-        location / {
-            proxy_set_header Authorization "Bearer SENTINEL_BEARER";
-            proxy_pass http://127.0.0.1:8000;
-        }
-    }
-    server {
-        listen 8080;
-        server_name static.example.net _ ~^img\d+\.example\.net$ *.example.net;
-        root /srv/site/public;
-        location /api { proxy_pass http://127.0.0.1:9100/; }
+    include /etc/nginx/mime.types;
+    include /etc/nginx/conf.d/*.conf;  # a comment with a ; and a { inside
+    include /etc/nginx/sites-enabled/*;
+}
+stream {
+    include /etc/nginx/stream.d/*.conf;
+}
+
+# configuration file /etc/nginx/mime.types:
+types { text/html html; }
+
+# configuration file /etc/nginx/conf.d/upstreams.conf:
+upstream backend { server 192.0.2.50:9000; }
+
+# configuration file /etc/nginx/sites-enabled/shop:
+server {
+    listen 80;
+    listen [::]:80;
+    server_name shop.example www.shop.example;
+    return 301 https://shop.example$request_uri#a;
+}
+server {
+    listen 443 ssl;
+    server_name shop.example;
+    ssl_certificate /srv/tls/shop.pem;
+    ssl_certificate_key /srv/tls/SENTINEL_KEY_PATH.key;
+    auth_basic_user_file /etc/nginx/SENTINEL_HTPASSWD;
+    add_header X-Secret "SENTINEL_TOKEN_abc123";
+    location / {
+        proxy_set_header Authorization "Bearer SENTINEL_BEARER";
+        proxy_pass http://127.0.0.1:8000;
     }
 }
-stream { server { listen 5432; proxy_pass 192.0.2.60:5432; } }
+
+# configuration file /etc/nginx/sites-enabled/static:
+server {
+    listen 8080;
+    server_name static.example.net _ ~^img\d+\.example\.net$ *.example.net;
+    root /srv/site/public;
+    location /api { proxy_pass http://127.0.0.1:9100/; }
+}
+server {
+    listen 8443 ssl;
+    server_name api.example.net;
+    location = / { proxy_pass http://localhost:9200/; }
+}
+server {
+    listen unix:/run/x.sock;
+    server_name sock.example.net;
+}
+
+# configuration file /etc/nginx/stream.d/db.conf:
+server { listen 5432; proxy_pass 192.0.2.60:5432; server_name db.example.net; }
+
+# configuration file /etc/nginx/orphan.d/x.conf:
+server { listen 80; server_name orphan.example; }
