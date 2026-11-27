@@ -83,5 +83,9 @@ def os_facts(runner: Runner) -> Section:
     except TargetUnreachable:
         return fail("reboot-required: unreachable")
     if rr.timed_out or rr.overflow or rr.rc not in (0, 1):
-        return fail(f"reboot-required: could not run (rc {rr.rc})")
+        if rr.timed_out:
+            return fail("reboot-required: timed out")
+        if rr.overflow:
+            return fail("reboot-required: output larger than the cap")
+        return fail(f"reboot-required: rc {rr.rc}")
     return Section(True, OsFacts(name, kernel, rr.rc == 0))

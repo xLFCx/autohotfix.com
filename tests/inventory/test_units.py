@@ -34,8 +34,8 @@ def test_services_batches_show_calls():
         script.append(([*HEAD, *b], None, _ok("\n".join(_block(n) for n in b))))
     r = FakeRunner(script)
     s = services(r)
-    assert s.ok and len(s.data) == 120 and len(r.calls) == 4
-    assert s.data[0] == ServiceFacts(
+    assert s.ok and len(s.data.services) == 120 and len(r.calls) == 4
+    assert s.data.services[0] == ServiceFacts(
         "u0.service", ("/srv/app/venv/bin/python", "-m", "app"), "/srv/app", "svc", 0,
         "active", "/usr/lib/systemd/system/u0.service",
     )  # fmt: skip
@@ -48,8 +48,9 @@ def test_service_with_odd_name_passes_as_one_argv_element():
         [(LIST, None, _ok(text)), ([*HEAD, "good@1.service"], None, _ok(_block("good@1.service")))]
     )
     s = services(r)
-    assert s.ok and [x.name for x in s.data] == ["good@1.service"]
+    assert s.ok and [x.name for x in s.data.services] == ["good@1.service"]
     assert "skipped" in s.why and "x;id.service" in s.why
+    assert s.data.skipped == ("x;id.service", "$(id).service")
     assert all(";" not in " ".join(c.argv) and "$(" not in " ".join(c.argv) for c in r.calls)
 
 
@@ -57,20 +58,21 @@ def test_listener_maps_by_main_pid():
     svcs = (
         ServiceFacts("web.service", (), None, None, 100, "active", ""),
         ServiceFacts("off.service", (), None, None, 0, "inactive", ""),
+        ServiceFacts("ssh.service", (), None, None, 1, "active", ""),
     )
     ss = (
         'LISTEN 0 128 0.0.0.0:8000 0.0.0.0:* users:(("python",pid=100,fd=3))\n'
         'LISTEN 0 128 *:22 *:* users:(("sshd",pid=1,fd=3))\n'
-    ).replace("\\n", "\n")
+    )
     s = listeners(FakeRunner([(["ss", "-Htlnp"], None, _ok(ss))]), svcs)
-    assert s.ok and s.data == {"web.service": (8000,)} and s.why == ""
+    assert s.ok and s.data.ports == {"web.service": (8000,), "ssh.service": (22,)} and s.why == ""
 
 
 def test_listener_unknown_is_shown_not_empty():
     svcs = (ServiceFacts("web.service", (), None, None, 100, "active", ""),)
-    ss = "LISTEN 0 128 0.0.0.0:8000 0.0.0.0:*\n".replace("\\n", "\n")
+    ss = "LISTEN 0 128 0.0.0.0:8000 0.0.0.0:*\n"
     s = listeners(FakeRunner([(["ss", "-Htlnp"], None, _ok(ss))]), svcs)
-    assert s.ok and "web.service" in s.why and "incomplete" in s.why
+    assert s.ok and "port 8000" in s.why and "no process" in s.why
 
 
 def test_units_probe_failure_is_section_not_crash():
@@ -88,3 +90,51 @@ def test_units_probe_failure_is_section_not_crash():
         (ServiceFacts("w.service", (), None, None, 5, "active", ""),),
     )
     assert not s.ok and s.data is None
+
+
+def test_listener_owned_by_child_is_flagged_not_empty():
+    svcs = (ServiceFacts("web.service", (), None, None, 100, "active", ""),)
+    ss = 'LISTEN 0 128 0.0.0.0:8000 0.0.0.0:* users:(("python",pid=205,fd=3))\n'
+    s = listeners(FakeRunner([(["ss", "-Htlnp"], None, _ok(ss))]), svcs)
+    assert s.ok and s.data.ports == {} and s.data.unattributed == ("port 8000 pid 205",)
+    assert "MainPID only" in s.why and "port 8000 pid 205" in s.why
+
+
+def test_unattributable_line_is_not_smeared_over_every_unit():
+    svcs = (
+        ServiceFacts("a.service", (), None, None, 100, "active", ""),
+        ServiceFacts("b.service", (), None, None, 101, "active", ""),
+    )
+    ss = (
+        'LISTEN 0 128 0.0.0.0:8000 0.0.0.0:* users:(("p",pid=100,fd=3))\n'
+        'LISTEN 0 128 0.0.0.0:9000 0.0.0.0:* users:(("p",pid=101,fd=3))\n'
+        "LISTEN 0 128 0.0.0.0:7000 0.0.0.0:*\n"
+    )
+    s = listeners(FakeRunner([(["ss", "-Htlnp"], None, _ok(ss))]), svcs)
+    assert s.data.ports == {"a.service": (8000,), "b.service": (9000,)}
+    assert s.why.count("port 7000") == 1 and "a.service" not in s.why
+    assert "b.service" not in s.why
+
+
+def test_second_show_batch_failure_fails_the_whole_section():
+    names = [f"u{i}.service" for i in range(60)]
+    r = FakeRunner(
+        [
+            (LIST, None, _ok(_list(names))),
+            ([*HEAD, *names[:50]], None, _ok("\n".join(_block(n) for n in names[:50]))),
+            ([*HEAD, *names[50:]], None, Result(1, b"", b"", False, False)),
+        ]
+    )
+    s = services(r)
+    assert (s.ok, s.data) == (False, None) and "rc 1" in s.why
+
+
+def test_show_block_count_mismatch_fails():
+    r = FakeRunner(
+        [
+            (LIST, None, _ok(_list(["a.service", "b.service"]))),
+            ([*HEAD, "a.service", "b.service"], None, _ok(_block("a.service"))),
+        ]
+    )
+    s = services(r)
+    assert not s.ok and "1 blocks for 2 units" in s.why

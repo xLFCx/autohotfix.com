@@ -16,6 +16,7 @@ from autohotfix.inventory.probes import Section, fail, run_ok
 from autohotfix.pickup.probe import ProbeFailed, _exec_argv, _listen_ports, _parse_show
 from autohotfix.target.runner import Runner
 
+_PID_RE = re.compile(r"pid=(\d+)")
 _NAME_RE = re.compile(r"[A-Za-z0-9:_.@-]+\.service")
 _KEYS = ("ExecStart", "WorkingDirectory", "User", "MainPID", "ActiveState", "FragmentPath")
 _BATCH = 50
@@ -32,6 +33,18 @@ class ServiceFacts:
     main_pid: int
     active: str
     fragment: str
+
+
+@dataclass(frozen=True)
+class ServiceList:
+    services: tuple[ServiceFacts, ...]
+    skipped: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Listeners:
+    ports: dict[str, tuple[int, ...]]
+    unattributed: tuple[str, ...] = ()
 
 
 def _facts(name: str, block: str) -> ServiceFacts:
@@ -78,26 +91,42 @@ def services(runner: Runner) -> Section:
         except ProbeFailed as e:
             return fail(str(e))
     note = f"skipped unit names not matching the safe pattern: {sorted(skipped)}" if skipped else ""
-    return Section(True, tuple(out), note)
+    return Section(True, ServiceList(tuple(out), tuple(skipped)), note)
+
+
+def _line_port_pids(line: str) -> tuple[str, set[int]]:
+    cols = line.split(None, 5)
+    port = cols[3].rsplit(":", 1)[-1]
+    return port, {int(m) for m in _PID_RE.findall(cols[5] if len(cols) > 5 else "")}
 
 
 def listeners(runner: Runner, svcs: tuple[ServiceFacts, ...]) -> Section:
+    """Ports per unit, attributed by MainPID only (no cgroup walk: that is a command outside
+    decision 0054 r1's fixed set). A listener owned by a child process, or whose process ss
+    could not show, is reported by port and pid, never dropped: a partial result must not
+    read as complete."""
     res, why = run_ok(runner, ["ss", "-Htlnp"], "ss")
     if res is None:
         return fail(why)
     text = res.stdout.decode("utf-8", "replace")
-    ports: dict[str, tuple[int, ...]] = {}
-    unknown: list[str] = []
+    live = {s.main_pid: s.name for s in svcs if s.active == "active" and s.main_pid > 0}
+    ports: dict[str, list[int]] = {}
+    notes: list[str] = []
     try:
-        for s in svcs:
-            if s.active != "active" or s.main_pid <= 0:
-                continue
-            found, known = _listen_ports(s.name, text, {s.main_pid})
-            if found:
-                ports[s.name] = tuple(sorted(found))
+        for line in (ln for ln in text.splitlines() if ln.strip()):
+            found, known = _listen_ports("ss", line, set(live))
+            port, pids = _line_port_pids(line)
             if not known:
-                unknown.append(s.name)
+                notes.append(f"port {port}: ss showed no process")
+            elif found:
+                owner = live[next(p for p in pids if p in live)]
+                ports.setdefault(owner, []).append(int(port))
+            else:
+                notes.append(f"port {port} pid {','.join(map(str, sorted(pids)))}")
     except ProbeFailed as e:
         return fail(str(e))
-    note = f"ports may be incomplete (ss showed no process): {unknown}" if unknown else ""
-    return Section(True, ports, note)
+    out = Listeners({u: tuple(sorted(p)) for u, p in ports.items()}, tuple(notes))
+    note = ""
+    if notes:
+        note = "attributed by MainPID only; unattributed listener(s): " + "; ".join(notes)
+    return Section(True, out, note)

@@ -41,3 +41,13 @@ def test_os_facts_failure_is_section_not_crash():
     bad = FakeRunner(_script(2))
     s = os_facts(bad)
     assert not s.ok and s.data is None
+
+
+def test_reboot_probe_timeout_and_overflow_have_own_messages():
+    for res, word in (
+        (Result(-1, b"", b"", True, False), "timed out"),
+        (Result(0, b"", b"", False, True), "larger than the cap"),
+    ):
+        sc = _script(1)[:2] + [(["test", "-e", "/var/run/reboot-required"], None, res)]
+        s = os_facts(FakeRunner(sc))
+        assert not s.ok and word in s.why
