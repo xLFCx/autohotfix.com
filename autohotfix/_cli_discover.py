@@ -73,7 +73,7 @@ def _emit(rows: list[_disc.Discovered], as_json: bool) -> None:
     for v in views:
         sys.stdout.write(
             f"{v['addr']} {v['os_guess']} supported={'yes' if v['supported'] else 'no'} "
-            f"keys={','.join(v['keys']) or '-'} mac={v['mac'] or '-'}\n"
+            f"keys={','.join(v['keys']) or '-'} mac={v['mac'] or '-'} seen_at={v['seen_at']}\n"
         )
 
 
@@ -93,8 +93,17 @@ def run_discover(a: argparse.Namespace) -> int:
         return _fail(f"{type(e).__name__}: {e}")
     try:
         return _scan_and_store(a, store)
-    except Exception as e:  # noqa: BLE001 - no traceback; nothing was written before this point
-        return _fail(f"{type(e).__name__}: {e}")
+    except Exception as e:  # noqa: BLE001 - no traceback; the scan did not complete
+        reason = f"{type(e).__name__}: {e}"[:200]
+        try:  # best effort: the ledger itself may be what failed
+            store.ledger_append(
+                "discover_run",
+                None,
+                {"cidrs": list(a.cidr), "outcome": "did_not_run", "reason": reason},
+            )
+        except Exception:  # noqa: BLE001, S110 - already failing; the exit code says so
+            pass
+        return _fail(reason)
     finally:
         store.close()
 

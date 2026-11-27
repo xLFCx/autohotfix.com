@@ -38,3 +38,13 @@ def test_roundtrip_keys_order_supported_and_numeric_sort(tmp_path):
     nine = discovered.get(s, "192.0.2.9")
     assert not nine.supported and nine.os_guess == "unknown"
     assert [r.addr for r in discovered.all(s)] == ["192.0.2.9", "192.0.2.10"]
+
+
+def test_banner_is_sanitised_before_storing(tmp_path):
+    """The banner is attacker-controlled: no control bytes reach the table or a terminal."""
+    s = Store(tmp_path / "s.db")
+    p = _probe(b"SSH-2.0-OpenSSH_9.2 \x1b[31mX\x07\r\n")
+    discovered.upsert(s, "192.0.2.5", p, (), None)
+    b = discovered.get(s, "192.0.2.5").banner
+    assert b == "OpenSSH_9.2 ?[31mX?"
+    assert all(0x20 <= ord(ch) <= 0x7E for ch in b)

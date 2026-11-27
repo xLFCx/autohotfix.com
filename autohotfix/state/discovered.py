@@ -27,9 +27,14 @@ class Discovered:
     why: str
 
 
+def _clean(text: str) -> str:
+    """The banner is attacker-controlled: anything outside printable ASCII becomes `?`."""
+    return "".join(ch if 0x20 <= ord(ch) <= 0x7E else "?" for ch in text.rstrip("\r\n")).strip()
+
+
 def _row(addr: str, probe: Probe, keys: tuple[HostKey, ...], mac: str | None, at: str) -> tuple:
     b = probe.banner
-    banner = f"{b.software} {b.comment}".strip() if b is not None and b.ok else ""
+    banner = _clean(f"{b.software} {b.comment}") if b is not None and b.ok else ""
     guess = b.os_guess if b is not None and b.ok else "unknown"
     blob = json.dumps(
         [{"type": k.type, "sha256": k.sha256} for k in keys], sort_keys=True, separators=(",", ":")

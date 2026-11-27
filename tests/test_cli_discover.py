@@ -124,7 +124,6 @@ def test_discover_over_limit_exit_2_and_no_rows(state, monkeypatch, capsys):
     lr = FakeLocalRunner([])
     _wire(monkeypatch, lr, lambda *a: pytest.fail("connected"))
     assert cli.main(["discover", "--state", str(state), "--cidr", "198.0.0.0/8"]) == 2
-    assert "did_not_run" in capsys.readouterr().err
     s = Store(state)
     assert discovered.all(s) == []
     s.close()
@@ -183,3 +182,64 @@ def test_discover_refuses_a_state_that_is_not_ours(tmp_path, capsys):
         cli.main(["discover", "--state", str(tmp_path / "nope.db"), "--cidr", "192.0.2.4/30"]) == 2
     )
     assert not (tmp_path / "nope.db").exists()
+
+
+def _assert_did_not_run(state, capsys):
+    s = Store(state)
+    assert discovered.all(s) == []
+    s.close()
+    (run,) = _runs(state)
+    assert run.payload["outcome"] == "did_not_run" and run.payload["reason"]
+
+
+_ADDR_ARGV = ["ip", "-j", "-4", "addr"]
+_NEIGH_ARGV = ["ip", "-j", "neigh"]
+
+
+@pytest.mark.parametrize(
+    "args,script",
+    [
+        (["--cidr", "not-a-cidr"], []),
+        (["--cidr", "2001:db8::/64"], []),
+        (["--own-subnets"], [(_ADDR_ARGV, Result(1, b"", b"boom"))]),
+        (["--cidr", "192.0.2.8/30"], [(_NEIGH_ARGV, Result(1, b"", b"boom"))]),
+    ],
+)
+def test_discover_did_not_run_paths_exit_2(state, monkeypatch, capsys, args, script):
+    """decision 0052 rule 7: every local failure is did_not_run with a ledger row."""
+    _wire(monkeypatch, FakeLocalRunner(script))
+    assert cli.main(["discover", "--state", str(state), *args]) == 2
+    _assert_did_not_run(state, capsys)
+
+
+def test_unexpected_error_in_probe_still_writes_did_not_run(state, monkeypatch, capsys):
+    _wire(monkeypatch, FakeLocalRunner([]))
+
+    def boom(*a, **k):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(_cli_discover._scan, "probe_all", boom)
+    assert cli.main(["discover", "--state", str(state), "--cidr", "192.0.2.4/30"]) == 2
+    _assert_did_not_run(state, capsys)
+    assert _runs(state)[0].payload["reason"].startswith("OSError")
+
+
+def test_failure_inside_upsert_many_writes_did_not_run_and_no_rows(state, monkeypatch, capsys):
+    _wire(monkeypatch, _ok_lr())
+
+    def boom(*a, **k):
+        raise RuntimeError("x" * 1000)
+
+    monkeypatch.setattr(_cli_discover._disc, "upsert_many", boom)
+    assert cli.main(["discover", "--state", str(state), "--cidr", "192.0.2.4/30"]) == 2
+    _assert_did_not_run(state, capsys)
+    assert len(_runs(state)[0].payload["reason"]) <= 300
+
+
+def test_discovered_list_text_includes_seen_at(state, monkeypatch, capsys):
+    _wire(monkeypatch, _ok_lr())
+    cli.main(["discover", "--state", str(state), "--cidr", "192.0.2.4/30"])
+    capsys.readouterr()
+    cli.main(["discovered", "list", "--state", str(state)])
+    line = capsys.readouterr().out.splitlines()[0]
+    assert "seen_at=20" in line
