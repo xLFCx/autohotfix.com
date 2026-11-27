@@ -45,7 +45,7 @@ def host_values(
         ]  # fmt: skip
     if units:
         out["units"] = [{"name": u, "pickup": "restart"} for u in units]
-    if web is not None:
+    if web:  # an empty web is "nothing found", never a proposal to clear
         out["web"] = web
     if hv_match is not None:
         out["hypervisor"] = hv_match
@@ -63,6 +63,83 @@ def _model(key: str, value: Any) -> Any:
     return v._items({key: value}, key, "$", build)
 
 
+def _pickup(u: Any) -> str:
+    k = u.pickup
+    if k.kind == "graceful":
+        return f"graceful:{k.cmd}"
+    return f"drain:{k.secs}" if k.kind == "drain" else k.kind
+
+
+def _unit_doc(u: Any) -> dict:
+    d: dict[str, Any] = {"name": u.name, "pickup": _pickup(u)}
+    if u.precheck is not None:
+        d["precheck"] = u.precheck
+    if u.health:
+        d["health"] = [{"url": h.url, "expect": h.expect} for h in u.health]
+    if u.ports is not None:
+        d["ports"] = list(u.ports)
+    return d
+
+
+def _tree_doc(t: Any) -> dict:
+    return {
+        "path": t.path, "kind": t.kind, "owner": t.owner, "manifest": t.manifest,
+        "units": list(t.units), "enabled": t.enabled,
+    }  # fmt: skip
+
+
+def _web_doc(w: Any) -> dict:
+    d: dict[str, Any] = {"server": w.server, "configtest": w.configtest, "reload": w.reload}
+    if w.vhosts:
+        d["vhosts"] = [
+            {k: val for k, val in (("name", x.name), ("health", x.health), ("tree", x.tree))
+             if val is not None}
+            for x in w.vhosts
+        ]  # fmt: skip
+    return d
+
+
+_DOCS = {"trees": (_tree_doc, "path"), "units": (_unit_doc, "name"), "web": (_web_doc, "server")}
+
+
+def _fill(old: dict, new: dict) -> dict:
+    """The operator's entry, plus only the fields it does not have."""
+    out = dict(old)
+    for k, val in new.items():
+        if k not in out:
+            out[k] = val
+    return out
+
+
+def _merge_entry(key: str, old: dict, new: dict) -> dict:
+    out = _fill(old, new)
+    if key == "trees":  # attach newly found importing units, keep the operator's order
+        out["units"] = [*old.get("units", []), *(u for u in new.get("units", [])
+                                                 if u not in old.get("units", []))]  # fmt: skip
+    elif key == "web":
+        out["vhosts"] = _merge_list("vhosts", old.get("vhosts", []), new.get("vhosts", []))[0]
+    return out
+
+
+def _merge_list(key: str, current: list, found: list) -> tuple[list, list[str]]:
+    """(merged, configured-but-not-found keys): current entries keep every field they have,
+    found entries fill only absent fields or are appended (decision 0054 r7)."""
+    ident = "name" if key == "vhosts" else _DOCS[key][1]
+    by_new = {e[ident]: e for e in found}
+    merged = [_merge_entry(key, e, by_new[e[ident]]) if e[ident] in by_new else e for e in current]
+    have = {e[ident] for e in current}
+    merged += [e for e in found if e[ident] not in have]
+    gone = [e[ident] for e in current if e[ident] not in by_new]
+    return merged, gone
+
+
+def _merged(host: Host | None, key: str, value: Any) -> tuple[Any, list[str]]:
+    if host is None or key not in _DOCS:
+        return value, []
+    conv = _DOCS[key][0]
+    return _merge_list(key, [conv(x) for x in getattr(host, key)], value)
+
+
 def _equal(host: Host | None, key: str, value: Any) -> bool:
     if host is None:
         return False
@@ -77,16 +154,27 @@ def write(
 ) -> list[int]:
     """One open proposal per key at `hosts[<host_id>].<key>`; ids in `KEYS` order.
 
-    `evidence` is keyed like `values`; a key without evidence records {}.
+    trees, units and web are MERGED onto the host's current value before the equality skip.
+    `evidence` is keyed like `values` and must hold a non-empty dict for every key in `values`
+    (r7: evidence = the facts); a missing one raises ValueError before anything is written.
+    Configured entries that were not found are kept and listed as `configured, not found`.
     """
     bad = sorted(set(values) - set(KEYS))
     if bad:
         raise ValueError(f"unknown inventory key(s): {bad}")
+    lacking = sorted(k for k in values if not evidence.get(k))
+    if lacking:
+        raise ValueError(f"no evidence for key(s): {lacking}")
     host = next((h for h in cfg.hosts if h.id == host_id), None) if cfg else None
     ids: list[int] = []
     for key in KEYS:
-        if key not in values or _equal(host, key, values[key]):
+        if key not in values:
             continue
-        ev = evidence.get(key, {})
-        ids.append(store.add_proposal(SOURCE, host_id, f"hosts[{host_id}].{key}", values[key], ev))
+        value, gone = _merged(host, key, values[key])
+        if _equal(host, key, value):
+            continue
+        ev = dict(evidence[key])
+        if gone:
+            ev["configured, not found"] = gone
+        ids.append(store.add_proposal(SOURCE, host_id, f"hosts[{host_id}].{key}", value, ev))
     return ids

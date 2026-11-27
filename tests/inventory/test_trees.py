@@ -52,7 +52,9 @@ def test_find_fixture_two_managed_two_not():
 
 
 def test_find_argv_prunes_and_uses_print0():
-    assert FIND[0] == "find" and FIND[1:5] == ["/srv", "/opt", "/var/www", "/home"]
+    assert (
+        FIND[0] == "find" and FIND[1] == "-H" and FIND[2:6] == ["/srv", "/opt", "/var/www", "/home"]
+    )
     assert "-print0" in FIND and "-maxdepth" in FIND and FIND[FIND.index("-maxdepth") + 1] == "6"
     for name in ("node_modules", ".git", "site-packages"):
         assert name in FIND
@@ -119,3 +121,51 @@ def test_importer_by_workdir_npm():
     )
     found = (_tree("/srv/site", "npm"), _tree("/srv/root", "npm", managed=False))
     assert importers(found, svcs) == {"/srv/site": ("s.service", "t.service")}
+
+
+def test_find_follows_only_command_line_roots():
+    assert FIND[1] == "-H"
+
+
+def test_find_other_stderr_fails_even_with_missing_root():
+    err = b"find: '/home': No such file or directory\nfind: '/srv/x': Permission denied\n"
+    assert not find(FakeRunner([(FIND, None, _ok(b"", err, 1))])).ok
+    odd = b"find: '/srv/sub': No such file or directory\n"
+    assert not find(FakeRunner([(FIND, None, _ok(b"", odd, 1))])).ok
+
+
+def test_unknown_owner_is_not_managed():
+    r = FakeRunner(
+        [(FIND, None, _ok(_nul("/srv/a/venv/pyvenv.cfg", "/srv/a/requirements.txt"))),
+         ([*STAT, "/srv/a/requirements.txt"], None, _ok("UNKNOWN\n"))]
+    )  # fmt: skip
+    t = find(r).data.trees[0]
+    assert not t.managed and "no user name" in t.why
+
+
+def test_pip_and_npm_in_one_dir_reports_both_pip_kept():
+    out = _nul("/srv/a/venv/pyvenv.cfg", "/srv/a/requirements.txt", "/srv/a/package.json",
+               "/srv/a/package-lock.json")  # fmt: skip
+    r = FakeRunner(
+        [(FIND, None, _ok(out)),
+         ([*STAT, "/srv/a/requirements.txt", "/srv/a/package.json"], None, _ok("u\nu\n"))]
+    )  # fmt: skip
+    ts = find(r).data.trees
+    assert [(t.kind, t.managed) for t in ts] == [("npm", False), ("pip", True)]
+    assert ts[0].why.startswith("not managed: also npm")
+
+
+def test_importer_kind_specific_and_prefixes_stripped():
+    svcs = (
+        _svc("a.service", ["@/srv/app/venv/bin/python"]),
+        _svc("b.service", ["-/srv/app/venv/bin/python"]),
+        _svc("n.service", ["/usr/bin/node"], workdir="-/srv/site"),
+        _svc("m.service", ["/usr/bin/node"], workdir="!!/srv/site"),
+        _svc("p.service", ["/usr/bin/python3"], workdir="/srv/app"),  # pip: workdir ignored
+        _svc("q.service", ["/srv/site/venv/bin/python"]),  # npm: venv ignored
+    )
+    found = (_tree("/srv/app"), _tree("/srv/site", "npm"))
+    assert importers(found, svcs) == {
+        "/srv/app": ("a.service", "b.service"),
+        "/srv/site": ("m.service", "n.service"),
+    }

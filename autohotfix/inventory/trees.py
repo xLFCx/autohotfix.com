@@ -19,7 +19,7 @@ from autohotfix.target.runner import Runner, TargetUnreachable
 
 ROOTS = ("/srv", "/opt", "/var/www", "/home")
 FIND = [
-    "find", *ROOTS, "-maxdepth", "6",
+    "find", "-H", *ROOTS, "-maxdepth", "6",
     "(", "-name", "node_modules", "-o", "-name", ".git", "-o", "-name", "site-packages", ")",
     "-prune", "-o",
     "(", "-type", "f", "(",
@@ -67,10 +67,8 @@ def _find_output(runner: Runner) -> tuple[bytes | None, str]:
         return res.stdout, ""
     # rc 1 is acceptable only when every complaint is a search root that does not exist
     errs = [ln for ln in res.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
-    only_missing = bool(errs) and all(
-        "No such file or directory" in ln and any(r in ln for r in ROOTS) for ln in errs
-    )
-    if res.rc == 1 and only_missing:
+    missing = {f"find: '{r}': No such file or directory" for r in ROOTS}
+    if res.rc == 1 and errs and all(ln in missing for ln in errs):
         return res.stdout, ""
     return None, f"find: rc {res.rc}" + (": " + errs[0][:80] if errs else "")
 
@@ -117,16 +115,22 @@ def find(runner: Runner) -> Section:
                 notes.append(FoundTree(tree, "pip", "", "requirements.txt", False, msg))
         elif base == "package.json" and f"{d}/package-lock.json" in files:
             cands.append((d, "npm", "package.json"))
+    cands.sort(key=lambda c: (c[0], c[1] != "pip"))
     owners, why = _owners(runner, [f"{d}/{m}" for d, _, m in cands]) if cands else ([], "")
     if owners is None:
         return fail(why)
     trees: list[FoundTree] = list(notes)
     taken: set[str] = set()
     for (d, kind, m), owner in zip(cands, owners, strict=True):
-        if owner == "root":
+        if owner == "UNKNOWN":
+            why = "not managed: owner uid has no user name"
+            trees.append(FoundTree(d, kind, owner, m, False, why))
+        elif owner == "root":
             trees.append(FoundTree(d, kind, owner, m, False, "not managed: root-owned tree"))
         elif d in taken:
-            why = "not managed: path already holds another tree"
+            why = "not managed: also npm (one tree per path; the pip tree is kept)"
+            if kind == "pip":
+                why = "not managed: also pip (one tree per path)"
             trees.append(FoundTree(d, kind, owner, m, False, why))
         else:
             taken.add(d)
@@ -136,6 +140,14 @@ def find(runner: Runner) -> Section:
     if skipped:
         note = f"skipped path(s) with a newline or non-printable-ASCII byte: {sorted(skipped)}"
     return Section(True, TreeList(ordered, tuple(skipped)), note)
+
+
+_VENVS = ("venv", ".venv")
+
+
+def _strip(value: str) -> str:
+    """Drop systemd's ExecStart/WorkingDirectory prefixes (`-`, `@`, `!`, `+`, `:`, `!!`)."""
+    return value.lstrip("-@!+:")
 
 
 def importers(
@@ -149,12 +161,12 @@ def importers(
     managed = [t for t in found if t.managed]
     out: dict[str, set[str]] = {}
     for s in services:
-        exe = posixpath.normpath(s.exec_argv[0]) if s.exec_argv else ""
+        exe = posixpath.normpath(_strip(s.exec_argv[0])) if s.exec_argv else ""
         for t in managed:
-            if any(exe.startswith(f"{t.path}/{v}/bin/") for v in ("venv", ".venv")):
+            if t.kind == "pip" and any(exe.startswith(f"{t.path}/{v}/bin/") for v in _VENVS):
                 out.setdefault(t.path, set()).add(s.name)
         if s.workdir:
-            wd = posixpath.normpath(s.workdir)
+            wd = posixpath.normpath(_strip(s.workdir))
             hits = [
                 t.path for t in managed
                 if t.kind == "npm" and (wd == t.path or wd.startswith(t.path + "/"))
