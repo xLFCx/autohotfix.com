@@ -723,7 +723,13 @@ def test_real_reboot_change_sends_nothing_when_the_recheck_refuses(mk, monkeypat
     t1 = T("web1")
     fns = RebootFns(facts=lambda runner, **kw: NEEDY, machine_id=lambda: MINE,
                     change=reboot_host)  # fmt: skip
-    rep = env.run(reboot=fns, make_runner=lambda h, k, kh: t1 if h.id == "web1" else T(h.id))
+    now = [0.0]  # a clock that sleep advances: a regressed re-check ends in a timeout, not a hang
+
+    def sleep(sec):
+        now[0] += sec
+
+    rep = env.run(reboot=fns, make_runner=lambda h, k, kh: t1 if h.id == "web1" else T(h.id),
+                  sleep=sleep, clock=lambda: now[0])  # fmt: skip
     row = _reboot_rows(rep)["web1"]
     assert t1.calls == [MACHINE_ID_ARGV]  # nothing else was sent
     assert row.status == "did_not_run" and "group g1 busy: web2" in row.why

@@ -16,8 +16,8 @@ UNRECORDED = "no rollback copy was recorded for"  # a person re-plans: needs_you
 def missing_copy(runner: Runner, packages: Sequence[AptRow]) -> str | None:
     """None when every copy exists (`test -f <copy>`, an argv list), else "rollback copy
     missing: <path>", or, when a package has no recorded copy, "no rollback copy was recorded
-    for <pkg>; re-run the plan" (the caller makes that one needs_you). Raises RuntimeError when the probe could not
-    answer."""
+    for <pkg>; re-run the plan" (the caller makes that one needs_you).
+    Raises RuntimeError when the probe could not answer."""
     for a in packages:
         if not a.rollback_deb:
             return f"{UNRECORDED} {a.up.qualified}; re-run the plan"
