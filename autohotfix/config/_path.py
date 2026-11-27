@@ -81,7 +81,26 @@ def apply(doc: dict, path: str, value: Any) -> Any:
         raise PathError("parent of the final key is not an object")
     name, key = segs[-1]
     if key is not None:
+        if len(segs) == 1 and name == "hosts":
+            return _put_host(cur, key, value)
         raise PathError("the final segment must be a plain key, not a selector")
     old = cur.get(name)
     cur[name] = value
     return old
+
+
+def _put_host(doc: dict, host_id: str, value: Any) -> Any:
+    """Insert a whole host, or replace the one with this id in place; return the old element."""
+    if not isinstance(value, dict) or value.get("id") != host_id:
+        raise PathError(f"a whole host must be an object whose id is '{host_id}'")
+    hosts = doc.get("hosts")
+    if hosts is None:
+        hosts = doc["hosts"] = []
+    if not isinstance(hosts, list):
+        raise PathError("'hosts' is not a list")
+    for i, e in enumerate(hosts):
+        if isinstance(e, dict) and e.get("id") == host_id:
+            hosts[i] = value
+            return e
+    hosts.append(value)
+    return None

@@ -56,3 +56,7 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0049](0049-reboots-reasons-verify-and-fallback.md) | Reboots: reasons, verify and fallback | D. Failure and rollback |
 | [0050](0050-hypervisor-connections-and-credentials.md) | Hypervisor connections and credentials | H. Self-protection |
 | [0051](0051-hypervisor-kinds.md) | Hypervisor kinds | H. Self-protection |
+| [0052](0052-discovery.md) | Discovery | I. Onboarding |
+| [0053](0053-import.md) | Import | I. Onboarding |
+| [0054](0054-inventory.md) | Inventory | I. Onboarding |
+| [0055](0055-matching-hosts-to-hypervisor-guests.md) | Matching hosts to hypervisor guests | I. Onboarding |

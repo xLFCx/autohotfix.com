@@ -1,0 +1,69 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0053 Import
+
+Status: accepted (op 2026-11-27) · Area: I. Onboarding
+
+## Decision
+
+The import uses the person's credential once to install the appliance's own key for that host,
+proves the key works, and forgets the credential.
+
+## Why
+
+The appliance should hold only keys it made, one per host, restricted to its own address. The
+person's password or key is needed for one session and must leave no trace. A host key that was
+only seen once is confirmed by the person, never trusted on first use.
+
+## Rules
+
+1. **Credential.** A password read with no echo (or `--password-stdin`), or `--login-key <file>`
+   (the person's own key, read in place, never copied).
+   - A password reaches `ssh` only through an inherited pipe fd that an `SSH_ASKPASS` helper reads
+     (`SSH_ASKPASS_REQUIRE=force`).
+   - It is never in argv, the environment, a file, the ledger, a log, an exception or output.
+2. **Host key.** `--host-key SHA256:...` must equal a key the `discovered` row recorded for that
+   address and must still be served (re-scanned at import). The import's ssh calls use a temporary
+   known_hosts that holds only that key, with `StrictHostKeyChecking=yes`. A mismatch is refused
+   before any authentication.
+3. **Facts** read in the login session: `id -u`; `/etc/os-release` (0052 r4 forms; only debian
+   12/13 and ubuntu 22.04/24.04 are accepted, written to config `os` as `debian-12`, `debian-13`,
+   `ubuntu-22.04`, `ubuntu-24.04`; anything else refuses); `$SSH_CONNECTION` (the first field is
+   the appliance address as the host sees it); the target MACs (`identity.target_macs`).
+4. **Privilege** (§12.1). `id -u` is 0, or `sudo -n true` succeeds AND `sudo -n -l` contains
+   `(ALL : ALL) NOPASSWD: ALL` or `(ALL) NOPASSWD: ALL`. Otherwise the import refuses with exactly
+   what is missing ("user u cannot run sudo without a password" / "user u's sudo rights are not
+   NOPASSWD: ALL").
+5. **Key.** `ssh-keygen -q -t ed25519 -N '' -C autohotfix-<id> -f <keys_dir>/host-<id>.key` gives a
+   private key with mode 0600 and the `.pub` beside it.
+   - The line installed is `from="<appliance addr>",restrict <pub>` into
+     `~<ssh_user>/.ssh/authorized_keys`.
+   - It is installed by one fixed script (the line on stdin) that creates `.ssh` 0700 and the file
+     0600 if missing, takes `authorized_keys.bak.<YYYYMMDD>-autohotfix` before the first change,
+     and appends only if the exact line is absent.
+   - It never edits or removes any other line.
+6. **Verify.** A new ssh with the new key only (`IdentitiesOnly=yes`, `PasswordAuthentication=no`,
+   `BatchMode=yes`) runs `id -u` and must return the same uid. A verify failure removes exactly the
+   installed line (the same fixed-script pattern), deletes the local key pair, and the import fails.
+7. **Write.** The host doc has `approved: false`, `low_risk_during_watch: true`, `sudo` = (uid is
+   not 0), `os` from r3, and windows defaults `deploy [["01:00","05:00"]]`,
+   `reboot [["03:00","04:30"]]`, tz from `--tz` (required).
+   - No config versions exist: all hosts verified in this import are written as v1 via `bootstrap`
+     (the first approval, §12.6).
+   - Otherwise each host is one proposal at `hosts[<id>]`, source `import`.
+   - 7a. **Known hosts.** After the verify passes, the pinned key is appended as
+     `<addr> <type> <base64>` to the `--known-hosts` file that later runs use, if that exact line
+     is absent. Any other line for that address with a different key refuses the import
+     ("known_hosts already has a different key for <addr>"). The file is created 0600.
+8. **Ledger.** `host_imported` {host, addr, user, uid, os, key_sha256, from_addr}. A failed import
+   writes `host_import_failed` {addr, step, why} with no secret material.
+9. **Host id.** `h_` + 8 lowercase hex (`secrets.token_hex(4)`), re-drawn on collision. An address
+   already in config refuses ("already imported as <id>").
+
+## Tests
+
+- The password never appears in any recorded argv, env or ledger (a sentinel password grepped
+  across every FakeRunner call, ledger row and exception text).
+- A host-key mismatch sends no credential.
+- Each privilege miss gives its message.
+- A verify failure removes the line and the local key.
+- A second import of the same address is refused.

@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.config import _hypervisors as _hv
+from autohotfix.config.addr import canonical
 from autohotfix.config.model import (
     Apt,
     Breaker,
@@ -152,11 +153,8 @@ def _unique(values: list[tuple[str, str]], what: str) -> None:
 
 
 def _addr_key(addr: str) -> str:
-    """Canonical form for uniqueness: an IP's compressed text, else the lowercased name."""
-    try:
-        return str(ipaddress.ip_address(addr))
-    except ValueError:
-        return addr.lower()
+    """Canonical form for uniqueness (see addr.canonical)."""
+    return canonical(addr)
 
 
 def _addr(v: str, path: str) -> str:
