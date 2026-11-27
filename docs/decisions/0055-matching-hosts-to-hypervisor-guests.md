@@ -24,11 +24,11 @@ MAC or a guest-agent IP that both sides report is.
    inventory notes that the guest was matched, that no snapshot is possible and why, and that the
    person adds the block by hand with a backup storage or `pre_risky: "none"`. A block the
    operator already wrote for the same guest is kept as it is.
-   - (amended 2026-11-27, controller ruling in the final review, pending op confirmation: the rule
-     proposed `pre_risky: "none"` when no snapshot was possible, so approving an identity match
-     silently allowed risky changes with no net. Was: "`pre_risky` is `snapshot` when every disk's
-     storage is snapshot-capable, else `none` with evidence "snapshot not possible: <why>; choose
-     a backup storage".")
+   - (amended 2026-11-27, controller ruling in the final review, confirmed by the op 2026-11-27:
+     the rule proposed `pre_risky: "none"` when no snapshot was possible, so approving an identity
+     match silently allowed risky changes with no net. Was: "`pre_risky` is `snapshot` when every
+     disk's storage is snapshot-capable, else `none` with evidence "snapshot not possible: <why>;
+     choose a backup storage".")
 3. **Zero or several.** No proposal; the inventory notes "no guest matched" / "several guests
    match: ...".
 4. **Read-only.** Listing guests is read-only (`Backend.list_guests`). A listing failure skips
