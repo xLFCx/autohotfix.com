@@ -144,6 +144,17 @@ def _merged(host: Host | None, key: str, value: Any) -> tuple[Any, list[str]]:
     return _merge_list(key, [conv(x) for x in getattr(host, key)], value)
 
 
+def _supersede_equal(store: Store, host_id: str, path: str) -> None:
+    """The value is already in config: an open inventory proposal at this path is stale and
+    could undo an operator edit, so it is superseded (final review I3)."""
+    for p in store.open_proposals(host_id):
+        if p.source == SOURCE and p.path == path:
+            try:
+                store.set_proposal_status([p.id], "superseded", SOURCE)
+            except ValueError:
+                pass  # decided meanwhile: nothing left to supersede
+
+
 def _equal(host: Host | None, key: str, value: Any) -> bool:
     if host is None:
         return False
@@ -167,6 +178,9 @@ def write(
     `evidence` is keyed like `values` and must hold a non-empty dict for every key in `values`
     (r7: evidence = the facts); a missing one raises ValueError before anything is written.
     Configured entries that were not found are kept and listed as `configured, not found`.
+    Every evidence records `base_version`, the config version merged against (None with no
+    config); `approve` refuses an inventory proposal whose base is not the current version. A
+    key skipped as equal supersedes any open inventory proposal at that path (final review I3).
     `base` is the merge base for a host that is not in `cfg` (one built from its open
     `hosts[<id>]` proposal); a host in `cfg` always merges onto the config.
     """
@@ -180,14 +194,17 @@ def write(
     if host is None and base is not None and base.id == host_id:
         host = base  # a host only in an open hosts[<id>] proposal: that value is the base
     ids: list[int] = []
+    base_version = cfg.version if cfg is not None else None
     for key in KEYS:
         if key not in values:
             continue
+        path = f"hosts[{host_id}].{key}"
         value, gone = _merged(host, key, values[key])
         if _equal(host, key, value):
+            _supersede_equal(store, host_id, path)
             continue
-        ev = dict(evidence[key])
+        ev = dict(evidence[key]) | {"base_version": base_version}
         if gone:
             ev["configured, not found"] = gone
-        ids.append(store.add_proposal(SOURCE, host_id, f"hosts[{host_id}].{key}", value, ev))
+        ids.append(store.add_proposal(SOURCE, host_id, path, value, ev))
     return ids

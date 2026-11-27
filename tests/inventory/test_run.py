@@ -215,7 +215,8 @@ def test_hypervisor_match_proposes_proxmox_fields(tmp_path, store):
     p = _props(store)["hypervisor"]
     assert p.value == {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1",
                        "guest_type": "qemu", "pre_risky": "snapshot", "backup_storage": None}  # fmt: skip
-    assert p.evidence == {"connection": "lab", "guest": "guest101", "matched by": f"mac {MAC}"}
+    assert p.evidence == {"connection": "lab", "guest": "guest101", "matched by": f"mac {MAC}",
+                          "base_version": 1}  # fmt: skip
     assert [h.vmid for h in hv.read] == [101]
 
 

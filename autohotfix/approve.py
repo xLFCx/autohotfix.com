@@ -27,13 +27,35 @@ from autohotfix.config.write import (
 )
 from autohotfix.state.store import Store
 
-__all__ = ["VersionConflict", "approve", "bootstrap", "rollback_to"]
+__all__ = ["StaleProposal", "VersionConflict", "approve", "bootstrap", "rollback_to"]
 
 
 class VersionConflict(Exception):
     def __init__(self, current: int) -> None:
         self.current = current
         super().__init__(f"config is at version {current}; re-read and retry")
+
+
+class StaleProposal(Exception):
+    """An inventory proposal merged against an older config version (final review I3):
+    approving it could undo an operator's edit made since."""
+
+    def __init__(self, pid: int, base: object, current: int) -> None:
+        self.pid, self.base, self.current = pid, base, current
+        super().__init__(
+            f"proposal {pid} was made against config version {base}, config is at "
+            f"{current}: re-run inventory"
+        )
+
+
+def _check_base(props: list, current: int) -> None:
+    """Every `inventory` proposal must have been merged against the current version."""
+    for p in props:
+        if p.source != "inventory":
+            continue
+        base = p.evidence.get("base_version") if isinstance(p.evidence, dict) else None
+        if base != current or isinstance(base, bool):
+            raise StaleProposal(p.id, base, current)
 
 
 def _report_corrupt(store: Store, bad: list) -> None:
@@ -106,7 +128,9 @@ def approve(
     LookupError for an unknown proposal id, ValueError for a bad proposal set (empty,
     duplicate ids, a proposal that is not open, two proposals on one path), ConfigError when
     `cfg_dir` does not exist, a path cannot be applied, or the result does not validate (nothing is
-    written, proposals stay open).
+    written, proposals stay open). StaleProposal when an `inventory` proposal's
+    `evidence.base_version` is not the current version (nothing is written, proposals stay
+    open: re-run inventory).
 
     The proposals are CLAIMED in a DB write transaction (Store.claim_proposals) that re-checks
     they are all open before the file link and marks them approved, with the
@@ -132,6 +156,7 @@ def approve(
             raise VersionConflict(current)
         with store.claim_proposals(ids, "approved", by) as claim:
             props = sorted(claim.proposals, key=_order)
+            _check_base(props, current)
             paths = [p.path for p in props]
             if len(set(paths)) != len(paths):
                 raise ValueError("two proposals set the same path")

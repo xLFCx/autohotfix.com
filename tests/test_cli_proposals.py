@@ -101,7 +101,8 @@ def test_subpath_of_unapproved_host_is_refused_with_a_clear_message(env, capsys)
     be approved alone (decision 0054 r7); the message names the proposal to approve first."""
     state, cfg, pid, _ = env
     s = Store(state)
-    sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS, {"x": 1})
+    sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS,
+                         {"x": 1, "base_version": 1})
     s.close()
     argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
             "--base-version", "1", "--by", "alice", str(sub)]  # fmt: skip
@@ -118,7 +119,8 @@ def test_whole_host_applies_before_its_subpaths_in_one_call(env, capsys):
     approve (decision 0054 r7)."""
     state, cfg, pid, _ = env
     s = Store(state)
-    sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS, {"x": 1})
+    sub = s.add_proposal("inventory", "h_1a2b3c4d", "hosts[h_1a2b3c4d].units", UNITS,
+                         {"x": 1, "base_version": 1})
     again = s.get_proposal(pid).value
     newer = s.add_proposal("import", "h_1a2b3c4d", "hosts[h_1a2b3c4d]", again, {"by": "bob"})
     s.close()

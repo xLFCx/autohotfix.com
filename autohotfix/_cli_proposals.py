@@ -4,7 +4,9 @@
 
 Exit 0 on success, 2 on a refusal (unknown id, not open, bad state), 3 when ``--base-version``
 is not the current config version (the message names the current one),
-4 when approve hit an OSError (the new version file may already exist).
+4 when approve hit an OSError (the new version file may already exist), 5 when an
+``inventory`` proposal was made against an older config version (re-run inventory; nothing
+was approved).
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ import json
 import sys
 from pathlib import Path
 
-from autohotfix.approve import VersionConflict, approve
+from autohotfix.approve import StaleProposal, VersionConflict, approve
 from autohotfix.config.load import ConfigError
 from autohotfix.state.check import check_state
 from autohotfix.state.store import Proposal, Store
@@ -72,6 +74,8 @@ def _approve(store: Store, a: argparse.Namespace) -> int:
         n = approve(store, a.config_dir, a.ids, a.by, a.base_version)
     except VersionConflict as e:
         return _fail(f"config is at version {e.current}", 3)
+    except StaleProposal as e:
+        return _fail(str(e), 5)
     except (LookupError, ValueError, ConfigError) as e:
         return _fail(f"{type(e).__name__}: {e}")
     except OSError as e:  # the version file may be linked while the DB commit failed

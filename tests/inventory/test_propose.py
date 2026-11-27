@@ -58,7 +58,7 @@ def test_unit_proposed_with_restart_pickup(store):
     }
     p = props["hosts[new1].units"]
     assert p.source == "inventory" and p.value == v["units"]
-    assert props["hosts[new1].trees"].evidence == {"found": 2}
+    assert props["hosts[new1].trees"].evidence == {"found": 2, "base_version": None}
 
 
 def test_web_and_hypervisor_keys_only_when_given():
@@ -143,9 +143,9 @@ def test_rerun_on_merged_config_proposes_nothing(store, cfg_dir, tmp_path):
     d2.mkdir()
     bootstrap(d2, merged, "op", store)
     _, cfg2 = load_live(d2)
-    before = len(store.open_proposals(doc["id"]))
+    assert len(store.open_proposals(doc["id"])) == 2
     assert write(store, cfg2, doc["id"], v, _ev(v)) == []
-    assert len(store.open_proposals(doc["id"])) == before
+    assert store.open_proposals(doc["id"]) == []  # equal now: the old ones are superseded (I3)
     # a differently ordered but equal found set is also equal
     assert write(store, cfg2, doc["id"], {"trees": list(reversed(v["trees"]))}, _ev(v)) == []
 
