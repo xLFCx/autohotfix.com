@@ -33,7 +33,7 @@ def test_fresh_store_creates_tables_and_records_migration(tmp_path):
     c = sqlite3.connect(p)
     rows = c.execute("select version, applied_at from schema_migrations").fetchall()
     c.close()
-    assert [r[0] for r in rows] == ["0001", "0002", "0003"]
+    assert [r[0] for r in rows] == ["0001", "0002", "0003", "0004"]
     assert rows[0][1]
 
 
@@ -53,7 +53,7 @@ def test_reopen_does_not_reapply(tmp_path):
     ).fetchall()
     c.close()
     assert [a[1] for a in after] == [b[0] for b in before]
-    assert [a[0] for a in after] == ["0001", "0002", "0003"]
+    assert [a[0] for a in after] == ["0001", "0002", "0003", "0004"]
 
 
 def test_wal_and_foreign_keys(store):
@@ -294,6 +294,7 @@ def test_concurrent_fresh_open_all_succeed(tmp_path):
             "0001",
             "0002",
             "0003",
+            "0004",
         ]
     finally:
         c.close()

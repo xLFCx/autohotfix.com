@@ -45,6 +45,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
+from autohotfix import _cli_discover
 from autohotfix._cli_args import (
     add_waiver_args,
     npm_pkg,
@@ -142,6 +143,7 @@ def _parser() -> argparse.ArgumentParser:
     add_explain_parser(sub, _Parser)
     add_revert_parser(sub, _Parser)  # decision 0027: a person only
     add_reboot_parser(sub, _Parser)  # decision 0049 rule 10: a person only
+    _cli_discover.add_parsers(sub, _Parser)
     return p
 
 
@@ -295,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_revert(a, _check_state)
     if a.cmd == "reboot":
         return run_reboot(a, _check_state)
+    if a.cmd in ("discover", "discovered"):
+        return _cli_discover.run(a)
     lane = _LANES[a.lane]
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")
