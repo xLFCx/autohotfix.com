@@ -110,7 +110,7 @@ def listeners(runner: Runner, svcs: tuple[ServiceFacts, ...]) -> Section:
         return fail(why)
     text = res.stdout.decode("utf-8", "replace")
     live = {s.main_pid: s.name for s in svcs if s.active == "active" and s.main_pid > 0}
-    ports: dict[str, list[int]] = {}
+    ports: dict[str, set[int]] = {}
     notes: list[str] = []
     try:
         for line in (ln for ln in text.splitlines() if ln.strip()):
@@ -119,12 +119,15 @@ def listeners(runner: Runner, svcs: tuple[ServiceFacts, ...]) -> Section:
             if not known:
                 notes.append(f"port {port}: ss showed no process")
             elif found:
-                owner = live[next(p for p in pids if p in live)]
-                ports.setdefault(owner, []).append(int(port))
+                for p in pids & set(live):
+                    ports.setdefault(live[p], set()).add(int(port))
+            elif not pids:
+                notes.append(f"port {port}: ss showed no pid")
             else:
                 notes.append(f"port {port} pid {','.join(map(str, sorted(pids)))}")
     except ProbeFailed as e:
         return fail(str(e))
+    notes = list(dict.fromkeys(notes))
     out = Listeners({u: tuple(sorted(p)) for u, p in ports.items()}, tuple(notes))
     note = ""
     if notes:

@@ -138,3 +138,37 @@ def test_show_block_count_mismatch_fails():
     )
     s = services(r)
     assert not s.ok and "1 blocks for 2 units" in s.why
+
+
+def _ss_run(svcs, ss):
+    return listeners(FakeRunner([(["ss", "-Htlnp"], None, _ok(ss))]), svcs)
+
+
+def test_dual_stack_listener_is_one_port_and_unattributed_deduped():
+    svcs = (ServiceFacts("w.service", (), None, None, 100, "active", ""),)
+    ss = (
+        'LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("n",pid=100,fd=3))\n'
+        'LISTEN 0 128 [::]:80 [::]:* users:(("n",pid=100,fd=4))\n'
+        'LISTEN 0 128 0.0.0.0:81 0.0.0.0:* users:(("n",pid=205,fd=3))\n'
+        'LISTEN 0 128 [::]:81 [::]:* users:(("n",pid=205,fd=4))\n'
+    )
+    s = _ss_run(svcs, ss)
+    assert s.data.ports == {"w.service": (80,)}
+    assert s.data.unattributed == ("port 81 pid 205",)
+
+
+def test_line_with_two_units_pids_gives_the_port_to_both():
+    svcs = (
+        ServiceFacts("a.service", (), None, None, 100, "active", ""),
+        ServiceFacts("b.service", (), None, None, 101, "active", ""),
+    )
+    ss = 'LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("n",pid=100,fd=3),("n",pid=101,fd=3))\n'
+    s = _ss_run(svcs, ss)
+    assert s.data.ports == {"a.service": (80,), "b.service": (80,)} and s.why == ""
+
+
+def test_users_field_without_pid_is_worded_as_no_pid():
+    svcs = (ServiceFacts("w.service", (), None, None, 100, "active", ""),)
+    s = _ss_run(svcs, 'LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("n",fd=3))\n')
+    assert s.data.unattributed == ("port 80: ss showed no pid",)
+    assert "pid )" not in s.why and "pid ;" not in s.why
