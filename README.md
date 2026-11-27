@@ -14,6 +14,14 @@ services left running on stale libraries, and kernel reboots.
 A host reaches the config in four steps. Only `import` logs in with a person's credential,
 and nothing is patched until a person approves the host.
 
+A new appliance first creates its state DB. `init` refuses a path where anything exists
+(a file, a symlink or a directory), and never opens it; every other command refuses a state
+DB that `init` or an import did not make:
+
+```sh
+autohotfix init --state S
+```
+
 1. **Discover** scans for SSH and never logs in or writes config:
 
    ```sh
@@ -81,9 +89,6 @@ Proxmox node:
 
 Each run removes its line again. Not covered on a real host: Ubuntu, web server vhosts
 (unit tests only), and imports into an existing config.
-
-**Known gap.** No command yet creates an empty state DB on a new appliance. Every command,
-`discover` included, refuses a state DB that has no `config_bootstrap` row.
 
 ## Configuration: apt
 

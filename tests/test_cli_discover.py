@@ -12,6 +12,7 @@ import pytest
 from autohotfix import _cli_discover, cli
 from autohotfix.localrun import FakeLocalRunner
 from autohotfix.state import discovered
+from autohotfix.state.init import init_state
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Result
 
@@ -46,8 +47,8 @@ def _connect(addr, port, timeout):
 @pytest.fixture
 def state(tmp_path):
     p = tmp_path / "state.db"
+    init_state(p, "test")  # `autohotfix init` (C1): no hand-seeded row
     s = Store(p)
-    s.ledger_append("config_bootstrap", None, {"version": 1})
     s.close()
     return p
 

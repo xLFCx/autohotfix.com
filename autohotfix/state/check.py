@@ -8,7 +8,14 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import quote
 
+from autohotfix.state.init import KIND as STATE_INIT
 from autohotfix.state.store import Store
+
+_KINDS = ("config_bootstrap", STATE_INIT)
+_NO_ROW = (
+    "has no config_bootstrap or state_init row (wrong --state? a new appliance runs "
+    "`autohotfix init --state S` first)"
+)
 
 
 def check_state(state: Path) -> str:
@@ -17,10 +24,12 @@ def check_state(state: Path) -> str:
 
     The file is first opened READ-ONLY (final review I2): opening a Store on someone else's
     file would chmod it 600, create our tables and switch it to WAL before the refusal. Only
-    a file with a `ledger` table that holds a `config_bootstrap` row is then opened as a
-    Store. Any SQLite error on the read-only probe is a refusal."""
+    a file with a `ledger` table that holds a `config_bootstrap` row (an import's v1) or a
+    `state_init` row (`autohotfix init`, final review C1) is then opened as a Store. Any
+    SQLite error on the read-only probe is a refusal. Commands that need a config (run,
+    lane) still refuse when no config version exists."""
     if not state.is_file():
-        return f"state DB {state} not found (wrong --state?)"
+        return f"state DB {state} not found (wrong --state? a new one: `autohotfix init`)"
     try:
         con = sqlite3.connect(f"file:{quote(str(state.resolve()))}?mode=ro", uri=True)
         try:
@@ -28,9 +37,7 @@ def check_state(state: Path) -> str:
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ledger'"
             ).fetchone()
             boot = has_ledger is not None and (
-                con.execute(
-                    "SELECT 1 FROM ledger WHERE kind = 'config_bootstrap' LIMIT 1"
-                ).fetchone()
+                con.execute("SELECT 1 FROM ledger WHERE kind IN (?, ?) LIMIT 1", _KINDS).fetchone()
                 is not None
             )
         finally:
@@ -38,15 +45,15 @@ def check_state(state: Path) -> str:
     except sqlite3.Error as e:
         return f"cannot read state DB {state}: {type(e).__name__}: {e}"
     if not boot:
-        return f"state DB {state} has no config_bootstrap row (wrong --state?)"
+        return f"state DB {state} {_NO_ROW}"
     try:
         store = Store(state)
         try:
-            boot = any(r.kind == "config_bootstrap" for r in store.ledger())
+            boot = any(r.kind in _KINDS for r in store.ledger())
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - cannot read it: do not run
         return f"cannot read state DB {state}: {type(e).__name__}: {e}"
     if not boot:
-        return f"state DB {state} has no config_bootstrap row (wrong --state?)"
+        return f"state DB {state} {_NO_ROW}"
     return ""

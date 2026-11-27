@@ -3,7 +3,7 @@
 """Onboarding on the lab guests, through the CLI entry points (decisions 0052-0055).
 
 - `test_onboard_lab` (``CT_VARS``): `discover` scans exactly the two lab addresses as /32s;
-  both answer SSH with a debian-13 guess. `import` logs in to the container as
+  both answer SSH with a debian-13 guess (after `init` made the state DB). `import` logs in to the container as
   ``AHF_LAB_IMPORT_USER`` with the password from ``AHF_LAB_IMPORT_PASSWORD_FILE`` (read by
   the CLI from stdin; this process never reads it) into a fresh config: v1 holds the host
   (sudo, not approved) and the user's authorized_keys holds exactly one
@@ -126,12 +126,9 @@ class _AsUser:
 
 
 def discover(state: Path, *addrs: str) -> dict[str, dict]:
-    if not state.exists():  # seeded as tests/test_cli_import does: no command creates one
-        store = Store(state)
-        try:
-            store.ledger_append("config_bootstrap", None, {"version": 1})
-        finally:
-            store.close()
+    if not state.exists():  # a new appliance's state DB (final review C1)
+        rc, out, err = cli("init", "--state", str(state), "--by", "lab-test")
+        assert rc == 0, (rc, err)
     cidrs = [x for a in addrs for x in ("--cidr", f"{a}/32")]
     rc, out, err = cli("discover", "--state", str(state), *cidrs, "--json")
     assert rc == 0, (rc, err)

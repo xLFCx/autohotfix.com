@@ -45,7 +45,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 
-from autohotfix import _cli_discover, _cli_import, _cli_inventory, _cli_proposals
+from autohotfix import _cli_discover, _cli_import, _cli_init, _cli_inventory, _cli_proposals
 from autohotfix._cli_args import (
     add_key_args,
     add_waiver_args,
@@ -145,6 +145,7 @@ def _parser() -> argparse.ArgumentParser:
     add_explain_parser(sub, _Parser)
     add_revert_parser(sub, _Parser)  # decision 0027: a person only
     add_reboot_parser(sub, _Parser)  # decision 0049 rule 10: a person only
+    _cli_init.add_parsers(sub, _Parser)  # a new appliance's state DB (C1)
     _cli_discover.add_parsers(sub, _Parser)
     _cli_import.add_parsers(sub, _Parser)
     _cli_proposals.add_parsers(sub, _Parser)
@@ -302,6 +303,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_revert(a, _check_state)
     if a.cmd == "reboot":
         return run_reboot(a, _check_state)
+    if a.cmd == "init":
+        return _cli_init.run(a)
     if a.cmd in ("discover", "discovered"):
         return _cli_discover.run(a)
     if a.cmd == "import":

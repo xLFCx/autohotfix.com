@@ -20,6 +20,7 @@ from autohotfix.discover.scan import HostKey, Probe, fingerprint
 from autohotfix.importer import LoginKey, Password
 from autohotfix.localrun import LocalCall
 from autohotfix.state import discovered
+from autohotfix.state.init import init_state
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Result
 from tests.importer.test_facts import DEB12, ETH0
@@ -96,8 +97,8 @@ class LocalFake:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     state = tmp_path / "state.db"
+    init_state(state, "test")  # `autohotfix init` (C1): no hand-seeded row
     s = Store(state)
-    s.ledger_append("config_bootstrap", None, {"version": 1})
     probe = Probe(True, True, parse(b"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n"))
     for addr, blob in HOSTS.items():
         discovered.upsert(s, addr, probe, (HostKey("ssh-ed25519", fingerprint(blob)),), None)
