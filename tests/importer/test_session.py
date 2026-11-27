@@ -227,63 +227,31 @@ def test_login_key_must_exist(kh, tmp_path):
     assert e.value.step == "login"
 
 
-def test_password_without_a_channel_is_refused_for_now(kh):
-    """The askpass channel is pending a ruling (OpenSSH closes inherited fds >= 3)."""
-    with pytest.raises(ImportRefused) as e:
-        sess.LoginSession(FakeLocalRunner([]), ADDR, "deploy", Password(bytearray(b"x")), kh)
-    assert e.value.step == "login"
+def _fifo_read(call) -> bytes:
+    """Plays ssh's askpass helper: reads the session FIFO named in the env."""
+    fd = os.open(call.env["AHF_ASKPASS_FIFO"], os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        return os.read(fd, 4096)
+    finally:
+        os.close(fd)
 
 
-# --- the password never escapes (sentinel scaffolding) ----------------------------------
+ASKPASS_ENV = {"PATH", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "DISPLAY", "AHF_ASKPASS_FIFO"}
 
 
-class PipeChannel:
-    """A TEST channel: delivers the secret on a real pipe whose fd goes in pass_fds.
-
-    It stands in for the production channel until it is ruled on; the sentinel test will be
-    run over the production channel too.
-    """
-
-    def __init__(self):
-        self.fds: list[int] = []
-        self.finished = 0
-        self.closed = False
-
-    def prepare(self, secret: bytearray):
-        r, w = os.pipe()
-        os.write(w, secret)
-        os.close(w)
-        self.fds.append(r)
-        return {"AHF_TEST_FD": str(r)}, (r,)
-
-    def finish(self):
-        self.finished += 1
-        while self.fds:
-            os.close(self.fds.pop())
-
-    def close(self):
-        self.closed = True
-
-
-def _reads_secret(got: list, result: Result):
-    def step(call):
-        assert call.pass_fds == (int(call.env["AHF_TEST_FD"]),)
-        got.append(os.read(call.pass_fds[0], 4096))
-        return result
-
-    return step
-
-
-def test_password_goes_through_the_channel_fds(kh):
-    """decision 0053 r1: the bytes reach ssh only through what the channel hands over."""
+def test_password_goes_through_session_fifo(kh):
+    """decision 0053 r1 (amended): the bytes reach ssh only through the session FIFO."""
     got: list[bytes] = []
-    ch = PipeChannel()
-    lr = FakeLocalRunner([_reads_secret(got, Result(0, b"0\n", b""))])
-    s = sess.LoginSession(
-        lr, ADDR, "deploy", Password(bytearray(SENTINEL.encode())), kh, channel=ch
-    )
+
+    def step(call):
+        got.append(_fifo_read(call))
+        return Result(0, b"0\n", b"")
+
+    lr = FakeLocalRunner([step])
+    s = sess.LoginSession(lr, ADDR, "deploy", Password(bytearray(SENTINEL.encode())), kh)
+    d = s.channel.dir
     s.run(["id", "-u"])
-    assert got == [SENTINEL.encode()] and ch.finished == 1 and ch.fds == []
+    assert got == [SENTINEL.encode() + b"\n"]
     (call,) = lr.calls
     head = [
         "ssh", "-F", "/dev/null",
@@ -291,9 +259,58 @@ def test_password_goes_through_the_channel_fds(kh):
     ]  # fmt: skip
     assert call.argv[:-1] == head + _common(kh)
     assert "BatchMode=yes" not in call.argv
-    assert set(call.env) == {"PATH", "AHF_TEST_FD"}
+    assert set(call.env) == ASKPASS_ENV and call.pass_fds == ()
+    assert call.env["SSH_ASKPASS"] == str(d / "askpass")
+    assert (call.env["SSH_ASKPASS_REQUIRE"], call.env["DISPLAY"]) == ("force", ":0")
+    assert call.env["AHF_ASKPASS_FIFO"] == str(d / "pw")
     s.close()
-    assert ch.closed
+    assert not d.exists()
+
+
+def test_session_dir_removed_after_exception(kh):
+    def boom(call):
+        raise RuntimeError("fake runner failed mid-call")
+
+    lr = FakeLocalRunner([boom])
+    s = sess.LoginSession(lr, ADDR, "deploy", Password(bytearray(b"pw")), kh)
+    d = s.channel.dir
+    with pytest.raises(RuntimeError), s:
+        s.run(["id", "-u"])
+    assert not d.exists()
+
+
+def test_bad_password_is_refused_before_any_call(kh):
+    lr = FakeLocalRunner([])
+    with pytest.raises(ImportRefused) as e:
+        sess.LoginSession(lr, ADDR, "deploy", Password(bytearray(b"a\nb")), kh)
+    assert e.value.step == "login" and not e.value.did_not_run and lr.calls == []
+
+
+def test_did_not_run_versus_policy_refusals(store, tmp_path, kh, key):
+    """A check that could not run is did_not_run (decision 0021); a refusal is policy."""
+    kinds = {}
+    for name, lr, wanted in [
+        ("rescan", FakeLocalRunner([(KEYSCAN, Result(1, b"", b""))]), FP_A),
+        ("mismatch", FakeLocalRunner([_scan(ED_B)]), FP_A),
+        ("unrecorded", FakeLocalRunner([]), FP_B),
+    ]:
+        with pytest.raises(ImportRefused) as e:
+            sess.pin_host_key(lr, store, ADDR, wanted, tmp_path / "x")
+        kinds[name] = e.value.did_not_run
+    for name, res in [
+        ("denied", Result(255, b"", f"deploy@{ADDR}: Permission denied (publickey).".encode())),
+        ("no_ssh", Result(127, b"", b"")),
+    ]:
+        lr = FakeLocalRunner([lambda c, r=res: r])
+        with pytest.raises(ImportRefused) as e:
+            sess.LoginSession(lr, ADDR, "deploy", LoginKey(key), kh).run(["id"])
+        kinds[name] = e.value.did_not_run
+    assert kinds == {
+        "rescan": True, "mismatch": False, "unrecorded": False, "denied": False, "no_ssh": True,
+    }  # fmt: skip
+
+
+# --- the password never escapes ---------------------------------------------------------
 
 
 ETH0 = b"2: eth0: <UP> mtu 1500\\    link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff\n"
@@ -311,7 +328,7 @@ def _host(sudo_rc=0, sudo_l=b"    (ALL) NOPASSWD: ALL\n", boom_on=None):
     got: list[bytes] = []
 
     def step(call):
-        got.append(os.read(call.pass_fds[0], 4096))
+        got.append(_fifo_read(call))
         argv = _remote_argv(call)
         if argv[-1] == boom_on:
             raise RuntimeError("fake runner failed mid-call")
@@ -340,13 +357,15 @@ SCENARIOS = {
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_password_never_recorded_on_any_path(kh, name):
     """decision 0053 r1, decision 0044: the sentinel password is absent from every argv,
-    env value, stdin, exception text and the credential's repr/str, on every path."""
+    env value, stdin, the launcher, every exception text and the credential's repr/str,
+    on every path; the session directory is gone after close."""
     got, step = SCENARIOS[name]()
     lr = FakeLocalRunner([step] * 8)
     cred = Password(bytearray(SENTINEL.encode()))
-    ch = PipeChannel()
     errors: list[BaseException] = []
-    s = sess.LoginSession(lr, ADDR, "deploy", cred, kh, channel=ch)
+    s = sess.LoginSession(lr, ADDR, "deploy", cred, kh)
+    d = s.channel.dir
+    launcher = s.channel.launcher.read_text()
     try:
         f = facts.read(s)
         facts.privilege(s, "deploy", f.uid)
@@ -354,12 +373,11 @@ def test_password_never_recorded_on_any_path(kh, name):
         errors.append(e)
     finally:
         s.close()
-    expect_error = name != "success"
-    assert bool(errors) == expect_error
-    assert ch.fds == [] and ch.finished == len(lr.calls) and ch.closed
+    assert bool(errors) == (name != "success")
+    assert not d.exists()
     if name != "auth_failure":
-        assert got and all(g == SENTINEL.encode() for g in got)  # it did go through the channel
-    haystack = [repr(cred), str(cred), f"{cred}", f"{cred!r}"]
+        assert got and all(g == SENTINEL.encode() + b"\n" for g in got)  # it went via the FIFO
+    haystack = [repr(cred), str(cred), f"{cred}", f"{cred!r}", launcher]
     for c in lr.calls:
         haystack += [*c.argv, repr(c.argv), repr(c.stdin), repr(c.env)]
         haystack += [str(v) for v in (c.env or {}).values()]

@@ -7,8 +7,9 @@ strict re-scan, and writes a temporary known_hosts holding only that key, before
 credential exists in a call. ``LoginSession`` is a target ``Runner``: the remote command is
 SshRunner's (``SshCommon``); the local ssh runs through the injected LocalRunner.
 
-A Password reaches ssh only through an ``AskpassChannel`` (decision 0044: never argv, env
-values other than the channel's handle, a file or an exception).
+A Password reaches ssh only through an ``AskpassChannel``, by default the session FIFO
+(``channel.FifoChannel``; decision 0053 r1 as amended, decision 0044: never argv, an env value
+other than the FIFO's path, a file's contents or an exception).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import Protocol, Self
 
 from autohotfix.discover.scan import DidNotRun, host_key_lines
 from autohotfix.importer import Credential, ImportRefused, LoginKey, Password
+from autohotfix.importer.channel import FifoChannel, check_password
 from autohotfix.localrun import CLEAN_ENV, LocalRunner
 from autohotfix.state import discovered
 from autohotfix.state.store import Store
@@ -71,7 +73,7 @@ def pin_host_key(lr: LocalRunner, store: Store, addr: str, wanted: str, tmp: Pat
     try:
         served = host_key_lines(lr, addr)
     except DidNotRun as e:
-        raise ImportRefused("host_key", f"the host key re-scan did not run: {e}") from None
+        raise ImportRefused("host_key", f"the host key re-scan did not run: {e}", True) from None
     lines = [ln for k, ln in served if k.sha256 == wanted]
     if not lines:
         raise ImportRefused(
@@ -116,17 +118,20 @@ class LoginSession(SshCommon):
             auth = ["-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey",
                     "-o", "IdentitiesOnly=yes", "-i", str(cred.path)]  # fmt: skip
         elif isinstance(cred, Password):
-            if channel is None:
-                raise ImportRefused("login", "password login is not available in this build")
+            check_password(cred.value)  # refused before any directory or call
             # No BatchMode: it would disable the askpass helper.
             auth = ["-o", "PreferredAuthentications=password", "-o", "PubkeyAuthentication=no"]
         else:
             raise TypeError("cred must be a Password or a LoginKey")
-        self.lr, self.user, self.cred, self.channel = lr, user, cred, channel
+        self.lr, self.user, self.cred = lr, user, cred
         self.known_hosts = Path(known_hosts_tmp)
         self.connect_timeout = connect_timeout
         self.max_output = max_output
         self._auth = auth
+        # Last, so a refusal above never leaves a directory behind.
+        if channel is None and isinstance(cred, Password):
+            channel = FifoChannel()
+        self.channel = channel
 
     def _ident(self) -> tuple[str, str, str, bool]:
         return self.addr, self.addr, self.user, False
@@ -184,7 +189,7 @@ class LoginSession(SshCommon):
             if isinstance(self.cred, Password) and self.channel is not None:
                 self.channel.finish()
         if r.rc == 127:
-            raise ImportRefused("login", "ssh is not installed")
+            raise ImportRefused("login", "ssh is not installed", True)
         cap = self.max_output
         over = r.overflow or len(r.stdout) > cap or len(r.stderr) > cap
         stdout, stderr = r.stdout[:cap], r.stderr[:cap]

@@ -18,9 +18,14 @@ only seen once is confirmed by the person, never trusted on first use.
 
 1. **Credential.** A password read with no echo (or `--password-stdin`), or `--login-key <file>`
    (the person's own key, read in place, never copied).
-   - A password reaches `ssh` only through an inherited pipe fd that an `SSH_ASKPASS` helper reads
-     (`SSH_ASKPASS_REQUIRE=force`).
-   - It is never in argv, the environment, a file, the ledger, a log, an exception or output.
+   - A password reaches `ssh` only through a FIFO in a private 0700 temporary directory created
+     for the session: the appliance writes the password into it just before each ssh call and
+     closes it after, and an `SSH_ASKPASS` helper (`SSH_ASKPASS_REQUIRE=force`) reads it. The
+     environment carries only the FIFO's path. The directory is removed when the session ends.
+     The password is never in argv, the environment, a file's contents, the ledger, a log, an
+     exception or output.
+   - (amended 2026-11-27, op: OpenSSH closes inherited descriptors, so an inherited pipe cannot
+     reach the helper)
 2. **Host key.** `--host-key SHA256:...` must equal a key the `discovered` row recorded for that
    address and must still be served (re-scanned at import). The import's ssh calls use a temporary
    known_hosts that holds only that key, with `StrictHostKeyChecking=yes`. A mismatch is refused

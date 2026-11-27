@@ -55,14 +55,14 @@ def _uid(runner: Runner) -> int:
     r = runner.run(["id", "-u"], timeout=30.0)
     text = r.stdout.decode("ascii", "replace").strip()
     if not _ok(r) or not text.isdigit() or not text.isascii():
-        raise ImportRefused("facts", "cannot read the user id (id -u failed)")
+        raise ImportRefused("facts", "cannot read the user id (id -u failed)", True)
     return int(text)
 
 
 def _os(runner: Runner) -> str:
     r = runner.run(["cat", "/etc/os-release"], timeout=30.0)
     if not _ok(r):
-        raise ImportRefused("facts", "cannot read /etc/os-release")
+        raise ImportRefused("facts", "cannot read /etc/os-release", True)
     fields: dict[str, str] = {}
     for line in r.stdout.decode("utf-8", "replace").splitlines():
         key, sep, value = line.partition("=")
@@ -85,7 +85,9 @@ def _os(runner: Runner) -> str:
 
 def _from_addr(runner: SessionRunner) -> str:
     r = runner.ssh_connection()
-    parts = r.stdout.decode("ascii", "replace").split() if _ok(r) else []
+    if not _ok(r):
+        raise ImportRefused("facts", "cannot read SSH_CONNECTION", True)
+    parts = r.stdout.decode("ascii", "replace").split()
     try:
         if len(parts) != 4:
             raise ValueError
@@ -104,7 +106,7 @@ def read(runner: SessionRunner) -> ImportFacts:
     try:
         macs = target_macs(runner)
     except HvFailed as e:
-        raise ImportRefused("facts", str(e)) from None
+        raise ImportRefused("facts", str(e), True) from None
     return ImportFacts(uid, os_, from_addr, macs)
 
 
@@ -116,12 +118,12 @@ def privilege(runner: Runner, user: str, uid: int) -> None:
         return
     r = runner.run(["sudo", "-n", "true"], timeout=30.0)
     if r.timed_out or r.overflow:
-        raise ImportRefused("privilege", "the sudo check did not complete")
+        raise ImportRefused("privilege", "the sudo check did not complete", True)
     if r.rc != 0:
         raise ImportRefused("privilege", f"user {user} cannot run sudo without a password")
     r = runner.run(["sudo", "-n", "-l"], timeout=30.0)
     if not _ok(r):
-        raise ImportRefused("privilege", "the sudo check did not complete")
+        raise ImportRefused("privilege", "the sudo check did not complete", True)
     lines = {ln.strip() for ln in r.stdout.decode("utf-8", "replace").splitlines()}
     if not lines & _NOPASSWD_ALL:
         raise ImportRefused("privilege", f"user {user}'s sudo rights are not NOPASSWD: ALL")

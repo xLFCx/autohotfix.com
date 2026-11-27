@@ -13,12 +13,17 @@ from pathlib import Path
 
 
 class ImportRefused(Exception):
-    """The import stops at ``step``; ``why`` is a fixed text that never holds a secret."""
+    """The import stops at ``step``; ``why`` is a fixed text that never holds a secret.
 
-    def __init__(self, step: str, why: str) -> None:
+    ``did_not_run`` is True when a check could not run (a re-scan, probe or MAC read that
+    failed: decision 0021), and False for a policy refusal (host key, OS, privilege, login).
+    """
+
+    def __init__(self, step: str, why: str, did_not_run: bool = False) -> None:
         super().__init__(f"{step}: {why}")
         self.step = step
         self.why = why
+        self.did_not_run = did_not_run
 
 
 class Password:

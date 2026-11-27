@@ -192,3 +192,52 @@ def test_privilege_check_that_did_not_complete_is_not_a_pass(res):
     with pytest.raises(ImportRefused) as e:
         facts.privilege(r, "deploy", 1000)
     assert e.value.step == "privilege" and "did not complete" in e.value.why
+
+
+def _refusal(fn) -> ImportRefused:
+    with pytest.raises(ImportRefused) as e:
+        fn()
+    return e.value
+
+
+def test_did_not_run_versus_policy_refusals():
+    """decision 0053: a probe that could not run is did_not_run; an unacceptable fact is not."""
+    sudo_true = (["sudo", "-n", "true"], None, ok(""))
+    cases = {
+        "uid_failed": lambda: facts.read(FactsRunner([(["id", "-u"], None, Result(1, b"", b""))])),
+        "os_read_failed": lambda: facts.read(
+            FactsRunner(
+                [
+                    (["id", "-u"], None, ok("0\n")),
+                    (["cat", "/etc/os-release"], None, Result(1, b"", b"")),
+                ]
+            )
+        ),
+        "conn_failed": lambda: facts.read(runner(conn=Result(1, b"", b""))),
+        "macs_failed": lambda: facts.read(runner(link=Result(1, b"", b""))),
+        "sudo_timed_out": lambda: facts.privilege(
+            FakeRunner([sudo_true, (["sudo", "-n", "-l"], None, Result(-1, b"", b"", True))]),
+            "deploy",
+            1000,
+        ),
+        "os_unsupported": lambda: facts.read(runner(osr="ID=centos\nVERSION_ID=9\n")),
+        "conn_unparseable": lambda: facts.read(runner(conn="garbage")),
+        "needs_password": lambda: facts.privilege(
+            FakeRunner([(["sudo", "-n", "true"], None, Result(1, b"", b""))]), "deploy", 1000
+        ),
+        "limited": lambda: facts.privilege(
+            FakeRunner([sudo_true, (["sudo", "-n", "-l"], None, ok("(ALL) ALL\n"))]), "deploy", 1000
+        ),
+    }
+    got = {k: _refusal(fn).did_not_run for k, fn in cases.items()}
+    assert got == {
+        "uid_failed": True,
+        "os_read_failed": True,
+        "conn_failed": True,
+        "macs_failed": True,
+        "sudo_timed_out": True,
+        "os_unsupported": False,
+        "conn_unparseable": False,
+        "needs_password": False,
+        "limited": False,
+    }
