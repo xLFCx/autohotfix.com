@@ -69,19 +69,65 @@ autohotfix init --state S
    It reads services, listeners, Python and Node.js trees under `/srv`, `/opt`, `/var/www` and
    `/home`, web servers, timers and crontabs. It proposes `trees`, `units` (pickup `restart`,
    ports by the unit's main process), `web` and `os`. With a hypervisor connection configured,
-   it also proposes `hypervisor` for the one guest that shares a MAC address with the host.
-   Connections are not proposed: add the `hypervisors` entry yourself, in a new config version.
-   Anything it could not read is a note, never a guess.
+   it also proposes `hypervisor` for the one guest that shares a MAC address with the host,
+   with `pre_risky: "snapshot"`, but only when every disk of that guest can take a snapshot.
+   When none can, nothing is proposed for it and a note says why: you add the block by hand,
+   with a backup storage or `pre_risky: "none"`. Connections are not proposed either: add the
+   `hypervisors` entry yourself, in a new config version (below). Anything it could not read
+   is a note, never a guess. `--key F` (one key for every host) works in place of `--keys-dir`.
 4. **Proposals** are approved or rejected by a person:
 
    ```sh
    autohotfix proposals list --state S --host h_1a2b3c4d
    autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 1 2 3
+   autohotfix proposals reject --state S --by alice 4
    ```
+
+   `list` shows each value (`--json` for the whole proposal and its evidence), and
+   `discovered list --state S` shows what discovery saw. `--base-version` is the config
+   version you reviewed against. `approve` exits:
+   - 0 when it wrote the new version;
+   - 2 on a refusal (unknown id, a proposal that is not open, a value that does not validate);
+   - 3 when the config is no longer at `--base-version` (the message names the current one:
+     review again);
+   - 4 when writing failed part-way (the new version file may exist: check the config dir and
+     `proposals list` before retrying);
+   - 5 when an inventory proposal was made against an older config version: run `inventory`
+     again and approve its new proposals. Any config version written after an inventory run,
+     by hand or by an approval, makes that run's open proposals stale.
+
+   Rejecting an imported host's `hosts[<id>]` proposal does not remove its key: `reject` prints
+   the steps (the `authorized_keys` line commented `autohotfix-<id>`, the key files in `K`, the
+   host's line in the known_hosts file).
+
+**Writing the next config version by hand.** Two things are never proposed: a hypervisor
+connection (`hypervisors`) and approving a host (`hosts[<id>].approved: true`, without which
+nothing is patched). Write them in a new version; never edit an existing one:
+
+1. Find the current version N: the highest `C/v<N>.json` (`approve` prints it).
+2. Copy it without replacing anything, readable only by you (every command refuses a config
+   file that group or others can read):
+
+   ```sh
+   umask 077 && cp -n C/v2.json C/v3.json
+   ```
+
+3. In the copy, set `"version"` to N+1 (it must match the file name), `"approved_by"` to who
+   you are and `"approved_at"` to the current UTC time, e.g. `"2026-11-27T10:00:00Z"`.
+4. For Proxmox, add the connection to the top-level `hypervisors` list (`id`, `kind`,
+   `url`, `token_id`, and the certificate's SHA-256 as `tls_fingerprint`), and put its token
+   secret in `D/proxmox-<id>.token` (see [`--secrets-dir`](#--secrets-dir)).
+5. Once you have reviewed the host's proposals, set `"approved": true` on it in `hosts`.
+
+[`docs/examples/config-next-version.json`](docs/examples/config-next-version.json) is a
+complete example, version 2 after an import: one connection, one approved host (a test loads
+it through the real loader). The newest version always wins and is never skipped: if it does
+not load, every command refuses with the file and the problem, so fix it or move it away.
+Then run `inventory` again, since its earlier proposals are now stale.
 
 **Lab coverage.** The opt-in lab suite (`tests/lab/test_onboard_lab.py`) runs on a real
 Proxmox node:
-- discover of two /32s;
+- `init`, then discover of two /32s;
 - a password import of an LXC container as a sudo user, into a fresh config;
 - inventory proposing its pip and npm trees, a unit with its port, and the guest match;
 - approving every proposal;

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "version": 2,
+  "approved_by": "alice",
+  "approved_at": "2026-11-27T10:00:00Z",
+  "hypervisors": [
+    {
+      "id": "lab",
+      "kind": "proxmox",
+      "url": "https://pve1.example:8006",
+      "token_id": "autohotfix@pve!nets",
+      "tls_fingerprint": "abababababababababababababababababababababababababababababababab"
+    }
+  ],
+  "hosts": [
+    {
+      "id": "h_1a2b3c4d",
+      "addr": "192.0.2.10",
+      "ssh_user": "admin",
+      "sudo": true,
+      "os": "debian-12",
+      "approved": true,
+      "low_risk_during_watch": true,
+      "windows": {"deploy": [["01:00", "05:00"]], "reboot": [["03:00", "04:30"]], "tz": "UTC"}
+    }
+  ]
+}
