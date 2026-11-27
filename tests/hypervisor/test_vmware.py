@@ -411,3 +411,31 @@ def test_vmware_list_fault_is_hvfailed():
     b = VmwareBackend(lambda: VimSession(f, "ahf@vsphere.local", "pw-1"), conn_id="esx1")
     with pytest.raises(HvFailed, match="no access"):
         b.list_guests()
+
+
+def test_vmware_list_vm_with_propsets_lacking_val_is_kept():
+    uuid2 = "4210c0de-0000-4000-8000-000000000043"
+    odd = (
+        f'<objects><obj type="VirtualMachine">42</obj>'
+        f"<propSet><name>config.instanceUuid</name><val>{UUID}</val></propSet>"
+        "<propSet><name>guest.net</name></propSet>"
+        "<propSet><name>name</name><val>odd</val></propSet></objects>"
+    )
+    b, _ = list_be(odd, vm_obj("43", uuid2, "db1", ["00:50:56:AB:CD:02"], []))
+    odd_vm, db = b.list_guests()
+    assert odd_vm.macs == frozenset() and odd_vm.agent_ips == frozenset() and odd_vm.name == "odd"
+    assert db.macs == {"00:50:56:ab:cd:02"}
+
+
+def test_vmware_list_every_vm_skipped_is_a_failure():
+    b, _ = list_be(vm_obj("44", None, "a", [], []), vm_obj("45", None, "b", [], []))
+    with pytest.raises(HvFailed, match="every guest's details failed to read"):
+        b.list_guests()
+
+
+def test_vmware_list_envelope_declares_the_xsi_type_prefix():
+    b, f = list_be(vm_obj("42", UUID, "web1", [], []))
+    b.list_guests()
+    body = f.calls[2]["body"].decode()
+    assert 'xsi:type="vim25:TraversalSpec"' in body
+    assert 'xmlns:vim25="urn:vim25"' in body

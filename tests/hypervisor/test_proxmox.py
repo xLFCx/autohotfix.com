@@ -693,6 +693,28 @@ def test_proxmox_list_skips_rows_it_cannot_path_safely():
         {"vmid": True, "node": "pve1", "type": "qemu", "name": "b", "status": "running"},
         {"vmid": 104, "node": "pve1", "type": "storage", "name": "s", "status": "running"},
     ]
-    r = list_routes({("GET", RES): bad})
+    good = list_routes()[("GET", RES)][:1]
+    r = list_routes({("GET", RES): bad + good})
     got = ProxmoxBackend(FakeApi(r)).list_guests()
-    assert tuple(got) == () and len(got.skipped) == 3
+    assert [x.name for x in got] == ["web1"] and len(got.skipped) == 3
+
+
+def test_proxmox_zero_mac_dropped_and_name_cleaned():
+    cfg = {**QEMU_CFG, "net1": "virtio=00:00:00:00:00:00,bridge=vmbr0"}
+    rows = [{"vmid": 101, "node": "pve1", "type": "qemu", "name": "w\x1b[0m" + "n" * 100,
+             "status": "running"}]  # fmt: skip
+    r = list_routes({("GET", RES): rows, ("GET", f"{B}/qemu/101/config"): cfg})
+    (g,) = ProxmoxBackend(FakeApi(r)).list_guests()
+    assert g.macs == {MAC} and len(g.name) == 64 and "\x1b" not in g.name
+
+
+def test_proxmox_every_guest_skipped_is_a_failure_not_an_empty_list():
+    r = list_routes(
+        {
+            ("GET", f"{B}/qemu/101/config"): HvFailed("HTTP 500"),
+            ("GET", f"{B}/lxc/102/config"): HvFailed("HTTP 500"),
+        }
+    )
+    with pytest.raises(HvFailed, match="every guest's details failed to read"):
+        ProxmoxBackend(FakeApi(r)).list_guests()
+    assert tuple(ProxmoxBackend(FakeApi(list_routes({("GET", RES): []}))).list_guests()) == ()

@@ -64,3 +64,32 @@ def test_list_guests_tls_mismatch_sends_nothing():
     with pytest.raises(HvFailed, match="does not match the pinned fingerprint"):
         be.list_guests()
     assert c.requests == []
+
+
+# --- fix round 1 -------------------------------------------------------------------------------
+
+
+def test_clean_ips_keeps_only_ip_addresses():
+    from autohotfix.hypervisor.listing import clean_ips
+
+    got = clean_ips(["web1.example", "garbage", "192.0.2.10", "2001:DB8::1%eth0", " ", ""])
+    assert got == {"192.0.2.10", "2001:db8::1"}
+    guest = g("web1", 101, [], clean_ips(["web1.example"]))
+    assert match("web1.example", frozenset(), (guest,)).why == "no guest matched"
+
+
+def test_zero_mac_is_never_evidence():
+    zero = "00:00:00:00:00:00"
+    guests = (g("a", 101, [zero]), g("b", 102, [zero]))
+    assert match("192.0.2.10", frozenset({zero, "000000000000"}), guests).why == "no guest matched"
+
+
+def test_names_are_cleaned_and_capped():
+    from autohotfix.hypervisor.listing import clean_name
+
+    nasty = "web\x1b[31m" + "x" * 200 + "\x7f"
+    out = clean_name(nasty)
+    assert len(out) == 64 and not any(ord(c) < 0x20 or ord(c) == 0x7F for c in out)
+    guests = (g(clean_name(nasty), 101, [M1]), g("db1", 102, [M1]))
+    why = match("192.0.2.10", frozenset({M1}), guests).why
+    assert "\x1b" not in why and len(why) < 200

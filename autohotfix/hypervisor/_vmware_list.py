@@ -11,7 +11,14 @@ import re
 import xml.etree.ElementTree as ET
 
 from autohotfix.hypervisor.base import HvFailed
-from autohotfix.hypervisor.listing import GuestList, GuestListing, clean_ips, clean_macs
+from autohotfix.hypervisor.listing import (
+    GuestList,
+    GuestListing,
+    all_skipped,
+    clean_ips,
+    clean_macs,
+    clean_name,
+)
 from autohotfix.hypervisor.vmware_soap import VimSession, kid, kids, moref, text
 
 PATHS = [
@@ -26,7 +33,11 @@ MAX_PAGES = 1000
 
 
 def _walk() -> list[dict]:
-    """Folders recurse into folders and into each Datacenter's vmFolder."""
+    """Folders recurse into folders and into each Datacenter's vmFolder.
+
+    A VM that lives only inside a vApp is not reached by this traversal. That is fail-safe: it is
+    simply absent, so a host on it reads "no guest matched", never a wrong match.
+    """
     folder, dc = "ahfFolderTS", "ahfDatacenterTS"
     return [
         {"xsi_type": "TraversalSpec", "name": folder, "type": "Folder", "path": "childEntity",
@@ -37,7 +48,9 @@ def _walk() -> list[dict]:
 
 
 def _vm(conn_id: str, objects: ET.Element) -> GuestListing:
-    props = {text(p, "name"): kid(p, "val") for p in kids(objects, "propSet")}
+    props = {
+        text(p, "name"): v for p in kids(objects, "propSet") if (v := kid(p, "val")) is not None
+    }
 
     def val(path: str) -> str:
         el = props.get(path)
@@ -45,14 +58,14 @@ def _vm(conn_id: str, objects: ET.Element) -> GuestListing:
 
     uuid = val("config.instanceUuid").lower()
     if not _UUID.fullmatch(uuid):
-        raise HvFailed(f"no instanceUuid (named {val('name') or '?'})")
+        raise HvFailed(f"no instanceUuid (named {clean_name(val('name')) or '?'})")
     macs = [text(d, "macAddress") for d in props.get("config.hardware.device", ())]
     ips = [(i.text or "") for nic in props.get("guest.net", ()) for i in kids(nic, "ipAddress")]
     return GuestListing(
         "vmware",
         conn_id,
         {"vm": uuid},
-        val("name") or uuid,
+        clean_name(val("name") or uuid),
         clean_macs([m.strip() for m in macs if m]),
         clean_ips(ips),
         val("runtime.powerState") == "poweredOn",
@@ -96,4 +109,5 @@ def list_guests(session_factory, conn_id: str) -> GuestList:
             reply = s.call("ContinueRetrievePropertiesEx", s.property_collector, token=token)
         else:
             raise HvFailed("vmware returned too many result pages")
+    all_skipped(guests, skipped)
     return GuestList(guests, tuple(skipped))

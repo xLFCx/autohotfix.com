@@ -484,3 +484,9 @@ def test_hyperv_list_failure_is_hvfailed():
     b, _ = be(list_vms=[{"ok": True, "vms": "nope"}])
     with pytest.raises(HvFailed):
         b.list_guests()
+
+
+def test_hyperv_list_every_vm_skipped_is_a_failure():
+    b, _ = be(list_vms=[{"ok": True, "vms": [{"id": "x", "name": "a"}, {"id": "y"}]}])
+    with pytest.raises(HvFailed, match="every guest's details failed to read"):
+        b.list_guests()

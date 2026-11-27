@@ -6,9 +6,12 @@ Listing is read-only. A match needs evidence a person can check: a MAC both side
 guest-agent IP equal to the host's address. A name is never evidence.
 """
 
+import ipaddress
+import re
 from dataclasses import dataclass
 
 from autohotfix.config.addr import canonical
+from autohotfix.hypervisor.base import HvFailed
 from autohotfix.hypervisor.plan import norm_mac
 
 
@@ -40,34 +43,57 @@ class Match:
     why: str
 
 
+_ZERO = "00:00:00:00:00:00"
+_CTRL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def clean_name(name: object, limit: int = 64) -> str:
+    """A hypervisor-supplied name made safe to show: no control characters, at most `limit`."""
+    return _CTRL.sub("", str(name))[:limit]
+
+
 def clean_macs(macs: object) -> frozenset[str]:
     """Normalised MACs; anything unreadable and the all-zero placeholder are dropped."""
-    out = (
-        {norm_mac(m) for m in macs if isinstance(m, str)}
-        if isinstance(macs, (list, set, frozenset, tuple))
-        else set()
-    )
-    return frozenset(m for m in out if m and m != "00:00:00:00:00:00")
+    seq = macs if isinstance(macs, (list, set, frozenset, tuple)) else ()
+    out = {norm_mac(m) for m in seq if isinstance(m, str)}
+    return frozenset(m for m in out if m and m != _ZERO)
 
 
 def clean_ips(ips: object) -> frozenset[str]:
-    seen = ips if isinstance(ips, (list, set, frozenset, tuple)) else ()
-    return frozenset(canonical(i.strip()) for i in seen if isinstance(i, str) and i.strip())
+    """Canonical text of every value that parses as an IP address (a %scope suffix is dropped)."""
+    out = set()
+    for i in ips if isinstance(ips, (list, set, frozenset, tuple)) else ():
+        if not isinstance(i, str):
+            continue
+        try:
+            ipaddress.ip_address(i.strip().split("%")[0])
+        except ValueError:
+            continue
+        out.add(canonical(i.strip().split("%")[0]))
+    return frozenset(out)
+
+
+def all_skipped(guests: list, skipped: list) -> None:
+    """Rows were seen and every one failed: that is a failed read, never "no guests"."""
+    if skipped and not guests:
+        raise HvFailed("every guest's details failed to read")
 
 
 def match(addr: str, host_macs: frozenset[str], guests: tuple[GuestListing, ...]) -> Match:
     """Exactly one guest sharing a MAC with the host or reporting its address, else no guest."""
-    mine = {m for m in map(norm_mac, host_macs) if m}
+    mine = clean_macs(host_macs)
     ip = canonical(addr)
     hits: list[tuple[GuestListing, str]] = []
     for g in guests:
-        common = sorted(mine & {m for m in map(norm_mac, g.macs) if m})
+        common = sorted(mine & clean_macs(g.macs))
         if common:
             hits.append((g, f"mac {common[0]}"))
-        elif ip in {canonical(i) for i in g.agent_ips}:
+        elif ip in clean_ips(g.agent_ips):
             hits.append((g, f"agent ip {ip}"))
     if len(hits) == 1:
         return Match(hits[0][0], hits[0][1])
     if not hits:
         return Match(None, "no guest matched")
-    return Match(None, "several guests match: " + ", ".join(sorted(g.name for g, _ in hits)))
+    return Match(
+        None, "several guests match: " + ", ".join(sorted(clean_name(g.name) for g, _ in hits))
+    )

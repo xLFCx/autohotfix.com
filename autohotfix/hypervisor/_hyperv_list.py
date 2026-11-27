@@ -6,7 +6,14 @@ import re
 
 from autohotfix.hypervisor.base import HvFailed
 from autohotfix.hypervisor.hyperv_runner import PsRunner
-from autohotfix.hypervisor.listing import GuestList, GuestListing, clean_ips, clean_macs
+from autohotfix.hypervisor.listing import (
+    GuestList,
+    GuestListing,
+    all_skipped,
+    clean_ips,
+    clean_macs,
+    clean_name,
+)
 
 READ_S = 120
 _GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -29,7 +36,7 @@ def list_guests(runner: PsRunner, conn_id: str) -> GuestList:
     for row in rows:
         row = row if isinstance(row, dict) else {}
         vm = str(row.get("id", "")).strip().lower()
-        name = row.get("name") if isinstance(row.get("name"), str) else ""
+        name = clean_name(row.get("name")) if isinstance(row.get("name"), str) else ""
         if not _GUID.fullmatch(vm):
             skipped.append(f"vm {name or '?'}: unreadable VMId")
             continue
@@ -44,4 +51,5 @@ def list_guests(runner: PsRunner, conn_id: str) -> GuestList:
                 row.get("state") == "Running",
             )
         )
+    all_skipped(guests, skipped)
     return GuestList(guests, tuple(skipped))

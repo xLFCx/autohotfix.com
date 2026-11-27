@@ -5,7 +5,14 @@
 from autohotfix.hypervisor import _proxmox_names as names
 from autohotfix.hypervisor._proxmox_disks import parse_macs
 from autohotfix.hypervisor.base import HvFailed
-from autohotfix.hypervisor.listing import GuestList, GuestListing, clean_ips
+from autohotfix.hypervisor.listing import (
+    GuestList,
+    GuestListing,
+    all_skipped,
+    clean_ips,
+    clean_macs,
+    clean_name,
+)
 from autohotfix.hypervisor.proxmox_api import PveApi, pve_path
 
 _TYPES = ("qemu", "lxc")
@@ -77,10 +84,11 @@ def list_guests(api: PveApi, conn_id: str) -> GuestList:
                 "proxmox",
                 conn_id,
                 {"vmid": vmid, "node": node, "guest_type": gtype},
-                str(name),
-                parse_macs(cfg),
+                clean_name(name),
+                clean_macs(parse_macs(cfg)),
                 _agent_ips(api, node, vmid, gtype, cfg),
                 row.get("status") == "running",
             )
         )
+    all_skipped(guests, skipped)
     return GuestList(guests, tuple(skipped))
