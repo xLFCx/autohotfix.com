@@ -4,7 +4,10 @@
 
 Read-only: the host's MACs (`ip -o link`, the same probe the safety net's identity proof
 uses), every connection's `list_guests`, and for exactly one matching guest its `guest()`
-facts, to decide `pre_risky`. Every failure is a note and proposes nothing here; it never
+facts, to decide `pre_risky`. The block is proposed only when a snapshot is possible (or the
+operator's own block for the same guest is kept); otherwise nothing is proposed and a note
+says the person chooses a backup storage or `none` by hand (0055 r2, amended 2026-11-27).
+Every failure is a note and proposes nothing here; it never
 blocks the rest of the inventory (0055 r4). A listing that is incomplete (a connection that
 failed, a guest that could not be read) cannot prove "exactly one", so nothing is proposed.
 """
@@ -102,8 +105,12 @@ def propose(
                   "backup_storage": host.hypervisor.backup_storage}  # fmt: skip
     else:
         why = _pre_risky(backends[g.conn], model, macs, host.id)
-        value |= {"pre_risky": "none" if why else "snapshot", "backup_storage": None}
-        if why:
-            ev["pre_risky"] = f"snapshot not possible: {why}; choose a backup storage"
+        if why:  # 0055 r2 as amended 2026-11-27: approving a match never turns the net off
+            note = (f"hypervisor: guest {clean_name(g.name)} matched ({m.why}), but no "
+                    f"snapshot is possible: {why}; nothing proposed: add the hypervisor block "
+                    'by hand with a backup storage or pre_risky "none"')  # fmt: skip
+            out.notes = [note]
+            return out
+        value |= {"pre_risky": "snapshot", "backup_storage": None}
     out.value, out.evidence = value, ev
     return out

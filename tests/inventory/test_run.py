@@ -220,14 +220,34 @@ def test_hypervisor_match_proposes_proxmox_fields(tmp_path, store):
     assert [h.vmid for h in hv.read] == [101]
 
 
-def test_snapshot_not_possible_proposes_none(tmp_path, store):
+def test_snapshot_not_possible_proposes_nothing_and_says_why(tmp_path, store):
+    """decision 0055 r2 as amended 2026-11-27 (final review I4): with no snapshot possible,
+    approving a guest match must not set pre_risky "none" (no net) behind the person's back:
+    nothing is proposed for hypervisor, and the note names the guest, the reason and the
+    person's choice. The other proposals are kept."""
     cfg = config(tmp_path, store)
-    inventory_host(store, cfg, cfg.hosts[0], HostFake(), {"lab": FakeHv(snapshot_ok=False)})
-    p = _props(store)["hypervisor"]
-    assert p.value["pre_risky"] == "none" and p.value["backup_storage"] is None
-    assert p.evidence["pre_risky"] == (
-        "snapshot not possible: storage local-lvm cannot snapshot; choose a backup storage"
+    res = inventory_host(store, cfg, cfg.hosts[0], HostFake(), {"lab": FakeHv(snapshot_ok=False)})
+    props = _props(store)
+    assert "hypervisor" not in props and "units" in props
+    assert (
+        res.outcome == "passed"
+        and (
+            f"hypervisor: guest guest101 matched (mac {MAC}), but no snapshot is possible: "
+            "storage local-lvm cannot snapshot; nothing proposed: add the hypervisor block by "
+            'hand with a backup storage or pre_risky "none"'
+        )
+        in res.notes
     )
+
+
+def test_no_snapshot_keeps_the_operators_own_block_for_the_same_guest(tmp_path, store):
+    """The operator already chose the net for this guest by hand: nothing to propose."""
+    hv = {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1", "guest_type": "qemu",
+          "pre_risky": "backup", "backup_storage": "local"}  # fmt: skip
+    cfg = config(tmp_path, store, {**HOST, "hypervisor": hv})
+    res = inventory_host(store, cfg, cfg.hosts[0], HostFake(), {"lab": FakeHv(snapshot_ok=False)})
+    assert "hypervisor" not in _props(store)
+    assert not any("no snapshot is possible" in n for n in res.notes)
 
 
 def test_several_guests_match_propose_nothing(tmp_path, store):
