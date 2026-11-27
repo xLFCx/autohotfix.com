@@ -126,7 +126,7 @@ class R:
                 str(self.env.cfg), "--host", "web1"]  # fmt: skip
         if action == "apply":
             base += ["--secrets-dir", str(self.env.tmp / "secrets"), "--known-hosts",
-                     str(self.env.tmp / "kh"), "--key", str(self.env.keys / "web1")]  # fmt: skip
+                     str(self.env.tmp / "kh"), "--key", str(self.env.keys / "host-web1.key")]  # fmt: skip
         code = cli.main([*base, *args])
         out, err = capsys.readouterr()
         return code, out, err

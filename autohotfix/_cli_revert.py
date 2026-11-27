@@ -44,7 +44,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from autohotfix._cli_args import one_line
+from autohotfix._cli_args import add_key_args, one_line
 from autohotfix._cli_controls import host_id
 from autohotfix._cli_revert_proof import Refused, reprove
 from autohotfix.config import ConfigError, load_live
@@ -86,7 +86,7 @@ def add_revert_parser(sub, parser_class) -> None:
         if name == "apply":
             p.add_argument("--secrets-dir", required=True, type=Path)
             p.add_argument("--known-hosts", required=True, type=Path)
-            p.add_argument("--key", required=True, type=Path, help="the host's SSH key")
+            add_key_args(p)  # --key | --keys-dir (decision 0053 r5)
             p.add_argument("--confirm", required=True, help="the snapshot name, exactly")
             p.add_argument("--by", required=True, type=one_line, help="who (0011)")
             p.add_argument("--reason", required=True, type=one_line, help="why (0011)")

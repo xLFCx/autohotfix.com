@@ -176,6 +176,10 @@ autohotfix reboot --config-dir C --state S --keys-dir K --known-hosts F --secret
   --host web1 --by alice --reason "kernel security fix"
 ```
 
+`run`, `lane`, `reboot` and `revert apply` take either `--key F` (one key for every host)
+or `--keys-dir K`, where each host's key is `K/host-<id>.key` (the keys `import` makes). A
+host with no key file there is did-not-run.
+
 It runs the same checks for that one host, outside of the group queue (but not while
 another member of its group is held or being rebooted), and also works for hosts
 with `reboot: "ask"` (`"never"` is refused). Outside the reboot window it refuses unless

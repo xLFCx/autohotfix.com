@@ -47,6 +47,7 @@ from pathlib import Path
 
 from autohotfix import _cli_discover
 from autohotfix._cli_args import (
+    add_key_args,
     add_waiver_args,
     npm_pkg,
     pip_pkg,
@@ -77,6 +78,7 @@ from autohotfix.state.check import check_state as _check_state
 from autohotfix.state.holds import RELEASE, open_holds
 from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.store import Store
+from autohotfix.target.keys import key_for
 from autohotfix.target.runner import Runner, SshRunner
 
 _EXIT = {"passed": 0, "failed": 1, "did_not_run": 2}
@@ -123,7 +125,7 @@ def _parser() -> argparse.ArgumentParser:
         lp.add_argument("--tree", required=True)
         pkg = pip_pkg if name == "pip" else npm_pkg
         lp.add_argument("--pkg", required=True, action="append", type=pkg)
-        lp.add_argument("--key", required=True, type=Path)
+        add_key_args(lp)  # --key | --keys-dir (decision 0053 r5)
         lp.add_argument("--known-hosts", required=True, type=Path)
         lp.add_argument("--plan-only", action="store_true")
         lp.add_argument("--tag", default=None, type=tag_arg)
@@ -187,7 +189,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
     waivers, rec = waivers_of(a)
     cap = _FETCH_CAP.get(lane.kind)
     try:
-        runner = _make_runner(host, a.key, a.known_hosts)
+        runner = _make_runner(host, key_for(host, a.key, a.keys_dir), a.known_hosts)
         fetcher = _make_fetcher() if cap is None else _make_fetcher(cap)
         if a.plan_only:
             min_age = cfg.global_.min_release_age_h

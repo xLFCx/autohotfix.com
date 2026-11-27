@@ -258,7 +258,7 @@ def test_apt_batch_rollback_risky_window_and_stale_restart(tmp_path):
         finally:
             store.close()
         keys.mkdir(mode=0o700)
-        copy_key_0600(os.environ["AHF_LAB_KEY"], keys / HOST)
+        copy_key_0600(os.environ["AHF_LAB_KEY"], keys / f"host-{HOST}.key")
 
         # The guard: the plan the run will compute offers ONLY the example packages.
         plan = apt_plan(r, next(h for h in load_live(cfg)[1].hosts if h.id == HOST))

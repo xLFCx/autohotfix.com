@@ -112,7 +112,7 @@ def _config(root: Path, now: datetime, *, covering: bool) -> tuple[Path, Path, P
     finally:
         store.close()
     keys.mkdir(mode=0o700)
-    copy_key_0600(os.environ["AHF_LAB_KEY"], keys / "lab")
+    copy_key_0600(os.environ["AHF_LAB_KEY"], keys / "host-lab.key")
     return cfg, db, keys
 
 

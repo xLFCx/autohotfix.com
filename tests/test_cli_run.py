@@ -118,3 +118,74 @@ def test_secrets_dir_reaches_the_run_context(tmp_path):
     a = p.parse_args([*base, "--secrets-dir", str(tmp_path)])
     assert _cli_run._ctx(a).secrets_dir == tmp_path
     assert _cli_run._ctx(p.parse_args(base)).secrets_dir is None
+
+
+# ---- --key | --keys-dir (decision 0053 r5) ----
+
+
+def test_run_keys_dir_resolves_per_host(env, capsys):
+    """decision 0053 r5: `--keys-dir K` gives each host its own `K/host-<id>.key`."""
+    _simple(env)
+    assert cli.main(_argv(env)) == 0
+    assert env.keys_used == [env.keys / "host-web1.key"]
+
+
+def test_run_with_one_key_uses_it_for_every_host(env, capsys, tmp_path):
+    _simple(env)
+    key = tmp_path / "one.key"
+    key.write_text("k")
+    key.chmod(0o600)
+    argv = [a if a != str(env.keys) else str(key) for a in _argv(env)]
+    argv[argv.index("--keys-dir")] = "--key"
+    assert cli.main(argv) == 0
+    assert env.keys_used == [key]
+
+
+def test_run_key_and_keys_dir_together_is_usage_error(env, capsys):
+    with pytest.raises(SystemExit) as ex:
+        cli.main([*_argv(env), "--key", str(env.keys / "host-web1.key")])
+    assert ex.value.code == 2 and "not allowed with" in capsys.readouterr().err
+    assert env.made == []
+
+
+def test_run_without_key_or_keys_dir_is_usage_error(env, capsys):
+    argv = _argv(env)
+    i = argv.index("--keys-dir")
+    with pytest.raises(SystemExit) as ex:
+        cli.main(argv[:i] + argv[i + 2 :])
+    assert ex.value.code == 2 and "--key" in capsys.readouterr().err
+
+
+def test_missing_host_key_file_is_did_not_run(env, capsys):
+    """decision 0021: no key for the host: nothing is sent to it, the row is did_not_run."""
+    _simple(env)
+    (env.keys / "host-web1.key").unlink()
+    assert cli.main(_argv(env)) == 2
+    (row,) = _out(capsys)["rows"]
+    assert row["status"] == "did_not_run" and env.made == []
+    assert row["why"] == f"no key for host web1 in {env.keys}"
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        ["lane", "pip", "--config-dir", "c", "--state", "s", "--host", "web1", "--tree", "/t",
+         "--pkg", "x==1", "--known-hosts", "f"],
+        ["reboot", "--config-dir", "c", "--state", "s", "--known-hosts", "f", "--host", "web1",
+         "--by", "op", "--reason", "r"],
+        ["revert", "apply", "--state", "s", "--config-dir", "c", "--host", "web1", "--snapshot",
+         "s1", "--secrets-dir", "d", "--known-hosts", "f", "--confirm", "s1", "--by", "op",
+         "--reason", "r"],
+    ],
+)  # fmt: skip
+def test_engine_commands_take_key_or_keys_dir(base, capsys):
+    """decision 0053 r5: lane, reboot and revert take `--key` or `--keys-dir`, exactly one."""
+    p = cli._parser()
+    a = p.parse_args([*base, "--keys-dir", "k"])
+    assert (str(a.keys_dir), a.key) == ("k", None)
+    a = p.parse_args([*base, "--key", "k1"])
+    assert (str(a.key), a.keys_dir) == ("k1", None)
+    for extra in ([], ["--key", "k1", "--keys-dir", "k"]):
+        with pytest.raises(SystemExit) as ex:
+            p.parse_args([*base, *extra])
+        assert ex.value.code == 2

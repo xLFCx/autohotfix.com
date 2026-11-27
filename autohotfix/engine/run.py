@@ -78,7 +78,7 @@ def _probe(runner, unit):
 class RunCtx:
     config_dir: Path
     state: Path
-    keys_dir: Path
+    keys_dir: Path | None  # per-host keys <keys_dir>/host-<id>.key (target.keys.key_for)
     known_hosts: Path
     make_runner: Callable[[Host, Path, Path], Runner]
     fetchers: Mapping[str, Fetcher]  # per lane kind: npm needs the packument cap
@@ -96,6 +96,7 @@ class RunCtx:
     prune: PruneFns = field(default_factory=PruneFns)  # old rollback copies (_run_prune.py)
     secrets_dir: Path | None = None  # hypervisor secrets (0050); None: risky nets needs_you
     lock_timeout_s: float = 60.0
+    key: Path | None = None  # one key for every host, instead of keys_dir (decision 0053 r5)
 
 
 @dataclass(frozen=True)

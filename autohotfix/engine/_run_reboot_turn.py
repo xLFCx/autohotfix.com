@@ -60,6 +60,8 @@ from autohotfix.state.holds import IN_FLIGHT, open_holds
 from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.store import Store
+from autohotfix.target.keys import key_for
+from autohotfix.target.runner import TargetUnreachable
 
 KINDS = {"reboot": "change_reboot", "restart_ct": "change_restart_ct"}
 CLOSED = "the reboot window closed before this reboot (decision 0029)"
@@ -96,7 +98,10 @@ def host_turn(ctx, cfg: Config, host: Host, store: Store, st: RunState, need_of,
     Never raises."""
     if st.stop is not None:
         return _not(host.id, *st.stop)
-    key = Path(ctx.keys_dir) / host.id
+    try:
+        key = key_for(host, ctx.key, ctx.keys_dir)
+    except TargetUnreachable as e:  # no key: nothing is sent (decision 0021)
+        return _not(host.id, "did_not_run", e.stderr)
     if bad := key_problem(key):
         return _not(host.id, "did_not_run", f"key file {key}: {bad} (decision 0044)")
     with ExitStack() as stack:

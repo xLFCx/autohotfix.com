@@ -37,6 +37,8 @@ from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.seen import mark_seen, seen_keys
 from autohotfix.state.store import Store
+from autohotfix.target.keys import key_for
+from autohotfix.target.runner import TargetUnreachable
 
 
 def _exc(e: BaseException) -> str:
@@ -66,7 +68,10 @@ def key_problem(path: Path) -> str:
 def run_host(ctx, cfg: Config, host: Host, store: Store, st: RunState) -> list[RowPlan]:
     if st.stop is not None:
         return [host_row(host.id, *st.stop)]
-    key = Path(ctx.keys_dir) / host.id
+    try:
+        key = key_for(host, ctx.key, ctx.keys_dir)
+    except TargetUnreachable as e:  # no key: nothing is sent (decision 0021)
+        return [host_row(host.id, "did_not_run", e.stderr)]
     if bad := key_problem(key):
         return [host_row(host.id, "did_not_run", f"key file {key}: {bad} (decision 0044)")]
     with ExitStack() as stack:

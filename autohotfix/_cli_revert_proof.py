@@ -20,6 +20,7 @@ from autohotfix.config.model import Config, Host
 from autohotfix.hypervisor.base import GuestMismatch, HvFailed
 from autohotfix.hypervisor.plan import identity_problem
 from autohotfix.hypervisor.secret import SecretProblem
+from autohotfix.target.keys import key_for
 from autohotfix.target.runner import TargetUnreachable
 
 
@@ -55,7 +56,9 @@ def reprove(a: argparse.Namespace, cfg: Config, host: Host, net, make_runner):
     """(hv, backend, target_check) once the guest is re-proven (ruling K), else Refused."""
     hv, backend, guest = _guest(a, cfg, host, net)
     try:
-        runner = make_runner(host, a.key, a.known_hosts)
+        runner = make_runner(host, key_for(host, a.key, a.keys_dir), a.known_hosts)
+    except TargetUnreachable as e:  # e.g. no key for the host: nothing was sent
+        return hv, backend, _unreachable(host, e.stderr[:200], a.target_unreachable)
     except Exception as e:  # noqa: BLE001 - no runner: the target cannot be asked
         return hv, backend, _unreachable(host, type(e).__name__, a.target_unreachable)
     try:

@@ -177,10 +177,11 @@ class Env:
         bootstrap(self.cfg, doc, "op", s)
         s.close()
         for h in doc["hosts"]:
-            k = self.keys / h["id"]
+            k = self.keys / f"host-{h['id']}.key"
             k.write_text("k")
             k.chmod(0o600)
         self.made: list[str] = []
+        self.keys_used: list[Path] = []
         self.changes: list[tuple] = []
         self.outcomes: dict[str, tuple[str, bool]] = {}  # name -> (outcome, all_checks_ran)
         self.lane = FakeLane({})
@@ -205,6 +206,7 @@ class Env:
 
     def _runner(self, host, key, kh):
         self.made.append(host.id)
+        self.keys_used.append(key)
         return R(host.id)
 
     def _change(self, lane, runner, cfg, host, tree, row, fetcher, now, waivers, tag, **kw):
@@ -370,7 +372,7 @@ def test_open_hold_is_seen_inside_the_lock(mk):
 def test_key_file_with_wrong_mode_is_did_not_run_with_no_runner(mk, mode):
     """decision 0044: the appliance's own key must be 0600, a regular file, ours."""
     env = mk()
-    (env.keys / "web1").chmod(mode)
+    (env.keys / "host-web1.key").chmod(mode)
     rep = env.run()
     assert env.made == [] and rep.rows[0].status == "did_not_run"
     assert "key file" in rep.rows[0].why and f"{mode:04o}" in rep.rows[0].why
@@ -383,13 +385,13 @@ def test_key_file_symlink_or_missing_is_refused(mk):
     real = env.tmp / "realkey"
     real.write_text("k")
     real.chmod(0o600)
-    (env.keys / "web1").unlink()
-    (env.keys / "web1").symlink_to(real)
+    (env.keys / "host-web1.key").unlink()
+    (env.keys / "host-web1.key").symlink_to(real)
     rep = env.run()
     assert env.made == [] and "not a regular file" in rep.rows[0].why
-    (env.keys / "web1").unlink()
+    (env.keys / "host-web1.key").unlink()
     rep = env.run()
-    assert env.made == [] and "missing" in rep.rows[0].why
+    assert env.made == [] and rep.rows[0].why == f"no key for host web1 in {env.keys}"
 
 
 # ---- the happy path and the planner ----

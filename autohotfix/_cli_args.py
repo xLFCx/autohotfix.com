@@ -17,6 +17,7 @@ per-run waivers with who and why (decision 0011).
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from autohotfix.engine.decide import Waivers
 from autohotfix.lanes._common import TAG_RE
@@ -66,6 +67,14 @@ def one_line(value: str) -> str:
             f"must be one non-empty printable line of at most {MAX_WHO_WHY} characters"
         )
     return text
+
+
+def add_key_args(p: argparse.ArgumentParser) -> None:
+    """`--key F` (one key for every host) or `--keys-dir K` (`K/host-<id>.key`, the keys the
+    import made; decision 0053 r5): exactly one, resolved by `target.keys.key_for`."""
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--key", type=Path, default=None, help="one SSH key for every host")
+    g.add_argument("--keys-dir", type=Path, default=None, help="per-host keys K/host-<id>.key")
 
 
 def add_waiver_args(lp: argparse.ArgumentParser) -> None:

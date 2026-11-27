@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`autohotfix run --config-dir C --state S --keys-dir K --known-hosts F [--secrets-dir D]`:
-one scheduler pass over every approved host (engine/run.py). D holds the hypervisor secrets
-(decision 0050); without it a risky change with a snapshot/backup net is needs_you.
+"""`autohotfix run --config-dir C --state S (--keys-dir K | --key F) --known-hosts F
+[--secrets-dir D]`: one scheduler pass over every approved host (engine/run.py). With
+`--keys-dir K` each host's key is `K/host-<id>.key`; `--key F` is one key for every host
+(decision 0053 r5). D holds the hypervisor secrets (decision 0050); without it a risky
+change with a snapshot/backup net is needs_you.
 
 Stdout carries exactly one JSON object, the run summary {outcome, reason, rows, changes}.
 Exit 0 when every row reached a status and no change failed, 1 when a change failed, 2 when
@@ -19,6 +21,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+from autohotfix._cli_args import add_key_args
 from autohotfix.config.model import Host
 from autohotfix.engine.run import RunCtx, RunReport, exit_code, run_once
 from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
@@ -33,7 +36,7 @@ def add_run_args(p) -> None:
     """The flags `run` and `reboot` (`_cli_reboot`) share."""
     p.add_argument("--config-dir", required=True, type=Path)
     p.add_argument("--state", required=True, type=Path)
-    p.add_argument("--keys-dir", required=True, type=Path)
+    add_key_args(p)  # --key | --keys-dir (decision 0053 r5)
     p.add_argument("--known-hosts", required=True, type=Path)
     p.add_argument(
         "--secrets-dir",
@@ -61,6 +64,7 @@ def _ctx(a: argparse.Namespace) -> RunCtx:
         config_dir=a.config_dir,
         state=a.state,
         keys_dir=a.keys_dir,
+        key=a.key,
         known_hosts=a.known_hosts,
         make_runner=_make_runner,
         fetchers=_make_fetchers(),
