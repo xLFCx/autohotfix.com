@@ -130,24 +130,33 @@ def host_keys(lr: LocalRunner, addr: str, strict: bool = False) -> tuple[HostKey
     import): anything but a clean run with at least one valid key raises DidNotRun,
     so an empty result can never read as "the keys match".
     """
-    return tuple(k for k, _ in _scan(lr, addr, strict))
+    return host_keys_why(lr, addr, strict)[0]
+
+
+def host_keys_why(
+    lr: LocalRunner, addr: str, strict: bool = False
+) -> tuple[tuple[HostKey, ...], str]:
+    """``host_keys`` plus why a lenient scan has no keys ('' after a clean run with keys), so
+    a failed scan is stored as one, never as a complete "no keys" result (Minor 8)."""
+    pairs, why = _scan(lr, addr, strict)
+    return tuple(k for k, _ in pairs), why
 
 
 def host_key_lines(lr: LocalRunner, addr: str) -> tuple[tuple[HostKey, str], ...]:
     """Strict re-scan: each key with its known_hosts line ``<addr> <type> <base64>``, sorted."""
-    return _scan(lr, addr, True)
+    return _scan(lr, addr, True)[0]
 
 
-def _scan(lr: LocalRunner, addr: str, strict: bool) -> tuple[tuple[HostKey, str], ...]:
+def _scan(lr: LocalRunner, addr: str, strict: bool) -> tuple[tuple[tuple[HostKey, str], ...], str]:
     ipaddress.IPv4Address(addr)  # validates the shape before it goes into argv
     r = lr.run(["ssh-keyscan", "-T", "5", "-t", KEY_TYPES, "-p", "22", "--", addr], timeout=20.0)
     if r.rc == 127:
         raise DidNotRun("ssh-keyscan is not installed")
     if r.rc != 0 or r.timed_out or r.overflow:
+        why = "timed out" if r.timed_out else "output overflow" if r.overflow else f"rc {r.rc}"
         if strict:
-            why = "timed out" if r.timed_out else "output overflow" if r.overflow else f"rc {r.rc}"
             raise DidNotRun(f"ssh-keyscan did not complete: {why}")
-        return ()  # one host's failure is a host-level fact, not a scan failure
+        return (), f"ssh-keyscan did not complete: {why}"  # a host-level fact, not a scan failure
     keys: dict[HostKey, str] = {}
     for raw in r.stdout.decode("ascii", "replace").splitlines():
         parts = raw.split()
@@ -166,7 +175,8 @@ def _scan(lr: LocalRunner, addr: str, strict: bool) -> tuple[tuple[HostKey, str]
         keys.setdefault(HostKey(parts[1], fingerprint(blob)), line)
     if strict and not keys:
         raise DidNotRun("ssh-keyscan returned no host keys")
-    return tuple(sorted(keys.items(), key=lambda kv: (kv[0].type, kv[0].sha256)))
+    why = "" if keys else "ssh-keyscan returned no valid host keys"
+    return tuple(sorted(keys.items(), key=lambda kv: (kv[0].type, kv[0].sha256))), why
 
 
 def neighbour_macs(lr: LocalRunner) -> dict[str, str]:

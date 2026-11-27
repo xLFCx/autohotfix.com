@@ -17,6 +17,7 @@ import json
 import os
 import socket
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from autohotfix.discover import cidr as _cidr
@@ -125,6 +126,12 @@ def run_discover(a: argparse.Namespace) -> int:
     return code
 
 
+def _with_why(probe: _scan.Probe, why: str) -> _scan.Probe:
+    """A failed key scan is stored in the row's `why` (Minor 8): no keys is then visibly not
+    a complete result."""
+    return replace(probe, why="; ".join(filter(None, [probe.why, why]))) if why else probe
+
+
 def _scan_and_store(
     a: argparse.Namespace, store: Store, ctx: dict
 ) -> tuple[int, list[_disc.Discovered]]:
@@ -136,14 +143,15 @@ def _scan_and_store(
         addrs = _cidr.plan(list(a.cidr), own)
         ctx["addresses"] = len(addrs)
         probes = _scan.probe_all(addrs, _connect)
-        keys = {x: _scan.host_keys(lr, x) for x in addrs if probes[x].ssh}
+        keys = {x: _scan.host_keys_why(lr, x) for x in addrs if probes[x].ssh}
         macs = _scan.neighbour_macs(lr)
     except (_scan.DidNotRun, ValueError) as e:  # ScanTooLarge is a ValueError
         store.ledger_append(
             "discover_run", None, ctx | {"outcome": "did_not_run", "reason": str(e)}
         )
         return _fail(f"did_not_run: {e}"), []
-    items = [(x, probes[x], keys.get(x, ()), macs.get(x)) for x in addrs]
+    items = [(x, _with_why(probes[x], keys.get(x, ((), ""))[1]), keys.get(x, ((), ""))[0],
+              macs.get(x)) for x in addrs]  # fmt: skip
     stored = _disc.upsert_many(store, items)
     ssh_hosts = sum(1 for x in addrs if probes[x].ssh)
     ctx["ssh_hosts"] = ssh_hosts

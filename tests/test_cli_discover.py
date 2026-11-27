@@ -336,3 +336,25 @@ def test_closed_stdout_pipe_exits_0_without_exception_ignored(state):
     assert p.wait(timeout=30) == 0, err
     assert "Exception ignored" not in err and "Traceback" not in err
     assert len(_runs(state)) == 1
+
+
+@pytest.mark.parametrize(
+    ("res", "why"),
+    [(Result(1, b"", b""), "ssh-keyscan did not complete: rc 1"),
+     (Result(0, b"", b"", True, False), "ssh-keyscan did not complete: timed out"),
+     (Result(0, b"# 192.0.2.5:22 SSH-2.0-x\n", b""), "ssh-keyscan returned no valid host keys")],
+)  # fmt: skip
+def test_failed_keyscan_is_stored_with_its_reason(state, monkeypatch, capsys, res, why):
+    """Minor 8: a host whose lenient key scan failed has no keys AND says why, so it never
+    reads as a complete "no keys" result (decision 0052)."""
+    scan_argv = ["ssh-keyscan", "-T", "5", "-t", "ed25519,ecdsa,rsa", "-p", "22", "--", "192.0.2.5"]
+    lr = FakeLocalRunner([(scan_argv, res), (["ip", "-j", "neigh"], Result(0, _NEIGH, b""))])
+    _wire(monkeypatch, lr)
+    assert cli.main(["discover", "--state", str(state), "--cidr", "192.0.2.5/32", "--json"]) == 0
+    (row,) = json.loads(capsys.readouterr().out)
+    assert row["keys"] == [] and row["why"] == why
+    s = Store(state)
+    try:
+        assert discovered.get(s, "192.0.2.5").why == why
+    finally:
+        s.close()
