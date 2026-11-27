@@ -4,9 +4,12 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from autohotfix.config.model import Hypervisor
+
+if TYPE_CHECKING:
+    from autohotfix.hypervisor.listing import GuestListing
 
 Sleep = Callable[[float], None]
 Clock = Callable[[], float]
@@ -68,6 +71,10 @@ class Backend(Protocol):
     supports: frozenset[str]
 
     def guest(self, hv: Hypervisor) -> GuestFacts: ...
+
+    def list_guests(self) -> "tuple[GuestListing, ...]":
+        """Every guest the connection shows, read-only (0055). Raises HvFailed."""
+        ...
 
     def intent(
         self, hv: Hypervisor, kind: str, name: str, description: str, guest: GuestFacts

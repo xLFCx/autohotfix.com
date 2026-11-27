@@ -98,6 +98,25 @@ _RESTORE = (
 """
 )
 
+# Every VM, read-only (0055). The stdin document is read but no value is used: it is a complete script, not _HEAD + body.
+_LIST_VMS = r"""$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try {
+  [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+  $in = [Console]::In.ReadToEnd() | ConvertFrom-Json
+  $vms = @(Hyper-V\Get-VM | ForEach-Object {
+    $nics = @(Hyper-V\Get-VMNetworkAdapter -VM $_)
+    @{ id = ([string]$_.VMId).ToLowerInvariant(); name = [string]$_.Name; state = [string]$_.State
+      macs = @($nics | ForEach-Object { [string]$_.MacAddress })
+      ips = @($nics | ForEach-Object { $_.IPAddresses } | ForEach-Object { [string]$_ }) }
+  })
+  $out = @{ ok = $true; vms = $vms }
+} catch {
+  $out = @{ ok = $false; error = [string]$_.Exception.Message }
+}
+$out | ConvertTo-Json -Compress -Depth 6
+"""
+
 SCRIPTS: Mapping[str, str] = MappingProxyType(
     {
         sid: _HEAD + body + _TAIL
@@ -109,4 +128,5 @@ SCRIPTS: Mapping[str, str] = MappingProxyType(
             ("restore", _RESTORE),
         )
     }
+    | {"list_vms": _LIST_VMS}
 )

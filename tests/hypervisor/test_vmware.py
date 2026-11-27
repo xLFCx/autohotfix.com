@@ -66,7 +66,7 @@ def be(vm_props=None, find=VM, **extra):
         **extra,
     }
     f = FakeHttps(routes)
-    return VmwareBackend(lambda: VimSession(f, "ahf@vsphere.local", "pw-1")), f
+    return VmwareBackend(lambda: VimSession(f, "ahf@vsphere.local", "pw-1"), conn_id="esx1"), f
 
 
 def nosleep(_):
@@ -339,3 +339,75 @@ def test_intent_makes_no_call_and_predicts_the_take():
     assert pred == NetTaken("snapshot", t.ref, t.where, True)
     with pytest.raises(HvFailed):
         b.intent(hv(), "backup", NAME, "d", g)
+
+
+# --- list_guests (decision 0055) ---------------------------------------------------------------
+
+
+def vm_obj(obj, uuid, name, macs, ips, state="poweredOn"):
+    devs = "".join(
+        f'<VirtualDevice xsi:type="VirtualVmxnet3"><key>4000</key><macAddress>{m}</macAddress>'
+        "</VirtualDevice>"
+        for m in macs
+    )
+    nics = "".join(f"<ipAddress>{i}</ipAddress>" for i in ips)
+    uuid_set = (
+        f"<propSet><name>config.instanceUuid</name><val>{uuid}</val></propSet>" if uuid else ""
+    )
+    return (
+        f'<objects><obj type="VirtualMachine">{obj}</obj>{uuid_set}'
+        f"<propSet><name>name</name><val>{name}</val></propSet>"
+        f'<propSet><name>config.hardware.device</name><val xsi:type="ArrayOfVirtualDevice">{devs}</val></propSet>'
+        f'<propSet><name>guest.net</name><val xsi:type="ArrayOfGuestNicInfo"><GuestNicInfo>{nics}</GuestNicInfo></val></propSet>'
+        f"<propSet><name>runtime.powerState</name><val>{state}</val></propSet></objects>"
+    )
+
+
+def list_be(*objs, token=None, more=()):
+    first = "".join(objs) + (f"<token>{token}</token>" if token else "")
+    routes = {
+        **base_routes(),
+        "RetrievePropertiesEx": reply("RetrievePropertiesEx", f"<returnval>{first}</returnval>"),
+    }
+    if more:
+        routes["ContinueRetrievePropertiesEx"] = reply(
+            "ContinueRetrievePropertiesEx", f"<returnval>{''.join(more)}</returnval>"
+        )
+    f = FakeHttps(routes)
+    return VmwareBackend(lambda: VimSession(f, "ahf@vsphere.local", "pw-1"), conn_id="esx1"), f
+
+
+def test_vmware_list_guests():
+    uuid2 = "4210c0de-0000-4000-8000-000000000043"
+    b, f = list_be(
+        vm_obj("42", UUID.upper(), "web1", ["00:50:56:AB:CD:01"], ["192.0.2.10", "2001:db8::1"]),
+        vm_obj("43", uuid2, "db1", [], [], state="poweredOff"),
+        vm_obj("44", None, "orphan", ["00:50:56:AB:CD:09"], []),
+    )
+    got = b.list_guests()
+    web, db = got
+    assert web.ref == {"vm": UUID} and (web.kind, web.conn, web.name) == ("vmware", "esx1", "web1")
+    assert web.macs == {"00:50:56:ab:cd:01"} and web.agent_ips == {"192.0.2.10", "2001:db8::1"}
+    assert web.running and db.ref == {"vm": uuid2} and not db.running
+    assert len(got.skipped) == 1 and "orphan" in got.skipped[0]
+    m = f.methods()
+    assert m == ["RetrieveServiceContent", "Login", "RetrievePropertiesEx", "Logout"]
+    paths = {e.text for e in f.calls[2]["el"].iter("{urn:vim25}pathSet")}
+    assert paths == {"config.instanceUuid", "name", "config.hardware.device", "guest.net",
+                     "runtime.powerState"}  # fmt: skip
+
+
+def test_vmware_list_follows_the_paging_token():
+    uuid2 = "4210c0de-0000-4000-8000-000000000043"
+    b, f = list_be(
+        vm_obj("42", UUID, "web1", [], []), token="t1", more=[vm_obj("43", uuid2, "db1", [], [])]
+    )
+    assert [g.name for g in b.list_guests()] == ["web1", "db1"]
+    assert f.arg(3, "token") == "t1"
+
+
+def test_vmware_list_fault_is_hvfailed():
+    f = FakeHttps({**base_routes(), "RetrievePropertiesEx": fault("no access")})
+    b = VmwareBackend(lambda: VimSession(f, "ahf@vsphere.local", "pw-1"), conn_id="esx1")
+    with pytest.raises(HvFailed, match="no access"):
+        b.list_guests()

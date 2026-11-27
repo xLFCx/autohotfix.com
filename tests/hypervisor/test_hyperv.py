@@ -101,7 +101,7 @@ class FakeRun:
 
 def be(**replies):
     f = FakeRun(**replies)
-    return HypervBackend(PsRunner(CONN, KEY, KH, run=f)), f
+    return HypervBackend(PsRunner(CONN, KEY, KH, run=f), conn_id="hv1"), f
 
 
 def nosleep(_):
@@ -455,3 +455,32 @@ def test_vm_with_no_disks_is_refused():
     g = be(guest=[guest_reply(disks=[])])[0].guest(hv())
     plan = plan_net(hv(), frozenset({"snapshot"}), g, frozenset({"00155d0a0b0c"}), host_id="w")
     assert not plan.ok and plan.why == NO_DISKS
+
+
+def test_hyperv_list_guests():
+    """decisions 0051, 0055: one fixed script, JSON on stdin only; MACs normalised, zeros dropped."""
+    vm2 = "6f1e2d3c-0000-4000-8000-0000000000ac"
+    reply = {
+        "ok": True,
+        "vms": [
+            {"id": GUID.upper(), "name": "web1", "state": "Running",
+             "macs": ["00155D0A0B0C", "000000000000"], "ips": ["192.0.2.10", "2001:DB8::1", ""]},
+            {"id": vm2, "name": "db1", "state": "Off", "macs": "00155D0A0B0D", "ips": []},
+            {"id": "not-a-guid", "name": "bad", "state": "Off", "macs": [], "ips": []},
+        ],
+    }  # fmt: skip
+    b, f = be(list_vms=[reply])
+    got = b.list_guests()
+    assert f.ids() == ["list_vms"] and f.inputs(0) == {}
+    web, db = got
+    assert web.ref == {"vm": GUID} and (web.kind, web.conn, web.name) == ("hyperv", "hv1", "web1")
+    assert web.macs == {"00:15:5d:0a:0b:0c"} and web.running
+    assert web.agent_ips == {"192.0.2.10", "2001:db8::1"}
+    assert db.ref == {"vm": vm2} and db.macs == {"00:15:5d:0a:0b:0d"} and not db.running
+    assert len(got.skipped) == 1 and "bad" in got.skipped[0]
+
+
+def test_hyperv_list_failure_is_hvfailed():
+    b, _ = be(list_vms=[{"ok": True, "vms": "nope"}])
+    with pytest.raises(HvFailed):
+        b.list_guests()

@@ -14,6 +14,7 @@ those VHDs' virtual sizes), plus the SnapshotFileLocation volume at need_snapsho
 import re
 
 from autohotfix.config.model import Hypervisor
+from autohotfix.hypervisor import _hyperv_list as lister
 from autohotfix.hypervisor.base import (
     Capacity,
     Clock,
@@ -25,6 +26,7 @@ from autohotfix.hypervisor.base import (
     Sleep,
 )
 from autohotfix.hypervisor.hyperv_runner import PsRunner
+from autohotfix.hypervisor.listing import GuestList
 from autohotfix.hypervisor.names import valid_snapshot_name as snapshot_name
 from autohotfix.hypervisor.plan import need_snapshot
 
@@ -128,8 +130,13 @@ class HypervBackend:
     kind = "hyperv"
     supports = frozenset({"snapshot"})
 
-    def __init__(self, runner: PsRunner) -> None:
+    def __init__(self, runner: PsRunner, conn_id: str = "") -> None:
         self._r = runner
+        self._conn_id = conn_id
+
+    def list_guests(self) -> GuestList:
+        """Read-only (0055); `.skipped` names each VM left out."""
+        return lister.list_guests(self._r, self._conn_id)
 
     def _names(self, uuid: str) -> tuple[str, list[str]]:
         """(state, checkpoint names). Only a found VM in a trusted state whose list was read."""

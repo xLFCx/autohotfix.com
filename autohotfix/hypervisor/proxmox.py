@@ -9,6 +9,7 @@ checked (_proxmox_names) before any call.
 
 from autohotfix.config.model import Hypervisor
 from autohotfix.hypervisor import _proxmox_backup as backup
+from autohotfix.hypervisor import _proxmox_list as lister
 from autohotfix.hypervisor import _proxmox_names as names
 from autohotfix.hypervisor._proxmox_disks import (
     backup_capacity,
@@ -25,6 +26,7 @@ from autohotfix.hypervisor.base import (
     NetTaken,
     Sleep,
 )
+from autohotfix.hypervisor.listing import GuestList
 from autohotfix.hypervisor.proxmox_api import PveApi, pve_path, wait_pve_task
 
 SNAPSHOT_S, OTHER_S = 600, 600
@@ -34,8 +36,13 @@ class ProxmoxBackend:
     kind = "proxmox"
     supports = frozenset({"snapshot", "backup", "restart_ct"})
 
-    def __init__(self, api: PveApi) -> None:
+    def __init__(self, api: PveApi, conn_id: str = "") -> None:
         self._api = api
+        self._conn_id = conn_id
+
+    def list_guests(self) -> GuestList:
+        """Read-only (0055); `.skipped` names each guest left out for an unreadable config."""
+        return lister.list_guests(self._api, self._conn_id)
 
     def _guest_path(self, hv: Hypervisor, *rest: object) -> str:
         return pve_path("nodes", hv.node, hv.guest_type, hv.vmid, *rest)

@@ -40,10 +40,10 @@ def backend_for(conn: HypervisorConn, secrets_dir: Path, known_hosts: Path) -> B
     """The connection's Backend. Raises SecretProblem (the secret file) or HvFailed."""
     secret = read_secret(Path(secrets_dir), conn)
     if conn.kind == "proxmox":
-        return ProxmoxBackend(PveApi(conn, secret, _pinned(conn)))
+        return ProxmoxBackend(PveApi(conn, secret, _pinned(conn)), conn.id)
     if conn.kind == "vmware":
         https, user = _pinned(conn), conn.user or ""
-        return VmwareBackend(lambda: VimSession(https, user, secret))
+        return VmwareBackend(lambda: VimSession(https, user, secret), conn.id)
     if conn.kind == "hyperv":
-        return HypervBackend(PsRunner(conn, Path(secret), Path(known_hosts)))
+        return HypervBackend(PsRunner(conn, Path(secret), Path(known_hosts)), conn.id)
     raise HvFailed(f"connection {conn.id}: unknown hypervisor kind {conn.kind!r}")

@@ -599,3 +599,100 @@ def test_intent_makes_no_call_and_predicts_the_take():
     assert pred == e.value.taken == NetTaken("backup", "notes:" + NOTE, "pbs1", True)
     with pytest.raises(HvFailed):
         b.intent(hv(), "snapshot", "bad; name", "d", facts)
+
+
+# --- list_guests (decision 0055) ---------------------------------------------------------------
+
+B = "/api2/json/nodes/pve1"
+RES = "/api2/json/cluster/resources"
+MAC2 = "bc:24:11:00:00:02"
+
+
+def list_routes(over=None):
+    r = {
+        ("GET", RES): [
+            {"vmid": 101, "node": "pve1", "type": "qemu", "name": "web1", "status": "running"},
+            {"vmid": 102, "node": "pve1", "type": "lxc", "name": "ct1", "status": "running"},
+        ],
+        ("GET", f"{B}/qemu/101/config"): {**QEMU_CFG, "agent": "1,fstrim_cloned_disks=1"},
+        ("GET", f"{B}/qemu/101/agent/network-get-interfaces"): {
+            "result": [
+                {"name": "lo", "ip-addresses": [{"ip-address": "127.0.0.1"}]},
+                {
+                    "name": "eth0",
+                    "hardware-address": MAC,
+                    "ip-addresses": [
+                        {"ip-address": "192.0.2.10", "ip-address-type": "ipv4"},
+                        {"ip-address": "2001:DB8::10", "ip-address-type": "ipv6"},
+                    ],
+                },
+            ]
+        },
+        ("GET", f"{B}/lxc/102/config"): {**LXC_CFG, "hostname": "ct1"},
+        ("GET", f"{B}/lxc/102/interfaces"): [
+            {"name": "eth0", "hwaddr": MAC2, "inet": "192.0.2.11/24", "inet6": "2001:db8::11/64"}
+        ],
+    }
+    r.update(over or {})
+    return r
+
+
+def test_proxmox_list_parses_qemu_and_lxc():
+    api = FakeApi(list_routes())
+    got = ProxmoxBackend(api, conn_id="pve1").list_guests()
+    web, ct = got
+    assert (web.kind, web.conn, web.name, web.running) == ("proxmox", "pve1", "web1", True)
+    assert web.ref == {"vmid": 101, "node": "pve1", "guest_type": "qemu"}
+    assert web.macs == {MAC} and web.agent_ips == {"192.0.2.10", "127.0.0.1", "2001:db8::10"}
+    assert ct.ref == {"vmid": 102, "node": "pve1", "guest_type": "lxc"}
+    assert ct.macs == {MAC} and ct.agent_ips == {"192.0.2.11", "2001:db8::11"}
+    assert got.skipped == ()
+    assert {c[0] for c in api.calls} == {"GET"}  # read-only
+
+
+def test_proxmox_agent_failure_keeps_guest():
+    r = list_routes(
+        {
+            ("GET", f"{B}/qemu/101/agent/network-get-interfaces"): HvFailed("HTTP 500"),
+            ("GET", f"{B}/lxc/102/interfaces"): HvFailed("HTTP 500"),
+        }
+    )
+    web, ct = ProxmoxBackend(FakeApi(r), conn_id="pve1").list_guests()
+    assert web.macs == {MAC} and web.agent_ips == frozenset()
+    assert ct.macs == {MAC} and ct.agent_ips == frozenset()
+
+
+def test_proxmox_agent_fetched_only_when_enabled():
+    for line in (None, "0", "enabled=0,type=virtio", "fstrim_cloned_disks=1"):
+        cfg = {**QEMU_CFG} if line is None else {**QEMU_CFG, "agent": line}
+        r = list_routes({("GET", f"{B}/qemu/101/config"): cfg})
+        del r[("GET", f"{B}/qemu/101/agent/network-get-interfaces")]  # KeyError if it is called
+        assert ProxmoxBackend(FakeApi(r)).list_guests()[0].agent_ips == frozenset()
+    cfg = {**QEMU_CFG, "agent": "enabled=1"}
+    r = list_routes({("GET", f"{B}/qemu/101/config"): cfg})
+    assert "192.0.2.10" in ProxmoxBackend(FakeApi(r)).list_guests()[0].agent_ips
+
+
+def test_proxmox_config_failure_skips_that_guest_and_records_it():
+    r = list_routes({("GET", f"{B}/qemu/101/config"): HvFailed("HTTP 403")})
+    got = ProxmoxBackend(FakeApi(r)).list_guests()
+    assert [x.name for x in got] == ["ct1"]
+    assert len(got.skipped) == 1 and "101" in got.skipped[0] and "HTTP 403" in got.skipped[0]
+
+
+def test_proxmox_resources_failure_raises():
+    with pytest.raises(HvFailed):
+        ProxmoxBackend(FakeApi(list_routes({("GET", RES): HvFailed("HTTP 500")}))).list_guests()
+    with pytest.raises(HvFailed, match="unreadable"):
+        ProxmoxBackend(FakeApi(list_routes({("GET", RES): {"not": "a list"}}))).list_guests()
+
+
+def test_proxmox_list_skips_rows_it_cannot_path_safely():
+    bad = [
+        {"vmid": 103, "node": "../x", "type": "qemu", "name": "evil", "status": "running"},
+        {"vmid": True, "node": "pve1", "type": "qemu", "name": "b", "status": "running"},
+        {"vmid": 104, "node": "pve1", "type": "storage", "name": "s", "status": "running"},
+    ]
+    r = list_routes({("GET", RES): bad})
+    got = ProxmoxBackend(FakeApi(r)).list_guests()
+    assert tuple(got) == () and len(got.skipped) == 3

@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable
 
 from autohotfix.config.model import Hypervisor
+from autohotfix.hypervisor import _vmware_list as lister
 from autohotfix.hypervisor import _vmware_props as props
 from autohotfix.hypervisor.base import (
     Capacity,
@@ -24,6 +25,7 @@ from autohotfix.hypervisor.base import (
     NetTaken,
     Sleep,
 )
+from autohotfix.hypervisor.listing import GuestList
 from autohotfix.hypervisor.names import valid_snapshot_name as snapshot_name
 from autohotfix.hypervisor.vmware_soap import MoRef, VimSession, kid, moref, retrieve
 from autohotfix.hypervisor.vmware_soap import wait_vim_task_why as _wait
@@ -54,8 +56,13 @@ class VmwareBackend:
     kind = "vmware"
     supports = frozenset({"snapshot"})
 
-    def __init__(self, session_factory: Callable[[], VimSession]) -> None:
+    def __init__(self, session_factory: Callable[[], VimSession], conn_id: str = "") -> None:
         self._session = session_factory
+        self._conn_id = conn_id
+
+    def list_guests(self) -> GuestList:
+        """Read-only (0055); `.skipped` names each VM left out."""
+        return lister.list_guests(self._session, self._conn_id)
 
     def _find(self, s: VimSession, uuid: str) -> MoRef:
         assert s.search_index is not None

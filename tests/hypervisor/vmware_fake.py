@@ -78,12 +78,14 @@ WSDL_ORDER = {
     "RemoveSnapshot_Task": ["_this", "removeChildren", "consolidate"],
     "RevertToSnapshot_Task": ["_this", "host", "suppressPowerOn"],
     "PowerOnVM_Task": ["_this", "host"],
+    "ContinueRetrievePropertiesEx": ["_this", "token"],
 }
 NESTED_ORDER = {  # by element name inside a request
     "specSet": ["propSet", "objectSet", "reportMissingObjectsInResults"],  # PropertyFilterSpec
     "propSet": ["type", "all", "pathSet"],  # PropertySpec
     "objectSet": ["obj", "skip", "selectSet"],  # ObjectSpec
     "options": ["maxObjects"],  # RetrieveOptions
+    "selectSet": ["name", "type", "path", "skip", "selectSet"],  # SelectionSpec / TraversalSpec
 }
 
 

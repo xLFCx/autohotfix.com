@@ -26,6 +26,8 @@ _NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _TASK_STATES = frozenset({"queued", "running", "success", "error"})
 
 ET.register_namespace("soapenv", NS_SOAP)
+ET.register_namespace("vim25", NS_VIM)  # a QName in xsi:type needs a declared prefix
+ET.register_namespace("xsi", NS_XSI)
 
 
 @dataclass(frozen=True)
@@ -76,7 +78,10 @@ def _put(parent: ET.Element, name: str, value: object) -> None:
         value = value.value
     if isinstance(value, dict):
         for k, v in value.items():
-            _put(el, k, v)
+            if k == "xsi_type":  # a subtype of the declared element type, e.g. TraversalSpec
+                el.set(f"{{{NS_XSI}}}type", f"vim25:{v}")
+            else:
+                _put(el, k, v)
         return
     if isinstance(value, bool):
         value = "true" if value else "false"
@@ -136,6 +141,7 @@ class VimSession:
         self._cookie: str | None = None
         self.search_index: MoRef | None = None
         self.property_collector: MoRef | None = None
+        self.root_folder: MoRef | None = None
         self._session_manager: MoRef | None = None
 
     def call(self, method: str, this: MoRef, **args: object) -> ET.Element:
@@ -164,6 +170,7 @@ class VimSession:
             raise HvFailed("vmware returned no service content")
         sm = moref(kid(sc, "sessionManager"))
         self.search_index = moref(kid(sc, "searchIndex"))
+        self.root_folder = moref(kid(sc, "rootFolder"))
         self.property_collector = moref(kid(sc, "propertyCollector"))
         try:  # call() scrubs the password out of any fault string while it is still set
             self.call("Login", sm, userName=self._user, password=self._password)
