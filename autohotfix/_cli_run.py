@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """`autohotfix run --config-dir C --state S (--keys-dir K | --key F) --known-hosts F
-[--secrets-dir D]`: one scheduler pass over every approved host (engine/run.py). With
-`--keys-dir K` each host's key is `K/host-<id>.key`; `--key F` is one key for every host
-(decision 0053 r5). D holds the hypervisor secrets (decision 0050); without it a risky
-change with a snapshot/backup net is needs_you.
+[--secrets-dir D]`: one scheduler pass over every approved host or host under watch
+(engine/run.py). With `--keys-dir K` each host's key is `K/host-<id>.key`; `--key F` is one
+key for every host (decision 0053 r5). D holds the hypervisor secrets (decision 0050);
+without it a risky change with a snapshot/backup net is needs_you.
 
 Stdout carries exactly one JSON object, the run summary {outcome, reason, rows, changes}.
 Exit 0 when every row reached a status and no change failed, 1 when a change failed, 2 when
@@ -29,7 +29,8 @@ from autohotfix.target.runner import Runner, SshRunner
 
 
 def add_run_parser(sub, parser_class) -> None:
-    add_run_args(sub.add_parser("run", help="one guarded scheduler pass over every approved host"))
+    help_ = "one guarded scheduler pass over every approved or watched host"
+    add_run_args(sub.add_parser("run", help=help_))
 
 
 def add_run_args(p) -> None:

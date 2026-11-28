@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`autohotfix run`: one guarded scheduler pass over every approved host.
+"""`autohotfix run`: one guarded scheduler pass over every approved or watched host.
 
 Order (each step's refusal is did_not_run with its reason; decision 0039 for every row):
 1. `check_state` and `load_live` (decision 0042). Either failing: did_not_run, no host
    contacted. A state DB that is not ours gets no row at all.
 2. The controls: kill switch (0034), breaker (0025), pauses, holds, open needs-human. A read
    failure: did_not_run, no host contacted. Kill switch set or breaker tripped: did_not_run,
-   one row per approved host (a tripped breaker is recorded as `breaker_tripped` first).
-3. Each approved host, sorted by id, one at a time (`_run_host`): key check, the host lock
+   one row per selected host (a tripped breaker is recorded as `breaker_tripped` first).
+3. Each selected host, sorted by id, one at a time (`_run_host`): key check, the host lock
    (0032), and inside it pause / hold / needs-human, the plan (pip/npm, then apt and the
    stale-library scan: `_run_os`), `mark_seen`, ONE `place` per host (0029, 0030) and the changes.
    `needs_you`, `reboot_work` and `watch` rows are not did_not_run. A host under watch (not
