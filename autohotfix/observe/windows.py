@@ -3,8 +3,10 @@
 """Quietest-hours choice from hourly aggregates (decision 0057 r1-r4). Pure: no store, no clock.
 
 `buckets` folds hourly rows into 24 local hour-of-day buckets; `scores` turns them into a
-0..5 busyness score each (None when the bucket has under 12 samples); `choose` picks the
-quietest block of 5 covered buckets and derives the deploy and reboot windows.
+0..5 busyness score each (None when the bucket has under 12 samples, or no good sample of a
+section); `choose` picks the quietest block of 5 covered buckets and derives the deploy and
+reboot windows. A per-sample mean divides by that section's good samples (`samples` minus the
+section's `missing` count), so a section that failed in busy hours never reads as quiet.
 """
 
 from __future__ import annotations
@@ -40,21 +42,29 @@ def buckets(rows: list[tuple[datetime, dict]], tz: str) -> list[dict | None]:
         i = at.astimezone(zone).hour
         b = out[i]
         if b is None:
-            b = out[i] = {k: 0 for k in _SUMS} | {"hours": 0}
+            b = out[i] = {k: 0 for k in _SUMS} | {"hours": 0, "missing": {}}
         for k in _SUMS:
             b[k] += doc.get(k, 0)
+        for k, v in (doc.get("missing") or {}).items():
+            b["missing"][k] = b["missing"].get(k, 0) + v
         b["hours"] += 1
     return out
 
 
-def _means(b: dict) -> tuple[float, ...]:
-    n = b["samples"]
+_SECTIONS = ("requests", "conns", "load", "sessions")  # the `missing` keys of the means
+
+
+def _means(b: dict) -> tuple[float, ...] | None:
+    """The five means, or None when a section has no good sample in the bucket."""
+    good = {k: b["samples"] - b.get("missing", {}).get(k, 0) for k in _SECTIONS}
+    if min(good.values()) <= 0:
+        return None
     rs = b["requests_samples"]
     return (
         b["requests_total"] / rs if rs else 0.0,
-        b["conns_sum"] / n,
-        b["load_per_core_sum"] / n,
-        b["sessions_sum"] / n,
+        b["conns_sum"] / good["conns"],
+        b["load_per_core_sum"] / good["load"],
+        b["sessions_sum"] / good["sessions"],
         b["job_seconds"] / b["hours"],
     )
 
@@ -62,9 +72,8 @@ def _means(b: dict) -> tuple[float, ...]:
 def scores(bks: list[dict | None]) -> list[float | None]:
     """Per covered bucket the sum of five means, each divided by its maximum over the covered
     buckets (0 when that maximum is 0); None for an uncovered bucket."""
-    means = {
-        i: _means(b) for i, b in enumerate(bks) if b is not None and b["samples"] >= MIN_SAMPLES
-    }
+    got = {i: _means(b) for i, b in enumerate(bks) if b is not None and b["samples"] >= MIN_SAMPLES}
+    means = {i: m for i, m in got.items() if m is not None}
     top = [max((m[k] for m in means.values()), default=0.0) for k in range(5)]
     return [
         None if i not in means

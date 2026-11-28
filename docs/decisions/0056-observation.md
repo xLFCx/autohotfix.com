@@ -27,6 +27,9 @@ into an hourly aggregate at once and the raw reads are dropped.
    - `cat /proc/loadavg` (the first field) and `getconf _NPROCESSORS_ONLN`;
    - `ss -Htln` (the listening ports) and `ss -Htn state established`: counted per local port that
      is listening; the peer columns are dropped as each line is parsed;
+     - (amended 2026-11-27 (plan 9 final review): an `ss -Htln` answer with no listening port
+       fails the connections section ("ss listening: no listening ports") instead of folding
+       zero connections; sshd alone listens, so an empty answer is a probe that saw nothing.)
    - `who`: the count of lines; the user names are dropped;
    - the access-log counter (rule 4);
    - `systemctl list-timers --all --no-legend` (the activated unit names), then

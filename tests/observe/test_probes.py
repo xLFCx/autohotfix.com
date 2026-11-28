@@ -90,3 +90,12 @@ def test_ss_missing_fails_section():
     assert not s.ok and "rc 127" in s.why
     r2 = FakeRunner([(["who"], None, TargetUnreachable("web1.example", "refused"))])
     assert not probes.sessions(r2).ok
+
+
+def test_no_listening_ports_fails_the_section():
+    """plan 9 final review: `ss -Htln` rc 0 with no listening port is not "zero connections"
+    (sshd alone listens): the section fails with a fixed why, and nothing is folded."""
+    r = FakeRunner([(LISTEN, None, _ok(""))])
+    s = probes.connections(r)
+    r.assert_done()
+    assert not s.ok and s.why == probes.NO_LISTEN and s.data is None

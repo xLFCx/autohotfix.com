@@ -29,6 +29,10 @@ enough samples is never trusted, and a block with a gap in coverage is never cho
 
    Each mean is divided by its maximum over the covered buckets (0 when that maximum is 0). The
    score is the sum, from 0 to 5.
+   - (amended 2026-11-27 (plan 9 final review): "per sample" is per GOOD sample of that section:
+     connections, load and sessions divide by `samples` minus the hour rows' `missing` count of
+     their section, so a section that failed in busy hours never reads as quiet. A bucket with
+     no good sample of connections, load, sessions or requests is uncovered (no score).)
 3. **Deploy window.**
    - The contiguous block of 5 buckets (wrapping midnight) whose buckets are all covered, with the
      lowest maximum score, then the lowest sum, then the earliest start hour from 00.

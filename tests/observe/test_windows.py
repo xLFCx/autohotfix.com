@@ -117,3 +117,31 @@ def test_score_uses_five_normalised_means():
     # bucket 1: no requests samples -> requests mean 0; only load (the maximum) counts
     assert sc[1] == 1.0
     assert sc[2] is None
+
+
+def test_a_section_missing_in_busy_hours_is_not_read_as_quiet():
+    """plan 9 final review (0057 r2): hours 10-14 are the busiest (load 2.0, 20 connections a
+    sample) but their connections section failed in 11 of 12 samples; dividing conns_sum by
+    every sample would make them read quietest. Each mean divides by its good samples."""
+    level = {h: 2.0 for h in range(10, 15)}
+    rows = []
+    for t, d in series({}, default=1.0):
+        if t.hour in level:  # busy: one good conns sample of 20, eleven missing
+            d = doc(2.0, conns_sum=20, sessions_sum=0, missing={"conns": 11})
+        else:  # every other hour: 5 connections per sample
+            d = d | {"conns_sum": 60}
+        rows.append((t, d))
+    sc = scores(buckets(rows, "UTC"))
+    assert all(sc[h] > sc[3] for h in range(10, 15)), sc
+    c = choose(sc)
+    assert isinstance(c, Choice)
+    assert not {(c.block_start + i) % 24 for i in range(5)} & set(range(10, 15))
+
+
+def test_a_section_with_no_good_sample_leaves_the_bucket_uncovered():
+    """plan 9 final review: every sample of the bucket missed a section: score None."""
+    for section in ("conns", "load", "sessions", "requests"):
+        rows = [(t, d | ({"missing": {section: 12}} if t.hour == 4 else {}))
+                for t, d in series({}, days=1)]  # fmt: skip
+        sc = scores(buckets(rows, "UTC"))
+        assert sc[4] is None and sc[5] is not None, section

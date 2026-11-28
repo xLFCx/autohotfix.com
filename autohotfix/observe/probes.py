@@ -17,6 +17,9 @@ from autohotfix.target.runner import Runner
 _TIMEOUT = 20.0  # 0056 r8
 _PORT = re.compile(r"[0-9]{1,5}")
 _BAD_SS = "unparseable ss line"
+# an answer with no listening port is not a host with no traffic: sshd alone listens, so it
+# is a probe that did not see the sockets (plan 9 final review), never folded as zero
+NO_LISTEN = "ss listening: no listening ports"
 
 
 def _text(runner: Runner, argv: list[str], what: str) -> tuple[str | None, str]:
@@ -72,12 +75,16 @@ def connections(runner: Runner) -> Section:
     listen, why = _text(runner, ["ss", "-Htln"], "ss listening")
     if listen is None:
         return fail(why)
+    lports = _ports(listen)
+    if lports is None:
+        return fail(_BAD_SS)
+    if not lports:
+        return fail(NO_LISTEN)
     est, why = _text(runner, ["ss", "-Htn", "state", "established"], "ss established")
     if est is None:
         return fail(why)
-    lports = _ports(listen)
     eports = _ports(est)
-    if lports is None or eports is None:
+    if eports is None:
         return fail(_BAD_SS)
     counts = {p: 0 for p in lports}
     for p in eports:
