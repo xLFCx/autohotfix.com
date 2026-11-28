@@ -33,6 +33,9 @@ enough samples is never trusted, and a block with a gap in coverage is never cho
      connections, load and sessions divide by `samples` minus the hour rows' `missing` count of
      their section, so a section that failed in busy hours never reads as quiet. A bucket with
      no good sample of connections, load, sessions or requests is uncovered (no score).)
+   - (amended 2026-11-28 (plan 10), r2: jobs seconds per hour are scaled by the share of good jobs
+     samples (`job_seconds × samples / good_jobs / hours`). A bucket with no good jobs sample, or
+     with no counted request sample (`requests_samples == 0`), is uncovered.)
 3. **Deploy window.**
    - The contiguous block of 5 buckets (wrapping midnight) whose buckets are all covered, with the
      lowest maximum score, then the lowest sum, then the earliest start hour from 00.
@@ -43,6 +46,8 @@ enough samples is never trusted, and a block with a gap in coverage is never cho
 5. **Refusals** (no proposal; the reason is printed and stored in `observe status`):
    - the period has not ended;
    - no block of 5 covered buckets exists ("not enough data: buckets H… have under 12 samples").
+     - (amended 2026-11-28 (plan 10), r5: the refusal names each uncovered bucket with its reason
+       ("03 under 12 samples", "04 no good conns sample", "05 no request counted").)
 6. **Proposal.**
    - Path `hosts[<id>].windows`; value `{deploy: [[..]], reboot: [[..]], tz}`, with the tz kept
      from config; source `observe`.

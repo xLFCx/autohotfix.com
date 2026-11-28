@@ -1,0 +1,37 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0061 What raises an alert
+
+Status: accepted (op 2026-11-28) · Area: G. Alerts and visibility
+
+## Decision
+
+an alert is a failure or a stopped writer that a person must know about. Alerts are derived from the ledger and the controls on every pass.
+
+## Rules
+
+1. **Shape.** An alert is `(key, title, body, since, priority)`. Nothing about alerts is stored except what was sent (0063).
+2. **Sources and keys.** Each source opens an alert under its key and clears it as follows:
+   - `needs_human/<host>/<tag>`: an open needs-human result (0023). It clears when acked.
+   - `breaker`: a recorded breaker trip (0025). It clears on resume.
+   - `hold/<host>`: an open host hold (0026). It is skipped when the hold's tag is the tag of an open needs-human result on that host, because that alert already says it. It clears on release.
+   - `did_not_run/<host>`: in both of the two newest `run_summary` rows, the host has a row with status `did_not_run` or `lock_busy`. It clears when the newest summary gives the host any other status, or does not list the host.
+   - `did_not_run/run`: the two newest summaries both have outcome `did_not_run` and no rows (config, state or controls unreadable). It clears when the newest one has rows or another outcome.
+   - `no_run`: the newest `run_summary` is more than 3 h old. With no summary at all, the age is taken from the state DB's init row. It clears when a summary is 3 h old or newer.
+   - `kill_switch`: the kill switch is set (0034). It clears when the switch is cleared. Priority low.
+   - `observe/<host>`: an `observe_failed` row with no later `observe_recovered` for the same host, at least 30 min old, for a host in the live config. It clears on recovered.
+   - `source_failed/<source>`: a source above could not be read (for example a control row of the wrong shape). It names the source and the row id. The other sources still run.
+3. **Not alerted:** needs-you rows, watch rows, paused hosts and skipped rows. They are shown by `explain` and, later, the board.
+4. **Text.**
+   - The title is `autohotfix: <what> <host>`, at most 200 characters.
+   - The body is at most 2000 characters and holds:
+     - the reason as recorded;
+     - since when;
+     - the command that closes it (`needs-human ack`, `breaker resume`, `hold release`, `kill clear`, or "check the host", with the exact flags).
+   - Every recorded text passes through `_text.safe`. Host ids appear, never addresses, config values or secrets.
+
+## Tests
+
+- Each source opens and clears its key.
+- A hold whose tag matches an open needs-human result gives one alert, not two.
+- One did_not_run run does not alert; two in a row do.
+- A malformed control row gives `source_failed/<source>`, and the other sources still alert.

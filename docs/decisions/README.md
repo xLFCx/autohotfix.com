@@ -65,3 +65,6 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0058](0058-low-risk-changes-during-the-watch.md) | Low-risk changes during the watch | I. Onboarding |
 | [0059](0059-a-state-db-and-its-config-dir-are-paired.md) | A state DB and its config dir are paired | A. Foundation |
 | [0060](0060-proposals-a-person-adds.md) | Proposals a person adds | I. Onboarding |
+| [0061](0061-what-raises-an-alert.md) | What raises an alert | G. Alerts and visibility |
+| [0062](0062-alert-channels.md) | Alert channels | G. Alerts and visibility |
+| [0063](0063-alert-delivery.md) | Alert delivery | G. Alerts and visibility |

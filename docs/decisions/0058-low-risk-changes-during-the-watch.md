@@ -38,6 +38,8 @@ reloads or reboots waits for a person. The rows stay visible as `watch`, with th
    - `"reboot work"`.
 6. **Unchanged.** Every other gate applies as before: locks, pause, hold, kill switch, breaker,
    needs-human, release age and the fair queue. A `watch` row is never did_not_run.
+   - (amended 2026-11-28 (plan 10), r6 (new): a row shown as `watch` does not start its 0030 waiting
+     clock. Its clock starts at the first run that can apply it.)
 7. **Status views.** `explain` and status views (0045) show `watch` rows with the same why.
 
 ## Tests

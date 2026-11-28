@@ -34,12 +34,17 @@ config change keeps one path, one audit trail and one stale-version check.
      `hosts[<id>].units[<name>].precheck`, `.pickup` and `.health`, where `<name>` has the
      config's unit-name shape and names a unit the host already defines. The full loader (r1)
      and the secret scan (r3) apply to them as to every other path.)
+   - (amended 2026-11-28 (plan 10), r2: adds `hosts[<id>].apt.enabled`, `hosts[<id>].apt.exclude`
+     and `hosts[<id>].apt.origins_off`.)
 
    Any other path is refused, and `hypervisors` stays forbidden without a selector.
 3. **No secrets.** A value whose keys include `token`, `secret`, `password` or `private_key` (at
    any depth) is refused (0044). Secrets live in `--secrets-dir`.
 4. **Evidence.** `{base_version, reason}`. `approve` refuses a stale `person` proposal like an
    inventory one.
+   - (amended 2026-11-28 (plan 10), r6 (new): `proposals approve` re-checks every `person` proposal
+     against r2 (path) and r3 (secret keys) before writing. A failing one is refused (exit 2) and
+     stays open.)
 
 ## Tests
 
