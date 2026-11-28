@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The seven control writes, one implementation for the CLI and the board (0069 r2, 0011).
+
+Each function reads the controls, refuses with the CLI's own text or appends ONE ledger row,
+and returns a Result: code 0 (done, `out` is the CLI's JSON dict) or 2 (refused, `out` is the
+refusal text). Reader errors (ControlUnreadable, sqlite3.Error, ValueError) are NOT caught:
+the caller says "cannot tell" and nothing was written (0021). `via=None` writes the CLI's
+payload byte for byte; `via="board"` adds only `"via": "board"` (0069). Decisions 0011, 0023,
+0025, 0033, 0034, 0048 rulings J and U.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+
+from autohotfix._cli_args import one_line
+from autohotfix.config.model import Config
+from autohotfix.engine._run_net_block import backup_block
+from autohotfix.state import controls as c
+from autohotfix.state import needs_human as nh
+from autohotfix.state.holds import RELEASE, open_holds
+from autohotfix.state.store import Store
+
+PAUSE_FOR: dict[str, timedelta] = {
+    "1h": timedelta(hours=1),
+    "4h": timedelta(hours=4),
+    "24h": timedelta(hours=24),
+    "7d": timedelta(days=7),
+}
+
+
+@dataclass(frozen=True)
+class Who:
+    by: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Result:
+    code: int  # 0 done, 2 refused
+    out: dict | str
+
+
+def check_who(by: object, reason: object) -> str | None:
+    """The name of the first bad field ("by" or "reason"), or None. The `one_line` rules."""
+    for name, value in (("by", by), ("reason", reason)):
+        if not isinstance(value, str):
+            return name
+        try:
+            one_line(value)
+        except argparse.ArgumentTypeError:
+            return name
+    return None
+
+
+def flag_json(f: c.Flag | None) -> dict:
+    if f is None:
+        return {"set": False, "since": None, "by": None, "reason": None}
+    return {"set": True, "since": f.since, "by": f.by, "reason": f.reason}
+
+
+def unknown_host(cfg: Config, host: str | None) -> str | None:
+    if host is not None and all(h.id != host for h in cfg.hosts):
+        return f"unknown host {host}"
+    return None
+
+
+def _payload(who: Who, via: str | None, **extra: str) -> dict:
+    p: dict = {"by": who.by, "reason": who.reason} | extra
+    if via is not None:
+        p["via"] = via
+    return p
+
+
+def kill(store: Store, action: Literal["set", "clear"], who: Who, via: str | None) -> Result:
+    flag = c.kill_switch(store)
+    if (action == "set") == (flag is not None):
+        return Result(2, f"kill switch is already {'set' if flag else 'clear'}")
+    store.ledger_append(c.KILL_SET if action == "set" else c.KILL_CLEAR, None, _payload(who, via))
+    return Result(0, flag_json(c.kill_switch(store)))
+
+
+def pause_set(
+    store: Store,
+    cfg: Config,
+    host: str,
+    for_: timedelta,
+    now: datetime,
+    who: Who,
+    via: str | None,
+) -> Result:
+    if (bad := unknown_host(cfg, host)) is not None:
+        return Result(2, bad)
+    # an unreadable control row refuses the write (fail closed)
+    open_ = c.pauses(store, now).get(host)
+    until_dt = (now + for_).astimezone(UTC)
+    if open_ is not None and until_dt < open_.until:  # final review I5: never shorten
+        return Result(
+            2,
+            f"host already paused until {open_.until.isoformat()} by {open_.by}; "
+            "release it first to shorten",
+        )
+    until = until_dt.isoformat()
+    store.ledger_append(c.PAUSE, host, _payload(who, via, until=until))
+    return Result(0, {"host": host, "until": until})
+
+
+def pause_release(
+    store: Store, cfg: Config, host: str, now: datetime, who: Who, via: str | None
+) -> Result:
+    if (bad := unknown_host(cfg, host)) is not None:
+        return Result(2, bad)
+    live = c.pause_sources(cfg, store, host, now)
+    ledger = next((s for s in live if s.source == "ledger"), None)
+    cfg_src = next((s for s in live if s.source == "config"), None)
+    if ledger is None:
+        if cfg_src is not None:
+            return Result(
+                2,
+                f"host {host!r} is paused in the config (paused_until "
+                f"{cfg_src.until.isoformat()}); edit the config to lift it (decision 0045)",
+            )
+        return Result(2, f"no open pause for host {host!r}")
+    store.ledger_append(c.PAUSE_RELEASE, host, _payload(who, via))
+    out = {"released": host, "source": "ledger", "until": ledger.until.isoformat()}
+    if cfg_src is not None:
+        out["config_pause_still_holds_until"] = cfg_src.until.isoformat()
+    return Result(0, out)
+
+
+def hold_release(store: Store, host: str, who: Who, via: str | None) -> Result:
+    holds = open_holds(store)
+    if host not in holds:
+        return Result(2, f"no open hold for host {host!r}")
+    store.ledger_append(RELEASE, host, {"host": host} | _payload(who, via))
+    return Result(0, {"released": host, "since": holds[host].since})
+
+
+def needs_human_ack(store: Store, host: str, tag: str, who: Who, via: str | None) -> Result:
+    open_ = nh.open_needs_human(store)
+    rows = store.ledger(host)
+    lost = any(  # 0048 ruling J: an ack also closes a lost safety net's row
+        r.kind == "safety_net_lost" and r.payload.get("tag") == tag for r in rows
+    )
+    parked = (b := backup_block(rows)) is not None and b[0] == tag  # 0048 ruling U
+    if not (lost or parked) and not any(n.host == host and n.tag == tag for n in open_):
+        return Result(2, f"no open needs-human result for host {host!r} tag {tag!r}")
+    store.ledger_append(nh.ACK, host, {"tag": tag} | _payload(who, via))
+    out: dict = {"acked": tag, "host": host}
+    notes = []
+    if lost:
+        notes.append(f"closes the safety_net_lost row of tag {tag} and also any open "
+                     f"needs-human result of tag {tag}")  # fmt: skip
+    if parked:
+        notes.append(f"backup nets are taken again on {host} (the backup of tag {tag} "
+                     f"was not found on storage {b[1]})")  # fmt: skip
+    if notes:
+        out["note"] = "; ".join(notes)
+    return Result(0, out)
+
+
+def breaker_resume(store: Store, cfg: Config, now: datetime, who: Who, via: str | None) -> Result:
+    flag = nh.breaker(store, cfg, now)
+    if flag is None:
+        return Result(2, "breaker is not tripped")
+    store.ledger_append(nh.RESUME, None, _payload(who, via))
+    return Result(0, {"resumed": True, "was": flag_json(flag)})

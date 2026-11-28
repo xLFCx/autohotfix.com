@@ -16,10 +16,10 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
+from autohotfix import actions
 from autohotfix._cli_args import one_line
 from autohotfix._cli_controls import _flag_json, host_id
 from autohotfix.config.write import load_live
-from autohotfix.engine._run_net_block import backup_block
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.state import needs_human as nh
 from autohotfix.state.store import Store
@@ -60,35 +60,15 @@ def _need(a: argparse.Namespace) -> str:
 
 def _apply(a: argparse.Namespace, store: Store, now: datetime) -> tuple[int, object]:
     if a.cmd == "needs-human":
-        open_ = nh.open_needs_human(store)
         if a.action == "list":
-            return 0, [asdict(n) for n in open_]
-        rows = store.ledger(a.host)
-        lost = any(  # 0048 ruling J: an ack also closes a lost safety net's row
-            r.kind == "safety_net_lost" and r.payload.get("tag") == a.tag for r in rows
-        )
-        parked = (b := backup_block(rows)) is not None and b[0] == a.tag  # 0048 ruling U
-        if not (lost or parked) and not any(n.host == a.host and n.tag == a.tag for n in open_):
-            return 2, f"no open needs-human result for host {a.host!r} tag {a.tag!r}"
-        store.ledger_append(nh.ACK, a.host, {"tag": a.tag, "by": a.by, "reason": a.reason})
-        out: dict = {"acked": a.tag, "host": a.host}
-        notes = []
-        if lost:
-            notes.append(f"closes the safety_net_lost row of tag {a.tag} and also any open "
-                         f"needs-human result of tag {a.tag}")  # fmt: skip
-        if parked:
-            notes.append(f"backup nets are taken again on {a.host} (the backup of tag {a.tag} "
-                         f"was not found on storage {b[1]})")  # fmt: skip
-        if notes:
-            out["note"] = "; ".join(notes)
-        return 0, out
-    flag = nh.breaker(store, load_live(a.config_dir)[1], now)
+            return 0, [asdict(n) for n in nh.open_needs_human(store)]
+        r = actions.needs_human_ack(store, a.host, a.tag, actions.Who(a.by, a.reason), None)
+        return r.code, r.out
+    cfg = load_live(a.config_dir)[1]
     if a.action == "status":
-        return 0, _flag_json(flag)
-    if flag is None:
-        return 2, "breaker is not tripped"
-    store.ledger_append(nh.RESUME, None, {"by": a.by, "reason": a.reason})
-    return 0, {"resumed": True, "was": _flag_json(flag)}
+        return 0, _flag_json(nh.breaker(store, cfg, now))
+    r = actions.breaker_resume(store, cfg, now, actions.Who(a.by, a.reason), None)
+    return r.code, r.out
 
 
 def run_review(a: argparse.Namespace, now: datetime, check_state) -> int:

@@ -12,9 +12,10 @@ import argparse
 import json
 import re
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
+from autohotfix import actions
 from autohotfix._cli_args import one_line
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.config import load_live
@@ -75,55 +76,30 @@ def _need(a: argparse.Namespace) -> str:
     return f"{a.cmd} {a.action} needs {', '.join(missing)}" if missing else ""
 
 
-def _flag_json(f: c.Flag | None) -> dict:
-    if f is None:
-        return {"set": False, "since": None, "by": None, "reason": None}
-    return {"set": True, "since": f.since, "by": f.by, "reason": f.reason}
+_flag_json = actions.flag_json
 
 
 def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | None):
-    who = {"by": a.by, "reason": a.reason}
+    who = actions.Who(a.by, a.reason)
     if a.cmd == "kill":
-        flag = c.kill_switch(store)
         if a.action == "status":
-            return 0, _flag_json(flag)
-        if (a.action == "set") == (flag is not None):
-            return 2, f"kill switch is already {'set' if flag else 'clear'}"
-        store.ledger_append(c.KILL_SET if a.action == "set" else c.KILL_CLEAR, None, who)
-        return 0, _flag_json(c.kill_switch(store))
+            return 0, _flag_json(c.kill_switch(store))
+        r = actions.kill(store, a.action, who, None)
+        return r.code, r.out
     assert cfg is not None
-    if a.host is not None and all(h.id != a.host for h in cfg.hosts):
-        return 2, f"unknown host {a.host}"
+    if (bad := actions.unknown_host(cfg, a.host)) is not None:
+        return 2, bad
     if a.action == "list":
         return 0, pause_list(cfg, store, now, a.host)
     if a.action == "set":
-        # an unreadable control row refuses the write (fail closed)
-        open_ = c.pauses(store, now).get(a.host)
-        until_dt = (now + a.for_).astimezone(UTC)
-        if open_ is not None and until_dt < open_.until:  # final review I5: never shorten
-            return 2, (
-                f"host already paused until {open_.until.isoformat()} by {open_.by}; "
-                "release it first to shorten"
+        r = actions.pause_set(store, cfg, a.host, a.for_, now, who, None)
+    else:
+        r = actions.pause_release(store, cfg, a.host, now, who, None)
+        if r.code == 0 and "config_pause_still_holds_until" in r.out:
+            sys.stderr.write(
+                "autohotfix: released the ledger pause; the config pause still holds\n"
             )
-        until = until_dt.isoformat()
-        store.ledger_append(c.PAUSE, a.host, who | {"until": until})
-        return 0, {"host": a.host, "until": until}
-    live = c.pause_sources(cfg, store, a.host, now)
-    ledger = next((s for s in live if s.source == "ledger"), None)
-    cfg_src = next((s for s in live if s.source == "config"), None)
-    if ledger is None:
-        if cfg_src is not None:
-            return 2, (
-                f"host {a.host!r} is paused in the config (paused_until "
-                f"{cfg_src.until.isoformat()}); edit the config to lift it (decision 0045)"
-            )
-        return 2, f"no open pause for host {a.host!r}"
-    store.ledger_append(c.PAUSE_RELEASE, a.host, who)
-    out = {"released": a.host, "source": "ledger", "until": ledger.until.isoformat()}
-    if cfg_src is not None:
-        out["config_pause_still_holds_until"] = cfg_src.until.isoformat()
-        sys.stderr.write("autohotfix: released the ledger pause; the config pause still holds\n")
-    return 0, out
+    return r.code, r.out
 
 
 def run_control(a: argparse.Namespace, now: datetime, check_state) -> int:

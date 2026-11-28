@@ -70,6 +70,7 @@ from autohotfix._cli_reboot import add_reboot_parser, run_reboot
 from autohotfix._cli_revert import add_revert_parser, run_revert
 from autohotfix._cli_review import add_review_parsers, run_review
 from autohotfix._cli_run import add_run_parser, run_cmd
+from autohotfix.actions import Who, hold_release
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
 from autohotfix.engine.change import run_change
@@ -84,7 +85,7 @@ from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.lanes.protocol import Lane
 from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
 from autohotfix.state.check import check_state as _check_state
-from autohotfix.state.holds import RELEASE, open_holds
+from autohotfix.state.holds import open_holds
 from autohotfix.state.lock import LockTimeout, host_lock
 from autohotfix.state.store import Store
 from autohotfix.target.keys import key_for
@@ -274,18 +275,16 @@ def _hold_cmd(a: argparse.Namespace) -> int:
     try:
         store = Store(a.state)
         try:
-            holds = open_holds(store)
             if a.hold == "list":
                 out = [
                     {"host": h.host, "since": h.since, "reason": h.reason, "tag": h.tag}
-                    for h in holds.values()
+                    for h in open_holds(store).values()
                 ]
-            elif a.host not in holds:
-                sys.stderr.write(f"autohotfix: no open hold for host {a.host!r}\n")
+            elif (r := hold_release(store, a.host, Who(by, reason), None)).code:
+                sys.stderr.write(f"autohotfix: {r.out}\n")
                 return 2
             else:
-                store.ledger_append(RELEASE, a.host, {"host": a.host, "by": by, "reason": reason})
-                out = {"released": a.host, "since": holds[a.host].since}
+                out = r.out
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - never a traceback
