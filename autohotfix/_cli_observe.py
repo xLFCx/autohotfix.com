@@ -13,6 +13,11 @@
   the last sample, the last error, ``complete: yes|no`` (the period has ended) and the last
   propose refusal (the newest ``observe_propose`` ledger row whose outcome is refused).
 
+- ``propose [--host H]``: window proposals from each finished period (decision 0057). One line
+  per host, ``<id> proposed|equal|refused[ (proposal N)]: <why>``, and one ``observe_propose``
+  ledger row per host. Exit 0 when every host was proposed or equal, 2 when any was refused
+  or did not run.
+
 Never a traceback, and never command output: errors are fixed strings (0044, 0056 r3).
 """
 
@@ -28,6 +33,7 @@ from autohotfix._cli_args import add_key_args, one_line
 from autohotfix.config.load import ConfigError
 from autohotfix.config.model import Config, Host
 from autohotfix.config.write import load_live
+from autohotfix.observe.propose import propose_host
 from autohotfix.observe.sample import sample_all
 from autohotfix.state import observe
 from autohotfix.state.check import check_state
@@ -50,6 +56,9 @@ def add_parsers(sub, parser_class) -> None:
     st.add_argument("--host", required=True)
     st.add_argument("--hours", type=int, default=observe.DEFAULT_HOURS)
     st.add_argument("--by", required=True, type=one_line)
+    pp = ps.add_parser("propose", help="propose windows from a finished observation period")
+    _common(pp)
+    pp.add_argument("--host", default=None)
     ss = ps.add_parser("status", help="observation coverage per host")
     _common(ss)
     ss.add_argument("--host", default=None)
@@ -155,7 +164,27 @@ def _status(store: Store, cfg: Config, a: argparse.Namespace) -> int:
     return 0
 
 
-_CMDS = {"sample": _sample, "start": _start, "status": _status}
+def _propose(store: Store, cfg: Config, a: argparse.Namespace) -> int:
+    hosts = sorted(cfg.hosts, key=lambda h: h.id)
+    if a.host is not None:
+        if a.host not in {h.id for h in hosts}:
+            return _fail(f"unknown host: {a.host}")
+        hosts = [h for h in hosts if h.id == a.host]
+    now, bad = _now(), False
+    for h in hosts:
+        try:
+            r = propose_host(store, cfg, cfg.version, h, now)
+        except Exception as e:  # noqa: BLE001 - by type only (0044)
+            sys.stdout.write(f"{h.id} did_not_run: {type(e).__name__}\n")
+            bad = True
+            continue
+        extra = f" (proposal {r.proposal_id})" if r.proposal_id is not None else ""
+        sys.stdout.write(f"{h.id} {r.outcome}{extra}: {r.why}\n")
+        bad |= r.outcome == "refused"
+    return 2 if bad else 0
+
+
+_CMDS = {"sample": _sample, "start": _start, "status": _status, "propose": _propose}
 
 
 def run(a: argparse.Namespace) -> int:

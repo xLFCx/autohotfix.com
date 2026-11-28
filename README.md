@@ -170,6 +170,7 @@ is stored, logged or printed.
 autohotfix observe sample --state S --config-dir C --keys-dir K --known-hosts F
 autohotfix observe start  --state S --config-dir C --host h_1a2b3c4d --hours 48 --by alice
 autohotfix observe status --state S --config-dir C [--host h_1a2b3c4d] [--json]
+autohotfix observe propose --state S --config-dir C [--host h_1a2b3c4d]
 ```
 
 - **`sample`** reads every host in the live config once, approved or not: load per core,
@@ -194,6 +195,19 @@ autohotfix observe status --state S --config-dir C [--host h_1a2b3c4d] [--json]
 - **`status`** shows per host the period start and end, samples got and expected (the
   5-minute slots elapsed in the period so far), coverage %, the last sample, the last error,
   `complete: yes|no` (the period has ended) and the last refused window proposal.
+- **`propose`** turns a finished period into a window proposal per host (decision 0057), for a
+  person to approve like any config proposal. The host's hourly rows since the period start go
+  into 24 hour-of-day buckets by local time (the host's `windows.tz`); a bucket with under 12
+  samples is never trusted. Each covered bucket is scored 0-5 (requests, established
+  connections, load per core, sessions and job seconds, each against the busiest bucket). The
+  quietest block of 5 consecutive covered buckets (wrapping midnight; ties go to the earliest
+  start) gives the deploy window, its middle 4 hours with a 30-minute margin each end, and the
+  quietest of its buckets 1-3 gives a 90-minute reboot window inside it. Refused, with the
+  reason printed and shown by `status`: the period has not ended, the host was never observed,
+  or no block of 5 covered buckets exists. A value equal to the config is not proposed (and
+  supersedes an open `observe` proposal); the proposal records the config version it was made
+  against, and `proposals approve` refuses it (exit 5) once the config has moved on: run
+  `propose` again. One line per host; exit 0 when every host was proposed or equal, 2 otherwise.
 
 Until the image ships its timer, run `sample` every 5 minutes from cron:
 
