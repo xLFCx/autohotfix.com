@@ -73,3 +73,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0066](0066-waiving-the-age-floor-for-one-row.md) | Waiving the age floor for one row | A. Choosing what to install |
 | [0067](0067-board-access.md) | Board access | H. Self-protection |
 | [0068](0068-board-pages.md) | Board pages | G. Alerts and visibility |
+| [0069](0069-board-actions.md) | Board actions | H. Self-protection |

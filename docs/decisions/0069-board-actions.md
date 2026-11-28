@@ -1,0 +1,45 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0069 Board actions
+
+Status: accepted (op 2026-11-28) · Area: H. Self-protection
+
+## Decision
+
+the board can run seven control actions with the CLI's own rules. Each one records who and why, refuses what the CLI refuses, writes the row the CLI writes, and writes nothing when it cannot read what it must check.
+
+## Rules
+
+1. **The actions.**
+   - `pause_set` (host, for 1 h, 4 h, 24 h or 7 d);
+   - `pause_release` (host);
+   - `hold_release` (host);
+   - `needs_human_ack` (host, tag);
+   - `kill_set`;
+   - `kill_clear`;
+   - `breaker_resume`.
+
+   Nothing else is a board action.
+2. **One implementation.** Each action is one function in `autohotfix/actions.py`, called by both the CLI and the board. Both give the same refusals, the same row kind and the same payload. The board adds `"via": "board"`.
+3. **Who and why.** `by` and `reason` are required form fields under the 0011 rules: one non-empty printable line of at most 200 characters. A missing or bad value is HTTP 400, names the field without echoing its value, and writes nothing.
+4. **The request.**
+   - It is `POST /act/<name>` with the 0067 r5 CSRF token and Origin check, a logged-in session, and the action's fields.
+   - `host` is checked against `HOST_ID_RE` and the config's hosts; `tag` against `TAG_RE`.
+   - An unknown action or a bad field is HTTP 400. A forged request is 403, as in 0067.
+   - A request that is accepted answers 303 to its `back` page (`/`, `/hosts` or `/hosts/<id>`, else `/`) with a one-shot message.
+5. **Outcomes.**
+   - `done: <what changed>`.
+   - `refused: <the CLI's refusal text>`.
+   - `cannot tell: <reason>`: the writable state check (0059), the config or a control row could not be read, and nothing was written.
+
+   The message passes through the page text rules (0068 r7).
+6. **Log.** Each action logs one line, `board: action <name> <done|refused|cannot tell|bad request>`. There is no who, why, address or token in it.
+
+## Tests
+
+- Each action writes the same row kind and payload as its CLI command, plus `via`.
+- Each CLI refusal is refused the same way through the board.
+- An action whose check cannot read writes nothing.
+- A POST without its token, or with a foreign Origin, writes nothing.
+- A missing `by` or `reason` writes nothing.
+- A reload after an action does not repeat it.
+- The log line carries no who or why.
