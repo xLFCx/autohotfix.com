@@ -71,3 +71,5 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0064](0064-vulnerability-detection.md) | Vulnerability detection | A. Choosing what to install |
 | [0065](0065-vulnerable-packages-in-the-run.md) | Vulnerable packages in the run | A. Choosing what to install |
 | [0066](0066-waiving-the-age-floor-for-one-row.md) | Waiving the age floor for one row | A. Choosing what to install |
+| [0067](0067-board-access.md) | Board access | H. Self-protection |
+| [0068](0068-board-pages.md) | Board pages | G. Alerts and visibility |

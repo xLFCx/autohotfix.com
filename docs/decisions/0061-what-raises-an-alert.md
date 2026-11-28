@@ -35,3 +35,5 @@ an alert is a failure or a stopped writer that a person must know about. Alerts 
 - A hold whose tag matches an open needs-human result gives one alert, not two.
 - One did_not_run run does not alert; two in a row do.
 - A malformed control row gives `source_failed/<source>`, and the other sources still alert.
+
+(amended 2026-11-28 (plan 12), vulnerability_lookup source: It opens when either of the two newest `run_summary` rows has a row whose why starts `vulnerability lookup failed`. It clears when the newest two have none. Its body holds the first such why, since, and "check the route to the vulnerability database (global.cve.osv_url)". Its priority is default. `did_not_run/<host>` no longer counts rows whose why starts `vulnerability lookup failed`.)
