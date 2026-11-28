@@ -28,6 +28,22 @@ def add(store: Store, host_id: str, doc: dict[str, Any]) -> None:
         )
 
 
+def latest_with_time(store: Store, host_id: str) -> tuple[datetime, dict[str, Any]] | None:
+    """The newest document and when it was taken (zone-aware); None when there is none.
+    Raises when the time has no zone."""
+    with store.transaction() as c:
+        row = c.execute(
+            "SELECT taken_at, doc FROM inventory WHERE host_id = ? ORDER BY id DESC LIMIT 1",
+            (host_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    at = datetime.fromisoformat(row[0])
+    if at.tzinfo is None:
+        raise ValueError(f"inventory document of {host_id}: taken_at without a zone")
+    return at, json.loads(row[1])
+
+
 def latest(store: Store, host_id: str) -> dict[str, Any] | None:
     with store.transaction() as c:
         row = c.execute(

@@ -11,7 +11,8 @@ Order (each step's refusal is did_not_run with its reason; decision 0039 for eve
 3. Each approved host, sorted by id, one at a time (`_run_host`): key check, the host lock
    (0032), and inside it pause / hold / needs-human, the plan (pip/npm, then apt and the
    stale-library scan: `_run_os`), `mark_seen`, ONE `place` per host (0029, 0030) and the changes.
-   `needs_you` and `reboot_work` rows are not did_not_run.
+   `needs_you`, `reboot_work` and `watch` rows are not did_not_run. A host under watch (not
+   approved, `low_risk_during_watch` on) is planned too, then narrowed (`_run_watch`, 0058).
 3b. The reboot phase (`_run_reboot`, decisions 0031, 0049): ONE reboot group, its hosts one
    after another, each verified before the next; its rows replace the planned reboot rows.
 4. One `run_summary` row (host_id None): {outcome, reason, kill_switch, breaker, rows,
@@ -40,6 +41,7 @@ from autohotfix.engine._run_net import NetFns
 from autohotfix.engine._run_prune import PruneFns
 from autohotfix.engine._run_reboot import merge_rows, reboot_phase
 from autohotfix.engine._run_stale import StaleFns
+from autohotfix.engine._run_watch import selected
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.schedule import RowPlan
 from autohotfix.lanes.npm import NPM_LANE
@@ -137,7 +139,7 @@ def _run(ctx: RunCtx, store: Store) -> RunReport:
         return _finish(store, st, "did_not_run", f"config: {e}", [], None)
     except Exception as e:  # noqa: BLE001
         return _finish(store, st, "did_not_run", f"config: {_exc(e)}", [], None)
-    hosts = sorted((h for h in cfg.hosts if h.approved), key=lambda h: h.id)
+    hosts = sorted((h for h in cfg.hosts if selected(h)), key=lambda h: h.id)  # 0058 r1
     try:
         kill = kill_switch(store)
         pauses(store, now)

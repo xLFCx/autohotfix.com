@@ -271,3 +271,22 @@ def test_engine_pause_list_and_explain_agree_on_every_state(
     assert [p["source"] for p in listed] == want
     assert explained["pauses"] == listed
     assert bool(engine) == bool(want)
+
+
+def test_explain_shows_watch_reason(tmp_path, capsys):
+    """decisions 0058 r7, 0045: a row of a host under watch shows as `watch` with its why."""
+    from tests.engine.test_run import _simple
+
+    doc = _doc([_host("web1", "192.0.2.10", [APP])])
+    doc["hosts"][0]["approved"] = False
+    doc["hosts"][0]["low_risk_during_watch"] = True
+    d = tmp_path / "w"
+    d.mkdir()
+    env = Env(d, doc)
+    _simple(env)
+    rep = env.run()
+    assert rep.outcome == "passed"
+    code, out, _ = _cmd(env, capsys)
+    assert code == 0
+    assert [(r["name"], r["status"], r["why"]) for r in out["rows"]] == [
+        ("examplepkg", "watch", "waits for sign-off: no recent inventory (decision 0058)")]  # fmt: skip

@@ -25,6 +25,7 @@ from autohotfix.engine._run_apt_change import run_apt_group
 from autohotfix.engine._run_reboot_plan import plan_reboot
 from autohotfix.engine._run_stale import STALE, plan_stale, rescan_rows
 from autohotfix.engine._run_stale_change import run_stale
+from autohotfix.engine._run_watch import rescanned
 from autohotfix.engine.schedule import RowPlan
 
 OS_TREES = (APT, STALE)
@@ -63,7 +64,7 @@ def run_os_group(ctx, cfg, host, store, st, runner, plan, group):
     rows, outcome, tag, hold = run_apt_group(ctx, cfg, host, store, st, runner, plan, group)
     batch = group[0].status == "apply_now"
     if batch and outcome == "passed" and st.changes and st.changes[-1].all_checks_ran:
-        rows = rows + rescan_rows(ctx, host, runner, plan)
+        rows = rows + rescanned(host, rescan_rows(ctx, host, runner, plan))  # 0058: watch
     return rows, outcome, tag, hold
 
 

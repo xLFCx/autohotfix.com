@@ -29,6 +29,7 @@ from autohotfix.engine._run_change import WAIVERS, RunState, check_stops, run_ch
 from autohotfix.engine._run_os import OS, plan_into
 from autohotfix.engine._run_plan import HostPlan, plan_host
 from autohotfix.engine._run_prune import prune_host
+from autohotfix.engine._run_watch import narrow, under_watch
 from autohotfix.engine.record import record_result
 from autohotfix.engine.schedule import RowPlan, Status, place
 from autohotfix.state.controls import paused
@@ -122,6 +123,8 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
         return [host_row(host.id, "did_not_run", f"cannot make the runner: {_exc(e)}")]
     plan = plan_host(ctx, cfg, host, runner, blocked, now)
     plan_into(ctx, cfg, host, store, st, runner, now, plan)  # apt + stale, same place()
+    if under_watch(host):  # only work that needs no pickup, no reboot need (decision 0058)
+        narrow(plan, host, store, now)
     st.failed.extend(plan.failed)
     if plan.reboot_need is not None:  # the reboot phase after all hosts reads it (0031)
         st.reboot_needs[host.id] = plan.reboot_need

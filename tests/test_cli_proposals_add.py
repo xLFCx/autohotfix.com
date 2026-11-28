@@ -12,8 +12,9 @@ from autohotfix import _cli_run, approve, cli
 from autohotfix.config.write import load_live
 from autohotfix.state.store import Store
 
+# The toggle is off: an unapproved host is not run until approved (decision 0058 r1).
 HOST = {"id": "web1", "addr": "192.0.2.10", "ssh_user": "root", "os": "debian-12",
-        "windows": {"tz": "UTC"}}  # fmt: skip
+        "windows": {"tz": "UTC"}, "low_risk_during_watch": False}  # fmt: skip
 CONN = {"id": "lab", "kind": "proxmox", "url": "https://pve1.example:8006",
         "token_id": "autohotfix@pve!nets", "tls_fingerprint": "ab" * 32}  # fmt: skip
 

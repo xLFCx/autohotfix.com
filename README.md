@@ -215,6 +215,25 @@ Until the image ships its timer, run `sample` every 5 minutes from cron:
 */5 * * * * autohotfix observe sample --state S --config-dir C --keys-dir K --known-hosts F
 ```
 
+## Watch mode
+
+A host that is imported but not yet signed off (`approved: false`) is **under watch** while its
+`low_risk_during_watch` is `true` (the default). `run` plans it like an approved host and then
+keeps only the changes that need no pickup (decision 0058):
+
+- **pip/npm**: only in a tree that is enabled, has no `units` in the config, and that the
+  host's newest inventory (at most 7 days old, with its trees and services sections read)
+  lists with no importing unit. Run `autohotfix inventory` first.
+- **apt**: only the any-hour batch (packages classed `auto`: no unit shipped, not a risky
+  class, a rollback copy kept, not reboot work, not pulled into a change set).
+- **never**: risky apt, stale-library restarts, reboot work and reboots.
+
+Every other row of the host shows as `watch`, with why `waits for sign-off: <reason> (decision
+0058)`, in `run` output and in `explain`. A `watch` row is never did_not_run. Pause, hold, the
+kill switch, the breaker, needs-human, release age and the fair queue apply as on any host. A
+host with `approved: false` and `low_risk_during_watch: false` is skipped. Approving the host
+ends the watch.
+
 ## Configuration: apt
 
 apt is **on** for every host unless its config says `"apt": {"enabled": false}`.

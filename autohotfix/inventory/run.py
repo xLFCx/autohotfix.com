@@ -128,11 +128,19 @@ def _doc_sections(s: dict[str, Section]) -> dict:
     return d
 
 
+def importers_doc(found, imp: dict[str, tuple[str, ...]]) -> dict[str, list[str]]:
+    """Every managed tree -> its importing units, [] for none (decision 0058 r2)."""
+    return {t.path: list(imp.get(t.path, ())) for t in found if t.managed}
+
+
 def _values(s: dict[str, Section], hv: _hv_match.HvOutcome, notes: list[str]):
+    """(proposal values, evidence, the document's importers or None when the trees or the
+    services section failed)."""
     ok = {k: s[k].ok for k in s}
     found = s["trees"].data.trees if ok["trees"] and ok["services"] else ()
     svcs = s["services"].data.services if ok["services"] else ()
     imp = trees.importers(found, svcs)
+    full = importers_doc(found, imp) if ok["trees"] and ok["services"] else None
     wb = s["web"].data if ok["web"] else None
     values = propose.host_values(found, imp, web=web.proposal(wb) if wb else None,
                                  hv_match=hv.value, os_name=s["os"].data.os if ok["os"] else None)  # fmt: skip
@@ -164,7 +172,7 @@ def _values(s: dict[str, Section], hv: _hv_match.HvOutcome, notes: list[str]):
         ev["web"] = web.evidence(wb)
     if "hypervisor" in values:
         ev["hypervisor"] = hv.evidence or {}
-    return values, ev
+    return values, ev, full
 
 
 def _notes(s: dict[str, Section]) -> list[str]:
@@ -213,8 +221,10 @@ def inventory_host(
             return _finish(store, host, doc, res)
         assert hv is not None
         notes = [*_notes(s), *hv.notes]
-        values, ev = _values(s, hv, notes)
+        values, ev, full = _values(s, hv, notes)
         ids = propose.write(store, cfg, host.id, values, ev, base=host)
+        if full is not None:  # read by watch mode (decision 0058 r2)
+            doc["importers"] = full
     except Exception as e:  # noqa: BLE001 - recorded by type only, then did_not_run
         why = f"inventory failed ({type(e).__name__})"
         doc["sections"] = {**_sections(s, hv), "inventory": {"ok": False, "why": why}}

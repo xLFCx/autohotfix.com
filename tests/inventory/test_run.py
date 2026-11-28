@@ -366,3 +366,48 @@ def test_proposal_only_host_keeps_operator_unit_fields(tmp_path, store):
     assert units["app-web.service"]["pickup"] == "graceful:kill -HUP 1"
     assert units["app-web.service"]["health"] == mine["health"]
     assert "site.service" in units
+
+
+def test_inventory_doc_stores_importers(tmp_path, store):
+    """decision 0058 r2: with trees and services both passed, the document lists every
+    managed tree with its importing units (an empty list: none), and `latest_with_time`
+    returns it with its zone-aware time."""
+    cfg = config(tmp_path, store)
+    inventory_host(store, cfg, cfg.hosts[0], HostFake(), {})
+    at, doc = docs.latest_with_time(store, "web1")
+    assert at.tzinfo is not None and doc == docs.latest(store, "web1")
+    assert doc["importers"] == {"/srv/app": ["app-web.service"], "/srv/site": ["site.service"]}
+    assert docs.latest_with_time(store, "web2") is None
+
+
+def test_inventory_importers_list_a_tree_with_no_unit():
+    """decision 0058 r2: a managed tree no unit imports is listed with []; an unmanaged one
+    is not listed (the inventory cannot vouch for it)."""
+    from autohotfix.inventory.run import importers_doc
+
+    found = (trees.FoundTree("/srv/a", "pip", "o", "requirements.txt", True, ""),
+             trees.FoundTree("/srv/b", "npm", "o", "package.json", True, ""),
+             trees.FoundTree("/srv/c", "pip", "o", "requirements.txt", False, "no venv"))  # fmt: skip
+    assert importers_doc(found, {"/srv/a": ("a.service",)}) == {"/srv/a": ["a.service"],
+                                                               "/srv/b": []}  # fmt: skip
+
+
+@pytest.mark.parametrize("broken", ["trees", "services"])
+def test_inventory_doc_has_no_importers_when_a_section_failed(tmp_path, store, broken):
+    """decision 0058 r2: trees or services failed: no `importers` key at all."""
+    cfg = config(tmp_path, store)
+    answers = host_answers()
+    if broken == "trees":
+        answers[tuple(trees.FIND)] = Result(2, b"", b"find: permission denied")
+    else:
+        answers[tuple(LIST)] = Result(1, b"", b"x")
+    inventory_host(store, cfg, cfg.hosts[0], HostFake(answers), {})
+    assert "importers" not in docs.latest(store, "web1")
+
+
+def test_unreachable_doc_has_no_importers(tmp_path, store):
+    """decision 0058 r2: a did_not_run inventory stores no importers."""
+    cfg = config(tmp_path, store)
+    fake = HostFake({("cat", "/etc/os-release"): TargetUnreachable("web1", "timeout")})
+    inventory_host(store, cfg, cfg.hosts[0], fake, {})
+    assert "importers" not in docs.latest(store, "web1")
