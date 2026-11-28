@@ -24,7 +24,7 @@ from urllib.parse import parse_qs
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix._secret import SecretProblem
-from autohotfix.board import html
+from autohotfix.board import _redact, html
 from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash
 from autohotfix.config.load import ConfigError
 from autohotfix.config.write import load_live
@@ -51,6 +51,7 @@ _PARAMS = {"id": HOST_ID_RE, "n": re.compile(r"\A[0-9]{1,12}\Z")}
 _REASONS = {
     200: "OK",
     303: "See Other",
+    400: "Bad Request",
     403: "Forbidden",
     404: "Not Found",
     405: "Method Not Allowed",
@@ -94,7 +95,7 @@ def _state_reason(bad: str) -> str:
         return "the state database was not found"
     if bad.startswith("cannot read"):
         return "the state database cannot be read"
-    return "the state database is not usable (run an autohotfix command on this host)"
+    return "the state database is not usable (an autohotfix command on this host says why)"
 
 
 def _reason(e: Exception) -> str:
@@ -155,12 +156,22 @@ def _cookies(environ: dict) -> dict[str, str]:
     return out
 
 
+def _length(environ: dict) -> int | None:
+    """The Content-Length, or None when it is not a non-negative integer."""
+    raw = (environ.get("CONTENT_LENGTH") or "0").strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
+def _bad_form(environ: dict) -> tuple[int, str]:
+    """Why a form body was refused: a malformed length is a 400, an oversize one a 413."""
+    if _length(environ) is None:
+        return 400, html.page("Bad request", "<p>bad request</p>", None)
+    return 413, html.page("Request too large", "<p>The request body is too large.</p>", None)
+
+
 def _form(environ: dict) -> dict[str, str] | None:
-    try:
-        n = int(environ.get("CONTENT_LENGTH") or 0)
-    except ValueError:
-        return None
-    if n < 0 or n > MAX_BODY:
+    n = _length(environ)
+    if n is None or n > MAX_BODY:
         return None
     raw = environ["wsgi.input"].read(n).decode("utf-8", "replace")
     return {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
@@ -214,7 +225,7 @@ def _login_page(ctx: BoardCtx, error: str = "", status: int = 200) -> _Resp:
 def _post_login(ctx: BoardCtx, environ: dict, stored: str) -> _Resp:
     form = _form(environ)  # the body is read BEFORE a hash slot is taken: a slow body holds none
     if form is None:
-        return _Resp(413, html.cannot_tell("request body too large"))
+        return _Resp(*_bad_form(environ))
     if ctx.sessions.locked():  # 0067 r3: before scrypt, and before the one-use token is spent
         return _Resp(429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None))
     if not _HASH_SLOTS.acquire(blocking=False):  # before the token is spent and before scrypt
@@ -246,7 +257,8 @@ def _read_and_route(ctx: BoardCtx, params: dict, csrf: str) -> _Resp:
     _, cfg = load_live(ctx.config_dir)
     store = open_read_only(ctx.state)
     try:
-        status, body = ROUTES[pattern](ctx, store, cfg, {**params, "csrf": csrf})
+        with html.redacting(_redact.build(cfg, ctx)):
+            status, body = ROUTES[pattern](ctx, store, cfg, {**params, "csrf": csrf})
     finally:
         store.close()
     return _Resp(status, body)
@@ -277,7 +289,9 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         return _redirect("/login")
     if method == "POST":
         form = _form(environ)
-        if form is None or not _same(form.get("csrf"), session.csrf):
+        if form is None:
+            return _Resp(*_bad_form(environ))
+        if not _same(form.get("csrf"), session.csrf):
             return _Resp(403, html.page("Forbidden", "<p>Bad or missing CSRF token.</p>", None))
         if path == "/logout":
             ctx.sessions.logout(session.token)
@@ -289,17 +303,22 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     return _read_and_route(ctx, params, session.csrf)
 
 
+def _respond(ctx: BoardCtx, environ: dict) -> _Resp:
+    try:
+        return _handle(ctx, environ)
+    except CannotTell as e:
+        return _Resp(503, html.cannot_tell(str(e)))
+    except READ_ERRORS as e:
+        return _Resp(503, html.cannot_tell(_reason(e)))
+    except Exception as e:  # noqa: BLE001  # no traceback, no message: the type only (0044)
+        sys.stderr.write(f"board: internal error {type(e).__name__}\n")
+        return _Resp(500, html.page("Internal error", "<p>internal error</p>", None))
+
+
 def make_app(ctx: BoardCtx) -> Callable:
     def app(environ, start_response):
-        try:
-            resp = _handle(ctx, environ)
-        except CannotTell as e:
-            resp = _Resp(503, html.cannot_tell(str(e)))
-        except READ_ERRORS as e:
-            resp = _Resp(503, html.cannot_tell(_reason(e)))
-        except Exception as e:  # noqa: BLE001  # no traceback, no message: the type only (0044)
-            sys.stderr.write(f"board: internal error {type(e).__name__}\n")
-            resp = _Resp(500, html.page("Internal error", "<p>internal error</p>", None))
+        with html.redacting(_redact.paths_only(ctx)):  # also the cannot-tell and 500 pages
+            resp = _respond(ctx, environ)
         headers = [("Content-Type", resp.ctype), ("Content-Length", str(len(resp.body)))]
         start_response(
             f"{resp.status} {_REASONS.get(resp.status, 'Error')}", headers + HEADERS + resp.extra

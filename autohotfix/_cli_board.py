@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`board passwd`: set the board admin password (decisions 0067 r1, 0044).
+"""`board passwd` and `board serve` (decisions 0067 r1, 0044).
 
-The password is read from the terminal twice, or once from stdin with `--stdin`; there is no
+`board serve` runs the read-only board on a loopback address (see `board/serve.py`).
+
+`board passwd` sets the board admin password. The password is read from the terminal twice, or once from stdin with `--stdin`; there is no
 option that takes it on argv. Exit 0 written, 2 refused (the message never holds the password).
 """
 

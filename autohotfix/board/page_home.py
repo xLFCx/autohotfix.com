@@ -7,20 +7,11 @@ from __future__ import annotations
 from autohotfix import _commands
 from autohotfix.board import html
 from autohotfix.board._guard import read
+from autohotfix.board._shape import check_outcome, check_rows
 from autohotfix.board.html import esc
 from autohotfix.views import pages
 
 ROW_HEAD = ["host", "package", "status", "why", "when", "vulnerabilities"]
-
-
-def check_rows(rows: list[dict]) -> None:
-    """Inside the guarded read: vulns must be a list of str (summary_rows does not check)."""
-    for r in rows:
-        v = r.get("vulns")
-        if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
-            raise TypeError("a summary row's vulns is not a list of strings")
-        if r.get("when") is not None and not isinstance(r["when"], str):
-            raise TypeError("a summary row's when is not a string")
 
 
 def row_cells(r: dict) -> list[object]:
@@ -95,7 +86,7 @@ def _applied(rows: list[dict]) -> str:
     return html.table(
         head,
         [
-            [r["at"], r["host"], r["kind"], r["tag"], r["outcome"], r["all_checks_ran"]]
+            [r["at"], r["host"], r["kind"], r["tag"] or "", r["outcome"], r["all_checks_ran"]]
             for r in rows
         ],
     )
@@ -113,8 +104,10 @@ def _load(cfg, store, now) -> dict:
     data = pages.home(cfg, store, now)
     check_rows(data["needs_you"] + data["automatic"])
     last = data["last_run"]
-    if last is not None and not all(isinstance(last[k], str) for k in ("outcome", "reason")):
-        raise TypeError("the last run summary has no outcome or reason")
+    if last is not None:
+        if not all(isinstance(last[k], str) for k in ("outcome", "reason")):
+            raise TypeError("the last run summary has no outcome or reason")
+        check_outcome(last["outcome"])
     return data
 
 

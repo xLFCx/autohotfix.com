@@ -470,6 +470,11 @@ have none, and is not repeated per host (`did_not_run/<host>` ignores those rows
 could not be read keeps its host alert). Alerts are derived from the ledger on every pass;
 only what a channel accepted is recorded.
 
+Upgrading during an OSV outage: on the first notify pass after the upgrade, each
+`did_not_run/<host>` alert that was open only because of `vulnerability lookup failed` rows
+sends RECOVERED once (those rows no longer count for the host), and a single
+`vulnerability_lookup` alert opens in their place. Nothing else changes.
+
 Channels live in `global.notify`; the name is the channel's identity (a renamed channel is
 a new one and gets the open alerts again, a removed one gets nothing more):
 
@@ -606,7 +611,10 @@ it is refused before anything runs.
 A read-only web board shows what autohotfix knows: Home (what needs you, what is held, what
 will apply by itself), Hosts and one host, Runs and one run, and About (version, source link and
 the outbound destinations by host name). It shows no secret, no host address and no channel
-topic (decisions 0067, 0068).
+topic (decisions 0067, 0068). A why the engine recorded that quotes an address (an ssh error) or
+a directory (a missing key) is redacted when the page is built: a host or hypervisor address
+becomes `<address of web1>`, and the config, secrets and state locations and the keys
+directory become `<config-dir>`, `<secrets-dir>`, `<state-dir>`, `<state>` and `<keys-dir>`.
 
 **Set the password.** It is at least 12 characters and is never taken from argv:
 

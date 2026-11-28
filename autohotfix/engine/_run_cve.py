@@ -61,9 +61,12 @@ def scan(osv: Osv | None, lane, runner, tree) -> TreeVulns | str:
         return {}
     try:
         items = lane.installed_all(runner, tree)
-        found = osv.lookup(lane.osv_ecosystem, [(i.name, i.version) for i in items])
     except InventoryFailed as e:
         return unreadable(e.reason)
+    except Exception as e:  # noqa: BLE001 - the tree could not be read: not an OSV outage
+        return unreadable(_exc(e))
+    try:
+        found = osv.lookup(lane.osv_ecosystem, [(i.name, i.version) for i in items])
     except OsvFailed as e:
         return osv_failed(e.why)
     except Exception as e:  # noqa: BLE001 - no answer is never "clean" (decision 0021)

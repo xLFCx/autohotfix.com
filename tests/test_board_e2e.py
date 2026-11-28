@@ -25,7 +25,7 @@ from tests.engine.test_run import APP, Env, _doc, _host
 from tests.test_cli_explain import _row, _summary
 
 PW = "correct-horse-battery-example"
-CHANGE = {"tag": "t1", "outcome": "rolled_back", "all_checks_ran": True, "tree": "/srv/app"}
+CHANGE = {"tag": "t1", "outcome": "failed", "all_checks_ran": True, "tree": "/srv/app"}
 ADDR1, ADDR2 = "192.0.2.10", "192.0.2.11"
 CHANNEL = {"name": "n1", "kind": "ntfy", "url": "https://push.example.test/sentinel-path-q7",
            "topic": "sentinel-topic-q7", "auth": True}  # fmt: skip

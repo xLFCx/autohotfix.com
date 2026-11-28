@@ -45,7 +45,7 @@ def _all_status_rows():
     return [
         _row("web1" if i % 2 else "web2", f"pkg{i}", st, f"why {st}", None)
         | ({"vulns": ["GHSA-xxxx-0001"]} if st == "refused" else {})
-        for i, st in enumerate((*STATUSES, "did_not_run", "applied"))
+        for i, st in enumerate((*STATUSES, "did_not_run"))
     ]
 
 
@@ -80,7 +80,7 @@ def _change(env, mp, kind, host, at, **payload):
 
 def test_applied_last_24h_excludes_started_and_older(tmp_path, monkeypatch):
     """decision 0068: Applied lists change_* rows (not change_started) of the last 24 h,
-    newest first; a missing all_checks_ran is None, never a guess."""
+    newest first."""
     env = _env(tmp_path)
     _change(env, monkeypatch, "change_pip", "web1", -timedelta(hours=2))
     _change(env, monkeypatch, "change_started", "web1", -timedelta(hours=1))
@@ -94,7 +94,7 @@ def test_applied_last_24h_excludes_started_and_older(tmp_path, monkeypatch):
         -timedelta(minutes=5),
         tag="t3",
         outcome="failed",
-        all_checks_ran=None,
+        all_checks_ran=False,
     )
     got = _with_store(env, lambda s: pages.applied(s, NOW))
     assert [(r["kind"], r["host"], r["tag"]) for r in got] == [
@@ -103,7 +103,48 @@ def test_applied_last_24h_excludes_started_and_older(tmp_path, monkeypatch):
         ("change_pip", "web1", "t1"),
     ]
     assert set(got[0]) == {"at", "host", "kind", "tag", "outcome", "all_checks_ran"}
-    assert next(r for r in got if r["tag"] == "t3")["all_checks_ran"] is None
+    assert next(r for r in got if r["tag"] == "t3")["all_checks_ran"] is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"tag": "t1", "outcome": "passed", "all_checks_ran": None},
+        {"tag": "t1", "outcome": "passed"},
+        {"tag": "t1", "outcome": "PASSED", "all_checks_ran": True},
+        {"tag": "t1", "outcome": "rolled_back", "all_checks_ran": True},
+        {"tag": "", "outcome": "passed", "all_checks_ran": True},
+        {"tag": 7, "outcome": "passed", "all_checks_ran": True},
+        [1, 2],
+    ],
+)
+def test_applied_unshaped_row_raises(tmp_path, monkeypatch, payload):
+    """plan 12 I2, M1: a result row not shaped as the engine writes it cannot be told."""
+    env = _env(tmp_path)
+    _raw(env, monkeypatch, payload)
+    with pytest.raises((ValueError, TypeError)):
+        _with_store(env, lambda s: pages.applied(s, NOW))
+
+
+def _raw(env, mp, payload):
+    mp.setattr("autohotfix.state.store._now", lambda: (NOW - timedelta(hours=1)).isoformat())
+    env.append("change_pip", "web1", payload)
+
+
+def test_applied_refusal_row_without_tag_is_readable(tmp_path, monkeypatch):
+    """The `lane` command records a refusal before any tag exists: tag None, readable."""
+    env = _env(tmp_path)
+    _raw(env, monkeypatch, {"outcome": "did_not_run", "all_checks_ran": False})
+    got = _with_store(env, lambda s: pages.applied(s, NOW))
+    assert got[0]["tag"] is None and got[0]["outcome"] == "did_not_run"
+
+
+def test_home_unknown_row_status_raises(tmp_path):
+    """plan 12 M2: a row status the engine does not write is not silently left off Home."""
+    env = _env(tmp_path)
+    _summary(env, [_row("web1", "a", "needs-you", "w")])
+    with pytest.raises(ValueError):
+        _with_store(env, lambda s: pages.home(_cfg(env), s, NOW))
 
 
 def test_applied_unparsable_at_raises(tmp_path, monkeypatch):

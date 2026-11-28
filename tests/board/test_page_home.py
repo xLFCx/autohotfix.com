@@ -15,7 +15,7 @@ from autohotfix.state.holds import HOLD
 from tests.board._pages_env import app_client, make, render
 from tests.test_cli_explain import _row, _summary
 
-CHANGE = {"tag": "t1", "outcome": "rolled_back", "all_checks_ran": True, "tree": "/srv/app"}
+CHANGE = {"tag": "t1", "outcome": "failed", "all_checks_ran": True, "tree": "/srv/app"}
 
 
 def _home(env):
@@ -176,3 +176,52 @@ def test_needs_you_rows_show_closing_command(tmp_path):
     body = _home(env).replace("&lt;", "<").replace("&gt;", ">")
     assert _commands.needs_human_ack("web1", "t9") in body
     assert "see `autohotfix explain" in body.replace("&#x27;", "'")
+
+
+def test_home_last_run_outcome_shape_matches_runs(tmp_path):
+    """plan 12 I2: "PASSED" is 503 on Home as on /runs, never a 200 with an unknown outcome."""
+    env = make(tmp_path)
+    env.append("run_summary", None, {"outcome": "PASSED", "reason": "r", "rows": [], "changes": []})
+    c = app_client(env, tmp_path)
+    assert c.call("GET", "/")["status"] == 503 and c.call("GET", "/runs")["status"] == 503
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"tag": "t1", "outcome": "passed", "all_checks_ran": None},
+        {"tag": "t1", "outcome": "PASSED", "all_checks_ran": True},
+        {"tag": "", "outcome": "passed", "all_checks_ran": True},
+        {"tag": "t1", "outcome": "passed", "all_checks_ran": "yes"},
+    ],
+)
+def test_home_unshaped_applied_row_cannot_tell(tmp_path, payload):
+    """plan 12 I2: an Applied row not shaped as the engine writes it is 503, not "passed ... None"."""
+    env = make(tmp_path)
+    env.append("change_pip", "web1", payload)
+    _cannot_tell(env, tmp_path, "/")
+
+
+def test_home_applied_refusal_without_tag_shows_blank_tag(tmp_path):
+    """The `lane` command records a refusal before any tag exists: Home reads it (no "None")."""
+    env = make(tmp_path)
+    env.append("change_pip", "web1", {"outcome": "did_not_run", "all_checks_ran": False})
+    body = _home(env)
+    assert "did_not_run" in body and "None" not in body
+
+
+def test_home_non_dict_ledger_payload_is_503_not_500(tmp_path):
+    """plan 12 M1: a change row whose payload is a list is cannot-tell on /, /hosts, /hosts/web1."""
+    env = make(tmp_path)
+    env.append("change_pip", "web1", [1, 2])
+    c = app_client(env, tmp_path)
+    for path in ("/", "/hosts", "/hosts/web1"):
+        r = c.call("GET", path)
+        assert r["status"] == 503 and "cannot tell" in r["body"], path
+
+
+def test_home_unknown_row_status_is_503_not_missing(tmp_path):
+    """plan 12 M2: a row with a status the engine does not write is not dropped from Home."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "needs-you", "why-x")])
+    _cannot_tell(env, tmp_path, "/")

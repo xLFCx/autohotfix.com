@@ -8,8 +8,9 @@ from __future__ import annotations
 from autohotfix import _commands
 from autohotfix.board import html
 from autohotfix.board._guard import read
+from autohotfix.board._shape import check_rows
 from autohotfix.board.html import esc
-from autohotfix.board.page_home import check_rows, rows_table
+from autohotfix.board.page_home import rows_table
 from autohotfix.views import pages
 
 

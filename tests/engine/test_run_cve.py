@@ -461,6 +461,23 @@ def test_osv_failure_tree_row_did_not_run_updates_still_planned(mk, how):
     assert rep.outcome == "did_not_run"
 
 
+def test_installed_all_crash_is_unreadable_not_osv(mk, monkeypatch):
+    """A crash of `installed_all` (not InventoryFailed) blames the tree, never OSV (plan 12 M4)."""
+    env = mk()
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
+
+    def boom(runner, tree):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(env.lane, "installed_all", boom)
+    rep = env.run()
+    (row,) = [r for r in rep.rows if r.tree == TREE and r.name == ""]
+    assert row.status == "did_not_run"
+    assert row.why.startswith("vulnerability check could not read the tree: ")
+    assert "vulnerability lookup failed" not in row.why
+    assert env.osv.posts == []
+
+
 def test_inventory_failure_has_its_own_wording():
     """decision 0064 r5 amended (plan 12): the unreadable wording and constant."""
     from autohotfix.engine import _run_cve as rc

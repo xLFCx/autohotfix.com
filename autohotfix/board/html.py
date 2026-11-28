@@ -8,6 +8,9 @@ No script tag or inline handler is ever emitted: the CSP allows only same-origin
 from __future__ import annotations
 
 import html as _html
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from autohotfix import SOURCE_URL
 from autohotfix._text import safe
@@ -15,9 +18,27 @@ from autohotfix._text import safe
 NAV = (("/", "Home"), ("/hosts", "Hosts"), ("/runs", "Runs"), ("/about", "About"))
 
 
+_REDACT: ContextVar[Callable[[str], str] | None] = ContextVar("board_redact", default=None)
+
+
+@contextmanager
+def redacting(fn: Callable[[str], str]) -> Iterator[None]:
+    """For the duration of one request, `esc` passes every value through `fn` first."""
+    token = _REDACT.set(fn)
+    try:
+        yield
+    finally:
+        _REDACT.reset(token)
+
+
 def esc(value: object) -> str:
-    """Invisible and direction-changing characters made visible, then HTML-escaped."""
-    return _html.escape(safe(str(value)), quote=True)
+    """The request's redaction (no address or appliance path, 0068 r7), then invisible and
+    direction-changing characters made visible, then HTML-escaped. Every page value goes
+    through here, so the redaction cannot be forgotten by a page."""
+    text = str(value)
+    if (redact := _REDACT.get()) is not None:
+        text = redact(text)
+    return _html.escape(safe(text), quote=True)
 
 
 def table(headers: list[str], rows: list[list[object]]) -> str:

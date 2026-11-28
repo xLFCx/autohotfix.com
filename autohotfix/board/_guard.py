@@ -18,5 +18,5 @@ def read[T](fn: Callable[[], T]) -> T:
         return fn()
     except ControlUnreadable as e:
         raise CannotTell(f"ControlUnreadable: ledger row {e.row_id}") from None
-    except (ValueError, TypeError) as e:
+    except (ValueError, TypeError, AttributeError) as e:
         raise CannotTell(f"{type(e).__name__}: a stored row has an unexpected shape") from None

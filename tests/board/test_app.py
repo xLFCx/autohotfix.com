@@ -7,6 +7,7 @@ from __future__ import annotations
 import io
 import re
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -100,7 +101,9 @@ def ctx(tmp_path, clock):
 def reads(monkeypatch):
     """State, config and store reads replaced: these tests are about the app, not the data."""
     monkeypatch.setattr(board_app, "check_state", lambda *a, **k: "")
-    monkeypatch.setattr(board_app, "load_live", lambda d: (1, object()))
+    monkeypatch.setattr(
+        board_app, "load_live", lambda d: (1, SimpleNamespace(hosts=(), hypervisors=()))
+    )
     monkeypatch.setattr(board_app, "open_read_only", lambda p: Store())
     monkeypatch.setattr(
         board_app,
@@ -534,3 +537,28 @@ def test_login_slot_not_held_while_body_is_read(client, monkeypatch):
     monkeypatch.setattr(board_app, "_form", spying)
     assert client.login()["status"] == 303
     assert seen == [[True, True]]
+
+
+@pytest.mark.parametrize("length", ["abc", "-5", "1e3", "٣"])
+def test_malformed_content_length_is_400_not_413(client, length):
+    """plan 12 M9: a Content-Length that is not a non-negative integer is a bad request."""
+    client.call("GET", "/login")
+    r = client.call("POST", "/login", {"csrf": "x"}, {"CONTENT_LENGTH": length})
+    assert r["status"] == 400 and "bad request" in r["body"]
+    assert "413" not in r["body"] and "Cannot tell" not in r["body"]
+
+
+def test_oversize_body_is_413_and_not_cannot_tell(client):
+    """plan 12 T6 leftover: too large is its own page; "cannot tell" means an unreadable source."""
+    client.call("GET", "/login")
+    r = client.call(
+        "POST", "/login", {"csrf": "x"}, {"CONTENT_LENGTH": str(board_app.MAX_BODY + 1)}
+    )
+    assert r["status"] == 413 and "Request too large" in r["body"]
+    assert "Cannot tell" not in r["body"] and "cannot tell" not in r["body"]
+
+
+def test_css_styles_the_did_not_run_class(client):
+    """plan 12 M7: Home's last-run line uses class did-not-run; the stylesheet has a rule for it."""
+    client.call("GET", "/login")
+    assert ".did-not-run" in client.call("GET", "/static/board.css")["body"]

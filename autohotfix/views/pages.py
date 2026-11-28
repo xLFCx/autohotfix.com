@@ -13,11 +13,13 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from datetime import datetime, timedelta
+from typing import get_args
 from urllib.parse import urlsplit
 
 from autohotfix import SOURCE_URL, __version__
 from autohotfix.config.model import Config, Email, Host
 from autohotfix.engine._run_watch import under_watch
+from autohotfix.engine.schedule import Status
 from autohotfix.notify.alerts import open_alerts
 from autohotfix.registry.npm import NPM_BASE
 from autohotfix.registry.pypi import PYPI_BASE
@@ -26,6 +28,8 @@ from autohotfix.views.explain import SUMMARY, explain_data, last_run, summary_ro
 
 NEEDS_YOU = ("needs_you", "needs_human", "major", "refused")
 AUTOMATIC = ("wait", "apply_in_window", "queued", "outside_window", "watch")
+STATUSES = frozenset(get_args(Status))  # every status a summary row can carry (the engine's set)
+_OUTCOMES = ("passed", "failed", "did_not_run")
 _APPLIED_SKIP = "change_started"  # the start marker, not a result
 
 
@@ -41,7 +45,9 @@ def _aware(raw: object, what: str) -> datetime:
 def applied(store: Store, now: datetime, hours: int = 24) -> list[dict]:
     """`change_*` result rows of the last `hours`, newest first (decision 0068 rule 2). A
     row whose `at` does not parse raises: it cannot be placed in time, so it is not skipped.
-    A payload field that is missing is None, never a guess."""
+    A result row not shaped as the engine writes it raises too: a payload that is not a mapping,
+    an outcome outside the three, `all_checks_ran` not a bool, a `tag` that is neither a
+    non-empty string nor absent (a refusal before any change had a tag records none)."""
     floor = now - timedelta(hours=hours)
     found = []
     for r in store.ledger():
@@ -51,17 +57,22 @@ def applied(store: Store, now: datetime, hours: int = 24) -> list[dict]:
         if at >= floor:
             found.append((at, r.id, r))
     found.sort(key=lambda t: (t[0], t[1]), reverse=True)
-    return [
-        {
-            "at": r.at,
-            "host": r.host_id,
-            "kind": r.kind,
-            "tag": r.payload.get("tag"),
-            "outcome": r.payload.get("outcome"),
-            "all_checks_ran": r.payload.get("all_checks_ran"),
-        }
-        for _, _, r in found
-    ]
+    return [_applied_row(r) for _, _, r in found]
+
+
+def _applied_row(r) -> dict:
+    p = r.payload
+    if not isinstance(p, dict):
+        raise TypeError(f"ledger row {r.id} payload is not a mapping")
+    tag, outcome, checks = p.get("tag"), p.get("outcome"), p.get("all_checks_ran")
+    if tag is not None and not (isinstance(tag, str) and tag):
+        raise TypeError(f"ledger row {r.id} has a tag that is not a non-empty string")
+    if outcome not in _OUTCOMES:
+        raise ValueError(f"ledger row {r.id} outcome is not passed, failed or did_not_run")
+    if not isinstance(checks, bool):
+        raise TypeError(f"ledger row {r.id} has no all_checks_ran")
+    return {"at": r.at, "host": r.host_id, "kind": r.kind, "tag": tag, "outcome": outcome,
+            "all_checks_ran": checks}  # fmt: skip
 
 
 def home(cfg: Config, store: Store, now: datetime) -> dict:
@@ -69,6 +80,8 @@ def home(cfg: Config, store: Store, now: datetime) -> dict:
     `alerts` is `open_alerts` (the open set the notifier sends from; covered keys unused)."""
     data = explain_data(cfg, store, now)
     rows = data["rows"]
+    if bad := next((r["status"] for r in rows if r["status"] not in STATUSES), None):
+        raise ValueError(f"a summary row has a status the engine does not write: {bad!r}")
     return {
         "needs_you": [r for r in rows if r["status"] in NEEDS_YOU],
         "automatic": [r for r in rows if r["status"] in AUTOMATIC],

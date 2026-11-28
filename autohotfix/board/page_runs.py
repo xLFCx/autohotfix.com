@@ -7,13 +7,11 @@ from __future__ import annotations
 
 from autohotfix.board import html
 from autohotfix.board._guard import read
+from autohotfix.board._shape import DNR, check_outcome, check_rows
 from autohotfix.board.html import esc
-from autohotfix.board.page_home import check_rows, rows_table
+from autohotfix.board.page_home import rows_table
 from autohotfix.views import pages
 from autohotfix.views.explain import SUMMARY
-
-DNR = "did_not_run"
-OUTCOMES = ("passed", "failed", DNR)
 
 
 def outcome_cell(outcome: str) -> str:
@@ -23,16 +21,10 @@ def outcome_cell(outcome: str) -> str:
     return f"<td>{esc(outcome)}</td>"
 
 
-def _check_outcome(outcome: object) -> None:
-    """One of the three outcomes (decision 0021), else the row cannot be told."""
-    if outcome not in OUTCOMES:
-        raise ValueError("a run outcome is not passed, failed or did_not_run")
-
-
 def _runs(store) -> list[dict]:
     runs = pages.runs(store)
     for r in runs:
-        _check_outcome(r["outcome"])
+        check_outcome(r["outcome"])
     return runs
 
 
@@ -59,7 +51,7 @@ def _load(store, ledger_id: int) -> dict | None:
         run = pages.run(store, ledger_id)
     except KeyError as e:
         raise ValueError("a run summary could not be read") from e
-    _check_outcome(run["outcome"])
+    check_outcome(run["outcome"])
     check_rows(run["rows"])
     for ch in run["changes"]:
         if not isinstance(ch, dict):
@@ -67,7 +59,7 @@ def _load(store, ledger_id: int) -> dict | None:
         for k in ("host", "tag", "outcome"):
             if not isinstance(ch.get(k), str) or not ch[k]:
                 raise TypeError(f"a run's change has no {k}")
-        _check_outcome(ch["outcome"])
+        check_outcome(ch["outcome"])
         if not isinstance(ch.get("all_checks_ran"), bool):
             raise TypeError("a run's change has no all_checks_ran")
     return run

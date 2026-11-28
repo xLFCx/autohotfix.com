@@ -9,4 +9,4 @@ th, td { border: 1px solid #ccc; padding: 0.25rem 0.5rem; text-align: left; vert
 th { background: #eee; }
 .cannot-tell { border: 2px solid #b00020; padding: 0.5rem 1rem; }
 footer { color: #555; font-size: 0.85em; }
-.outcome-dnr { border: 2px solid #b00020; font-weight: bold; }
+.outcome-dnr, .did-not-run { border: 2px solid #b00020; font-weight: bold; }
