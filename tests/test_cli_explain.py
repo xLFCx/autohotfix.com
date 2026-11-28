@@ -290,3 +290,27 @@ def test_explain_shows_watch_reason(tmp_path, capsys):
     assert code == 0
     assert [(r["name"], r["status"], r["why"]) for r in out["rows"]] == [
         ("examplepkg", "watch", "waits for sign-off: no recent inventory (decision 0058)")]  # fmt: skip
+
+
+def test_explain_vulnerable_filter(tmp_path, capsys):
+    """decisions 0065, 0045: `--vulnerable` keeps only the last run's rows with vulnerability
+    ids, together with --host / --name; a row without `vulns` (older runs) is left out."""
+    env = _env(tmp_path)
+    label = "GHSA-aaaa-bbbb-cccc (CVE-2099-0001)"
+    rows = [
+        {**_row("web1", "examplecore", "wait", "fixed in 1.1.0, eligible later"), "vulns": [label]},
+        {**_row("web1", "examplelib", "apply_now", "minor update"), "vulns": []},
+        _row("web2", "examplepkg", "queued", "another pickup runs first"),
+        {**_row("web2", "examplecore", "needs_you", "no fixed release"), "vulns": [label]},
+    ]
+    _summary(env, rows)
+    code, out, _ = _cmd(env, capsys, "--vulnerable")
+    assert code == 0
+    assert [(r["host"], r["name"], r["vulns"]) for r in out["rows"]] == [
+        ("web1", "examplecore", [label]), ("web2", "examplecore", [label])]  # fmt: skip
+    _, out, _ = _cmd(env, capsys, "--vulnerable", "--host", "web2")
+    assert [(r["host"], r["status"]) for r in out["rows"]] == [("web2", "needs_you")]
+    _, out, _ = _cmd(env, capsys, "--vulnerable", "--name", "examplelib")
+    assert out["rows"] == []
+    _, out, _ = _cmd(env, capsys)
+    assert len(out["rows"]) == 4  # without the flag nothing is filtered
