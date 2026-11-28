@@ -25,9 +25,9 @@ def open_(store, minutes: float = 10.0) -> dict[str, Alert]:
     return al.open_alerts(store, CFG, T0 + timedelta(minutes=minutes))
 
 
-def summary(store, rows=(), outcome="passed", reason="r"):
+def summary(store, rows=(), outcome="passed", reason="r", **controls):
     rows = [asdict(host_row(h, st, why)) for h, st, why in rows]
-    p = {"outcome": outcome, "reason": reason, "kill_switch": None, "breaker": None}
+    p = {"outcome": outcome, "reason": reason, "kill_switch": None, "breaker": None} | controls
     store.ledger_append(engine_run.SUMMARY, None, p | {"rows": rows, "changes": []})
 
 

@@ -4,6 +4,10 @@
 
 Holds no secret: `auth: true` or an email `user` only says a `notify-<name>.secret` file is
 needed at send time (0044, 0062 r5). Imports `_validate` as a module, like `_hypervisors`.
+Channel names are unique ignoring case: two names that differ only in case would share one
+secret file name. `auth` and `tls_fingerprint` each need an https url. An ntfy `url` is the
+server's base URL: the message is JSON-published by a POST to the url's path (`/` when it has
+none) with the topic in the body, so a url with a path is posted to that path.
 """
 
 from __future__ import annotations
@@ -47,6 +51,8 @@ def _http_common(n: dict, path: str) -> tuple[str, bool, bytes | None]:
         raise v.Failure(f"{path}.auth", "auth needs an https url: a secret is never sent over http")
     fp = None
     if "tls_fingerprint" in n:
+        if urlsplit(url).scheme != "https":
+            raise v.Failure(f"{path}.tls_fingerprint", "a pin needs an https url")
         fp = _hv._fingerprint(v._str(n, "tls_fingerprint", path), f"{path}.tls_fingerprint")
     return url, auth, fp
 

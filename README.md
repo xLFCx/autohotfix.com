@@ -484,8 +484,13 @@ a new one and gets the open alerts again, a removed one gets nothing more):
   an email `user` logs in over `tls` or `starttls` (never `none`). The token or password is
   the file `<secrets_dir>/notify-<name>.secret` (mode `0600`, read at send time, never in
   the config, the ledger or the output). Without `--secrets-dir`, a send on such a channel
-  fails with a reason naming the missing file, and is tried again next pass.
-- `tls_fingerprint` (ntfy, webhook) pins the server certificate instead of the CA check.
+  fails with a reason naming the needed `notify-<name>.secret` file and saying that no
+  secrets directory was given, and is tried again next pass. Channel names are unique
+  ignoring case, since they name the secret file.
+- `tls_fingerprint` (ntfy, webhook) pins the server certificate instead of the CA check; it
+  needs an `https` url.
+- An ntfy `url` is the server's base URL: the message is JSON-published by a POST to it with
+  the topic in the body (a url with a path, such as a proxy prefix, is posted to that path).
 - A redirect is never followed. An email counts as accepted only when EVERY recipient
   accepted it: a partial refusal is a failure and the message is sent again next pass, so
   the recipients that accepted it get it again.
@@ -498,7 +503,12 @@ autohotfix notify send --config-dir C --state S --secrets-dir D
 
 An open alert is sent once, then again at most every 23 h while it stays open; when it
 clears, each channel that got it receives `<title>: RECOVERED`. An alert that opens and
-clears between two passes sends nothing. At most 20 sends per channel per pass; the rest
+clears between two passes sends nothing. An alert whose source cannot be read on a pass is
+not cleared: that pass sends `cannot read alert source` instead, and no RECOVERED for any
+alert of that source until it is read again (a hold reported inside an open needs-human
+alert is not cleared either). A send the channel accepted but that could not be recorded
+is reported failed and sent again next pass. An alert that can never be delivered fails
+on every pass (exit 1) and keeps taking one of that channel's 20 slots. At most 20 sends per channel per pass; the rest
 are `deferred` and go out on the next pass. One pass runs at a time: a pass that finds
 another running does not wait and is did-not-run.
 

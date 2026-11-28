@@ -5,7 +5,9 @@
 - `did_not_run/<host>`: in both of the two newest summaries the host has a row with status
   `did_not_run` or `lock_busy` (any such row of the host counts; `kill_switch` and `breaker`
   rows have their own sources). `since` is the first summary of that unbroken streak.
-- `did_not_run/run`: the two newest summaries both have outcome `did_not_run` and no rows.
+- `did_not_run/run`: the two newest summaries both have outcome `did_not_run`, no rows, and
+  a null or absent `kill_switch` and `breaker` (a run that selected no host while one of
+  those stopped it is that control's own alert, not a duplicate here).
 - `no_run`: the newest summary is more than `NO_RUN_AFTER` old; with no summary, the age is
   taken from the state DB's birth row (`state_init`, or an older DB's `config_bootstrap`, the
   two kinds `state.check` accepts). Neither row: cannot tell, so it raises (0021).
@@ -61,7 +63,10 @@ def _bad_why(r: LedgerRow, host: str) -> str | None:
 
 
 def _empty_dnr(r: LedgerRow) -> bool:
-    return r.payload.get("outcome") == "did_not_run" and not _rows(r)
+    """did_not_run with no rows, and not stopped by the kill switch or breaker (own sources)."""
+    p = r.payload
+    stopped = p.get("kill_switch") is not None or p.get("breaker") is not None
+    return p.get("outcome") == "did_not_run" and not _rows(r) and not stopped
 
 
 def _streak_start(summaries: list[LedgerRow], hit) -> LedgerRow:

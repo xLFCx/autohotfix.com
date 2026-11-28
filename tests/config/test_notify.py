@@ -104,6 +104,13 @@ def test_bad_fingerprint_fails():
     assert bad([ntfy(tls_fingerprint="abc")]).json_path == f"{P}[0].tls_fingerprint"
 
 
+def test_fingerprint_with_http_url_fails():
+    """Decision 0062 r2: a TLS pin needs an https url (over http it would pin nothing)."""
+    for mk in (ntfy, hook):
+        e = bad([mk(url="http://ntfy.example", tls_fingerprint=FP)])
+        assert e.json_path == f"{P}[0].tls_fingerprint" and "a pin needs an https url" in str(e)
+
+
 def test_topic_shape():
     """Decision 0062 r2."""
     for t in ("a/b", "", "x" * 65, "a b"):

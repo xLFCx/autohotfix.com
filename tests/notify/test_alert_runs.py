@@ -63,6 +63,16 @@ def test_did_not_run_run_two_empty_summaries(store, clock):
     assert "did_not_run/run" not in keys(store)
 
 
+@pytest.mark.parametrize("control", ["kill_switch", "breaker"])
+def test_zero_host_kill_or_breaker_summary_is_not_did_not_run_run(store, clock, control):
+    """decision 0061: a did_not_run summary with no rows because the kill switch or breaker
+    stopped a run selecting no host has its own alert source: no did_not_run/run duplicate."""
+    flag = {"since": "2026-11-24T00:00:00+00:00", "by": "op", "reason": "stop"}
+    for _ in range(2):
+        summary(store, outcome="did_not_run", reason="stopped", **{control: flag})
+    assert "did_not_run/run" not in keys(store)
+
+
 def test_no_run_after_3h(store, clock):
     """decision 0061: no_run when the newest run_summary is more than 3 h old."""
     summary(store)
