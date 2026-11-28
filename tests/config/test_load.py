@@ -456,3 +456,14 @@ def test_npm_tree_manifest_must_be_package_json(tmp_path):
     assert "package.json" in str(e)
     t["manifest"] = "package.json"
     load_config(write(tmp_path, host_with(trees=[t])))
+
+
+def test_unknown_key_shown_path_is_the_parent(tmp_path):
+    """decision 0068 r7: the validator carries the parent path; the CLI message keeps the key."""
+    d = full()
+    _inject(d, "hosts.0")
+    e = err(tmp_path, d)
+    assert e.json_path == "$.hosts[0].typo_key" and e.shown_path == "$.hosts[0]"
+    d = full()
+    _inject(d, "")
+    assert err(tmp_path, d).shown_path == "$"

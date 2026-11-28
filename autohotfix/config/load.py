@@ -16,9 +16,12 @@ __all__ = ["ConfigError", "load_config", "parse_pickup", "validate_doc"]
 
 
 class ConfigError(Exception):
-    def __init__(self, file: str, json_path: str, problem: str) -> None:
+    def __init__(
+        self, file: str, json_path: str, problem: str, shown_path: str | None = None
+    ) -> None:
         self.file = file
         self.json_path = json_path
+        self.shown_path = json_path if shown_path is None else shown_path  # no document keys
         self.problem = problem
         super().__init__(f"{file}: {json_path}: {problem}")
 
@@ -64,6 +67,6 @@ def validate_doc(data: object, name: str) -> Config:
     try:
         return build_config(data)
     except Failure as f:
-        raise ConfigError(name, f.json_path, f.problem) from None
+        raise ConfigError(name, f.json_path, f.problem, f.shown_path) from None
     except RecursionError:
         raise ConfigError(name, "$", "nesting too deep") from None

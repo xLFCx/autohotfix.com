@@ -143,7 +143,7 @@ def write_version(d: Path, doc: dict) -> Path:
         try:
             load_config(tmp)
         except ConfigError as e:
-            raise ConfigError(str(final), e.json_path, e.problem) from None
+            raise ConfigError(str(final), e.json_path, e.problem, e.shown_path) from None
         os.link(tmp, final)  # fails with FileExistsError if final exists
     finally:
         tmp.unlink(missing_ok=True)

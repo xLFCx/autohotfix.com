@@ -60,11 +60,9 @@ ROUTES: dict[str, Callable] = {}
 
 
 def _shown_path(e: ConfigError) -> str:
-    """The json path with no document-supplied text: an unknown key shows its parent, and a
-    segment that is not a plain schema-style name or index becomes <key>."""
-    segs = e.json_path.split(".")
-    if e.problem.startswith("unknown key") and len(segs) > 1:
-        segs = segs[:-1]
+    """The validator's own shown path (an unknown key shows its parent, structurally); a segment
+    that is not a plain schema-style name or index still becomes <key>."""
+    segs = e.shown_path.split(".")
     return ".".join(g if g == "$" or _SEG.match(g) else "<key>" for g in segs)[:200]
 
 

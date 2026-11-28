@@ -436,23 +436,47 @@ def test_secret_problem_page_has_no_path(ctx):
         assert str(ctx.secrets_dir) not in r["body"] and "/" not in text
 
 
-def test_unknown_key_paths_show_no_document_text(authed, monkeypatch):
-    """decision 0068 r5 r7: an unknown-key failure shows its parent path, never the key."""
+@pytest.mark.parametrize(
+    ("doc", "shown"),
+    [
+        ({"hosts": [{"zzdb7.zzweb1.zzlan": 1}]}, "$.hosts[0]"),
+        ({"hosts": [{"zzmailrelay.zzcorp": 1}]}, "$.hosts[0]"),
+        ({"hypervisors": [{"zzpve.zzlan.zzweb1": 1}]}, "$.hypervisors[0]"),
+        ({"zzweb1.zzprod.zzsecretco": 1}, "$"),
+        ({"global": {"zzchannel.zzweb1-topic-secret": 1}}, "$.global"),
+        ({"hosts": [{"a.b[1].c": 1}]}, "$.hosts[0]"),
+    ],
+)
+def test_unknown_key_paths_show_only_the_parent(authed, monkeypatch, doc, shown):
+    """decision 0068 r5 r7: the validator carries the parent path; no key label is ever shown."""
+    from autohotfix.config._validate import Failure
     from autohotfix.config.load import ConfigError
 
-    for path in (
-        "$.hosts[0].192.0.2.77",
-        "$.192.0.2.78",
-        "$.global.channel.web1-topic-secret",
-        "$.hosts[0].db7.web1.lan",
-    ):
-        key = path.split(".", 1)[1].split("].", 1)[-1] if "[" in path else path[2:]
-        err = ConfigError("/etc/autohotfix/v1.json", path, f"unknown key '{key}'")
-        monkeypatch.setattr(board_app, "load_live", _raise(err))
-        body = authed.call("GET", "/")["body"]
-        for bad in ("192.0.2.", "web1.lan", "topic-secret", "unknown key"):
-            assert bad not in body
-        assert "config invalid at $" in body
+    key = None
+
+    def raiser(d):
+        nonlocal key
+        _walk(doc, "$")
+        raise AssertionError
+
+    def _walk(node, path):
+        nonlocal key
+        for k, v in node.items():
+            if isinstance(v, list):
+                _walk(v[0], f"{path}.{k}[0]")
+            elif isinstance(v, dict):
+                _walk(v, f"{path}.{k}")
+            else:
+                key = k
+                f = Failure(f"{path}.{k}", f"unknown key '{k}'", shown_path=path)
+                raise ConfigError("/etc/autohotfix/v1.json", f.json_path, f.problem, f.shown_path)
+
+    monkeypatch.setattr(board_app, "load_live", raiser)
+    body = authed.call("GET", "/")["body"]
+    assert f"config invalid at {shown}</p>" in body
+    for label in re.split(r"[.\[\]]", key):
+        if label.startswith("zz"):
+            assert label not in body
 
 
 def test_state_check_reasons_have_no_state_path(authed, monkeypatch, tmp_path):
