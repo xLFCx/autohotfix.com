@@ -113,3 +113,27 @@ def test_unreadable_file_is_reported(tmp_path):
     f.write_text("x\ny\n")
     f.chmod(0)
     assert _run(tmp_path, f"{_ino(f)} 0 a-access.log\n") == [["!", "a-access.log"]]
+
+
+def test_healthy_log_never_reports_unreadable_200_runs(tmp_path):
+    """decision 0056 r4: rc and count lines are tagged, so their order is irrelevant."""
+    f = _dir(tmp_path) / "a-access.log"
+    f.write_text("x\n" * 50)
+    ino = str(_ino(f))
+    for _ in range(200):
+        assert _run(tmp_path, f"{ino} 0 a-access.log\n") == [[ino, "100", "50", "a-access.log"]]
+
+
+def test_sigpipe_shape_counts_right_300_runs(tmp_path):
+    """decision 0056 r4: head stops at the stat size while tail has more (rc 141 is fine)."""
+    f = _dir(tmp_path) / "a-access.log"
+    f.write_text("x\n" * 200000)
+    ino = str(_ino(f))
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "stat").write_text(f"#!/bin/sh\necho '{ino} 1000'\n")
+    (bin_ / "stat").chmod(0o755)
+    env = {"PATH": f"{bin_}:{os.environ['PATH']}"}
+    for _ in range(300):
+        out = _run(tmp_path, f"{ino} 0 a-access.log\n", env)
+        assert out == [[ino, "1000", "500", "a-access.log"]]

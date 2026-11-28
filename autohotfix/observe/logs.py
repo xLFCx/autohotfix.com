@@ -51,11 +51,13 @@ EOC
   if [ "$ci" != "$ino" ] || [ "$size" -lt "$off" ]; then
     off=0
   fi
-  res=$( { { tail -c +$((off+1)) "$f"; echo "$?" >&3; } | head -c $((size-off)) | wc -l; } 3>&1 ) || res=
-  rc=$(printf '%s\n' "$res" | sed -n 1p)
-  c=$(printf '%s\n' "$res" | sed -n 2p)
-  case "$rc:$c" in
-    0:*[0-9]*|141:*[0-9]*) echo "$ino $size $((c+0)) $b" ;;
+  res=$( { { tail -c +$((off+1)) "$f"; echo "rc=$?" >&3; } | head -c $((size-off)) | { echo "c=$(wc -l)" >&3; } ; } 3>&1 ) || res=
+  nrc=$(printf '%s\n' "$res" | grep -c '^rc=[0-9][0-9]*$')
+  ncc=$(printf '%s\n' "$res" | grep -c '^c=[0-9][0-9]*$')
+  rc=$(printf '%s\n' "$res" | sed -n 's/^rc=\([0-9][0-9]*\)$/\1/p')
+  c=$(printf '%s\n' "$res" | sed -n 's/^c=\([0-9][0-9]*\)$/\1/p')
+  case "$nrc:$ncc:$rc" in
+    1:1:0|1:1:141) echo "$ino $size $((c+0)) $b" ;;
     *) echo "! $b" ;;
   esac
 done
