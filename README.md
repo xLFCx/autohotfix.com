@@ -159,6 +159,47 @@ Proxmox node:
 Each run removes its line again. Not covered on a real host: Ubuntu, web server vhosts
 (unit tests only), and imports into an existing config.
 
+## Observe
+
+Observation watches each host's own load and traffic, without changing it, so that deploy and
+reboot windows can be chosen from real quiet hours (decision 0056). Only counts are kept,
+folded into hourly aggregates at once: no log text, client address, user name, URL or command
+is stored, logged or printed.
+
+```sh
+autohotfix observe sample --state S --config-dir C --keys-dir K --known-hosts F
+autohotfix observe start  --state S --config-dir C --host h_1a2b3c4d --hours 48 --by alice
+autohotfix observe status --state S --config-dir C [--host h_1a2b3c4d] [--json]
+```
+
+- **`sample`** reads every host in the live config once, approved or not: load per core,
+  established connections per listening port, logged-in sessions, new access-log lines (the
+  files `/var/log/apache2/*access*.log` and `/var/log/nginx/*access*.log`), and timer and cron
+  job starts. At most 8 hosts at once; every remote call has a 20 s timeout. `--key F` works
+  in place of `--keys-dir`. It prints one line per host:
+  - `sampled` (with `missing: …` naming any section that could not be read; the rest folds);
+  - `skipped` for a paused or held host, or one already sampled in this 5-minute slot;
+  - `did_not_run` for a host that cannot be reached: nothing is folded, and the first such
+    failure after a good sample writes an `observe_failed` ledger row (the first good sample
+    after it writes `observe_recovered`).
+
+  It exits 0 when every host was sampled or skipped, and 2 when any host did not run. The
+  first sample of a host, or one more than 15 minutes after the previous, counts no requests
+  or job starts (there is no interval to count over). Hourly rows older than 35 days are
+  deleted.
+- **`start`** begins a host's observation period now, for `--hours` (1–720, default 48). A
+  host never started gets a 48 h period from its first sample. Sampling goes on after the
+  period ends.
+- **`status`** shows per host the period start and end, samples got and expected (the
+  5-minute slots elapsed in the period so far), coverage %, the last sample, the last error,
+  `complete: yes|no` (the period has ended) and the last refused window proposal.
+
+Until the image ships its timer, run `sample` every 5 minutes from cron:
+
+```cron
+*/5 * * * * autohotfix observe sample --state S --config-dir C --keys-dir K --known-hosts F
+```
+
 ## Configuration: apt
 
 apt is **on** for every host unless its config says `"apt": {"enabled": false}`.
