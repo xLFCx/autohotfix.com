@@ -12,6 +12,8 @@ version scheme its decisions use, and preview / apply / rollback with the same c
 - `rollback` (0022) never raises; `ok` only when proven (0026).
 - `changed_names` gives the normalised names of the real (non-no-op) changes; `plan_pickup`
   compares them against a unit's server packages (0016).
+- `installed_all` lists EVERY installed package (decision 0064 rule 1), sorted by
+  `(name, where)`; `osv_ecosystem` is the name OSV uses for the lane.
 - `direct_installed` reads (never writes) the packages the manifest names directly with their
   installed versions; a read it could not complete raises `InventoryFailed`, never an empty
   dict (0021).
@@ -19,6 +21,7 @@ version scheme its decisions use, and preview / apply / rollback with the same c
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
@@ -36,6 +39,17 @@ class InventoryFailed(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+@dataclass(frozen=True)
+class Installed:
+    """One installed package (decision 0064 rule 1). `name` is normalised by the lane's scheme;
+    `where` is "" for pip and the lock path for npm; `direct` = the manifest names it."""
+
+    name: str
+    version: str
+    where: str
+    direct: bool
 
 
 class Lane(Protocol):
@@ -73,3 +87,8 @@ class Lane(Protocol):
     def changed_names(self, decision: Decision | None) -> frozenset[str]: ...
 
     def direct_installed(self, runner: Runner, tree: Tree) -> dict[str, str]: ...
+
+    def installed_all(self, runner: Runner, tree: Tree) -> tuple[Installed, ...]: ...
+
+    @property
+    def osv_ecosystem(self) -> str: ...

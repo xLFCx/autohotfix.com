@@ -23,11 +23,12 @@ from datetime import datetime
 from autohotfix.config.model import Tree
 from autohotfix.engine.decide import Decision, Row, Waivers
 from autohotfix.lanes._common import TAG_RE, _Lane
-from autohotfix.lanes.npm._inventory import direct_installed
+from autohotfix.lanes.npm._inventory import direct_installed, installed_all
 from autohotfix.lanes.npm._preview import decide_phase
 from autohotfix.lanes.npm._probe import package_name
 from autohotfix.lanes.npm._rollback import rollback_npm
 from autohotfix.lanes.npm._write import write
+from autohotfix.lanes.protocol import Installed
 from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.registry import Fetcher
 from autohotfix.target.runner import Runner
@@ -91,6 +92,7 @@ class _NpmLane:
     """The npm lane behind the lane protocol."""
 
     kind = "npm"
+    osv_ecosystem = "npm"
     scheme: Scheme = NPM
 
     def preview(
@@ -137,6 +139,10 @@ class _NpmLane:
     def direct_installed(self, runner: Runner, tree: Tree) -> dict[str, str]:
         """package.json's own dependencies with the lock's hoisted versions (read-only)."""
         return direct_installed(runner, tree)
+
+    def installed_all(self, runner: Runner, tree: Tree) -> tuple[Installed, ...]:
+        """Every installed package, read-only (decision 0064 rule 1)."""
+        return installed_all(runner, tree)
 
 
 NPM_LANE = _NpmLane()
