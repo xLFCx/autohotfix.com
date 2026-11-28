@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import io
+import re
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
@@ -272,7 +273,11 @@ def test_cannot_tell_503_no_traceback(authed, monkeypatch):
     assert "Traceback" not in r["body"]
     monkeypatch.setattr(board_app, "check_state", lambda *a, **k: "state <b>unpaired</b>")
     r = authed.call("GET", "/")
-    assert r["status"] == 503 and "cannot tell: state &lt;b&gt;unpaired" in r["body"]
+    assert (
+        r["status"] == 503
+        and "state database is not usable" in r["body"]
+        and "unpaired" not in r["body"]
+    )
 
 
 def test_cannot_tell_raised_by_a_route(authed, monkeypatch):
@@ -418,3 +423,50 @@ def test_malformed_hash_file_is_cannot_tell(ctx):
     r = c.call("POST", "/login", {"csrf": "x", "password": PW})
     assert r["status"] == 503
     assert ctx.sessions._fails == [] and not ctx.sessions.locked()
+
+
+def test_secret_problem_page_has_no_path(ctx):
+    """decision 0044, 0068 r7: a rejected password file shows its base name and why, no path."""
+    path = ctx.secrets_dir / auth.PASSWORD_FILE
+    for setup in (lambda: path.chmod(0o644), lambda: (path.chmod(0o600), path.write_text(""))):
+        setup()
+        r = Client(ctx).call("GET", "/login")
+        text = re.sub(r"<[^>]*>", "", r["body"])
+        assert r["status"] == 503 and "board-admin.scrypt" in text
+        assert str(ctx.secrets_dir) not in r["body"] and "/" not in text
+
+
+def test_unknown_key_paths_show_no_document_text(authed, monkeypatch):
+    """decision 0068 r5 r7: an unknown-key failure shows its parent path, never the key."""
+    from autohotfix.config.load import ConfigError
+
+    for path in (
+        "$.hosts[0].192.0.2.77",
+        "$.192.0.2.78",
+        "$.global.channel.web1-topic-secret",
+        "$.hosts[0].db7.web1.lan",
+    ):
+        key = path.split(".", 1)[1].split("].", 1)[-1] if "[" in path else path[2:]
+        err = ConfigError("/etc/autohotfix/v1.json", path, f"unknown key '{key}'")
+        monkeypatch.setattr(board_app, "load_live", _raise(err))
+        body = authed.call("GET", "/")["body"]
+        for bad in ("192.0.2.", "web1.lan", "topic-secret", "unknown key"):
+            assert bad not in body
+        assert "config invalid at $" in body
+
+
+def test_state_check_reasons_have_no_state_path(authed, monkeypatch, tmp_path):
+    """decision 0068 r7: a real check_state refusal (no DB, unreadable DB) shows no path."""
+    from autohotfix.state.check import check_state
+
+    monkeypatch.setattr(board_app, "check_state", check_state)
+    missing = tmp_path / "nodir-192.0.2.5" / "s.db"
+    authed.ctx.state = missing
+    r = authed.call("GET", "/")
+    assert r["status"] == 503 and "state database" in r["body"]
+    assert "nodir" not in r["body"] and "192.0.2." not in r["body"]
+    bad = tmp_path / "junk-192.0.2.6.db"
+    bad.write_bytes(b"not a database" * 100)
+    authed.ctx.state = bad
+    r = authed.call("GET", "/")
+    assert r["status"] == 503 and "junk" not in r["body"] and "192.0.2." not in r["body"]

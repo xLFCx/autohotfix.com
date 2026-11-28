@@ -53,19 +53,38 @@ _REASONS = {
 }
 _REASONS |= {413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error"}
 _REASONS |= {421: "Misdirected Request", 503: "Service Unavailable"}
-_SAFE_PATH = re.compile(r"\A[A-Za-z0-9_.$\[\]-]{1,120}\Z")
+_SEG = re.compile(r"\A[a-z_][a-z0-9_]{0,40}(\[[0-9]{1,6}\])*\Z")
 READ_ERRORS = (ConfigError, StateTooOld, sqlite3.Error, OSError, SecretProblem)
 
 ROUTES: dict[str, Callable] = {}
+
+
+def _shown_path(e: ConfigError) -> str:
+    """The json path with no document-supplied text: an unknown key shows its parent, and a
+    segment that is not a plain schema-style name or index becomes <key>."""
+    segs = e.json_path.split(".")
+    if e.problem.startswith("unknown key") and len(segs) > 1:
+        segs = segs[:-1]
+    return ".".join(g if g == "$" or _SEG.match(g) else "<key>" for g in segs)[:200]
+
+
+def _state_reason(bad: str) -> str:
+    """check_state words name the state path: the board shows only a coarse class (0068 r7)."""
+    if " not found" in bad:
+        return "the state database was not found"
+    if bad.startswith("cannot read"):
+        return "the state database cannot be read"
+    return "the state database is not usable (run an autohotfix command on this host)"
 
 
 def _reason(e: Exception) -> str:
     """A value-free cannot-tell reason (0068 r5 r7): never an address, a topic or a path."""
     name = type(e).__name__
     if isinstance(e, ConfigError):
-        where = e.json_path if _SAFE_PATH.match(e.json_path) else "$"
-        return f"{name}: {Path(e.file).name}: config invalid at {where}"
-    if isinstance(e, (StateTooOld, SecretProblem)):  # fixed texts: versions, mode, uid
+        return f"{name}: {Path(e.file).name}: config invalid at {_shown_path(e)}"
+    if isinstance(e, SecretProblem):
+        return f"{name}: {e.name or 'secret file'}: {e.why or 'rejected'}"
+    if isinstance(e, StateTooOld):  # fixed text: migration versions only
         return f"{name}: {e}"
     if isinstance(e, OSError):
         return f"{name}: {e.strerror or 'cannot read'}"  # strerror carries no filename
@@ -193,7 +212,7 @@ def _post_login(ctx: BoardCtx, environ: dict, stored: str) -> _Resp:
 
 def _read_and_route(ctx: BoardCtx, params: dict, csrf: str) -> _Resp:
     if bad := check_state(ctx.state, ctx.config_dir, read_only=True):
-        raise CannotTell(bad)
+        raise CannotTell(_state_reason(bad))
     pattern = params.pop("_pattern")
     _, cfg = load_live(ctx.config_dir)
     store = open_read_only(ctx.state)
