@@ -12,6 +12,7 @@ from autohotfix.notify import alerts as al
 from autohotfix.notify import deliver
 from autohotfix.notify import run as nr
 from autohotfix.state.lock import NOTIFY_LOCK, named_lock
+from autohotfix.state.store import Store
 from tests.notify._run_fx import NOW, NTFY, FakeTransport, make_pair, rows, set_kill
 
 
@@ -183,3 +184,44 @@ def test_send_once_passes_covered_to_due(pair, monkeypatch):
     monkeypatch.setattr(al, "derive", kill_covered)
     rep = nr.send_once(_ctx(state, cfg, FakeTransport(), now=NOW + timedelta(hours=1)))
     assert rep.outcome == "passed" and rep.sent == ()
+
+
+def test_malformed_notify_sent_is_did_not_run(pair):
+    """decision 0063 / 0021: a notify_sent row that cannot be read makes the pass did_not_run
+    naming the row, and nothing is sent."""
+    state, cfg = pair
+    s = Store(state)
+    try:
+        rid = s.ledger_append(deliver.SENT, None, {"channel": 3})
+    finally:
+        s.close()
+    fake = FakeTransport()
+    rep = nr.send_once(_ctx(state, cfg, fake))
+    assert rep.outcome == "did_not_run" and f"unreadable notify_sent row {rid}" in rep.reason
+    assert fake.calls == []
+
+
+def _downgrade(state, to="0006"):
+    import sqlite3
+
+    con = sqlite3.connect(state)
+    con.execute("DELETE FROM schema_migrations WHERE version > ?", (to,))
+    con.commit()
+    con.close()
+
+
+def test_status_does_not_migrate_older_db(pair):
+    """decision 0063 r8: status on a DB behind the package refuses and writes nothing."""
+    import sqlite3
+
+    state, cfg = pair
+    _downgrade(state)
+    before = (state.stat().st_size, state.stat().st_mtime_ns)
+    code, out = nr.status(_ctx(state, cfg))
+    assert code == 2 and out == (
+        "state DB is at migration 0006, this version needs 0007: run any writing command first"
+    )
+    assert (state.stat().st_size, state.stat().st_mtime_ns) == before
+    con = sqlite3.connect(f"file:{state}?mode=ro", uri=True)
+    assert con.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == "0006"
+    con.close()

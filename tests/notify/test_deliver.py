@@ -21,7 +21,7 @@ def al(key="k1", since="2026-11-24T00:00:00.000000+00:00", title=None):
 
 
 def one(alerts, store, now, chans=(A,)):
-    return d.due(store, chans, {a.key: a for a in alerts}, now)
+    return d.due(store, chans, {a.key: a for a in alerts}, now, covered=frozenset())
 
 
 def send(store, clock, s, minutes, accepted=True, why="HTTP 500"):
@@ -170,3 +170,13 @@ def test_per_channel_independent(store, clock):
     send(store, clock, to[1], 0)
     now = T0 + timedelta(minutes=15)
     assert [x.channel for x in one([al()], store, now, (A, B))[0]] == ["a"]
+
+
+def test_due_requires_covered_keyword(store):
+    """decision 0061: `covered` has no default and is keyword-only, so no caller forgets it."""
+    import pytest
+
+    with pytest.raises(TypeError):
+        d.due(store, (A,), {}, T0)
+    with pytest.raises(TypeError):
+        d.due(store, (A,), {}, T0, frozenset())

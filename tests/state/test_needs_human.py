@@ -215,3 +215,25 @@ def test_0047_the_marker_is_strict_and_never_inferred(store, clock, kw):
     _result(store, clock, 0, tag="a", kind="change_restart", **kw)
     _result(store, clock, 1, tag="b", kind="change_restart", **kw)
     assert nh.breaker(store, CFG, T0 + timedelta(hours=2)) is not None
+
+
+def test_malformed_breaker_trip_names_row(store):
+    """decision 0061: a breaker_tripped row with no count or window is ControlUnreadable naming
+    the row, and the alert source reports it as source_failed/breaker."""
+    from autohotfix.notify import alerts as al
+
+    rid = store.ledger_append(nh.TRIPPED, None, {})
+    with pytest.raises(ControlUnreadable) as ei:
+        nh.breaker(store, CFG, T0)
+    assert ei.value.row_id == rid
+    got = al.open_alerts(store, CFG, T0)
+    assert "source_failed/breaker" in got and str(rid) in got["source_failed/breaker"].body
+
+
+def test_recorded_reason_on_a_bare_row_is_unreadable_not_keyerror():
+    """decision 0061: `_recorded_reason` itself never leaks a KeyError for a row that skipped
+    validation; it names the row."""
+    row = SimpleNamespace(id=7, payload={})
+    with pytest.raises(ControlUnreadable) as ei:
+        nh._recorded_reason(row)
+    assert ei.value.row_id == 7

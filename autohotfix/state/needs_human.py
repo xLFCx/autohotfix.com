@@ -150,7 +150,12 @@ def recorded_trip(store: Store) -> Flag | None:
 
 
 def _recorded_reason(r: LedgerRow) -> str:
-    return f"{r.payload['count']} needs-human results within {r.payload['window_h']} h"
+    try:
+        return f"{r.payload['count']} needs-human results within {r.payload['window_h']} h"
+    except (KeyError, TypeError):
+        raise ControlUnreadable(
+            r.id, "breaker_tripped payload needs integer count and window_h"
+        ) from None
 
 
 def _counted(results: list[NeedsHuman], last_resume: int) -> list[NeedsHuman]:
