@@ -246,9 +246,7 @@ ends the watch.
 **Lab coverage.** The same lab test then runs the unsigned container once: the unitless pip
 tree's update and the any-hour apt batch apply; the unit trees, the package shipping a unit and
 the stale-library restart are `watch`; no unit's `ActiveEnterTimestamp` and neither the boot id
-nor PID 1's start time change. Known gap: on a container with no hypervisor connection the
-reboot row is `did_not_run` (its boot-facts probe needs `linux-version`, which a container
-lacks), so that run exits 2.
+nor PID 1's start time change.
 
 ## Configuration: apt
 

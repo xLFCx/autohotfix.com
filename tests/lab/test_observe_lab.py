@@ -232,6 +232,7 @@ def test_observe_and_watch_lab(tmp_path):
         assert doc is not None
         services = list(doc["sections"]["services"]["data"]["names"])
         ports = _web_ports(doc)
+        web_ok = bool(doc["sections"].get("web", {}).get("ok"))
         observed["web ports"] = ports
 
         # --- 1. three samples, injected clock 5 minutes apart, real ssh -------------------
@@ -276,8 +277,15 @@ def test_observe_and_watch_lab(tmp_path):
         else:
             assert all(a == "" for a, _ in log_pairs), log_pairs  # no access logs at all
             assert totals == [0, 0, 0] and all(d["requests"] == {} for d in hours), hours
-            observed["request assertion"] = "SKIPPED: no nginx or Apache on the host"
+            observed["request assertion"] = (
+                "SKIPPED: no nginx or Apache on the host"
+                if web_ok
+                else "SKIPPED: the inventory's web section was not read"
+            )
         dump = _dump(state, since)
+        # positive control: the dump really holds this host's rows, so "no leak" is not "no rows"
+        assert [r for r in dump["observe_hosts"] if r[0] == hid], dump["observe_hosts"]
+        assert [r for r in dump["observe_hours"] if r[0] == hid], dump["observe_hours"]
         observed["stored kinds"] = sorted({r[0] for r in dump["ledger"]})
         leaks = _leaks(dump, ct, words)
         assert not leaks, leaks
@@ -288,6 +296,8 @@ def test_observe_and_watch_lab(tmp_path):
         observed["operator version"] = n
         watched = sorted(set(services) | set(LAB_UNITS))
         enter0, boot0 = _active_enter(root, watched), _boot(root)
+        idle = [u for u in LAB_UNITS if not enter0[u]]
+        assert not idle, f"lab units not active before the run (the check would be vacuous): {idle}"
         owner = next(t.owner for t in host.trees if t.path == UNITLESS)
         ver0 = _versions(root, owner)
         rc, out, err = cli("run", *base, "--keys-dir", str(keys), "--known-hosts", str(khf))
@@ -306,6 +316,13 @@ def test_observe_and_watch_lab(tmp_path):
         assert not moved, f"units restarted during the watch run: {moved}"
         assert boot1 == boot0, (boot0, boot1)
         unit_trees = {p for p, u in units.items() if u}
+        have = {(t, n) for t, n, _, _ in rows}
+        assert unit_trees and all(any(t == p for t, _ in have) for p in unit_trees), (
+            unit_trees,
+            have,
+        )
+        assert ("apt", "examplesvc") in have, have
+        assert any(t == "stale" for t, _ in have), have
         for tree, name, status, why in rows:
             if tree in unit_trees or tree == "stale" or (tree, name) == ("apt", "examplesvc"):
                 assert status == "watch", (tree, name, status)
