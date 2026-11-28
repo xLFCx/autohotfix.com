@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.config import _hypervisors as _hv
+from autohotfix.config import notify as _notify
 from autohotfix.config.addr import canonical
 from autohotfix.config.model import (
     Apt,
@@ -450,12 +451,6 @@ def _breaker(node: Any, path: str) -> Breaker:
     return Breaker(_int(n, "needs_human", path, 2, lo=1), _int(n, "per_h", path, 24, lo=1))
 
 
-def _notify(node: Any, path: str) -> dict:
-    if not isinstance(node, dict):
-        raise Failure(path, f"expected object, got {_kind(node)}")
-    return node
-
-
 def _global(node: Any, path: str) -> Global:
     n = _obj(
         node,
@@ -466,7 +461,7 @@ def _global(node: Any, path: str) -> Global:
     return Global(
         min_release_age_h=_int(n, "min_release_age_h", path, 24, lo=1),
         breaker=_breaker(n["breaker"], f"{path}.breaker") if "breaker" in n else Breaker(2, 24),
-        notify=_items(n, "notify", path, _notify),
+        notify=_notify.parse_channels(n.get("notify", []), f"{path}.notify"),
         snapshot_retention_h=_int(n, "snapshot_retention_h", path, 24, lo=1),
         reboot_parallel=_int(n, "reboot_parallel", path, 1, lo=1, hi=4),
     )
