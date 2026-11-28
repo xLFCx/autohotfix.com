@@ -12,7 +12,8 @@ Exit 0 on success, 2 on a refusal (unknown id, not open, bad state), 3 when ``--
 is not the current config version (the message names the current one),
 4 when approve hit an OSError (the new version file may already exist), 5 when an
 ``inventory``, ``observe`` or ``person`` proposal was made against an older config version
-(make it again; nothing was approved).
+(make it again; nothing was approved). A `person` proposal that breaks decision 0060 r2/r3
+(a path or secret key a person may not add) is refused with exit 2 and stays open.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from pathlib import Path
 
 from autohotfix import _cli_proposals_add
 from autohotfix._text import safe
-from autohotfix.approve import StaleProposal, VersionConflict, approve
+from autohotfix.approve import PersonRefused, StaleProposal, VersionConflict, approve
 from autohotfix.config.load import ConfigError
 from autohotfix.importer import undo
 from autohotfix.state.check import check_state
@@ -95,6 +96,8 @@ def _approve(store: Store, a: argparse.Namespace) -> int:
         return _fail(f"config is at version {e.current}", 3)
     except StaleProposal as e:
         return _fail(str(e), 5)
+    except PersonRefused as e:  # decision 0060 r6: names the id and the rule, never the value
+        return _fail(safe(str(e)))
     except (LookupError, ValueError, ConfigError) as e:
         return _fail(f"{type(e).__name__}: {e}")
     except OSError as e:  # the version file may be linked while the DB commit failed

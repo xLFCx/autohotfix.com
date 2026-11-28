@@ -85,7 +85,7 @@ def test_short_coverage_refused_naming_buckets(world):
     store, d, _ = world
     seed(store, HOST["id"], hours=4)  # 4 hours of data: buckets 0-3 covered, 4-23 empty
     r = _go(store, d)
-    assert r.outcome == "refused" and "buckets 04, 05" in r.why
+    assert r.outcome == "refused" and "04 under 12 samples; 05 under 12 samples" in r.why
     assert store.open_proposals() == []
 
 

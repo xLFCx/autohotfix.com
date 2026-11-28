@@ -54,6 +54,9 @@ into an hourly aggregate at once and the raw reads are dropped.
 5. **Gaps.** When a host's previous sample is more than 15 minutes old, the access-log counts and
    job starts of this sample are discarded and only the cursors are kept. Counts are never put
    into the wrong hour.
+   - (amended 2026-11-28 (plan 10), r5: request counts are kept only when the previous sample is at
+     most 7 min 30 s old (one slot plus half). Job starts and seconds keep the 15-minute gap. Was:
+     "more than 15 minutes old … counts and job starts discarded".)
 6. **Storage.**
    - Each sample folds into one `observe_hours` row per host and UTC hour:
      - `samples`;
@@ -73,6 +76,10 @@ into an hourly aggregate at once and the raw reads are dropped.
    - A failed section is counted in `missing` and the other sections still fold.
    - The first failure after a good sample, and the first good sample after a failure, each write
      one ledger row (`observe_failed` / `observe_recovered`). Ordinary samples write no ledger row.
+     - (amended 2026-11-28 (plan 10), r7: an `observe_failed` / `observe_recovered` row is written
+       in the same transaction as the host's state. The compare-and-set covers both the last good
+       sample and the last attempt, so two overlapping passes never write the row twice or leave
+       it unpaired.)
    - Exit codes: 0 when every host was sampled or skipped for a reason; 2 when any host was
      did_not_run.
 8. **Load.** At most 8 hosts at once. Each remote call has a 20 s timeout.

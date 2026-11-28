@@ -261,3 +261,66 @@ def test_add_unit_value_still_goes_through_loader_and_secret_scan(unit_env, caps
     err = capsys.readouterr().err
     assert "'token'" in err and "--secrets-dir" in err
     assert rows(unit_env) == []
+
+
+def test_add_apt_exclude_loads(env, capsys):
+    """decision 0060 r2: `hosts[h].apt.exclude` is a person path; approved, it loads."""
+    assert add(env, "hosts[web1].apt.exclude", ["nginx*"]) == 0
+    assert approve_ids(env, 1, _added_id(capsys.readouterr().out)) == 0
+    assert load_live(env[1])[1].hosts[0].apt.exclude == ("nginx*",)
+
+
+def test_add_apt_origins_off_loads(env, capsys):
+    """decision 0060 r2: `hosts[h].apt.origins_off` is a person path; approved, it loads."""
+    assert add(env, "hosts[web1].apt.origins_off", ["examplevendor"]) == 0
+    assert approve_ids(env, 1, _added_id(capsys.readouterr().out)) == 0
+    assert load_live(env[1])[1].hosts[0].apt.origins_off == ("examplevendor",)
+
+
+def test_add_apt_enabled_loads(env, capsys):
+    """decision 0060 r2: `hosts[h].apt.enabled` is a person path; approved, it loads."""
+    assert add(env, "hosts[web1].apt.enabled", False) == 0
+    assert approve_ids(env, 1, _added_id(capsys.readouterr().out)) == 0
+    assert load_live(env[1])[1].hosts[0].apt.enabled is False
+
+
+def test_add_apt_bad_value_refused(env, capsys):
+    """decision 0060 r1: an apt value the loader rejects is refused; no row."""
+    assert add(env, "hosts[web1].apt.exclude", "nginx*") == 2
+    assert rows(env) == []
+
+
+def _raw_person(env, path, value, host="web1"):
+    s = Store(env[0])
+    try:
+        return s.add_proposal("person", host, path, value, {"base_version": 1})
+    finally:
+        s.close()
+
+
+def _no_new_version(env, pid):
+    assert [p.id for p in rows(env)] == [pid]
+    assert load_live(env[1])[0] == 1
+
+
+def test_approve_refuses_person_proposal_outside_list(env, capsys):
+    """decision 0060 r6: a person row on a path outside r2 is refused (exit 2), names the id
+    and the rule, writes no version and stays open."""
+    pid = _raw_person(env, "hosts[web1].trees", [])
+    capsys.readouterr()
+    assert approve_ids(env, 1, pid) == 2
+    err = capsys.readouterr().err
+    assert f"proposal {pid}" in err and "not a path a person adds" in err
+    _no_new_version(env, pid)
+
+
+def test_approve_refuses_person_proposal_with_secret_key(env, capsys):
+    """decision 0060 r6: a person row whose value has a secret-named key is refused (exit 2);
+    the value is not echoed."""
+    pid = _raw_person(env, "hypervisors[lab]", CONN | {"a": {"token": "s3cr3t-value"}}, None)
+    capsys.readouterr()
+    assert approve_ids(env, 1, pid) == 2
+    cap = capsys.readouterr()
+    assert f"proposal {pid}" in cap.err and "token" in cap.err
+    assert "s3cr3t-value" not in cap.err + cap.out
+    _no_new_version(env, pid)

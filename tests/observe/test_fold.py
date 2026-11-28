@@ -59,6 +59,7 @@ def test_fold_sums_and_maxes():
         "requests_samples": 2,
         "job_starts": 3,
         "job_seconds": 3.0,
+        "jobs_samples": 2,
     }
 
 
@@ -83,3 +84,9 @@ def test_fold_does_not_mutate_input():
     snap = repr(d)
     add(d, _s(conns={"80": 1}))
     assert repr(d) == snap
+
+
+def test_fold_jobs_samples_counts_only_job_reads():
+    """decision 0057 r2: a sample with no jobs read (first, or after a gap) is not a good one."""
+    d = add(add(None, _s()), _s(job_seconds=0.0))
+    assert d["jobs_samples"] == 1

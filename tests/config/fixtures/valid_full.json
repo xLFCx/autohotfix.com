@@ -6,7 +6,11 @@
   "global": {
     "min_release_age_h": 48,
     "breaker": {"needs_human": 3, "per_h": 12},
-    "notify": [{"type": "ntfy", "url": "https://ntfy.example.lan/alerts"}],
+    "notify": [
+      {"name": "ops-ntfy", "kind": "ntfy", "url": "https://ntfy.example/", "topic": "alerts", "auth": true},
+      {"name": "ops-hook", "kind": "webhook", "url": "http://hooks.example/in"},
+      {"name": "ops-mail", "kind": "email", "smtp_host": "mail.example", "from": "ahf@mail.example", "to": ["ops@mail.example"]}
+    ],
     "snapshot_retention_h": 36,
     "reboot_parallel": 2
   },

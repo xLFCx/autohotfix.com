@@ -42,7 +42,7 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0035](0035-kernel-bootloader-and-microcode-are-never-in-the-a.md) | Kernel, bootloader and microcode are never in the automatic apt set; | F. OS packages |
 | [0036](0036-a-package-that-restarts-a-service-on-upgrade-is-ri.md) | A package that restarts a service on upgrade is risky: | F. OS packages |
 | [0037](0037-stale-libraries.md) | Stale libraries | F. OS packages |
-| [0038](0038-keep-alerting-while-it-fails.md) | Keep alerting while it fails, | G. Alerts and visibility |
+| [0038](0038-keep-alerting-while-it-fails.md) | Keep alerting while it fails | G. Alerts and visibility |
 | [0039](0039-every-row-says-why-and-when.md) | Every row says why and when: | G. Alerts and visibility |
 | [0040](0040-keep-the-evidence.md) | Keep the evidence | G. Alerts and visibility |
 | [0041](0041-alert-path-tests-run-with-no-network.md) | Alert-path tests run with no network | G. Alerts and visibility |
@@ -65,3 +65,6 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0058](0058-low-risk-changes-during-the-watch.md) | Low-risk changes during the watch | I. Onboarding |
 | [0059](0059-a-state-db-and-its-config-dir-are-paired.md) | A state DB and its config dir are paired | A. Foundation |
 | [0060](0060-proposals-a-person-adds.md) | Proposals a person adds | I. Onboarding |
+| [0061](0061-what-raises-an-alert.md) | What raises an alert | G. Alerts and visibility |
+| [0062](0062-alert-channels.md) | Alert channels | G. Alerts and visibility |
+| [0063](0063-alert-delivery.md) | Alert delivery | G. Alerts and visibility |

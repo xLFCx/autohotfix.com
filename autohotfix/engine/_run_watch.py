@@ -138,7 +138,9 @@ def rescanned(host: Host, rows: list[RowPlan]) -> list[RowPlan]:
 def narrow(plan: HostPlan, host: Host, store: Store, now: datetime) -> None:
     """Narrow a host's plan to what may run during the watch (decision 0058). Mutates it:
     disallowed admissible rows move to `rows` as `watch`, final rows of stale, reboot and
-    risky apt work become `watch`, and the reboot need is dropped."""
+    risky apt work become `watch`, and the reboot need is dropped. A `watch` row starts no
+    0030 waiting clock (r6): its key leaves `plan.keys` and `plan.unseen` stops `_place`
+    carrying a stored one forward, so `mark_seen` prunes it."""
     auto, risky = _auto_tokens(plan)
     imp = None
     if any(r.tree not in (APT, STALE, REBOOT) for r, _ in plan.admissible):
@@ -156,5 +158,7 @@ def narrow(plan: HostPlan, host: Host, store: Store, now: datetime) -> None:
         reason = _final_reason(r, risky)
         rows.append(r if reason is None else _watch(r, reason))
     plan.rows = rows + moved
+    plan.unseen = {(host.id, r.tree, r.name) for r in plan.rows if r.status == "watch"}
+    plan.keys = [k for k in plan.keys if k not in plan.unseen]  # 0058 r6: no clock for watch
     plan.admissible = keep
     plan.reboot_need = None

@@ -25,6 +25,7 @@ class HostObs:
     last_slot: int | None
     last_at: datetime | None
     last_error: str | None
+    last_try_at: datetime | None = None
 
 
 def _iso(t: datetime) -> str:
@@ -48,13 +49,13 @@ def _hour_key(at: datetime) -> str:
 def host_state(store: Store, host_id: str) -> HostObs | None:
     with store.transaction() as c:
         r = c.execute(
-            "SELECT period_start, period_hours, last_slot, last_at, last_error "
+            "SELECT period_start, period_hours, last_slot, last_at, last_error, last_try_at "
             "FROM observe_hosts WHERE host_id = ?",
             (host_id,),
         ).fetchone()
     if r is None:
         return None
-    return HostObs(host_id, _parse(r[0]), r[1], r[2], _parse(r[3]), r[4])
+    return HostObs(host_id, _parse(r[0]), r[1], r[2], _parse(r[3]), r[4], _parse(r[5]))
 
 
 def start(store: Store, host_id: str, hours: int, now: datetime, by: str) -> None:
@@ -76,18 +77,24 @@ def start(store: Store, host_id: str, hours: int, now: datetime, by: str) -> Non
 
 
 class _Any:
-    """`expect_last_at` not given: record without the compare-and-set."""
+    """`expect` not given: record without the compare-and-set."""
 
 
 ANY = _Any()
+Expect = tuple[datetime | None, datetime | None] | _Any
+Ledger = tuple[str, dict]
 
 
-def _last_at_is(c, host_id: str, expect: datetime | None | _Any) -> bool:
+def _cas_ok(c, host_id: str, expect: Expect) -> bool:
+    """The host's (last_at, last_try_at) are still what the caller read (decision 0056 r7)."""
     if isinstance(expect, _Any):
         return True
-    r = c.execute("SELECT last_at FROM observe_hosts WHERE host_id = ?", (host_id,)).fetchone()
-    have = None if r is None else r[0]
-    return have == (None if expect is None else _iso(expect))
+    r = c.execute(
+        "SELECT last_at, last_try_at FROM observe_hosts WHERE host_id = ?", (host_id,)
+    ).fetchone()
+    have = (None, None) if r is None else (r[0], r[1])
+    want = tuple(None if t is None else _iso(t) for t in expect)
+    return have == want
 
 
 def record(
@@ -97,22 +104,24 @@ def record(
     cursors: dict[str, tuple[int, int]],
     error: str | None = None,
     *,
-    expect_last_at: datetime | None | _Any = ANY,
+    expect: Expect = ANY,
+    ledger: Ledger | None = None,
 ) -> bool:
     """Fold a sample, replace the cursors, update the host row, apply retention: one transaction.
 
     With an error nothing is folded (did_not_run): only last_error changes.
-    With ``expect_last_at`` (the host's ``last_at`` as the caller read it, None for none), the
-    write is a compare-and-set inside the same transaction: when another pass has recorded the
-    host since, nothing is written and False is returned (no slot or log line folds twice).
+    With ``expect`` (the host's ``(last_at, last_try_at)`` as the caller read them, None for
+    none), the write is a compare-and-set inside the same transaction: when another pass has
+    recorded the host since, nothing is written and False is returned (no slot or log line folds
+    twice). ``ledger`` (kind, payload) is appended in that same transaction (0056 r7).
     """
     if error is not None:
-        return record_error(store, sample.host_id, sample.at, error, expect_last_at=expect_last_at)
+        return record_error(store, sample.host_id, sample.at, error, expect=expect, ledger=ledger)
     host, at = sample.host_id, _iso(sample.at)
     hour = _hour_key(sample.at)
     cutoff = _iso(sample.at - RETENTION)
     with store.transaction() as c:
-        if not _last_at_is(c, host, expect_last_at):
+        if not _cas_ok(c, host, expect):
             return False
         row = c.execute(
             "SELECT doc FROM observe_hours WHERE host_id = ? AND hour = ?", (host, hour)
@@ -129,12 +138,16 @@ def record(
                 (host, name, inode, offset),
             )
         c.execute(
-            "INSERT INTO observe_hosts (host_id, period_start, period_hours, last_slot, last_at) "
-            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(host_id) DO UPDATE SET "
+            "INSERT INTO observe_hosts "
+            "(host_id, period_start, period_hours, last_slot, last_at, last_try_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(host_id) DO UPDATE SET "
             "period_start = COALESCE(period_start, excluded.period_start), "
-            "last_slot = excluded.last_slot, last_at = excluded.last_at, last_error = NULL",
-            (host, at, DEFAULT_HOURS, slot, at),
+            "last_slot = excluded.last_slot, last_at = excluded.last_at, "
+            "last_try_at = excluded.last_try_at, last_error = NULL",
+            (host, at, DEFAULT_HOURS, slot, at, at),
         )
+        if ledger is not None:
+            store.ledger_insert(c, ledger[0], host, ledger[1])
         c.execute("DELETE FROM observe_hours WHERE host_id = ? AND hour < ?", (host, cutoff))
     return True
 
@@ -145,20 +158,24 @@ def record_error(
     at: datetime,
     error: str,
     *,
-    expect_last_at: datetime | None | _Any = ANY,
+    expect: Expect = ANY,
+    ledger: Ledger | None = None,
 ) -> bool:
     """A did_not_run sample: nothing folded, last_error set (period and last good sample kept).
 
-    ``expect_last_at``: the same compare-and-set as ``record``.
+    ``expect`` and ``ledger``: as ``record``. Sets ``last_try_at`` to ``at``.
     """
     with store.transaction() as c:
-        if not _last_at_is(c, host_id, expect_last_at):
+        if not _cas_ok(c, host_id, expect):
             return False
         c.execute(
-            "INSERT INTO observe_hosts (host_id, last_error) VALUES (?, ?) "
-            "ON CONFLICT(host_id) DO UPDATE SET last_error = excluded.last_error",
-            (host_id, error),
+            "INSERT INTO observe_hosts (host_id, last_error, last_try_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(host_id) DO UPDATE SET last_error = excluded.last_error, "
+            "last_try_at = excluded.last_try_at",
+            (host_id, error, _iso(at)),
         )
+        if ledger is not None:
+            store.ledger_insert(c, ledger[0], host_id, ledger[1])
     return True
 
 

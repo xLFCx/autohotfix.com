@@ -381,3 +381,37 @@ def test_overlapping_failure_does_not_overwrite_a_newer_good_sample(tmp_path, st
     (second,) = obs.sample_all(cfg, store, make_second, (key_path(), None), lambda: t2)
     assert second == obs.HostSample("web1", "skipped", "another pass recorded this host")
     assert observe.host_state(store, "web1").last_error is None and kinds(store) == []
+
+
+def test_skipped_slot_next_sample_uncounted(tmp_path, store):
+    """decision 0056 r5: a 10-minute-old previous sample (one slot skipped) drops request counts;
+    cursors advance and job seconds still fold (the job window keeps the 15-minute gap)."""
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    t1 = T0 + timedelta(minutes=10)
+    (res,) = run(cfg, store, {"web1": Fake(outputs("11 900 4 access.log\n", t1))}, t1)
+    assert res.outcome == "sampled"
+    (_, doc), = rows(store)  # fmt: skip
+    assert doc["samples"] == 2 and doc["requests_samples"] == 0 and doc["requests_total"] == 0
+    assert doc["job_starts"] == 2 and doc["job_seconds"] == 50.0 + 60.0
+    assert observe.cursors(store, "web1") == {"access.log": (11, 900)}
+    assert observe.host_state(store, "web1").last_at == t1
+
+
+def test_overlapping_failing_passes_write_one_failed_row(tmp_path, store):
+    """decision 0056 r7: two passes read the same prev and both fail; one observe_failed row and
+    the second reports skipped."""
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    t1, t2 = T0 + timedelta(minutes=5), T0 + timedelta(minutes=10)
+    down = outputs()
+    down[("cat", "/proc/loadavg")] = TargetUnreachable("web1", "down")
+
+    def make_second(host, key):  # after pass 2 read prev: pass 1 fails the host first
+        (first,) = run(cfg, store, {"web1": Fake(down)}, t1)
+        assert first.outcome == "did_not_run"
+        return Fake(down)
+
+    (second,) = obs.sample_all(cfg, store, make_second, (key_path(), None), lambda: t2)
+    assert second == obs.HostSample("web1", "skipped", "another pass recorded this host")
+    assert kinds(store) == ["observe_failed"]

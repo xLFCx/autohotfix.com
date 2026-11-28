@@ -34,7 +34,7 @@ class Conn(Protocol):
     def close(self) -> None: ...
 
 
-KINDS = frozenset({"proxmox", "vmware"})
+KINDS = frozenset({"ntfy", "proxmox", "vmware", "webhook"})  # 0050 r5 hypervisors, 0062 r6
 Connect = Callable[[str, int, float], Any]
 
 
@@ -74,7 +74,7 @@ class PinnedHttps:
         kind: str,
     ) -> None:
         if kind not in KINDS:
-            raise ValueError("kind must be 'proxmox' or 'vmware'")
+            raise ValueError("kind must be one of 'ntfy', 'proxmox', 'vmware', 'webhook'")
         self.host, self.port, self.fingerprint = host, port, fingerprint
         self.timeout_s, self.kind = timeout_s, kind
         self._connect: Connect = connect or _RealConn

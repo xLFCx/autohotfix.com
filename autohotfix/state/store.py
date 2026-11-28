@@ -331,21 +331,27 @@ class Store:
 
     # -- ledger ----------------------------------------------------------
 
+    def ledger_insert(
+        self, c: sqlite3.Connection, kind: str, host_id: str | None, payload: dict
+    ) -> int:
+        """INSERT a ledger row inside the caller's open transaction (no BEGIN, no COMMIT)."""
+        cur = c.execute(
+            "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, ?, ?)",
+            (_now(), kind, host_id, _dumps(payload)),
+        )
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+
     def ledger_append(self, kind: str, host_id: str | None, payload: dict) -> int:
-        payload_json = _dumps(payload)
         c = self._conn
         c.execute("BEGIN IMMEDIATE")
         try:
-            cur = c.execute(
-                "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, ?, ?)",
-                (_now(), kind, host_id, payload_json),
-            )
+            row_id = self.ledger_insert(c, kind, host_id, payload)
             c.execute("COMMIT")
         except BaseException:
             _rollback_quietly(c)
             raise
-        assert cur.lastrowid is not None
-        return cur.lastrowid
+        return row_id
 
     def ledger(self, host_id: str | None = None, since: datetime | None = None) -> list[LedgerRow]:
         sql = "SELECT id, at, kind, host_id, payload FROM ledger WHERE 1=1"

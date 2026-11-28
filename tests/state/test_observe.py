@@ -130,14 +130,74 @@ def test_start_rejects_bad_hours(tmp_path, n):
 def test_record_compare_and_set_on_last_at(tmp_path):
     """decision 0056 r2/r5: a pass that read an older last_at records nothing (no double fold)."""
     s = _store(tmp_path)
-    assert observe.record(s, _s(), 7, {"a.log": (11, 99)}, expect_last_at=None) is True
+    assert observe.record(s, _s(), 7, {"a.log": (11, 99)}, expect=(None, None)) is True
     t1 = AT + timedelta(minutes=5)
-    assert observe.record(s, _s(t1), 8, {"a.log": (11, 120)}, expect_last_at=None) is False
-    assert observe.record_error(s, H, t1, "unreachable", expect_last_at=None) is False
+    assert observe.record(s, _s(t1), 8, {"a.log": (11, 120)}, expect=(None, None)) is False
+    assert observe.record_error(s, H, t1, "unreachable", expect=(None, None)) is False
     st = observe.host_state(s, H)
     assert (st.last_slot, st.last_at, st.last_error) == (7, AT, None)
     assert observe.cursors(s, H) == {"a.log": (11, 99)}
     assert observe.hours(s, H, AT)[0][1]["samples"] == 1
-    assert observe.record(s, _s(t1), 8, {}, expect_last_at=AT) is True
-    assert observe.record_error(s, H, t1, "unreachable", expect_last_at=t1) is True
+    assert observe.record(s, _s(t1), 8, {}, expect=(AT, AT)) is True
+    assert observe.record_error(s, H, t1, "unreachable", expect=(t1, t1)) is True
     assert observe.host_state(s, H).last_error == "unreachable"
+
+
+def test_overlapping_failing_passes_write_one_failed_row(tmp_path):
+    """decision 0056 r7: two passes read the same prev and both fail: one observe_failed row."""
+    s = _store(tmp_path)
+    observe.record(s, _s(), 7, {}, None)
+    prev = observe.host_state(s, H)
+    exp = (prev.last_at, prev.last_try_at)
+    row = ("observe_failed", {"host": H, "reason": "unreachable"})
+    t1 = AT + timedelta(minutes=5)
+    assert observe.record_error(s, H, t1, "unreachable", expect=exp, ledger=row) is True
+    assert observe.record_error(s, H, t1, "unreachable", expect=exp, ledger=row) is False
+    assert [r.kind for r in s.ledger() if r.kind == "observe_failed"] == ["observe_failed"]
+    assert observe.host_state(s, H).last_try_at == t1
+
+
+def test_failed_row_and_state_commit_together(tmp_path, monkeypatch):
+    """decision 0056 r7: a ledger insert that raises rolls the host state back too."""
+    s = _store(tmp_path)
+    observe.record(s, _s(), 7, {}, None)
+
+    def boom(*a, **k):
+        raise RuntimeError("ledger down")
+
+    monkeypatch.setattr(s, "ledger_insert", boom)
+    with pytest.raises(RuntimeError):
+        observe.record_error(s, H, AT + timedelta(minutes=5), "x", ledger=("observe_failed", {}))
+    st = observe.host_state(s, H)
+    assert st.last_error is None and st.last_try_at == AT
+    assert [r for r in s.ledger() if r.kind == "observe_failed"] == []
+
+
+def test_recovered_row_written_with_sample(tmp_path):
+    """decision 0056 r7: the recovered row commits with the good sample, once."""
+    s = _store(tmp_path)
+    observe.record(s, _s(), 7, {}, None)
+    t1, t2 = AT + timedelta(minutes=5), AT + timedelta(minutes=10)
+    observe.record_error(s, H, t1, "unreachable")
+    prev = observe.host_state(s, H)
+    exp = (prev.last_at, prev.last_try_at)
+    row = ("observe_recovered", {"host": H})
+    assert observe.record(s, _s(t2), 9, {}, expect=exp, ledger=row) is True
+    assert observe.record(s, _s(t2), 9, {}, expect=exp, ledger=row) is False
+    assert [r.kind for r in s.ledger() if r.kind == "observe_recovered"] == ["observe_recovered"]
+    st = observe.host_state(s, H)
+    assert (st.last_error, st.last_at, st.last_try_at) == (None, t2, t2)
+
+
+def test_legacy_db_gets_last_try_at(tmp_path):
+    """decision 0056 r7: a database at migration 0006 gains observe_hosts.last_try_at."""
+    p = tmp_path / "s.db"
+    Store(p).close()
+    c = sqlite3.connect(p)
+    c.execute("ALTER TABLE observe_hosts DROP COLUMN last_try_at")
+    c.execute("DELETE FROM schema_migrations WHERE version = '0007'")
+    c.commit()
+    c.close()
+    s = Store(p)
+    observe.record(s, _s(), 7, {}, None)
+    assert observe.host_state(s, H).last_try_at == AT

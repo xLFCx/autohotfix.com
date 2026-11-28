@@ -1,0 +1,52 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0062 Alert channels
+
+Status: accepted (op 2026-11-28) · Area: G. Alerts and visibility
+
+## Decision
+
+`global.notify` lists the channels every alert goes to: ntfy, webhook or email. Secrets live in files.
+
+## Rules
+
+1. **Common fields.**
+   - Each entry has a `name` (the config id shape, unique among channels) and a `kind`.
+   - Unknown kinds and unknown fields are config `Failure`s.
+2. **ntfy:**
+   - `url`: `http(s)://host[:port][/path]`, with no query, fragment or userinfo;
+   - `topic`: `^[A-Za-z0-9_-]{1,64}$`;
+   - `auth` (bool, default false);
+   - `tls_fingerprint` (optional, 0050 r2).
+
+   It publishes JSON `{topic, title, message, priority, tags}` with a POST to `url`.
+3. **webhook:**
+   - `url`, with the same rules;
+   - `auth`;
+   - `tls_fingerprint`.
+
+   It sends a POST of JSON `{key, event, title, body, since, at}` with `Content-Type: application/json`.
+4. **email:**
+   - `smtp_host`;
+   - `port` (1–65535; default 587 for `starttls`, 465 for `tls`, 25 for `none`);
+   - `tls`: `starttls` | `tls` | `none`, default `starttls`;
+   - `user` (optional);
+   - `from`;
+   - `to` (1–10 addresses, each `^[^@\s]+@[^@\s]+$`).
+5. **Secrets.**
+   - `auth: true` (ntfy, webhook) or a `user` (email) needs `<secrets_dir>/notify-<name>.secret`, under the file rules of 0044 and 0050 r4.
+   - It is sent as `Authorization: Bearer <secret>` (ntfy, webhook) or as the SMTP password.
+   - It never appears in config, ledger, argv, logs, exceptions or output.
+6. **Transport.**
+   - `https` verifies CA and host name against the system trust store. When `tls_fingerprint` is set, the 0050 r5 pin is used instead, before any request byte is sent.
+   - `http` is a config `Failure` when `auth` is true.
+   - SMTP `tls: none` is a `Failure` when `user` is set. `starttls` and `tls` verify CA and host name.
+   - Redirects are never followed.
+   - Timeouts are 10 s for HTTP and 20 s for SMTP.
+   - A send is accepted on HTTP 2xx, or when SMTP accepts every recipient. Anything else fails with the status code or the exception type, never the response body.
+
+## Tests
+
+- Each kind's required fields, foreign fields and duplicate names are `Failure`s.
+- `http` with `auth`, and `tls: none` with `user`, are `Failure`s.
+- A redirect is not followed and fails.
+- A sentinel secret never reaches the ledger, stdout or stderr on any failure.

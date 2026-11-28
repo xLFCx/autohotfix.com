@@ -306,12 +306,15 @@ def test_unknown_key_refuses(tmp_path, where):
     assert "typo_key" in str(e) and "unknown key" in e.problem
 
 
-def test_notify_entries_free_form_but_objects(tmp_path):
+def test_notify_entries_are_typed_channels(tmp_path):
+    """Decision 0062: global.notify entries are typed channels, not free-form objects."""
     d = base()
     d["global"] = {"notify": [{"anything": [1, 2]}]}
-    assert load_config(write(tmp_path, d)).global_.notify == ({"anything": [1, 2]},)
+    assert err(tmp_path, d).json_path == "$.global.notify[0].anything"
     d["global"] = {"notify": ["ntfy"]}
     assert err(tmp_path, d).json_path == "$.global.notify[0]"
+    cfg = load_config(write(tmp_path, full()))
+    assert [c.name for c in cfg.global_.notify] == ["ops-ntfy", "ops-hook", "ops-mail"]
 
 
 @pytest.mark.parametrize(

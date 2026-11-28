@@ -25,6 +25,7 @@ def _empty() -> dict[str, Any]:
         "requests_samples": 0,
         "job_starts": 0,
         "job_seconds": 0.0,
+        "jobs_samples": 0,
     }
 
 
@@ -54,4 +55,5 @@ def add(doc: dict | None, s: Sample) -> dict:
         d["job_starts"] += s.job_starts
     if s.job_seconds is not None:
         d["job_seconds"] += s.job_seconds
+        d["jobs_samples"] += 1
     return d

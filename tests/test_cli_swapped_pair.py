@@ -45,6 +45,9 @@ CMDS = {
     "observe start": ["--host", "web1", "--by", "alice"],
     "observe status": [],
     "observe propose": [],
+    "notify send": [],
+    "notify test": ["--channel", "ops-ntfy"],
+    "notify status": [],
 }  # fmt: skip
 
 

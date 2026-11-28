@@ -148,7 +148,7 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
 def _place(store: Store, host: Host, plan: HostPlan, now: datetime) -> list[RowPlan]:
     try:
         stored = seen_keys(store, host.id)
-        keep = {k for k in stored if k[1] in plan.carry_trees or k in plan.carry_keys}
+        keep = {k for k in stored if k[1] in plan.carry_trees or k in plan.carry_keys} - plan.unseen
         seen = mark_seen(store, host.id, [*plan.keys, *sorted(keep)], now)
     except Exception as e:  # noqa: BLE001 - no queue position: start nothing
         why = f"cannot record the candidates (decision 0030): {_exc(e)}"

@@ -13,6 +13,7 @@ import copy
 import json
 from pathlib import Path
 
+from autohotfix import _person
 from autohotfix._time import utc_now_iso
 from autohotfix.config import _path
 from autohotfix.config.load import ConfigError
@@ -28,7 +29,14 @@ from autohotfix.config.write import (
 from autohotfix.state import pairing
 from autohotfix.state.store import Store
 
-__all__ = ["StaleProposal", "VersionConflict", "approve", "bootstrap", "rollback_to"]
+__all__ = [
+    "PersonRefused",
+    "StaleProposal",
+    "VersionConflict",
+    "approve",
+    "bootstrap",
+    "rollback_to",
+]
 
 
 class VersionConflict(Exception):
@@ -54,6 +62,14 @@ class StaleProposal(Exception):
             f"proposal {pid} was made against config version {base}, config is at "
             f"{current}: {_REDO.get(source, 're-run inventory')}"
         )
+
+
+class PersonRefused(Exception):
+    """A `person` proposal that no longer meets decision 0060 r2/r3 (r6): nothing is written."""
+
+    def __init__(self, pid: int, why: str) -> None:
+        self.pid, self.why = pid, why
+        super().__init__(f"proposal {pid} is refused: {why}")
 
 
 def _check_base(props: list, current: int) -> None:
@@ -165,6 +181,9 @@ def approve(
         with store.claim_proposals(ids, "approved", by) as claim:
             props = sorted(claim.proposals, key=_order)
             _check_base(props, current)
+            for p in props:
+                if p.source == "person" and (why := _person.refusal(p.path, p.value)):
+                    raise PersonRefused(p.id, why)
             paths = [p.path for p in props]
             if len(set(paths)) != len(paths):
                 raise ValueError("two proposals set the same path")

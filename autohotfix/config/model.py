@@ -15,10 +15,43 @@ class Breaker:
 
 
 @dataclass(frozen=True)
+class Ntfy:
+    """Decision 0062 r2. No secret field: the token lives in `notify-<name>.secret` (0044)."""
+
+    name: str
+    url: str
+    topic: str
+    auth: bool
+    tls_fingerprint: bytes | None  # SHA-256 of the DER certificate (0050 r2)
+
+
+@dataclass(frozen=True)
+class Webhook:
+    name: str
+    url: str
+    auth: bool
+    tls_fingerprint: bytes | None
+
+
+@dataclass(frozen=True)
+class Email:
+    name: str
+    smtp_host: str
+    port: int
+    tls: Literal["starttls", "tls", "none"]
+    user: str | None
+    from_: str
+    to: tuple[str, ...]
+
+
+Channel = Ntfy | Webhook | Email
+
+
+@dataclass(frozen=True)
 class Global:
     min_release_age_h: int
     breaker: Breaker
-    notify: tuple[dict, ...]
+    notify: tuple[Channel, ...]
     snapshot_retention_h: int
     reboot_parallel: int
 

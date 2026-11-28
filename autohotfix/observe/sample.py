@@ -43,7 +43,8 @@ from autohotfix.target.keys import key_for
 from autohotfix.target.runner import Runner, TargetUnreachable
 
 MAX_WORKERS = 8  # 0056 r8
-GAP = timedelta(minutes=15)  # 0056 r5
+GAP = timedelta(minutes=15)  # 0056 r5: bounds the job window
+COUNT_GAP = timedelta(minutes=7, seconds=30)  # 0056 r5: one slot plus half bounds request counts
 FAILED, RECOVERED = "observe_failed", "observe_recovered"
 HELD = "host held (decision 0026)"
 SAME_SLOT = "already sampled in this slot"
@@ -88,11 +89,11 @@ class _Guard:
             raise
 
 
-def _counted(prev: HostObs | None, now: datetime) -> bool:
-    """Ruling B / 0056 r5: counts need a previous good sample at most 15 minutes old."""
+def _counted(prev: HostObs | None, now: datetime, gap: timedelta = GAP) -> bool:
+    """Ruling B / 0056 r5: counts need a previous good sample at most ``gap`` old."""
     if prev is None or prev.last_at is None:
         return False
-    return timedelta(0) < now - prev.last_at <= GAP
+    return timedelta(0) < now - prev.last_at <= gap
 
 
 def _read(
@@ -112,7 +113,7 @@ def _read(
     sess = probes.sessions(w)
     reqs, new_cursors = logs.count(w, stored)
     # Ruling H: cursors cleared by a failed read make every file first-seen: no count then
-    counted = _counted(prev, now) and not (reqs.ok and new_cursors and not stored)
+    counted = _counted(prev, now, COUNT_GAP) and not (reqs.ok and new_cursors and not stored)
     timed = _counted(prev, now)
     job = jobs.read(w, prev.last_at, now) if timed and prev and prev.last_at else None
     if w.lost:
@@ -137,32 +138,31 @@ def _read(
     return _Read(slot, now, smp, new_cursors if reqs.ok else {})
 
 
-def _expect(prev: HostObs | None) -> datetime | None:
-    return None if prev is None else prev.last_at
+def _expect(prev: HostObs | None) -> tuple[datetime | None, datetime | None]:
+    return (None, None) if prev is None else (prev.last_at, prev.last_try_at)
 
 
 def _failed(store: Store, host_id: str, prev: HostObs | None, at: datetime, why: str) -> bool:
     """False: another pass recorded the host since `prev` was read; nothing was written."""
-    if not observe.record_error(store, host_id, at, why, expect_last_at=_expect(prev)):
-        return False
-    if prev is None or prev.last_error is None:
-        store.ledger_append(FAILED, host_id, {"host": host_id, "reason": why})
-    return True
+    first = prev is None or prev.last_error is None
+    row = (FAILED, {"host": host_id, "reason": why}) if first else None
+    return observe.record_error(store, host_id, at, why, expect=_expect(prev), ledger=row)
 
 
 def _store(store: Store, host: Host, prev: HostObs | None, got: _Read) -> HostSample:
+    """Host state and its transition ledger row commit together (0056 r7); the compare-and-set
+    on (last_at, last_try_at) means an overlapping pass that recorded first wins."""
     if got.error is not None or got.sample is None:
         why = got.error or "sample failed"
         if not _failed(store, host.id, prev, got.at, why):
             return HostSample(host.id, "skipped", OTHER_PASS)
         return HostSample(host.id, "did_not_run", why)
-    # compare-and-set on last_at: an overlapping pass that recorded first wins (no double fold)
+    back = prev is not None and prev.last_error is not None
+    row = (RECOVERED, {"host": host.id}) if back else None
     if not observe.record(
-        store, got.sample, got.slot, got.cursors or {}, expect_last_at=_expect(prev)
+        store, got.sample, got.slot, got.cursors or {}, expect=_expect(prev), ledger=row
     ):
         return HostSample(host.id, "skipped", OTHER_PASS)
-    if prev is not None and prev.last_error is not None:
-        store.ledger_append(RECOVERED, host.id, {"host": host.id})
     miss = got.sample.missing
     return HostSample(host.id, "sampled", f"missing: {', '.join(miss)}" if miss else "")
 

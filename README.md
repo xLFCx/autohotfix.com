@@ -120,7 +120,8 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
 **Values only a person chooses: `proposals add`.** Some things are never proposed by the
 appliance: approving a host (`hosts[<id>].approved: true`, without which nothing is patched),
 a hypervisor connection, a host's `hypervisor`, `windows`, `reboot`, `reboot_group` and
-`low_risk_during_watch`, and a unit's `precheck`, `pickup` and `health`. Add each as a
+`low_risk_during_watch`, a host's `apt.enabled`, `apt.exclude` and `apt.origins_off`, and a
+unit's `precheck`, `pickup` and `health`. Add each as a
 `person` proposal, then approve it like any other:
 
 ```sh
@@ -131,8 +132,14 @@ autohotfix proposals add --state S --config-dir C --by alice \
   --value '"/srv/exampleapp/venv/bin/python -I -c \"import exampleapp\""'
 autohotfix proposals add --state S --config-dir C --by alice \
   --path 'hosts[h_1a2b3c4d].approved' --value true
-autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 7 8 9
+autohotfix proposals add --state S --config-dir C --by alice \
+  --path 'hosts[h_1a2b3c4d].apt.exclude' --value '["examplepkg*"]' --reason "held back"
+autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 7 8 9 10
 ```
+
+`proposals approve` re-checks every `person` proposal against the allowed paths and the
+no-secret rule before it writes (decision 0060): a failing one is refused with exit 2, naming the
+proposal and the rule, and stays open.
 
 - **Before sign-off, give every unit a precheck.** Inventory proposes units without one, and a
   restart or drain pickup with no precheck is refused (decision 0016), so after sign-off every
@@ -214,7 +221,7 @@ autohotfix observe propose --state S --config-dir C [--host h_1a2b3c4d]
 - **`propose`** turns a finished period into a window proposal per host (decision 0057), for a
   person to approve like any config proposal. The host's hourly rows since the period start go
   into 24 hour-of-day buckets by local time (the host's `windows.tz`); a bucket with under 12
-  samples is never trusted. Each covered bucket is scored 0-5 (requests, established
+  samples, no good sample of a section or no counted request is never trusted, and a refusal names each such bucket with its reason (`04 no good conns sample`). Each covered bucket is scored 0-5 (requests, established
   connections, load per core, sessions and job seconds, each against the busiest bucket). The
   quietest block of 5 consecutive covered buckets (wrapping midnight; ties go to the earliest
   start) gives the deploy window, its middle 4 hours with a 30-minute margin each end, and the
@@ -283,7 +290,8 @@ wait for a person. apt plans at most every 3 hours per host (index refresh, simu
 apply), and also once each time a deploy window opens, so a short window still gets a
 plan; the check for services running deleted libraries runs every hour.
 
-Per host, the `apt` block:
+Per host, the `apt` block (set it with `proposals add --path 'hosts[<id>].apt.exclude'`, or
+`.apt.enabled` / `.apt.origins_off`, then approve):
 
 ```json
 "apt": {"enabled": true, "exclude": ["examplepkg*"], "origins_off": ["examplevendor"]}
@@ -450,6 +458,77 @@ with `reboot: "ask"` (`"never"` is refused). Outside the reboot window it refuse
 `--outside-window` is given; who, why and `--outside-window` are recorded with the change.
 Exit 0 when the reboot passed every check, 1 when it failed after it started, 2 when
 nothing was sent.
+
+## Alerts
+
+`autohotfix notify send` tells a person when something needs them: a needs-human result,
+a hold, the breaker, the kill switch, a host that cannot be reached, runs that stopped, or
+an alert source that cannot be read. Alerts are derived from the ledger on every pass;
+only what a channel accepted is recorded.
+
+Channels live in `global.notify`; the name is the channel's identity (a renamed channel is
+a new one and gets the open alerts again, a removed one gets nothing more):
+
+```json
+"global": {
+  "notify": [
+    {"name": "ops-ntfy", "kind": "ntfy", "url": "https://ntfy.example/", "topic": "alerts", "auth": true},
+    {"name": "ops-hook", "kind": "webhook", "url": "https://hooks.example/in"},
+    {"name": "ops-mail", "kind": "email", "smtp_host": "mail.example", "port": 587, "tls": "starttls",
+     "user": "autohotfix", "from": "autohotfix@mail.example", "to": ["ops@mail.example"]}
+  ]
+}
+```
+
+- `auth: true` (ntfy, webhook) needs an `https` url and sends the token as a Bearer header;
+  an email `user` logs in over `tls` or `starttls` (never `none`). The token or password is
+  the file `<secrets_dir>/notify-<name>.secret` (mode `0600`, read at send time, never in
+  the config, the ledger or the output). Without `--secrets-dir`, a send on such a channel
+  fails with a reason naming the needed `notify-<name>.secret` file and saying that no
+  secrets directory was given, and is tried again next pass. Channel names are unique
+  ignoring case, since they name the secret file.
+- `tls_fingerprint` (ntfy, webhook) pins the server certificate instead of the CA check; it
+  needs an `https` url.
+- An ntfy `url` is the server's base URL: the message is JSON-published by a POST to it with
+  the topic in the body (a url with a path, such as a proxy prefix, is posted to that path).
+- A redirect is never followed. An email counts as accepted only when EVERY recipient
+  accepted it: a partial refusal is a failure and the message is sent again next pass, so
+  the recipients that accepted it get it again.
+
+Run `notify send` every 15 minutes, on its own schedule, separate from `run`:
+
+```sh
+autohotfix notify send --config-dir C --state S --secrets-dir D
+```
+
+An open alert is sent once, then again at most every 23 h while it stays open; when it
+clears, each channel that got it receives `<title>: RECOVERED`. An alert that opens and
+clears between two passes sends nothing. An alert whose source cannot be read on a pass is
+not cleared: that pass sends `cannot read alert source` instead, and no RECOVERED for any
+alert of that source until it is read again (a hold reported inside an open needs-human
+alert is not cleared either). A send the channel accepted but that could not be recorded
+is reported failed and sent again next pass. An alert that can never be delivered fails
+on every pass (exit 1) and keeps taking one of that channel's 20 slots. At most 20 sends per channel per pass; the rest
+are `deferred` and go out on the next pass. One pass runs at a time: a pass that finds
+another running does not wait and is did-not-run.
+
+Stdout is one JSON object:
+
+```json
+{"deferred": [], "failed": [{"channel": "ops-hook", "event": "alert", "key": "kill_switch", "why": "http 503"}],
+ "outcome": "failed", "reason": "1 of 2 sends failed",
+ "sent": [{"channel": "ops-ntfy", "event": "alert", "key": "kill_switch", "title": "autohotfix: kill switch set"}]}
+```
+
+Exit 0 when every due send was accepted (or nothing was due, or no channel is configured:
+reason "no channels configured: nothing alerts"), 1 when any send failed, 2 when the pass
+did not run (a state DB not paired with the config dir, a config that does not load, the
+notify lock busy).
+
+`autohotfix notify test --config-dir C --state S --secrets-dir D --channel ops-ntfy` sends
+one test message and records it (exit 0 accepted, 1 not, 2 for an unknown channel).
+`autohotfix notify status --config-dir C --state S` is read-only: the open alerts with
+their `since`, and per channel the last accepted send per alert.
 
 ## License
 

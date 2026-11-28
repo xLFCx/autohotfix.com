@@ -65,6 +65,8 @@ def apply(doc: dict, path: str, value: Any) -> Any:
         raise PathError(f"'{segs[0][0]}' is set by approval, not by a proposal")
     cur: Any = doc
     for name, key in segs[:-1]:
+        if isinstance(cur, dict) and name in _OPTIONAL_OBJECTS and key is None and name not in cur:
+            cur[name] = {}  # an optional block the config leaves out (decision 0060 r2: apt)
         if not isinstance(cur, dict) or name not in cur:
             raise PathError(f"no such key '{name}'")
         nxt = cur[name]
@@ -92,6 +94,7 @@ def apply(doc: dict, path: str, value: Any) -> Any:
     return old
 
 
+_OPTIONAL_OBJECTS = frozenset({"apt"})
 _WHOLE = ("hosts", "hypervisors")  # a final `name[<id>]` inserts or replaces a whole element
 
 
