@@ -131,6 +131,11 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
         u["precheck"] = "/srv/app/venv/bin/python -c 'import app'"
 
     assert _hand_version(cfg, precheck) == 3
+    (unit,) = [u for u in load_live(cfg)[1].hosts[0].units if u.name == "app-web.service"]
+    assert (
+        unit.name == "app-web.service"
+        and unit.precheck == "/srv/app/venv/bin/python -c 'import app'"
+    )
     assert not load_live(cfg)[1].hosts[0].approved
 
     # 4. run while under watch: only the unitless tree's update (and the any-hour apt batch) runs
@@ -161,7 +166,12 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
                     ("apt", "examplelib"): "apply_now", ("apt", "examplesvc"): "watch"}, rows  # fmt: skip
     assert [(c[1], c[2]) for c in fns.changes] == [(TOOLS, "toolpkg")]
     assert [n for n, _ in apt.applied] == [("examplelib",)]
-    assert "watch" not in {c["outcome"] for c in out["changes"]} and out["outcome"] == "passed"
+    assert out["outcome"] == "passed" and {c["outcome"] for c in out["changes"]} == {"passed"}
+    why = {(r["tree"], r["name"]): r["why"] for r in out["rows"] if r["status"] == "watch"}
+    assert set(why) == {(APP, "apppkg"), ("apt", "examplesvc")}
+    assert all("waits for sign-off" in w and "(decision 0058)" in w for w in why.values()), why
+    assert "importing unit" in why[(APP, "apppkg")]
+    assert "restarts or needs a net" in why[("apt", "examplesvc")]
 
     # 5. 48 h of `observe sample`: 576 slots of a fake traffic shape (quiet 02:00-06:59 UTC)
     monkeypatch.setattr(_cli_observe, "_now", lambda: clock["now"])
@@ -215,25 +225,35 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
     (h,) = c.hosts
     assert v == 5 and h.approved
 
-    # 8. run inside the proposed deploy window: the unit tree's update is admitted now
+    # 8. signed off: the imported window (01:00-05:00) is replaced by the proposed one
+    # (02:30-06:30). 01:30 is in the old window only: the unit tree's update must not run.
     fns.changes.clear()
-    clock["now"] = (T0 + timedelta(days=3)).replace(hour=3, minute=0)  # 03:00, in 02:30-06:30
-    assert cli.main(runv) in (0, 2)
+    day = (T0 + timedelta(days=3)).replace(minute=0)
+    clock["now"] = day.replace(hour=1, minute=30)
+    assert cli.main(runv) == 0
     out = json.loads(capsys.readouterr().out)
     rows = {(r["tree"], r["name"]): r["status"] for r in out["rows"]}
-    assert rows[(APP, "apppkg")] == "apply_in_window" and rows[(TOOLS, "toolpkg")] == "apply_now", (
-        rows
-    )
+    assert out["outcome"] == "passed", out
+    assert rows[(APP, "apppkg")] not in ("apply_now", "apply_in_window", "watch"), rows
+    assert (APP, "apppkg") not in {(c[1], c[2]) for c in fns.changes}
+
+    # 05:30 is in the proposed window only: the unit tree's update is admitted and applied.
+    fns.changes.clear()
+    clock["now"] = day.replace(hour=5, minute=30)
+    assert cli.main(runv) == 0
+    out = json.loads(capsys.readouterr().out)
+    rows = {(r["tree"], r["name"]): r["status"] for r in out["rows"]}
+    assert out["outcome"] == "passed", out
+    assert rows[(APP, "apppkg")] == "apply_in_window", rows
+    assert rows[(TOOLS, "toolpkg")] == "apply_now", rows
     assert (APP, "apppkg") in {(c[1], c[2]) for c in fns.changes}
-    assert (
-        rows[("apt", "examplesvc")] == "needs_you"
-    )  # signed off: risky apt needs a net, not "watch"
+    # signed off: a risky apt row needs a net (needs_you), it is no longer `watch`
+    assert rows[("apt", "examplesvc")] == "needs_you"
     kinds = [r.kind for r in _ledger(state)]
     assert kinds.count("observe_started") == 1 and kinds.count("observe_propose") == 1
     assert kinds.count("config_approved") == 3  # inventory, windows and sign-off proposals
-    assert (
-        kinds.count("change_pip") == 3
-    )  # tools (watch run), tools + app and kinds.count("run_summary") == 2
+    assert kinds.count("run_summary") == 3
+    assert kinds.count("change_pip") == 4  # tools (watch run), tools (01:30), tools + app (05:30)
     assert kinds.index("state_init") < kinds.index("host_imported") < kinds.index("inventory_run")
     assert (
         kinds.index("inventory_run")
