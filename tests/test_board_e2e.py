@@ -39,11 +39,14 @@ class Browser:
         self.port, self.jar = port, {}
         self.seen: list[tuple[int, dict, str]] = []  # every response: status, headers, body
 
-    def go(self, method: str, path: str, form: dict | None = None, cookies: dict | None = None):
+    def go(self, method, path, form=None, cookies=None, extra=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         jar = self.jar if cookies is None else cookies
         hdrs = {"Cookie": "; ".join(f"{k}={v}" for k, v in jar.items())} if jar else {}
         body = urlencode(form).encode() if form is not None else None
+        if method == "POST":  # a real browser always sends Origin on a POST
+            hdrs["Origin"] = f"http://127.0.0.1:{self.port}"
+        hdrs.update(extra or {})
         if body is not None:
             hdrs["Content-Type"] = "application/x-www-form-urlencoded"
         c.request(method, path, body=body, headers=hdrs)
@@ -225,10 +228,7 @@ def _warm(b, env, before):
     first = _db_files(env)
     name = env.state.name
     assert first[name] == before[name]
-    assert first[name + "-wal"] in (
-        None,
-        first[name + "-wal"][:1] + (0,) + first[name + "-wal"][2:],
-    )
+    assert first[name + "-wal"] is None or first[name + "-wal"][1] == 0
     return first
 
 
@@ -256,3 +256,66 @@ def test_every_page_leaves_db_unchanged(board):
     statuses = _all_pages(b, board, newest)
     assert statuses["/"] == 503 and statuses["/hosts"] == 503
     _same_state(board, _db_files(board), warm)
+
+
+def _raw(port: int, payload: bytes) -> bytes:
+    import socket
+
+    sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+    sock.sendall(payload)
+    data = b""
+    while chunk := sock.recv(4096):
+        data += chunk
+    sock.close()
+    return data
+
+
+def test_login_through_a_proxy_shaped_request(board):
+    """decision 0067 r5 r7: behind nginx (Host and Origin both rewritten to http://127.0.0.1,
+    as the README's map does) a login and a logout work; a foreign Origin is still a 403."""
+    proxy = {"Host": "127.0.0.1", "Origin": "http://127.0.0.1"}
+    b = Browser(board.port)
+    b.go("GET", "/login", extra={"Host": "127.0.0.1"})
+    form = {"csrf": b.jar[LOGIN_COOKIE], "password": PW}
+    foreign = {"Origin": "https://board.example.test"}
+    assert b.go("POST", "/login", form, extra=foreign)[0] == 403
+    assert b.go("POST", "/login", form, extra=proxy)[0] == 303
+    page = b.go("GET", "/about", extra={"Host": "127.0.0.1"})[2]
+    csrf = page.split('name="csrf" value="')[1].split('"')[0]
+    assert b.go("POST", "/logout", {"csrf": csrf}, extra=foreign)[0] == 403
+    assert b.go("POST", "/logout", {"csrf": csrf}, extra=proxy)[0] == 303
+
+
+def test_slow_login_bodies_do_not_hold_the_hash_slots(board):
+    """decision 0067 r3: two clients that stall mid-body hold no hash slot, so a real login
+    still gets 303 (not 429)."""
+    import socket
+
+    held = []
+    for _ in range(3):
+        sock = socket.create_connection(("127.0.0.1", board.port), timeout=10)
+        sock.sendall(b"POST /login HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Length: 4000\r\n\r\nx")
+        held.append(sock)
+    try:
+        assert Browser(board.port).login()[0] == 303
+    finally:
+        for sock in held:
+            sock.close()
+
+
+def test_parser_errors_carry_headers_and_echo_nothing(board):
+    """decision 0067 r6: a request wsgiref refuses itself gets the board headers and a fixed
+    body, never the client's text; the Server header names no version."""
+    for payload in (b"GARBAGE-LINE\r\n\r\n", b"GET / HTTP/9.9-extra-sentinel\r\n\r\n"):
+        data = _raw(board.port, payload).decode("latin-1")
+        head = data.partition("\r\n\r\n")[0]
+        assert head.startswith(("HTTP/1.0 400", "HTTP/1.0 505")), head
+        low = head.lower()
+        for want in ("content-security-policy:", "x-content-type-options: nosniff",
+                     "referrer-policy: no-referrer", "cache-control: no-store"):  # fmt: skip
+            assert want in low
+        assert "sentinel" not in data and "GARBAGE" not in data and "CPython" not in data
+    long = _raw(board.port, b"GET /" + b"a" * 70000 + b" HTTP/1.0\r\n\r\n").decode("latin-1")
+    assert long.startswith("HTTP/1.0 414") and "content-security-policy" in long.lower()
+    ok = _raw(board.port, b"GET /login HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").decode()
+    assert "Server: autohotfix\r\n" in ok and "CPython" not in ok and "WSGIServer" not in ok

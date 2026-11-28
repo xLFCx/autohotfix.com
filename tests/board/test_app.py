@@ -513,3 +513,24 @@ def test_login_busy_429_without_hashing_or_spending_token(client, monkeypatch):
     assert r["status"] == 429 and "shortly" in r["body"] and not hashed
     assert client.call("POST", "/login", {"csrf": token, "password": PW})["status"] == 303
     assert hashed == [1]
+
+
+def test_login_slot_not_held_while_body_is_read(client, monkeypatch):
+    """decision 0067 r3: the body is read before a hash slot is taken: a read that blocks
+    holds no slot, and a login that arrives meanwhile is not told 429."""
+    slots = board_app._HASH_SLOTS
+    seen = []
+    real = board_app._form
+
+    def spying(environ):
+        # while this (slow) body read is "in progress" both slots are still free
+        got = [slots.acquire(blocking=False), slots.acquire(blocking=False)]
+        seen.append(got)
+        for g in got:
+            if g:
+                slots.release()
+        return real(environ)
+
+    monkeypatch.setattr(board_app, "_form", spying)
+    assert client.login()["status"] == 303
+    assert seen == [[True, True]]

@@ -13,7 +13,7 @@ import socket
 import sys
 from collections.abc import Callable
 from socketserver import ThreadingMixIn
-from wsgiref.simple_server import WSGIRequestHandler, WSGIServer
+from wsgiref.simple_server import ServerHandler, WSGIRequestHandler, WSGIServer
 from wsgiref.simple_server import make_server as _make
 
 LOOPBACK = ("127.0.0.1", "::1")
@@ -32,8 +32,48 @@ def _clean(path: str) -> str:
     return "".join(c if " " < c <= "~" else "?" for c in path)
 
 
+class _SoftwareHandler(ServerHandler):
+    server_software = "autohotfix"  # no server or Python version in the Server header
+
+
 class _Handler(WSGIRequestHandler):
     timeout = SOCKET_TIMEOUT
+    server_version = "autohotfix"
+    sys_version = ""
+
+    def handle(self):
+        """wsgiref's own handle(), with the Server header carrying no version."""
+        self.raw_requestline = self.rfile.readline(65537)
+        if len(self.raw_requestline) > 65536:
+            self.requestline = self.request_version = self.command = ""
+            self.send_error(414)
+            return
+        if not self.parse_request():  # an error response has been sent
+            return
+        handler = _SoftwareHandler(
+            self.rfile, self.wfile, self.get_stderr(), self.get_environ(), multithread=False
+        )
+        handler.request_handler = self
+        handler.run(self.server.get_app())
+
+    def send_error(self, code, message=None, explain=None):
+        """0067 r6: even a request the parser refuses gets the board headers and a fixed body
+        that echoes nothing the client sent (not the version token, not the line)."""
+        from autohotfix.board.app import HEADERS
+
+        body = f"{code} {self.responses.get(code, ('error',))[0]}\n".encode("ascii", "replace")
+        if self.request_version == "HTTP/0.9":
+            self.request_version = "HTTP/1.0"  # a version-less line still gets the headers
+        self.send_response_only(code)  # standard phrase, never the client's text
+        for k, v in [("Content-Type", "text/plain; charset=utf-8"), *HEADERS]:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        self.log_request(code)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def log_request(self, code="-", size="-"):
         method = "".join(c for c in getattr(self, "command", None) or "-" if " " < c <= "~")[:16]

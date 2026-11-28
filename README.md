@@ -637,17 +637,32 @@ and the status, and nothing else.
   `127.0.0.1` end.
 - Any reverse proxy must send `Host: 127.0.0.1` (nginx: `proxy_set_header Host 127.0.0.1;`).
   The board answers every other Host name with 421, which stops a DNS-rebinding page.
+- A POST (login, logout) is accepted only when its `Origin` equals the request's own origin, and
+  the board sees `http://127.0.0.1`. A browser at `https://board.example.test` sends that name as
+  its Origin, so the proxy must rewrite exactly that one origin, or every login gets 403:
 
 ```
+map $http_origin $board_origin {
+    "https://board.example.test" "http://127.0.0.1";
+    default                      $http_origin;
+}
 server {
     listen 443 ssl;
     server_name board.example.test;
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host 127.0.0.1;
+        proxy_set_header Origin $board_origin;
     }
 }
 ```
+
+  Any other Origin still passes through unchanged and is refused.
+
+**Which user.** Run `board serve` as the owner of the state database, with write access to the
+state directory. SQLite makes `state.db-wal` and `state.db-shm` there on the first read, even
+though the board opens the database read-only; without that access every page answers 503. The
+database file itself is never written, and nothing else is written to disk.
 
 **Read-only.** The board never changes anything: every page is a read, it opens the state
 database read-only, and a POST other than login and logout is refused. Every change is made

@@ -212,20 +212,20 @@ def _login_page(ctx: BoardCtx, error: str = "", status: int = 200) -> _Resp:
 
 
 def _post_login(ctx: BoardCtx, environ: dict, stored: str) -> _Resp:
-    if not _HASH_SLOTS.acquire(blocking=False):  # before the token is spent and before scrypt
-        return _Resp(429, html.page("Busy", "<p>Try again shortly.</p>", None))
-    try:
-        return _post_login_slot(ctx, environ, stored)
-    finally:
-        _HASH_SLOTS.release()
-
-
-def _post_login_slot(ctx: BoardCtx, environ: dict, stored: str) -> _Resp:
-    form = _form(environ)
+    form = _form(environ)  # the body is read BEFORE a hash slot is taken: a slow body holds none
     if form is None:
         return _Resp(413, html.cannot_tell("request body too large"))
     if ctx.sessions.locked():  # 0067 r3: before scrypt, and before the one-use token is spent
         return _Resp(429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None))
+    if not _HASH_SLOTS.acquire(blocking=False):  # before the token is spent and before scrypt
+        return _Resp(429, html.page("Busy", "<p>Try again shortly.</p>", None))
+    try:
+        return _check_login(ctx, environ, stored, form)
+    finally:
+        _HASH_SLOTS.release()
+
+
+def _check_login(ctx: BoardCtx, environ: dict, stored: str, form: dict) -> _Resp:
     token = form.get("csrf")
     if not _same(token, _cookies(environ).get(LOGIN_COOKIE)) or not ctx.sessions.check_login_token(
         token
