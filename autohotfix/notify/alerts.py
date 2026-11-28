@@ -123,14 +123,30 @@ SOURCES: tuple[tuple[str, _Source], ...] = (
 )
 
 
-def _failed(name: str, e: Exception, now: datetime) -> Alert:
-    """Only the type and a ControlUnreadable's row id: never the exception's text (0044)."""
+UNKNOWN_SINCE = "unknown"  # a failure with no recorded time: fixed, so the alert is stable
+
+
+def _row_at(store: Store, row_id: int) -> str:
+    """The offending row's recorded `at`, or UNKNOWN_SINCE when it cannot be looked up."""
+    try:
+        at = next((r.at for r in store.ledger() if r.id == row_id), None)
+    except Exception:  # noqa: BLE001 - the lookup is best effort; the alert still goes out
+        return UNKNOWN_SINCE
+    return at if isinstance(at, str) and at else UNKNOWN_SINCE
+
+
+def _failed(store: Store, name: str, e: Exception) -> Alert:
+    """Only the type and a ControlUnreadable's row id: never the exception's text (0044).
+    `since` is that row's recorded `at`, else UNKNOWN_SINCE: never the pass's own time, so the
+    same failure gives the same alert on every pass."""
     reason = f"the {name} source could not be read: {type(e).__name__}"
+    since = UNKNOWN_SINCE
     if isinstance(e, ControlUnreadable) and isinstance(e.row_id, int):
         reason += f" (ledger row {e.row_id})"
+        since = _row_at(store, e.row_id)
     key = f"source_failed/{name}"
     close = f"check the state DB and config: {_EXPLAIN}"
-    return build(key, "cannot read alert source", name, reason, now.isoformat(), close, "default")
+    return build(key, "cannot read alert source", name, reason, since, close, "default")
 
 
 def open_alerts(store: Store, cfg: Config, now: datetime) -> dict[str, Alert]:
@@ -141,5 +157,5 @@ def open_alerts(store: Store, cfg: Config, now: datetime) -> dict[str, Alert]:
         try:
             out.update(source(store, cfg, now))
         except Exception as e:  # noqa: BLE001 - every failure is an alert, never silence
-            out[f"source_failed/{name}"] = _failed(name, e, now)
+            out[f"source_failed/{name}"] = _failed(store, name, e)
     return dict(sorted(out.items()))

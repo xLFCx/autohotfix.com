@@ -11,7 +11,8 @@ import pytest
 from autohotfix.engine import run as engine_run
 from autohotfix.notify import BODY_MAX, TITLE_MAX
 from autohotfix.notify import alerts as al
-from tests.notify._alert_fx import CFG, T0, ack, failed_change, keys, open_, summary
+from autohotfix.state.controls import ControlUnreadable
+from tests.notify._alert_fx import CFG, T0, ack, at, failed_change, keys, open_, summary
 
 RLO, LRI = chr(0x202E), chr(0x2066)  # bidi override and isolate
 
@@ -163,3 +164,39 @@ def test_open_alerts_needs_aware_now(store):
     """decision 0061: time is injected and must carry a timezone."""
     with pytest.raises(ValueError):
         al.open_alerts(store, CFG, datetime(2026, 11, 24))
+
+
+def test_source_failed_since_is_stable_across_passes(store, clock):
+    """decision 0061: the same failure gives the same since and body on every pass; a
+    ControlUnreadable's since is the offending row's recorded at."""
+    at(clock, 7)
+    bad = store.ledger_append("needs_human_ack", "web1", {"tag": "t1"})
+    first, later = open_(store, 10), open_(store, 500)
+    a, b = first["source_failed/needs_human"], later["source_failed/needs_human"]
+    assert (a.since, a.body) == (b.since, b.body)
+    row = next(r for r in store.ledger() if r.id == bad)
+    assert a.since == row.at and f"since: {row.at}" in a.body
+
+
+def test_source_failed_without_row_id_has_fixed_since(store, clock, monkeypatch):
+    """decision 0061: no recorded time: the fixed marker, never the pass's now."""
+
+    def boom(_store):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(al, "open_holds", boom)
+    a, b = open_(store, 10)["source_failed/hold"], open_(store, 900)["source_failed/hold"]
+    assert a.since == al.UNKNOWN_SINCE and (a.since, a.body) == (b.since, b.body)
+
+
+def test_source_failed_row_lookup_failure_falls_back(store, clock, monkeypatch):
+    """decision 0061: when the offending row cannot be looked up, since is the fixed marker."""
+    bad = store.ledger_append("needs_human_ack", "web1", {"tag": "t1"})
+
+    def gone(*a, **k):
+        raise OSError("db gone at 192.0.2.7")
+
+    monkeypatch.setattr(store, "ledger", gone)
+    a = al._failed(store, "needs_human", ControlUnreadable(bad, "payload has no usable 'by'"))
+    assert a.since == al.UNKNOWN_SINCE and f"ledger row {bad}" in a.body
+    assert "db gone" not in a.body and "usable" not in a.body
