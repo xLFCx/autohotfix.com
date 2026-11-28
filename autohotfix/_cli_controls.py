@@ -80,10 +80,10 @@ _flag_json = actions.flag_json
 
 
 def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | None):
-    who = actions.Who(a.by, a.reason)
     if a.cmd == "kill":
         if a.action == "status":
             return 0, _flag_json(c.kill_switch(store))
+        who = actions.Who(a.by, a.reason)
         r = actions.kill(store, a.action, who, None)
         return r.code, r.out
     assert cfg is not None
@@ -91,6 +91,7 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | Non
         return 2, bad
     if a.action == "list":
         return 0, pause_list(cfg, store, now, a.host)
+    who = actions.Who(a.by, a.reason)
     if a.action == "set":
         r = actions.pause_set(store, cfg, a.host, a.for_, now, who, None)
     else:

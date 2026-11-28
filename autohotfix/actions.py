@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from autohotfix._cli_args import one_line
+from autohotfix._cli_args import MAX_WHO_WHY, one_line
 from autohotfix.config.model import Config
 from autohotfix.engine._run_net_block import backup_block
 from autohotfix.state import controls as c
@@ -35,8 +35,23 @@ PAUSE_FOR: dict[str, timedelta] = {
 
 @dataclass(frozen=True)
 class Who:
+    """Who and why, validated: a value that is not already one stripped printable line of
+    at most MAX_WHO_WHY characters raises ValueError(<field>) (decision 0011)."""
+
     by: str
     reason: str
+
+    def __post_init__(self) -> None:
+        for name in ("by", "reason"):
+            v = getattr(self, name)
+            if not (
+                isinstance(v, str)
+                and v == v.strip()
+                and v
+                and v.isprintable()
+                and len(v) <= MAX_WHO_WHY
+            ):
+                raise ValueError(name)
 
 
 @dataclass(frozen=True)
@@ -70,6 +85,8 @@ def unknown_host(cfg: Config, host: str | None) -> str | None:
 
 
 def _payload(who: Who, via: str | None, **extra: str) -> dict:
+    if via not in (None, "board"):
+        raise ValueError(f"via {via!r}")
     p: dict = {"by": who.by, "reason": who.reason} | extra
     if via is not None:
         p["via"] = via
@@ -77,6 +94,8 @@ def _payload(who: Who, via: str | None, **extra: str) -> dict:
 
 
 def kill(store: Store, action: Literal["set", "clear"], who: Who, via: str | None) -> Result:
+    if action not in ("set", "clear"):
+        raise ValueError(action)
     flag = c.kill_switch(store)
     if (action == "set") == (flag is not None):
         return Result(2, f"kill switch is already {'set' if flag else 'clear'}")

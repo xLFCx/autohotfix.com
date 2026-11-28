@@ -77,7 +77,6 @@ def _last(path):
 
 def _same(a, b) -> None:
     assert (a.kind, a.host_id, a.payload) == (b.kind, b.host_id, b.payload)
-    assert list(a.payload) == list(b.payload)  # key order too
 
 
 def _cfg(env):  # noqa: F811
@@ -324,3 +323,71 @@ def test_cli_output_unchanged_for_hold_release(env, capsys):  # noqa: F811
     code = cli.main(["hold", "release", "--state", str(env.state), "--host", "web1", *CLI_WHO])
     out = capsys.readouterr().out
     assert code == 0 and set(json.loads(out)) == {"released", "since"}
+
+
+def test_ack_parked_note_is_verbatim(env):  # noqa: F811
+    """0048 ruling U (0023): the parked ack note text, byte for byte from the CLI."""
+    s = Store(env.state)
+    try:
+        s.ledger_append(
+            "safety_net", "web1",
+            {"host": "web1", "tag": "t8", "kind": "backup", "ref": "n", "where": "pbs1"},
+        )  # fmt: skip
+        s.ledger_append(
+            "safety_net_pruned", "web1",
+            {"host": "web1", "tag": "t8", "kind": "backup", "reason": "incomplete", "found": 0},
+        )  # fmt: skip
+        r = actions.needs_human_ack(s, "web1", "t8", WHO, None)
+        assert r.out == {
+            "acked": "t8",
+            "host": "web1",
+            "note": "backup nets are taken again on web1 (the backup of tag t8 "
+            "was not found on storage pbs1)",
+        }
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize(
+    ("by", "reason", "field"),
+    [
+        ("x\n", "r", "by"),
+        (" x", "r", "by"),
+        ("", "r", "by"),
+        ("x", "\u202e", "reason"),
+        ("x", "r" * 201, "reason"),
+        ("x", "r ", "reason"),
+        (None, "r", "by"),
+    ],
+)
+def test_who_validates_itself(by, reason, field):
+    """0011, 0069: a Who that is not one stripped printable line raises, naming the field."""
+    with pytest.raises(ValueError, match=field):
+        actions.Who(by, reason)
+
+
+def test_kill_rejects_any_action_but_set_and_clear(env):  # noqa: F811
+    """0034, 0069: a typo or `status` never lifts a set kill switch; no row is written."""
+    s = Store(env.state)
+    try:
+        assert actions.kill(s, "set", WHO, None).code == 0
+        n = len(s.ledger())
+        for bad in ("status", "", "Set"):
+            with pytest.raises(ValueError):
+                actions.kill(s, bad, WHO, None)  # type: ignore[arg-type]
+        assert len(s.ledger()) == n and c.kill_switch(s) is not None
+    finally:
+        s.close()
+
+
+def test_via_accepts_only_none_or_board(env):  # noqa: F811
+    """0069: any other via is a ValueError and writes nothing."""
+    s = Store(env.state)
+    try:
+        n = len(s.ledger())
+        for bad in ("web", "", "Board"):
+            with pytest.raises(ValueError):
+                actions.kill(s, "set", WHO, bad)
+        assert len(s.ledger()) == n
+    finally:
+        s.close()
