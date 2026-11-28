@@ -22,6 +22,14 @@ the host reports after it, and never started when the way back is not available.
    then run: apt-get install <exact pkgs>; reboot". A Proxmox LXC guest gets a container restart
    through the API; kernel or bootloader packages inside a container are `refused` "kernel packages
    have no effect in a container; exclude them". Everything else is a reboot.
+   - (amended 2026-11-27 (plan 9 final review): the config alone decided "container", so an LXC
+     host with no hypervisor block ran `linux-version`, got rc 127 and was `did_not_run` on every
+     run. The boot facts now also run the fixed read-only probe `systemd-detect-virt --container`
+     (rc 0 naming the type = a container, rc 1 with `none` = not one, anything else, rc 127
+     included, = the probe failed, 0021). The newest-kernel probe is skipped when the config says
+     lxc or the target says container, and a detected container is treated as an LXC guest here
+     (no kernel reason; `reboot_work` packages `refused`). With no hypervisor block its row is
+     `needs_you` (no net, 0048); under watch it is `watch` (0058).)
 3. **By `host.reboot`.** `never` is `refused` "reboot is never for this host". `ask` is `needs_you`
    "reboot needed (<reasons>); run `autohotfix reboot --host <id> --by ... --reason ...`".
    `allowed` is automatic only inside the reboot window.

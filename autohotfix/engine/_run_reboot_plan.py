@@ -8,7 +8,8 @@ the stale core units or pid 1 that plan 6 already found (0037). No reason: no ne
 
 `reboot_row` (pure) turns a need into the host's ONE row (tree and name ``reboot``):
 - by host kind: a Proxmox node is `needs_you` with steps (never rebooted by the appliance);
-  a Proxmox lxc guest is a container restart, and kernel/bootloader packages there are
+  a Proxmox lxc guest, or a target whose `systemd-detect-virt --container` says it is one,
+  is a container restart, and kernel/bootloader packages there are
   `refused` (a container shares its node's kernel); everything else is a reboot;
 - by `host.reboot` (0049): never -> refused; ask -> needs_you naming the command; allowed ->
   automatic only inside the reboot window, else outside_window with the next start (the
@@ -170,6 +171,7 @@ def read_need(ctx, cfg: Config, host: Host, store, st, runner, plan) -> RebootNe
         hv = hypervisor_for(cfg, host.id)
         lxc = hv is not None and hv[1].kind == "proxmox" and hv[0].guest_type == "lxc"
         facts = ctx.reboot.facts(runner, kernel=not lxc)  # a container has no kernel of its own
+        lxc = lxc or facts.container  # the target says container: treat it as one (0049)
         if plan.apt is not None:
             pve = plan.apt.pve_node
         elif plan.stale is not None:

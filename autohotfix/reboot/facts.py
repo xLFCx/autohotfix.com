@@ -16,6 +16,7 @@ from autohotfix.target.runner import Result, Runner, TargetUnreachable
 UNAME = ["uname", "-r"]
 BOOT_ID = ["cat", "/proc/sys/kernel/random/boot_id"]
 REBOOT_REQUIRED = ["test", "-e", "/var/run/reboot-required"]
+CONTAINER = ["systemd-detect-virt", "--container"]  # rc 0 names the type, rc 1 says `none`
 NEWEST_KERNEL = [
     "sh",
     "-c",
@@ -37,6 +38,7 @@ class BootFacts:
     boot_id: str  # /proc/sys/kernel/random/boot_id: changes on every boot
     reboot_required: bool  # /var/run/reboot-required exists
     newest: str | None  # newest installed kernel version, None when none is listed
+    container: bool = False  # the target says it is a container; False when not probed
 
 
 def _run(runner: Runner, argv: list[str], ok: tuple[int, ...] = (0,)) -> Result:
@@ -61,13 +63,28 @@ def _one_line(res: Result, what: str) -> str:
     return text
 
 
+def _is_container(runner: Runner) -> bool:
+    """`systemd-detect-virt --container`: rc 0 with the type named is a container, rc 1 with
+    `none` is not; anything else (127: not installed) is a probe that could not run (0021)."""
+    res = _run(runner, CONTAINER, ok=(0, 1))
+    text = res.stdout.decode("utf-8", "replace").strip()
+    if res.rc == 0 and text and text != "none":
+        return True
+    if res.rc == 1 and text == "none":
+        return False
+    raise BootProbeFailed(f"systemd-detect-virt --container: rc {res.rc} with {text[:40]!r}")
+
+
 def boot_facts(runner: Runner, kernel: bool = True) -> BootFacts:
-    """``kernel=False`` skips the newest-kernel probe (a container has no kernel of its own)."""
+    """``kernel=False`` skips the container and newest-kernel probes (the config already says
+    the host is a container, which has no kernel of its own). With ``kernel=True`` a target
+    that says it is a container skips the newest-kernel probe too (plan 9 final review)."""
     running = _one_line(_run(runner, UNAME), "uname -r")
     boot_id = _one_line(_run(runner, BOOT_ID), "boot_id")
     required = _run(runner, REBOOT_REQUIRED, ok=(0, 1)).rc == 0
     newest = None
-    if kernel:
+    container = kernel and _is_container(runner)
+    if kernel and not container:
         listed = _run(runner, NEWEST_KERNEL).stdout.decode("utf-8", "replace").splitlines()
         newest = next((ln.strip() for ln in listed if ln.strip()), None)
-    return BootFacts(running, boot_id, required, newest)
+    return BootFacts(running, boot_id, required, newest, container)
