@@ -11,6 +11,7 @@ import pytest
 from autohotfix.approve import VersionConflict, approve, bootstrap, rollback_to
 from autohotfix.config.load import ConfigError, load_config
 from autohotfix.config.write import config_dir_versions, current_version, write_version
+from autohotfix.state import pairing
 from autohotfix.state.store import Store
 
 FIX = Path(__file__).parent / "config" / "fixtures"
@@ -46,7 +47,8 @@ def test_bootstrap_writes_v1(tmp_path, store):
     assert config_dir_versions(d) == [1]
     c = load_config(d / "v1.json")
     assert c.version == 1 and c.approved_by == "op"
-    assert _kinds(store, "config_bootstrap")[0].payload == {"version": 1}
+    sid = pairing.dir_id(d)  # decision 0059 r1: the row records the pair's id
+    assert _kinds(store, "config_bootstrap")[0].payload == {"version": 1, "state_id": sid}
 
 
 def test_bootstrap_refuses_second(cfg, store):
@@ -244,7 +246,10 @@ def test_invalid_result_writes_nothing(cfg, store):
         approve(store, cfg, [pid], "a", 1)
     assert config_dir_versions(cfg) == [1]
     assert [p.id for p in store.open_proposals()] == [pid]
-    assert sorted(p.name for p in cfg.iterdir() if p.name != ".approve.lock") == ["v1.json"]
+    assert sorted(p.name for p in cfg.iterdir() if p.name != ".approve.lock") == [
+        "state-id",
+        "v1.json",
+    ]  # decision 0059: the bootstrap's pair id
 
 
 def test_corrupt_newest_falls_back(cfg, store):

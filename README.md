@@ -14,12 +14,24 @@ services left running on stale libraries, and kernel reboots.
 A host reaches the config in four steps. Only `import` logs in with a person's credential,
 and nothing is patched until a person approves the host.
 
-A new appliance first creates its state DB. `init` refuses a path where anything exists
-(a file, a symlink or a directory), and never opens it; every other command refuses a state
-DB that `init` or an import did not make:
+A new appliance first creates its state DB, paired with its config dir. `init` refuses a
+path where anything exists (a file, a symlink or a directory), and never opens it; every
+other command refuses a state DB that `init` or an import did not make:
 
 ```sh
-autohotfix init --state S
+autohotfix init --state S --config-dir C
+```
+
+`init` writes one random id into the state DB and into `C/state-id` (0600), creating C
+(0700) if it does not exist. It refuses a C that already holds a config version or a
+`state-id`: that config dir belongs to another state DB, so use its `--state`. Every command
+that takes both `--state` and `--config-dir` checks the pair before it opens the state DB,
+and refuses a swapped one ("paired with another config dir") or one where only one side has
+an id (decision 0059). A state DB and config dir made before this check carry no id; they
+still run, and `pair` pairs them once (it refuses when either side already has an id):
+
+```sh
+autohotfix pair --state S --config-dir C --by alice
 ```
 
 1. **Discover** scans for SSH and never logs in or writes config:

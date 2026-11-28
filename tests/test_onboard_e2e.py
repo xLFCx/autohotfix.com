@@ -55,8 +55,8 @@ def _scan_lr():
 
 def test_fresh_appliance_onboards_a_host_through_the_cli(tmp_path, monkeypatch, capsys):
     state, cfg, keys, kh = (tmp_path / n for n in ("state.db", "cfg", "keys", "known_hosts"))
-    assert cli.main(["init", "--state", str(state)]) == 0
-    assert capsys.readouterr().out == f"state DB {state} created\n"
+    assert cli.main(["init", "--state", str(state), "--config-dir", str(cfg)]) == 0
+    assert capsys.readouterr().out == f"state DB {state} created, paired with {cfg}\n"
 
     def connect(addr, port, timeout):
         assert addr == ADDR

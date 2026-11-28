@@ -8,17 +8,18 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import quote
 
+from autohotfix.state import pairing
 from autohotfix.state.init import KIND as STATE_INIT
 from autohotfix.state.store import Store
 
 _KINDS = ("config_bootstrap", STATE_INIT)
 _NO_ROW = (
     "has no config_bootstrap or state_init row (wrong --state? a new appliance runs "
-    "`autohotfix init --state S` first)"
+    "`autohotfix init --state S --config-dir C` first)"
 )
 
 
-def check_state(state: Path) -> str:
+def check_state(state: Path, config_dir: Path | None = None) -> str:
     """'' when ``state`` is a bootstrapped state DB, else a one-line refusal. A mistyped
     path must not become a fresh empty DB with no holds (it is never created here).
 
@@ -27,7 +28,12 @@ def check_state(state: Path) -> str:
     a file with a `ledger` table that holds a `config_bootstrap` row (an import's v1) or a
     `state_init` row (`autohotfix init`, final review C1) is then opened as a Store. Any
     SQLite error on the read-only probe is a refusal. Commands that need a config (run,
-    lane) still refuse when no config version exists."""
+    lane) still refuse when no config version exists.
+
+    With ``config_dir`` (every command that takes both), the pairing check (decision 0059 r2)
+    runs after the read-only probe and before the Store open, itself reading the DB read-only:
+    a swapped --state or --config-dir is refused without touching the DB. Commands with no
+    config dir (discover, proposals list/reject) skip it."""
     if not state.is_file():
         return f"state DB {state} not found (wrong --state? a new one: `autohotfix init`)"
     try:
@@ -46,6 +52,8 @@ def check_state(state: Path) -> str:
         return f"cannot read state DB {state}: {type(e).__name__}: {e}"
     if not boot:
         return f"state DB {state} {_NO_ROW}"
+    if config_dir is not None and (bad := pairing.check(state, Path(config_dir))):
+        return bad
     try:
         store = Store(state)
         try:

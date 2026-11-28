@@ -121,7 +121,7 @@ def explain(a: argparse.Namespace, store: Store, now: datetime) -> dict:
 
 
 def run_explain(a: argparse.Namespace, now: datetime, check_state) -> int:
-    if bad := check_state(a.state):
+    if bad := check_state(a.state, a.config_dir):
         sys.stderr.write(f"autohotfix: {bad}\n")
         return 2
     try:

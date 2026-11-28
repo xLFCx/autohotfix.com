@@ -96,7 +96,7 @@ def run_review(a: argparse.Namespace, now: datetime, check_state) -> int:
     if a.action in ("ack", "resume") and (bad := _need(a)):
         sys.stderr.write(f"autohotfix: {bad} (decision 0011)\n")
         return 2
-    if bad := check_state(a.state):
+    if bad := check_state(a.state, getattr(a, "config_dir", None)):
         sys.stderr.write(f"autohotfix: {bad}\n")
         return 2
     try:

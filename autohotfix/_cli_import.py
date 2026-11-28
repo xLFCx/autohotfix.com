@@ -142,7 +142,7 @@ def _run_hosts(a, store, cred, pairs) -> int:
 
 def run(a: argparse.Namespace) -> int:
     pairs = _validate(a)
-    if bad := check_state(a.state):
+    if bad := check_state(a.state, a.config_dir):
         sys.stderr.write(f"autohotfix: {bad}\n")
         return 2
     cred: Credential | None = None

@@ -216,7 +216,7 @@ def _locked(a: argparse.Namespace) -> tuple[int, dict | str]:
 
 def run_revert(a: argparse.Namespace, check_state) -> int:
     """`check_state` is cli._check_state: the same bootstrapped-DB gate `lane` uses."""
-    if bad := check_state(a.state):
+    if bad := check_state(a.state, a.config_dir):
         sys.stderr.write(f"autohotfix: {bad}\n")
         return 2
     try:

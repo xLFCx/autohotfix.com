@@ -116,7 +116,7 @@ def _exc(e: BaseException) -> str:
 
 
 def run_once(ctx: RunCtx) -> RunReport:
-    if bad := check_state(Path(ctx.state)):  # not our DB: never write a row into it
+    if bad := check_state(Path(ctx.state), Path(ctx.config_dir)):  # not ours: no row (0059)
         return RunReport("did_not_run", (), bad)
     try:
         store = Store(ctx.state)

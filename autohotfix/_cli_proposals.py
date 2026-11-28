@@ -117,7 +117,7 @@ def _reject(store: Store, a: argparse.Namespace) -> int:
 
 
 def run(a: argparse.Namespace) -> int:
-    if bad := check_state(a.state):
+    if bad := check_state(a.state, getattr(a, "config_dir", None)):
         return _fail(bad)
     try:
         store = Store(a.state)

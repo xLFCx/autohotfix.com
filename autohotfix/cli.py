@@ -145,7 +145,7 @@ def _parser() -> argparse.ArgumentParser:
     add_explain_parser(sub, _Parser)
     add_revert_parser(sub, _Parser)  # decision 0027: a person only
     add_reboot_parser(sub, _Parser)  # decision 0049 rule 10: a person only
-    _cli_init.add_parsers(sub, _Parser)  # a new appliance's state DB (C1)
+    _cli_init.add_parsers(sub, _Parser)  # a new appliance's state DB (C1); `pair` (0059)
     _cli_discover.add_parsers(sub, _Parser)
     _cli_import.add_parsers(sub, _Parser)
     _cli_proposals.add_parsers(sub, _Parser)
@@ -303,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_revert(a, _check_state)
     if a.cmd == "reboot":
         return run_reboot(a, _check_state)
-    if a.cmd == "init":
+    if a.cmd in ("init", "pair"):
         return _cli_init.run(a)
     if a.cmd in ("discover", "discovered"):
         return _cli_discover.run(a)
@@ -317,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")
         return 2
-    bad_state = _check_state(a.state)
+    bad_state = _check_state(a.state, a.config_dir)
     if bad_state:  # not our DB: no lock dir, no row
         sys.stderr.write(f"autohotfix: {bad_state}\n")
         return 2

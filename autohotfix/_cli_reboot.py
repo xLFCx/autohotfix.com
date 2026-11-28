@@ -133,7 +133,7 @@ def reboot_one(ctx, host_name: str, by: str, reason: str, outside: bool) -> tupl
 
 def run_reboot(a: argparse.Namespace, check_state) -> int:
     """`check_state` is cli._check_state: the same bootstrapped-DB gate `run` uses."""
-    if bad := check_state(a.state):
+    if bad := check_state(a.state, a.config_dir):
         sys.stderr.write(f"autohotfix: {bad}\n")
         return 2
     try:

@@ -125,9 +125,11 @@ class _AsUser:
         return self._r.run(argv, as_user=self.user, **kw)
 
 
-def discover(state: Path, *addrs: str) -> dict[str, dict]:
-    if not state.exists():  # a new appliance's state DB (final review C1)
-        rc, out, err = cli("init", "--state", str(state), "--by", "lab-test")
+def discover(state: Path, cfg: Path, *addrs: str) -> dict[str, dict]:
+    if not state.exists():  # a new appliance's state DB (final review C1), paired (0059)
+        rc, out, err = cli(
+            "init", "--state", str(state), "--config-dir", str(cfg), "--by", "lab-test"
+        )
         assert rc == 0, (rc, err)
     cidrs = [x for a in addrs for x in ("--cidr", f"{a}/32")]
     rc, out, err = cli("discover", "--state", str(state), *cidrs, "--json")
@@ -195,7 +197,7 @@ def test_onboard_lab(tmp_path):
     observed: dict[str, object] = {"before": {**before, "file": before["file"] is not None}}
 
     def body() -> None:
-        found = discover(state, ct, vm)
+        found = discover(state, cfg, ct, vm)
         observed["discover"] = found
         assert set(found) == {ct, vm}, found
         for row in found.values():
@@ -291,7 +293,7 @@ def test_onboard_import_key_login_lab(tmp_path):
     observed: dict[str, object] = {}
 
     def body() -> None:
-        found = discover(state, vm)
+        found = discover(state, cfg, vm)
         fp = ed25519_fp(kh, vm)
         assert fp in found[vm]["keys"], found
         rc, out, err = cli("import", "--state", str(state), "--config-dir", str(cfg),

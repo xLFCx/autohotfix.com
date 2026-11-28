@@ -157,7 +157,7 @@ def _run(store: Store, a) -> int:
 
 
 def run(a: argparse.Namespace) -> int:
-    if bad := check_state(a.state):
+    if bad := check_state(a.state, a.config_dir):
         sys.stderr.write(f"autohotfix: {bad}\n")
         return 2
     try:

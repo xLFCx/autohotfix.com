@@ -144,7 +144,7 @@ def run_control(a: argparse.Namespace, now: datetime, check_state) -> int:
     if not read_only and (bad := _need(a)):
         sys.stderr.write(f"autohotfix: {bad} (decision 0011)\n")
         return 2
-    if bad := check_state(a.state):
+    if bad := check_state(a.state, getattr(a, "config_dir", None)):
         sys.stderr.write(f"autohotfix: {bad}\n")
         return 2
     try:

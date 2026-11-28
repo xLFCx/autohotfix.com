@@ -47,7 +47,7 @@ def _connect(addr, port, timeout):
 @pytest.fixture
 def state(tmp_path):
     p = tmp_path / "state.db"
-    init_state(p, "test")  # `autohotfix init` (C1): no hand-seeded row
+    init_state(p, "test", tmp_path / "cfg")  # `autohotfix init` (C1): no hand-seeded row
     s = Store(p)
     s.close()
     return p

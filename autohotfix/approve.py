@@ -25,6 +25,7 @@ from autohotfix.config.write import (
     tighten_dir,
     write_version,
 )
+from autohotfix.state import pairing
 from autohotfix.state.store import Store
 
 __all__ = ["StaleProposal", "VersionConflict", "approve", "bootstrap", "rollback_to"]
@@ -211,7 +212,8 @@ def rollback_to(cfg_dir: Path, version: int, by: str, store: Store, base_version
 def bootstrap(cfg_dir: Path, doc: dict, by: str, store: Store) -> int:
     """Write v1.json (the import confirmation). Refuses if any version file exists.
 
-    Creates `cfg_dir` (0700) if missing and tightens an existing one to 0700.
+    Creates `cfg_dir` (0700) if missing and tightens an existing one to 0700. Decision 0059
+    r1: the `config_bootstrap` row records the pair's id (`pairing.bootstrap_id`).
     """
     cfg_dir = Path(cfg_dir)
     cfg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -219,6 +221,12 @@ def bootstrap(cfg_dir: Path, doc: dict, by: str, store: Store) -> int:
     with config_lock(cfg_dir):
         if config_dir_versions(cfg_dir):
             raise ValueError("config versions already exist; bootstrap refused")
-        write_version(cfg_dir, _stamp(copy.deepcopy(doc), 1, by))
-        store.ledger_append("config_bootstrap", None, {"version": 1})
+        sid, wrote = pairing.bootstrap_id(store, cfg_dir)
+        try:
+            write_version(cfg_dir, _stamp(copy.deepcopy(doc), 1, by))
+        except BaseException:
+            if wrote:  # no v1: the new state-id goes with it
+                pairing.remove_dir_id(cfg_dir)
+            raise
+        store.ledger_append("config_bootstrap", None, {"version": 1, "state_id": sid})
         return 1

@@ -97,7 +97,7 @@ class LocalFake:
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     state = tmp_path / "state.db"
-    init_state(state, "test")  # `autohotfix init` (C1): no hand-seeded row
+    init_state(state, "test", tmp_path / "cfg")  # `autohotfix init` (C1): no hand-seeded row
     s = Store(state)
     probe = Probe(True, True, parse(b"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n"))
     for addr, blob in HOSTS.items():
