@@ -88,42 +88,82 @@ def _package_matches(entry: Any, ecosystem: str, name: str, scheme: Scheme) -> b
         return False
 
 
-def fix_for(v: Vuln, ecosystem: str, name: str, installed: str, scheme: Scheme) -> str | None:
-    """The version that fixes `v` for the installed version, or None (decision 0064 rule 4).
+def _scan(
+    v: Vuln, ecosystem: str, name: str, have: Any, scheme: Scheme
+) -> tuple[bool, bool, list[str]]:
+    """(unreadable, unfixed, fixes) over the ranges that name this package.
 
-    Only ECOSYSTEM and SEMVER ranges of entries for this package are read. If an interval
-    holding the installed version has no fix (last_affected, or open), the answer is None
-    even when another interval names one: a fix is only claimed when nothing contradicts it.
-    Several fixes (several entries) resolve to the highest, which clears all of them.
+    unreadable: a matching ECOSYSTEM/SEMVER range could not be read (decision 0064 rule 4: a
+    version that does not parse means no known fix). unfixed: an interval holding `have` has no
+    fix. fixes: the fixes of the intervals holding `have`. Other packages and range types
+    (GIT) are skipped. An entry whose package cannot be read cannot be matched: skipped.
     """
-    try:
-        have = scheme.parse(installed)
-        entries = v.doc.get("affected")
-    except (ValueError, TypeError, AttributeError):
-        return None
+    entries = v.doc.get("affected") if isinstance(v.doc, dict) else None
+    bad = unfixed = False
+    found: list[str] = []
     if not isinstance(entries, list):
-        return None
-    found: list[tuple[Any, str]] = []
+        return bad, unfixed, found
     for entry in entries:
         if not _package_matches(entry, ecosystem, name, scheme):
             continue
         ranges = entry.get("ranges")
         if not isinstance(ranges, list):
+            bad = True
             continue
         for r in ranges:
-            if not isinstance(r, dict) or r.get("type") not in _READ:
+            if not isinstance(r, dict):
+                bad = True
+                continue
+            if r.get("type") not in _READ:
                 continue
             try:
                 res = _range_fix(r.get("events"), have, scheme)
             except _Bad:
+                bad = True
                 continue
             if res is _NO_FIX:
-                return None
-            if res is not None:
-                found.append((scheme.parse(res), res))
-    if not found:
+                unfixed = True
+            elif res is not None:
+                found.append(res)
+    return bad, unfixed, found
+
+
+def fix_for(v: Vuln, ecosystem: str, name: str, installed: str, scheme: Scheme) -> str | None:
+    """The version that fixes `v` for the installed version, or None (decision 0064 rule 4).
+
+    Only ECOSYSTEM and SEMVER ranges of entries for this package are read. None whenever
+    anything is in doubt: an unreadable range for this package (even beside a readable fix), or
+    an interval holding the installed version with no fix (last_affected, or open). Several
+    fixes (several entries) resolve to the highest, which clears all of them.
+    """
+    try:
+        have = scheme.parse(installed)
+        bad, unfixed, found = _scan(v, ecosystem, name, have, scheme)
+        if bad or unfixed or not found:
+            return None
+        return max(found, key=scheme.parse)
+    except (ValueError, TypeError):
         return None
-    return max(found, key=lambda t: t[0])[1]
+
+
+def still_affected(
+    vulns: Sequence[Vuln], ecosystem: str, name: str, version: str, scheme: Scheme
+) -> tuple[Vuln, ...]:
+    """The vulns whose ranges still hold `version` (decision 0065 rule 3). An unreadable
+    matching range, or a version that does not parse, counts as affected: fail safe."""
+    try:
+        have = scheme.parse(version)
+    except (ValueError, TypeError):
+        return tuple(vulns)
+    out = []
+    for v in vulns:
+        try:
+            bad, unfixed, found = _scan(v, ecosystem, name, have, scheme)
+        except (ValueError, TypeError):
+            bad = True
+        if bad or unfixed or found:
+            out.append(v)
+    return tuple(out)
 
 
 def need(
@@ -142,14 +182,10 @@ def need(
     return top, tuple(unfixed)
 
 
-def fixes(target: str, need: str | None, scheme: Scheme) -> bool:
-    """True when `target` is at least `need` (False for no need or an unparseable version)."""
-    if need is None:
-        return False
-    try:
-        return bool(scheme.parse(target) >= scheme.parse(need))
-    except (ValueError, TypeError):
-        return False
+def fixes(vulns: Sequence[Vuln], ecosystem: str, name: str, target: str, scheme: Scheme) -> bool:
+    """True when `vulns` (the ones with a known fix; need() lists the others) is not empty and
+    none of them still affects `target` (decision 0065 rule 3)."""
+    return bool(vulns) and not still_affected(vulns, ecosystem, name, target, scheme)
 
 
 def smallest_fix(
@@ -159,11 +195,15 @@ def smallest_fix(
     now: datetime,
     min_age_h: int,
     need: str,
+    vulns: Sequence[Vuln],
+    ecosystem: str,
+    name: str,
 ) -> tuple[str | None, tuple[str, datetime] | None, str | None]:
     """(ripe, young, major) for decision 0065 rule 3.
 
     ripe: the smallest same-major, final, unyanked release >= need at least `min_age_h` old.
     young: with no ripe, the smallest such release still under the floor, and when it ripens.
+    A candidate that any of `vulns` (those with a known fix) still affects is skipped.
     major: with neither, the smallest major-bump release >= need (reported, never automatic).
     """
     try:
@@ -181,6 +221,8 @@ def smallest_fix(
         except (ValueError, TypeError):
             continue
         if scheme.is_prerelease(pv) or pv < goal or not pv > have:
+            continue
+        if still_affected(vulns, ecosystem, name, r.version, scheme):
             continue
         cands.append((pv, r))
     cands.sort(key=lambda c: c[0])

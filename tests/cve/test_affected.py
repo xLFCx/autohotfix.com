@@ -6,7 +6,7 @@ same-major release at least the floor old). Wrong answers install the wrong vers
 from datetime import UTC, datetime, timedelta
 
 from autohotfix.cve import Vuln
-from autohotfix.cve.affected import fix_for, fixes, need, smallest_fix
+from autohotfix.cve.affected import fix_for, fixes, need, smallest_fix, still_affected
 from autohotfix.registry.pypi import ReleaseInfo
 from autohotfix.versions.scheme import NPM, PEP440
 
@@ -161,13 +161,46 @@ def test_need_highest_fix_and_unfixed_listed():
     assert need((), "PyPI", "examplelib", "1.0", PEP440) == (None, ())
 
 
+A = vuln(
+    aff(ev(("introduced", "0"), ("fixed", "1.2.0"), ("introduced", "1.3.0"), ("fixed", "1.3.2")))
+)
+B = vuln(aff(ev(("introduced", "0"), ("fixed", "1.3.1"))), i="PYSEC-2099-1")
+
+
 def test_fixes():
-    assert fixes("1.3", "1.2", PEP440)
-    assert fixes("1.2", "1.2", PEP440)
-    assert not fixes("1.1", "1.2", PEP440)
-    assert not fixes("1.3", None, PEP440)
-    assert not fixes("bad", "1.2", PEP440)
-    assert not fixes("1.3", "bad", PEP440)
+    def f(vs, t):
+        return fixes(vs, "PyPI", "examplelib", t, PEP440)
+
+    assert f((A,), "1.2.0") and not f((A,), "1.3.0") and f((A,), "1.3.2")
+    assert not f((), "1.3.2")
+    assert not f((A,), "bad")
+    # two vulns: B's fix 1.3.1 sits inside A's reintroduced range
+    assert not f((A, B), "1.3.1") and f((A, B), "1.3.2")
+
+
+def test_unreadable_range_still_affected():
+    bad = vuln(aff(ev(("introduced", "bogus!"))))
+    assert still_affected((bad,), "PyPI", "examplelib", "1.0", PEP440) == (bad,)
+    assert still_affected((bad,), "PyPI", "examplecore", "1.0", PEP440) == ()
+    assert still_affected((A,), "PyPI", "examplelib", "junk", PEP440) == (A,)
+
+
+def test_unreadable_range_plus_readable_fix_is_no_fix():
+    v = vuln(aff(ev(("introduced", "bogus!"))), aff(ev(("introduced", "0"), ("fixed", "1.5"))))
+    assert ff(v, "1.3") is None
+    # another package's or a GIT unreadable range does not veto
+    v = vuln(
+        aff(ev(("introduced", "bogus!")), name="examplecore"),
+        aff(ev(("introduced", "bogus!")), rtype="GIT"),
+        aff(ev(("introduced", "0"), ("fixed", "1.5"))),
+    )
+    assert ff(v, "1.3") == "1.5"
+    # a matching entry whose ranges are not a list vetoes
+    odd = {"package": {"ecosystem": "PyPI", "name": "examplelib"}, "ranges": "r"}
+    assert ff(vuln(odd, aff(ev(("introduced", "0"), ("fixed", "1.5")))), "1.3") is None
+
+
+NV = ((), "PyPI", "examplelib")  # no vulns: nothing filters candidates
 
 
 def rel(version, age_h, yanked=False, published=True):
@@ -183,14 +216,14 @@ def test_smallest_fix_ripe_young_major():
         rel("1.3.0", 100),
         rel("2.0.0", 900),
     ]
-    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "1.2.0") == ("1.2.0", None, None)
+    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "1.2.0", *NV) == ("1.2.0", None, None)
     # nothing ripe: the smallest young one and when it ripens
     rels2 = [rel("1.1.0", 500), rel("1.2.0", 10), rel("1.3.0", 5), rel("2.0.0", 900)]
     young = ("1.2.0", NOW - timedelta(hours=10) + timedelta(hours=48))
-    assert smallest_fix("1.1.0", rels2, PEP440, NOW, 48, "1.2.0") == (None, young, None)
+    assert smallest_fix("1.1.0", rels2, PEP440, NOW, 48, "1.2.0", *NV) == (None, young, None)
     # need beyond every same-major release: only a major reaches it
-    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "1.9.0") == (None, None, "2.0.0")
-    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "3.0.0") == (None, None, None)
+    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "1.9.0", *NV) == (None, None, "2.0.0")
+    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "3.0.0", *NV) == (None, None, None)
 
 
 def test_smallest_fix_skips_yanked_and_prerelease():
@@ -200,11 +233,11 @@ def test_smallest_fix_skips_yanked_and_prerelease():
         rel("1.2.2", 100, published=False),
         rel("1.3.0", 100),
     ]
-    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "1.2.0") == ("1.3.0", None, None)
+    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "1.2.0", *NV) == ("1.3.0", None, None)
     only_bad = rels[:3]
-    assert smallest_fix("1.1.0", only_bad, PEP440, NOW, 48, "1.2.0") == (None, None, None)
-    assert smallest_fix("junk", rels, PEP440, NOW, 48, "1.2.0") == (None, None, None)
-    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "junk") == (None, None, None)
+    assert smallest_fix("1.1.0", only_bad, PEP440, NOW, 48, "1.2.0", *NV) == (None, None, None)
+    assert smallest_fix("junk", rels, PEP440, NOW, 48, "1.2.0", *NV) == (None, None, None)
+    assert smallest_fix("1.1.0", rels, PEP440, NOW, 48, "junk", *NV) == (None, None, None)
 
 
 def test_smallest_fix_semver_prerelease():
@@ -212,7 +245,11 @@ def test_smallest_fix_semver_prerelease():
         ReleaseInfo("examplelib", "1.2.0-beta.1", NOW - timedelta(hours=999), False, True),
         ReleaseInfo("examplelib", "1.2.0", NOW - timedelta(hours=999), False, True),
     ]
-    assert smallest_fix("1.0.0", rels, NPM, NOW, 48, "1.2.0-beta.0") == ("1.2.0", None, None)
+    assert smallest_fix("1.0.0", rels, NPM, NOW, 48, "1.2.0-beta.0", (), "npm", "examplelib") == (
+        "1.2.0",
+        None,
+        None,
+    )
 
 
 def test_need_never_mutates_doc():
@@ -222,3 +259,33 @@ def test_need_never_mutates_doc():
     before = copy.deepcopy(v.doc)
     ff(v, "1.0")
     assert v.doc == before
+
+
+def test_smallest_fix_skips_reintroduced_range():
+    rels = [rel("1.1.0", 900), rel("1.2.0", 900, yanked=True), rel("1.3.0", 900), rel("1.3.2", 900)]
+    args = (PEP440, NOW, 48, "1.2.0", (A,), "PyPI", "examplelib")
+    assert smallest_fix("1.1.0", rels, *args) == ("1.3.2", None, None)
+    young = rels[:3] + [rel("1.3.2", 5)]
+    assert smallest_fix("1.1.0", young, *args) == (
+        None,
+        ("1.3.2", NOW - timedelta(hours=5) + timedelta(hours=48)),
+        None,
+    )
+    assert smallest_fix("1.1.0", rels[:3], *args) == (None, None, None)
+
+
+def test_smallest_fix_two_vulns():
+    rels = [rel("1.1.0", 900), rel("1.3.1", 900), rel("1.3.2", 900)]
+    args = (PEP440, NOW, 48, "1.3.1", (A, B), "PyPI", "examplelib")
+    assert smallest_fix("1.1.0", rels, *args) == ("1.3.2", None, None)
+
+
+def test_smallest_fix_major_also_filtered():
+    c = vuln(
+        aff(
+            ev(("introduced", "0"), ("fixed", "2.0.0"), ("introduced", "2.0.0"), ("fixed", "2.1.0"))
+        )
+    )
+    rels = [rel("1.1.0", 900), rel("2.0.0", 900), rel("2.1.0", 900)]
+    args = (PEP440, NOW, 48, "2.0.0", (c,), "PyPI", "examplelib")
+    assert smallest_fix("1.1.0", rels, *args) == (None, None, "2.1.0")
