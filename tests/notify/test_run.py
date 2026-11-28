@@ -210,6 +210,20 @@ def _downgrade(state, to="0006"):
     con.close()
 
 
+def test_status_newer_db_says_upgrade(pair):
+    """plan 12 M3: a DB newer than the package says upgrade, never "run any writing command"."""
+    import sqlite3
+
+    state, cfg = pair
+    con = sqlite3.connect(state)
+    con.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('9999', 'x')")
+    con.commit()
+    con.close()
+    code, out = nr.status(_ctx(state, cfg))
+    assert code == 2 and "newer than this version" in out and "upgrade autohotfix" in out
+    assert "run any writing command" not in out
+
+
 def test_status_does_not_migrate_older_db(pair):
     """decision 0063 r8: status on a DB behind the package refuses and writes nothing."""
     import sqlite3

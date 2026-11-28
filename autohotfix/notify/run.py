@@ -171,10 +171,7 @@ def status(ctx: NotifyCtx) -> tuple[int, dict | str]:
         cfg = load_live(ctx.config_dir)[1]
         store = open_read_only(ctx.state)
     except StateTooOld as e:
-        return 2, (
-            f"state DB is at migration {e.have}, this version needs {e.want}: "
-            "run any writing command first"
-        )
+        return 2, str(e)
     except sqlite3.Error as e:
         return 2, f"cannot read state DB {ctx.state}: {type(e).__name__}: {e}"
     except Exception as e:  # noqa: BLE001 - ConfigError or an unreadable dir
