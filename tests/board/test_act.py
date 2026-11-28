@@ -1,0 +1,336 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""`POST /act/<name>`: the seven control actions through the board with the CLI's rules
+(decision 0069 r1-r6), behind the session, Origin and CSRF checks of decision 0067 r5."""
+
+from __future__ import annotations
+
+import functools
+import re
+import sqlite3
+
+import pytest
+
+from autohotfix import cli
+from autohotfix.board import _act
+from autohotfix.state import check as state_check
+from autohotfix.state.store import Store
+from tests.board._pages_env import APP, NOW, Client, app_client, make
+
+BY, WHY = "alex-example", "maintenance window"
+LOG = re.compile(r"\Aboard: action [a-z_]+ (done|refused|cannot tell|bad request)\Z")
+
+
+def _seed(env) -> None:
+    env.append("host_hold", "web1", {"host": "web1", "tag": "t1", "reason": "rollback failed"})
+    env.append("change_started", "web1", {"host": "web1", "tag": "t0", "tree": APP})
+    env.append(
+        "change_pip", "web1",
+        {"outcome": "failed", "all_checks_ran": True, "mode": "apply", "tag": "t0"},
+    )  # fmt: skip
+    env.append("breaker_tripped", None, {"count": 5, "window_h": 24})
+
+
+def _csrf(c) -> str:
+    return c.ctx.sessions.get(c.cookies["ahf_session"]).csrf
+
+
+def _post(c, name, csrf=None, **fields):
+    form = {"csrf": _csrf(c) if csrf is None else csrf, "by": BY, "reason": WHY, "back": "/"}
+    form |= {k.rstrip("_"): v for k, v in fields.items()}
+    return c.call("POST", f"/act/{name}", form)
+
+
+def _loc(r) -> str:
+    return next(v for k, v in r["headers"] if k == "Location")
+
+
+def _msg(c, r) -> str:
+    """Follow the 303 and return the one-shot message shown at the top of the page."""
+    assert r["status"] == 303, r
+    page = c.call("GET", _loc(r))
+    assert page["status"] == 200, page["body"]
+    m = re.search(r'<p class="message" role="status">(.*?)</p>', page["body"])
+    return m[1] if m else ""
+
+
+def _count(env, kind=None) -> int:
+    return len(env.rows(kind))
+
+
+@pytest.fixture
+def board(tmp_path):
+    env = make(tmp_path)
+    _seed(env)
+    return env, app_client(env, tmp_path)
+
+
+def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch, capsys):
+    """0069 r2: each board action appends the CLI command's row (same kind, host, payload)
+    plus `"via": "board"`; the CLI's own row has no via key. Behind 0067 r5's CSRF."""
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a, b = make(tmp_path / "a"), make(tmp_path / "b")
+    _seed(a)
+    _seed(b)
+    c = app_client(b, tmp_path / "b")
+    monkeypatch.setattr(cli, "_now", lambda: NOW)
+    st, cd = ["--state", str(a.state)], ["--config-dir", str(a.cfg)]
+    who = ["--by", BY, "--reason", WHY]
+    cases = [
+        (["kill", "set", *st, *who], "kill_set", {}, "done: kill switch set"),
+        (["kill", "clear", *st, *who], "kill_clear", {}, "done: kill switch cleared"),
+        (
+            ["pause", "set", *st, *cd, "--host", "web1", "--for", "4h", *who],
+            "pause_set", {"host": "web1", "for_": "4h"},
+            "done: paused web1 until 2026-11-28T16:00:00+00:00",
+        ),
+        (
+            ["pause", "release", *st, *cd, "--host", "web1", *who],
+            "pause_release", {"host": "web1"}, "done: released the pause of web1",
+        ),
+        (
+            ["hold", "release", *st, "--host", "web1", *who],
+            "hold_release", {"host": "web1"}, "done: released the hold of web1",
+        ),
+        (
+            ["needs-human", "ack", *st, "--host", "web1", "--tag", "t0", *who],
+            "needs_human_ack", {"host": "web1", "tag": "t0"}, "done: acked t0 on web1",
+        ),
+        (["breaker", "resume", *st, *cd, *who], "breaker_resume", {}, "done: breaker resumed"),
+    ]  # fmt: skip
+    assert {name for _, name, _, _ in cases} == set(_act.ACTIONS)
+    for argv, name, fields, done in cases:
+        assert cli.main(argv) == 0, argv
+        want = a.rows()[-1]
+        n = _count(b)
+        assert _msg(c, _post(c, name, **fields)) == done
+        assert _count(b) == n + 1
+        got = b.rows()[-1]
+        assert "via" not in want.payload
+        assert got.payload.pop("via") == "board"
+        assert (got.kind, got.host_id, got.payload) == (want.kind, want.host_id, want.payload)
+
+
+def test_refusal_is_303_with_message_and_no_row(board):
+    """0069 r5: a CLI refusal is refused the same way, a 303 with "refused: <text>", no row."""
+    env, c = board
+    for name, fields, text in [
+        ("kill_clear", {}, "kill switch is already clear"),
+        ("pause_release", {"host": "web2"}, "no open pause for host &#x27;web2&#x27;"),
+        ("hold_release", {"host": "web2"}, "no open hold for host &#x27;web2&#x27;"),
+        ("needs_human_ack", {"host": "web1", "tag": "t9"},
+         "no open needs-human result for host &#x27;web1&#x27; tag &#x27;t9&#x27;"),
+    ]:  # fmt: skip
+        n = _count(env)
+        r = _post(c, name, **fields)
+        assert r["status"] == 303 and _loc(r) == "/"
+        assert _msg(c, r) == f"refused: {text}"
+        assert _count(env) == n
+
+
+def test_reload_after_action_does_not_repeat(board):
+    """0069 r4 (Review Focus 1): post, redirect, get. The answer is a 303 with no body, so a
+    reload re-sends the GET; the message shows once and the pause row is written once."""
+    env, c = board
+    r = _post(c, "pause_set", host="web1", for_="1h")
+    assert r["status"] == 303 and r["body"] == ""
+    first = c.call("GET", _loc(r))
+    again = c.call("GET", _loc(r))
+    assert "done: paused web1" in first["body"]
+    assert 'class="message"' not in again["body"]
+    assert _count(env, "host_pause") == 1
+
+
+def test_double_ack_second_refused_one_row(board):
+    """0069 r5 (Review Focus 1): a double click or a second tab: exactly one ack row, and
+    the second request says "refused"."""
+    env, c = board
+    assert _msg(c, _post(c, "needs_human_ack", host="web1", tag="t0")) == "done: acked t0 on web1"
+    second = _msg(c, _post(c, "needs_human_ack", host="web1", tag="t0"))
+    assert second.startswith("refused: no open needs-human result")
+    assert _count(env, "needs_human_ack") == 1
+
+
+@pytest.mark.parametrize("when", ["before_the_request", "after_the_store_opened"])
+def test_action_while_db_locked_cannot_tell(board, monkeypatch, when):
+    """0069 r5, 0021 (Review Focus 2): the engine holds a BEGIN IMMEDIATE transaction while
+    the op clicks. The answer is "cannot tell" and no row, within the store's busy timeout
+    (set to zero here, so the test never waits)."""
+    env, c = board
+    fast = functools.partial(Store, busy_timeout=0)
+    blocker = sqlite3.connect(env.state, isolation_level=None)
+    n = _count(env)
+    if when == "before_the_request":
+        monkeypatch.setattr(state_check, "Store", fast)  # check_state's own writable open
+        c.ctx.open_store = fast
+        blocker.execute("BEGIN IMMEDIATE")
+    else:
+
+        def open_then_lock(p):
+            s = fast(p)
+            blocker.execute("BEGIN IMMEDIATE")
+            return s
+
+        c.ctx.open_store = open_then_lock
+    try:
+        r = _post(c, "kill_set")
+        assert r["status"] == 303
+        msg = c.ctx.sessions.take(c.cookies["ahf_session"])
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+    assert msg is not None and msg.startswith("cannot tell: ")
+    assert "may have been recorded" not in msg
+    assert _count(env) == n
+
+
+def test_action_config_unreadable_cannot_tell(board, monkeypatch):
+    """0069 r5, 0068 r7: a config that cannot be read is "cannot tell", value-free (no path,
+    the directories redacted without the config), and nothing is written."""
+    env, c = board
+
+    def broken(d):
+        raise PermissionError(13, "Permission denied", str(d))
+
+    monkeypatch.setattr(_act, "load_live", broken)
+    n = _count(env)
+    msg = _msg(c, _post(c, "kill_set"))
+    assert msg == "cannot tell: PermissionError: Permission denied"
+    assert _count(env) == n
+
+
+def test_action_rejects_bad_fields_writes_nothing(board, capsys):
+    """0069 r3 r4, 0067 r5 (Review Focus 3): an unknown action, a host not in the config, a
+    tag with `;`, a `by` with a newline, a bidi or 201-character reason, a missing field,
+    no CSRF token or a foreign Origin: 400 or 403, zero rows, and no value echoed."""
+    env, c = board
+    long = "q" * 201
+    cases = [
+        ("reboot", {}, 400, "action", "reboot"),
+        ("pause_set", {"host": "web9", "for_": "1h"}, 400, "host", "web9"),
+        ("pause_set", {"host": "../web1", "for_": "1h"}, 400, "host", "../web1"),
+        ("pause_set", {"host": "web1", "for_": "2h"}, 400, "for", "2h"),
+        ("pause_set", {"for_": "1h"}, 400, "host", None),
+        ("needs_human_ack", {"host": "web1", "tag": "t0;zzq"}, 400, "tag", "zzq"),
+        ("kill_set", {"by": "alex\nqqzv"}, 400, "by", "qqzv"),
+        ("kill_set", {"by": "   "}, 400, "by", None),
+        ("kill_set", {"reason": "\u202eqqzv"}, 400, "reason", "qqzv"),
+        ("kill_set", {"reason": long}, 400, "reason", long),
+        ("kill_set", {"csrf": ""}, 403, None, None),
+        ("kill_set", {"csrf": "forged-token"}, 403, None, "forged-token"),
+    ]
+    n = _count(env)
+    for name, fields, status, field, value in cases:
+        csrf = fields.pop("csrf", None)
+        r = _post(c, name, csrf=csrf, **fields)
+        assert r["status"] == status, (name, fields)
+        if field is not None:
+            assert f"bad request: {field}" in r["body"]
+        if value is not None:
+            assert value not in r["body"]
+    no_by = {"csrf": _csrf(c), "reason": WHY}
+    assert c.call("POST", "/act/kill_set", no_by)["status"] == 400
+    foreign = {"HTTP_ORIGIN": "https://x.example"}
+    form = {"csrf": _csrf(c), "by": BY, "reason": WHY}
+    assert c.call("POST", "/act/kill_set", form, foreign)["status"] == 403
+    assert _count(env) == n
+    assert c.ctx.sessions.take(c.cookies["ahf_session"]) is None
+    err = capsys.readouterr().err
+    assert "reboot" not in err and "board: action unknown bad request" in err
+
+
+def test_hold_released_elsewhere_refused(board, capsys):
+    """0069 r5 (Review Focus 4): the page is out of date. The hold is released through the
+    CLI, then the board form is sent: "refused: no open hold", no second release row."""
+    env, c = board
+    argv = ["hold", "release", "--state", str(env.state), "--host", "web1", "--by", BY]
+    assert cli.main([*argv, "--reason", WHY]) == 0
+    msg = _msg(c, _post(c, "hold_release", host="web1"))
+    assert msg == "refused: no open hold for host &#x27;web1&#x27;"
+    assert _count(env, "host_hold_release") == 1
+
+
+def test_message_redacted(board):
+    """0069 r5, 0068 r7 (Review Focus 5): a refusal quoting a recorded value that carries a
+    host address and an absolute board directory is redacted, both in the stored message
+    and on the page."""
+    env, c = board
+    by = f"ops via 192.0.2.10 from {env.state.parent}"
+    env.append(
+        "host_pause", "web1", {"by": by, "reason": "r", "until": "2026-12-30T00:00:00+00:00"}
+    )
+    _post(c, "pause_set", host="web1", for_="1h")
+    stored = c.ctx.sessions.take(c.cookies["ahf_session"])
+    assert stored.startswith("refused: host already paused until")
+    assert "192.0.2.10" not in stored and str(env.state.parent) not in stored
+    assert "<address of web1>" in stored and "<state-dir>" in stored
+    shown = _msg(c, _post(c, "pause_set", host="web1", for_="1h"))
+    assert "192.0.2.10" not in shown and str(env.state.parent) not in shown
+    assert "&lt;address of web1&gt;" in shown
+
+
+def test_back_only_board_pages(board):
+    """0069 r4: the 303 goes to the form's page only when it is `/`, `/hosts` or
+    `/hosts/<id>`; anything else (another site, /runs, a path trick) goes to `/`."""
+    _, c = board
+    for back, want in [
+        ("https://x.example/", "/"),
+        ("/runs", "/"),
+        ("//x.example/hosts", "/"),
+        ("/hosts/../runs", "/"),
+        ("/hosts/web1/x", "/"),
+        ("/hosts/web1\n", "/"),
+        ("", "/"),
+        ("/", "/"),
+        ("/hosts", "/hosts"),
+        ("/hosts/web1", "/hosts/web1"),
+    ]:
+        assert _loc(_post(c, "kill_clear", back=back)) == want, back
+
+
+def test_action_log_line_has_no_who_or_why(board, capsys, monkeypatch):
+    """0069 r6, 0044: one line per action, `board: action <name> <outcome>`, and nothing
+    else: no who, why, host, tag or token."""
+    _, c = board
+    capsys.readouterr()
+    reason = "qqzv-private-reason"
+    _post(c, "pause_set", host="web2", for_="1h", reason=reason)  # done
+    _post(c, "hold_release", host="web2", reason=reason)  # refused
+    _post(c, "needs_human_ack", host="web1", tag="t0;x", reason=reason)  # bad request
+    monkeypatch.setattr(_act, "load_live", lambda d: (_ for _ in ()).throw(OSError(5, "EIO")))
+    _post(c, "kill_set", reason=reason)  # cannot tell
+    lines = capsys.readouterr().err.splitlines()
+    assert lines == [
+        "board: action pause_set done",
+        "board: action hold_release refused",
+        "board: action needs_human_ack bad request",
+        "board: action kill_set cannot tell",
+    ]
+    assert all(LOG.match(x) for x in lines)
+    joined = "\n".join(lines)
+    for secret in (BY, reason, "web2", "web1", "t0", _csrf(c), c.cookies["ahf_session"]):
+        assert secret not in joined
+
+
+def test_unauthenticated_action_redirects_login_no_row(board, tmp_path):
+    """0067 r2 r5, 0069 r4: an action with no session (or a forged cookie) is a 303 to the
+    login page and writes nothing, whatever form it carries."""
+    env, c = board
+    n = _count(env)
+    anon = Client(c.ctx)
+    form = {"csrf": _csrf(c), "by": BY, "reason": WHY}
+    for jar in ({}, {"ahf_session": "forged"}):
+        r = anon.call("POST", "/act/kill_set", form, cookies=jar)
+        assert r["status"] == 303 and _loc(r) == "/login"
+    assert _count(env) == n
+
+
+def test_padded_who_is_stripped_like_the_cli(board):
+    """0069 r3, 0011: `by` and `reason` are stripped before they are checked and recorded,
+    as the CLI does; the row carries the stripped values."""
+    env, c = board
+    msg = _msg(c, _post(c, "kill_set", by=f"  {BY}\t", reason=f"\n{WHY} "))
+    assert msg == "done: kill switch set"
+    p = env.rows("kill_switch_set")[-1].payload
+    assert (p["by"], p["reason"], p["via"]) == (BY, WHY, "board")

@@ -31,7 +31,9 @@ def _runs(store) -> list[dict]:
 def render_list(ctx, store, cfg, params) -> tuple[int, str]:
     runs = read(lambda: _runs(store))
     if not runs:
-        return 200, html.page("Runs", "<p>no run recorded yet</p>", params["csrf"])
+        return 200, html.page(
+            "Runs", "<p>no run recorded yet</p>", params["csrf"], params.get("message")
+        )
     head = "".join(f"<th>{h}</th>" for h in ("run", "at", "outcome", "reason"))
     body = "".join(
         f'<tr><td><a href="/runs/{r["id"]:d}">{r["id"]:d}</a></td><td>{esc(r["at"])}</td>'
@@ -39,7 +41,7 @@ def render_list(ctx, store, cfg, params) -> tuple[int, str]:
         for r in runs
     )
     table = f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
-    return 200, html.page("Runs", table, params["csrf"])
+    return 200, html.page("Runs", table, params["csrf"], params.get("message"))
 
 
 def _load(store, ledger_id: int) -> dict | None:
@@ -80,7 +82,9 @@ def _changes(changes: list[dict]) -> str:
 def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     run = read(lambda: _load(store, int(params["n"])))
     if run is None:
-        return 404, html.page("Not found", "<p>No such run.</p>", params["csrf"])
+        return 404, html.page(
+            "Not found", "<p>No such run.</p>", params["csrf"], params.get("message")
+        )
     head = "".join(f"<th>{h}</th>" for h in ("run", "at", "outcome", "reason"))
     meta = (
         f"<table><thead><tr>{head}</tr></thead><tbody><tr><td>{run['id']:d}</td>"
@@ -89,4 +93,4 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     )
     body = meta + "<h2>Rows</h2>" + rows_table(run["rows"])
     body += "<h2>Changes</h2>" + _changes(run["changes"])
-    return 200, html.page(f"Run {run['id']:d}", body, params["csrf"])
+    return 200, html.page(f"Run {run['id']:d}", body, params["csrf"], params.get("message"))

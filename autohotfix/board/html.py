@@ -47,8 +47,9 @@ def table(headers: list[str], rows: list[list[object]]) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def page(title: str, body: str, csrf: str | None) -> str:
-    """The layout. ``body`` is trusted HTML the caller built with esc(); ``csrf`` shows logout."""
+def page(title: str, body: str, csrf: str | None, message: str | None = None) -> str:
+    """The layout. ``body`` is trusted HTML the caller built with esc(); ``csrf`` shows logout;
+    ``message`` is the session's one-shot action result (0069 r4), escaped, at the top."""
     nav = "".join(f'<a href="{href}">{esc(label)}</a>' for href, label in NAV)
     if csrf is not None:
         nav += (
@@ -56,12 +57,13 @@ def page(title: str, body: str, csrf: str | None) -> str:
             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
             '<button type="submit">Log out</button></form>'
         )
+    note = f'<p class="message" role="status">{esc(message)}</p>' if message else ""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{esc(title)} - autohotfix</title>"
         '<link rel="stylesheet" href="/static/board.css"></head><body>'
-        f"<header><nav>{nav}</nav></header><main><h1>{esc(title)}</h1>{body}</main>"
+        f"<header><nav>{nav}</nav></header><main>{note}<h1>{esc(title)}</h1>{body}</main>"
         f'<footer><a href="{esc(SOURCE_URL)}">Source</a></footer></body></html>'
     )
 

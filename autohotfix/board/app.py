@@ -32,6 +32,7 @@ from autohotfix.config.load import ConfigError
 from autohotfix.config.write import load_live
 from autohotfix.state.check import check_state
 from autohotfix.state.readonly import StateTooOld, open_read_only
+from autohotfix.state.store import Store
 
 SESSION_COOKIE = "ahf_session"
 LOGIN_COOKIE = "ahf_login"
@@ -92,6 +93,7 @@ class BoardCtx:
     secrets_dir: Path
     clock: Callable[[], datetime]
     sessions: Sessions
+    open_store: Callable[[Path], Store] = Store  # the writable store of POST /act (0069)
 
 
 def _match(path: str) -> dict[str, str] | None:
@@ -161,7 +163,7 @@ def _static() -> _Resp:
     return _Resp(200, css, "text/css; charset=utf-8")
 
 
-def _read_and_route(ctx: BoardCtx, params: dict, csrf: str) -> _Resp:
+def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
     if bad := check_state(ctx.state, ctx.config_dir, read_only=True):
         raise CannotTell(_state_reason(bad))
     pattern = params.pop("_pattern")
@@ -169,7 +171,10 @@ def _read_and_route(ctx: BoardCtx, params: dict, csrf: str) -> _Resp:
     store = open_read_only(ctx.state)
     try:
         with html.redacting(_redact.build(cfg, ctx)):
-            status, body = ROUTES[pattern](ctx, store, cfg, {**params, "csrf": csrf})
+            msg = ctx.sessions.take(session.token)  # the one-shot action result (0069 r4)
+            status, body = ROUTES[pattern](
+                ctx, store, cfg, {**params, "csrf": session.csrf, "message": msg}
+            )
     finally:
         store.close()
     return _Resp(status, body)
@@ -207,11 +212,15 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         if path == "/logout":
             ctx.sessions.logout(session.token)
             return _redirect("/login", f"{SESSION_COOKIE}=; Max-Age=0; {COOKIE_FLAGS}")
+        if path.startswith("/act/"):  # 0069: after the session and CSRF checks
+            return importlib.import_module("autohotfix.board._act").handle(
+                ctx, session, path[5:], form, ctx.clock()
+            )
         return _Resp(405, html.page("Method not allowed", "<p>The board is read-only.</p>", None))
     params = _match(path) if method == "GET" else None
     if params is None:
         return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
-    return _read_and_route(ctx, params, session.csrf)
+    return _read_and_route(ctx, params, session)
 
 
 def _respond(ctx: BoardCtx, environ: dict) -> _Resp:

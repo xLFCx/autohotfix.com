@@ -38,7 +38,7 @@ def render_list(ctx, store, cfg, params) -> tuple[int, str]:
     cells = [_row(h) for h in got]
     links = "".join(f'<li><a href="/hosts/{esc(h["id"])}">{esc(h["id"])}</a></li>' for h in got)
     body = html.table(head, cells) + f"<ul>{links}</ul>"
-    return 200, html.page("Hosts", body, params["csrf"])
+    return 200, html.page("Hosts", body, params["csrf"], params.get("message"))
 
 
 def _checked(cfg, store, now, host) -> list[dict]:
@@ -52,9 +52,11 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     try:
         rows = read(lambda: _checked(cfg, store, ctx.clock(), host))
     except KeyError:
-        return 404, html.page("Not found", "<p>No such host.</p>", params["csrf"])
+        return 404, html.page(
+            "Not found", "<p>No such host.</p>", params["csrf"], params.get("message")
+        )
     body = f"<h2>Rows of the newest run</h2>{rows_table(rows)}"
     hold = next(h for h in read(lambda: pages.hosts(cfg, store, ctx.clock())) if h["id"] == host)
     if hold["hold"] is not None:
         body += f"<p>hold: <code>{esc(_commands.hold_release(host))}</code></p>"
-    return 200, html.page(f"Host {host}", body, params["csrf"])
+    return 200, html.page(f"Host {host}", body, params["csrf"], params.get("message"))

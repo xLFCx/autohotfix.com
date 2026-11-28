@@ -127,4 +127,4 @@ def render(ctx, store, cfg, params) -> tuple[int, str]:
         + "<h2>Open alerts</h2>"
         + _alerts(data["alerts"])
     )
-    return 200, html.page("Home", body, params["csrf"])
+    return 200, html.page("Home", body, params["csrf"], params.get("message"))
