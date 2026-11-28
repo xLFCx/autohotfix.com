@@ -6,10 +6,13 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from autohotfix.config.model import Ntfy
 from autohotfix.notify import Alert
 from autohotfix.notify import deliver as d
 from autohotfix.notify.alerts import UNKNOWN_SINCE
+from autohotfix.state import store as store_mod
 from tests.notify._alert_fx import T0, at
 
 A = Ntfy("a", "https://ntfy.example", "t", False, None)
@@ -174,9 +177,33 @@ def test_per_channel_independent(store, clock):
 
 def test_due_requires_covered_keyword(store):
     """decision 0061: `covered` has no default and is keyword-only, so no caller forgets it."""
-    import pytest
-
     with pytest.raises(TypeError):
         d.due(store, (A,), {}, T0)
     with pytest.raises(TypeError):
         d.due(store, (A,), {}, T0, frozenset())
+
+
+def test_failed_recovered_is_retried_next_pass(store, clock):
+    """decision 0063 r2: a RECOVERED send that fails is due again next pass; once accepted,
+    nothing more is sent."""
+    s = one([al()], store, T0)[0][0]
+    send(store, clock, s, 0)
+    now = T0 + timedelta(hours=1)
+    (r,) = one([], store, now)[0]
+    assert r.event == "recovered"
+    send(store, clock, r, 60, accepted=False, why="HTTP 503")
+    (r2,) = one([], store, now + timedelta(minutes=15))[0]
+    assert (r2.key, r2.event, r2.title) == (r.key, "recovered", r.title)
+    send(store, clock, r2, 75)
+    assert one([], store, now + timedelta(minutes=30)) == ([], [])
+
+
+def test_unparseable_sent_at_is_due(store, monkeypatch):
+    """decision 0063: a notify_sent row whose ledger time does not parse makes the alert due
+    now (too often, never silent)."""
+    s = one([al()], store, T0)[0][0]
+    monkeypatch.setattr(store_mod, "_now", lambda: "not-a-time")
+    d.record(store, s, True, "")
+    assert store.ledger()[-1].at == "not-a-time"
+    to, _ = one([al()], store, T0 + timedelta(minutes=1))
+    assert [(x.key, x.event) for x in to] == [("k1", "alert")]

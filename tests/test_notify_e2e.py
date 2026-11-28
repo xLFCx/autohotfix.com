@@ -185,7 +185,9 @@ def test_alert_repeat_recovered_kill_no_run_end_to_end(tmp_path, monkeypatch, ca
     # 7. four hours with no run: no_run; a run clears it
     clock["now"] = NOW + timedelta(hours=26)
     ntitle = "autohotfix: no run for 3 h"
+    rec.sends.clear()
     assert notify() == [(HOOK, "no_run", "alert", ntitle), (MAIL, "no_run", "alert", ntitle)]
+    assert {s.priority for s in rec.sends} == {"default"}  # decision 0061: needs-human is high
     assert cli_(*run_argv)[0] == 0
     nr_ = f"{ntitle}: RECOVERED"
     assert notify() == [(HOOK, "no_run", "recovered", nr_), (MAIL, "no_run", "recovered", nr_)]

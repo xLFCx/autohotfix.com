@@ -415,3 +415,22 @@ def test_overlapping_failing_passes_write_one_failed_row(tmp_path, store):
     (second,) = obs.sample_all(cfg, store, make_second, (key_path(), None), lambda: t2)
     assert second == obs.HostSample("web1", "skipped", "another pass recorded this host")
     assert kinds(store) == ["observe_failed"]
+
+
+@pytest.mark.parametrize(
+    ("gap", "counted"),
+    [(timedelta(minutes=7, seconds=30), True), (timedelta(minutes=7, seconds=31), False)],
+)
+def test_count_gap_boundary(tmp_path, store, gap, counted):
+    """decision 0056 r5: a previous sample exactly 7 min 30 s old still counts requests, one
+    second older does not (cursors advance either way)."""
+    assert obs.COUNT_GAP == timedelta(minutes=7, seconds=30)
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    t1 = T0 + gap
+    (res,) = run(cfg, store, {"web1": Fake(outputs("11 900 4 access.log\n", t1))}, t1)
+    assert res.outcome == "sampled"
+    (_, doc), = rows(store)  # fmt: skip
+    assert doc["requests_samples"] == (1 if counted else 0)
+    assert doc["requests_total"] == (4 if counted else 0)
+    assert observe.cursors(store, "web1") == {"access.log": (11, 900)}
