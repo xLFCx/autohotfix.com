@@ -50,6 +50,7 @@ class RowPlan:
     status: Status
     why: str
     when: str | None  # ISO UTC of the next eligible instant, or None
+    vulns: tuple[str, ...] = ()  # sorted vulnerability labels (decision 0065 r1)
 
 
 def _iso(dt: datetime) -> str:

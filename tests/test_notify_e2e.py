@@ -137,7 +137,8 @@ def test_alert_repeat_recovered_kill_no_run_end_to_end(tmp_path, monkeypatch, ca
         return replace(real_ctx(a), make_runner=fns._runner, fetchers=e.fetchers,
                        now=lambda: clock["now"], lanes={"pip": fns.lane}, change=fns._change,
                        probe=e.probe, apt=e.apt, stale=e.stale, reboot=e.reboot,
-                       prune=e.prune, lock_timeout_s=0.0)  # fmt: skip
+                       prune=e.prune, lock_timeout_s=0.0,
+                       osv_fetcher=None)  # fmt: skip
 
     monkeypatch.setattr(_cli_run, "_ctx", ctx)
     run_argv = ["run", *base, "--keys-dir", str(keys), "--known-hosts", str(tmp_path / "kh")]

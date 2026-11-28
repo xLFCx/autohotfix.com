@@ -28,12 +28,13 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
+from autohotfix.cve.osv import Osv
 from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_change import RunChange, RunState, tag_base
 from autohotfix.engine._run_host import host_row, run_host
@@ -99,6 +100,8 @@ class RunCtx:
     secrets_dir: Path | None = None  # hypervisor secrets (0050); None: risky nets needs_you
     lock_timeout_s: float = 60.0
     key: Path | None = None  # one key for every host, instead of keys_dir (decision 0053 r5)
+    osv_fetcher: Fetcher | None = None  # OSV (decision 0064); None: no vulnerability check
+    osv: Osv | None = None  # set by run_once: ONE client (one memo) per pass
 
 
 @dataclass(frozen=True)
@@ -139,6 +142,8 @@ def _run(ctx: RunCtx, store: Store) -> RunReport:
         return _finish(store, st, "did_not_run", f"config: {e}", [], None)
     except Exception as e:  # noqa: BLE001
         return _finish(store, st, "did_not_run", f"config: {_exc(e)}", [], None)
+    on = cfg.global_.cve.enabled and ctx.osv_fetcher is not None  # decision 0064 r2
+    ctx = replace(ctx, osv=Osv(ctx.osv_fetcher, cfg.global_.cve.osv_url) if on else None)
     hosts = sorted((h for h in cfg.hosts if selected(h)), key=lambda h: h.id)  # 0058 r1
     try:
         kill = kill_switch(store)

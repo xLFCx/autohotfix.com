@@ -1,0 +1,479 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Vulnerable packages in `run_once` (engine/_run_cve.py; decisions 0064 and 0065). The fakes
+of tests/engine/test_run.py, a fake lane that also lists every installed package, and a fake
+OSV fetcher; a real Store and a real config directory in tmp. Nothing contacts a host or the
+network."""
+
+from __future__ import annotations
+
+import copy
+from datetime import timedelta
+
+import pytest
+
+from autohotfix.engine.decide import Decision
+from autohotfix.lanes.protocol import Installed, InventoryFailed
+from autohotfix.lanes.result import LaneResult
+from autohotfix.registry.fetch import FetchError
+from autohotfix.versions.scheme import NPM
+from tests.engine.test_run import (
+    LOOSE,
+    NOW,
+    OLD,
+    SVC,
+    YOUNG,
+    Env,
+    FakeLane,
+    _doc,
+    _host,
+    _lane_res,
+    _summary,
+)
+from tests.engine.test_run_watch import _inv, _watch_host
+
+TREE = "/srv/app"
+GHSA = "GHSA-aaaa-bbbb-cccc"
+PYSEC = "PYSEC-2099-1"
+CVE = "CVE-2099-0001"
+GHSA_LABEL = f"{GHSA} ({CVE})"
+RIPE_AT = (NOW - timedelta(hours=2) + timedelta(hours=24)).isoformat(timespec="seconds")
+
+
+def _vdoc(vid, name, events, alias=None, eco="PyPI"):
+    doc = {
+        "id": vid,
+        "affected": [
+            {
+                "package": {"ecosystem": eco, "name": name},
+                "ranges": [{"type": "ECOSYSTEM", "events": events}],
+            }
+        ],
+    }
+    if alias is not None:
+        doc["aliases"] = [alias]
+    return doc
+
+
+def _fixed(vid, name, fixed, alias=None, eco="PyPI"):
+    return _vdoc(vid, name, [{"introduced": "0"}, {"fixed": fixed}], alias, eco)
+
+
+def _body(versions):
+    return {
+        "releases": {v: [{"upload_time_iso_8601": t, "yanked": False}] for v, t in versions.items()}
+    }
+
+
+class FakeOsv:
+    """A fake OSV Fetcher: `hits` maps (name, version) to ids, `docs` holds the details."""
+
+    def __init__(self):
+        self.hits: dict[tuple[str, str], list[str]] = {}
+        self.docs: dict[str, dict] = {}
+        self.fail: str | None = None
+        self.posts: list[tuple[str, dict]] = []
+        self.gets: list[str] = []
+
+    def post_json(self, url, body, timeout):
+        self.posts.append((url, copy.deepcopy(body)))
+        if self.fail is not None:
+            raise FetchError(url, self.fail)
+        return {
+            "results": [
+                {
+                    "vulns": [
+                        {"id": i} for i in self.hits.get((q["package"]["name"], q["version"]), [])
+                    ]
+                }
+                for q in body["queries"]
+            ]
+        }
+
+    def get_json(self, url, timeout):
+        self.gets.append(url)
+        return copy.deepcopy(self.docs[url.rsplit("/", 1)[1]])
+
+
+class CveLane(FakeLane):
+    """FakeLane plus `installed_all` (every package of the tree) and per-name verdicts."""
+
+    osv_ecosystem = "PyPI"
+
+    def __init__(self, kind="pip"):
+        super().__init__({})
+        self.kind = kind
+        if kind == "npm":
+            self.osv_ecosystem = "npm"
+            self.scheme = NPM
+        self.all: dict[tuple[str, str], list[Installed]] = {}
+        self.all_fail: set[tuple[str, str]] = set()
+        self.verdicts: dict[str, Decision] = {}
+
+    def installed_all(self, runner, tree):
+        if (runner.host, tree.path) in self.all_fail:
+            raise InventoryFailed("lock has workspace paths")
+        return tuple(
+            sorted(self.all.get((runner.host, tree.path), ()), key=lambda i: (i.name, i.where))
+        )
+
+    def preview(self, runner, tree, row, fetcher, now, min_age_h, waivers):
+        self.previews.append(row)
+        name, new = row.named[0]
+        d = self.verdicts.get(name)
+        if d is not None:
+            return LaneResult("did_not_run", True, d, (), (), ())
+        return _lane_res(name, new)
+
+
+class CveEnv(Env):
+    def __init__(self, tmp, doc, kind="pip"):
+        super().__init__(tmp, doc)
+        self.lane = CveLane(kind)
+        self.osv = FakeOsv()
+
+    def ctx(self, **kw):
+        base = {"osv_fetcher": self.osv, "lanes": {self.lane.kind: self.lane}}
+        return super().ctx(**(base | kw))
+
+    def pkg(self, name, version, versions, direct=True, tree=TREE, where=""):
+        """One installed package: listed by installed_all, and by direct_installed if direct."""
+        self.lane.all.setdefault(("web1", tree), []).append(Installed(name, version, where, direct))
+        if direct:
+            self.lane.inv.setdefault(("web1", tree), {})[name] = version
+        if versions is not None:
+            self.fetcher.bodies[name] = _body(versions)
+
+    def vuln(self, name, version, doc):
+        self.osv.hits.setdefault((name, version), []).append(doc["id"])
+        self.osv.docs[doc["id"]] = doc
+
+
+def _cve_doc(trees=(TREE,), cve=None, breaker=None):
+    doc = _doc([_host("web1", "192.0.2.10", list(trees))], breaker=breaker)
+    if cve is not None:
+        doc["global"]["cve"] = cve
+    return doc
+
+
+@pytest.fixture
+def mk(tmp_path):
+    n = iter(range(1000))
+
+    def make(doc=None, kind="pip"):
+        d = tmp_path / f"env{next(n)}"
+        d.mkdir()
+        doc = doc or _cve_doc()
+        if kind == "npm":
+            for t in doc["hosts"][0]["trees"]:
+                t["kind"], t["manifest"] = "npm", "package.json"
+        return CveEnv(d, doc, kind)
+
+    return make
+
+
+def _rows(rep, name):
+    return [r for r in rep.rows if r.name == name and r.tree not in ("apt", "stale", "reboot")]
+
+
+# ---- direct packages (0065 r2) ----
+
+
+def test_direct_row_annotated_fixes(mk):
+    """decision 0065 r1, r2: the direct target fixes the vulnerability; the row carries
+    `vulns` and its why ends `; fixes <ids>`. The target is unchanged (decision 0001)."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1", CVE))
+    rep = env.run()
+    (row,) = _rows(rep, "examplelib")
+    assert row.status == "apply_now" and row.target == "2.3.1"
+    assert row.vulns == (GHSA_LABEL,)
+    assert f"; fixes {GHSA_LABEL}" in row.why
+    assert [c[2:4] for c in env.changes] == [("examplelib", "2.3.1")]
+    assert rep.outcome == "passed"
+
+
+def test_direct_target_short_of_fix_names_waive_age_command(mk):
+    """decision 0065 r2, decision 0066: the target (the newest ripe release) does not reach
+    the fix, which is only younger than the floor: the why names the hand command."""
+    env = mk()
+    env.pkg("examplelib", "2.2.0", {"2.2.0": OLD, "2.2.5": OLD, "2.3.1": YOUNG})
+    env.vuln("examplelib", "2.2.0", _fixed(GHSA, "examplelib", "2.3.1"))
+    rep = env.run()
+    (row,) = _rows(rep, "examplelib")
+    assert row.status == "apply_now" and row.target == "2.2.5" and row.vulns == (GHSA,)
+    cmd = (
+        "autohotfix lane pip --host web1 --tree /srv/app --pkg examplelib==2.3.1 --waive-age"
+        " --by … --reason … (decision 0066)"
+    )
+    assert f"; {GHSA} fixed in 2.3.1, eligible at {RIPE_AT}; now only by hand: {cmd}" in row.why
+    assert "fixes" not in row.why
+
+
+def test_direct_major_only_fix_major_row_names_ids(mk):
+    """decision 0065 r2, decision 0007: the fix exists only in a major; the major row names
+    the ids and nothing is installed."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "3.0.0": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "3.0.0", CVE))
+    rep = env.run()
+    (row,) = _rows(rep, "examplelib")
+    assert row.status == "major" and row.target == "3.0.0"
+    assert GHSA_LABEL in row.why and row.vulns == (GHSA_LABEL,)
+    assert env.changes == []
+
+
+def test_no_fix_needs_you_row(mk):
+    """decision 0065 r2: a direct package with no other row and no known fix gets a needs_you
+    row; needs_you is not did_not_run (decision 0039)."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD})
+    env.vuln("examplelib", "2.3.0", _vdoc(PYSEC, "examplelib", [{"introduced": "0"}]))
+    rep = env.run()
+    (row,) = _rows(rep, "examplelib")
+    assert row.status == "needs_you" and row.vulns == (PYSEC,)
+    assert row.why == f"known vulnerability {PYSEC}; no fixed release"
+    assert rep.outcome == "passed" and env.changes == []
+
+
+def test_direct_unfixed_beside_a_fix_names_both(mk):
+    """decision 0065 r2: one vulnerability is fixed by the target, the other has no fix."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1"))
+    env.vuln("examplelib", "2.3.0", _vdoc(PYSEC, "examplelib", [{"introduced": "0"}]))
+    (row,) = _rows(env.run(), "examplelib")
+    assert row.vulns == (GHSA, PYSEC)
+    assert f"; fixes {GHSA}; no fixed release for {PYSEC}" in row.why
+
+
+# ---- transitive pip packages (0065 r3) ----
+
+
+def _with_parent(env):
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD})  # direct, clean, up to date: no row
+
+
+def test_transitive_pip_fix_row_smallest_fixing_release(mk):
+    """decision 0065 r3: a vulnerable package the manifest does not name is fixed with the
+    SMALLEST same-major ripe release that fixes it, previewed and applied like a direct row."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD, "2.4.0": OLD}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1", CVE))
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert row.status == "apply_now" and row.target == "2.3.1" and row.installed == "2.3.0"
+    assert row.vulns == (GHSA_LABEL,) and f"fixes {GHSA_LABEL}" in row.why
+    assert [p.named for p in env.lane.previews] == [(("examplecore", "2.3.1"),)]
+    assert [c[:4] for c in env.changes] == [("web1", TREE, "examplecore", "2.3.1")]
+    assert _rows(rep, "examplelib") == [] and rep.outcome == "passed"
+
+
+def test_transitive_young_fix_wait_row(mk):
+    """decision 0065 r3, decision 0066: the only fixing release is younger than the floor: a
+    wait row with the hand command, and no preview."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": YOUNG}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert row.status == "wait" and row.target == "2.3.1" and row.when == RIPE_AT
+    assert "--pkg examplecore==2.3.1 --waive-age --by … --reason … (decision 0066)" in row.why
+    assert row.why.startswith(f"{GHSA} fixed in 2.3.1, eligible at {RIPE_AT}")
+    assert env.lane.previews == [] and env.changes == []
+
+
+def test_transitive_major_only_fix_is_major_row(mk):
+    """decision 0065 r3, decision 0007: a fix only in a major is a major row, never applied."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "3.0.0": OLD}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "3.0.0"))
+    (row,) = _rows(env.run(), "examplecore")
+    assert row.status == "major" and row.target == "3.0.0" and GHSA in row.why
+    assert env.changes == []
+
+
+def test_transitive_no_fix_needs_you(mk):
+    """decision 0065 r3: no known fix for a transitive package: a needs_you row."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", None, direct=False)
+    env.vuln("examplecore", "2.3.0", _vdoc(PYSEC, "examplecore", [{"introduced": "0"}]))
+    (row,) = _rows(env.run(), "examplecore")
+    assert row.status == "needs_you" and row.why == f"known vulnerability {PYSEC}; no fixed release"
+
+
+def test_transitive_fix_outside_parent_range_is_held(mk):
+    """decision 0065 r3, decision 0009 (Review Focus 4): the pip preview's dependents step
+    finds the fix outside the parent's range: the row is refused with "blocked by …" and no
+    change runs."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
+    why = "blocked by examplelib 2.0.0's pin (examplecore<2.3.1) (decision 0009)"
+    env.lane.verdicts["examplecore"] = Decision("refuse", why, None, ())
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert row.status == "refused" and row.why.startswith(why) and row.vulns == (GHSA,)
+    assert env.changes == []
+
+
+def test_transitive_release_lookup_failure_is_did_not_run(mk):
+    """decision 0004: a release list that cannot be read is did_not_run, never "no fix"."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", None, direct=False)  # no body: the fake fetcher raises
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert row.status == "did_not_run" and row.why.endswith("(decision 0004)")
+    assert rep.outcome == "did_not_run"
+
+
+def test_transitive_on_blocked_tree_is_needs_human(mk):
+    """decision 0023, decision 0065 r3: an open needs-human result on the tree: the
+    transitive row is needs_human too, never previewed."""
+    env = mk(_cve_doc(breaker=LOOSE))
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
+    env.outcomes["examplelib"] = ("failed", True)
+    env.run()
+    env.changes.clear()
+    env.lane.previews.clear()
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert row.status == "needs_human" and "ack it first" in row.why
+    assert env.lane.previews == [] and env.changes == []
+
+
+def test_npm_transitive_needs_you_with_lock_path(mk):
+    """decision 0065 r4: a vulnerable npm package the manifest does not name is never
+    automatic: a needs_you row keyed by the package name, why naming its lock path."""
+    env = mk(kind="npm")
+    where = "node_modules/examplelib/node_modules/left-pad-example"
+    env.lane.inv[("web1", TREE)] = {}
+    env.pkg("left-pad-example", "1.0.0", None, direct=False, where=where)
+    env.vuln("left-pad-example", "1.0.0", _fixed(GHSA, "left-pad-example", "1.0.1", eco="npm"))
+    rep = env.run()
+    (row,) = _rows(rep, "left-pad-example")
+    assert row.status == "needs_you" and row.vulns == (GHSA,)
+    assert (
+        row.why == f"{where} 1.0.0 has {GHSA}; fixed in 1.0.1: update the package that requires it"
+    )
+    assert env.lane.previews == [] and env.changes == []
+    assert env.osv.posts[0][1]["queries"][0]["package"] == {
+        "ecosystem": "npm",
+        "name": "left-pad-example",
+    }
+
+
+def test_clean_transitive_no_row(mk):
+    """decision 0065 r5: a transitive package with no vulnerability gets no row, though OSV
+    was asked about it (decision 0064 r1)."""
+    env = mk()
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    rep = env.run()
+    assert _rows(rep, "examplecore") == []
+    (row,) = _rows(rep, "examplelib")
+    assert row.vulns == () and "fixes" not in row.why
+    queried = [q["package"]["name"] for _, b in env.osv.posts for q in b["queries"]]
+    assert queried == ["examplecore", "examplelib"]
+
+
+# ---- failure, switch, summary, watch ----
+
+
+@pytest.mark.parametrize("how", ["osv", "inventory"])
+def test_osv_failure_tree_row_did_not_run_updates_still_planned(mk, how):
+    """decision 0064 r5, decision 0021 (Review Focus 1): a lookup that failed is one
+    did_not_run tree row, never "no vulnerabilities"; the update rows are still planned and
+    applied, and the run is did_not_run."""
+    env = mk()
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
+    if how == "osv":
+        env.osv.fail = "http 500"
+        reason = "OSV /v1/querybatch: http 500"
+    else:
+        env.lane.all_fail.add(("web1", TREE))
+        reason = "lock has workspace paths"
+    rep = env.run()
+    tree_rows = [r for r in rep.rows if r.tree == TREE and r.name == ""]
+    assert [(r.status, r.why) for r in tree_rows] == [
+        ("did_not_run", f"vulnerability lookup failed: {reason} (decision 0004)")
+    ]
+    assert [c[2:4] for c in env.changes] == [("examplelib", "2.0.1")]
+    assert rep.outcome == "did_not_run"
+
+
+def test_cve_disabled_sends_nothing_and_no_vulns(mk):
+    """decision 0064 r2: `global.cve.enabled: false` sends nothing and no row mentions
+    vulnerabilities."""
+    env = mk(_cve_doc(cve={"enabled": False}))
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1"))
+    env.vuln("examplecore", "2.3.0", _fixed(PYSEC, "examplecore", "2.3.1"))
+    rep = env.run()
+    assert env.osv.posts == [] and env.osv.gets == []
+    assert all(r.vulns == () for r in rep.rows)
+    assert all(GHSA not in r.why and PYSEC not in r.why for r in rep.rows)
+    assert _rows(rep, "examplecore") == []
+    assert all(r["vulns"] == [] for r in _summary(env)["rows"])
+
+
+def test_summary_rows_carry_vulns(mk):
+    """decision 0065 r1, decision 0039: the run_summary ledger row's rows carry `vulns`."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1", CVE))
+    env.vuln("examplecore", "2.3.0", _fixed(PYSEC, "examplecore", "2.3.1"))
+    env.run()
+    got = {r["name"]: r["vulns"] for r in _summary(env)["rows"] if r["tree"] == TREE}
+    assert got == {"examplelib": [GHSA_LABEL], "examplecore": [PYSEC]}
+
+
+def test_one_osv_memo_for_the_pass(mk):
+    """decision 0064 r3: each vulnerability's details are fetched once per run, however many
+    trees name it."""
+    env = mk(_cve_doc(trees=(TREE, SVC)))
+    doc = _fixed(GHSA, "examplecore", "2.3.1")
+    for t in (TREE, SVC):
+        env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False, tree=t)
+    env.vuln("examplecore", "2.3.0", doc)
+    env.run()
+    assert len(env.osv.posts) == 2 and len(env.osv.gets) == 1
+
+
+def test_watch_host_transitive_row_follows_0058(mk):
+    """decision 0058 r2, decision 0065 r5: on a host under watch a transitive fix row is
+    narrowed like any row: allowed on a unitless tree, `watch` on a tree with a unit."""
+    env = mk(_watch_host(_cve_doc(trees=(TREE, SVC))))
+    _inv(env, {TREE: [], SVC: ["exampleapp.service"]})
+    for t in (TREE, SVC):
+        env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False, tree=t)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
+    rep = env.run()
+    got = {r.tree: r.status for r in _rows(rep, "examplecore")}
+    assert got == {TREE: "apply_now", SVC: "watch"}
+    assert [c[1:4] for c in env.changes] == [(TREE, "examplecore", "2.3.1")]
+
+
+def test_pip_inventory_disagreement_is_needs_you_never_automatic(mk):
+    """decision 0065 r3, decision 0021: the manifest read names a package that the full
+    inventory lists as not direct; unclear, so a person reads it: needs_you, no preview."""
+    env = mk()
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD}, direct=False)
+    env.lane.inv[("web1", TREE)] = {"examplecore": "2.3.0"}
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert row.status == "needs_you" and "inventory reads disagree" in row.why
+    assert row.vulns == (GHSA,) and env.lane.previews == [] and env.changes == []

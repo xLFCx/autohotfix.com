@@ -157,7 +157,8 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
         return replace(real(a), make_runner=fns._runner, fetchers=e.fetchers, now=lambda: clock["now"],
                        lanes={"pip": fns.lane, "npm": FakeLane({})}, change=fns._change,
                        probe=e.probe, apt=apt.fns(), stale=e.stale, reboot=e.reboot,
-                       prune=e.prune, lock_timeout_s=0.0)  # fmt: skip
+                       prune=e.prune, lock_timeout_s=0.0,
+                       osv_fetcher=None)  # fmt: skip
 
     monkeypatch.setattr(_cli_run, "_ctx", ctx)
     runv = ["run", *base, "--keys-dir", str(keys), "--known-hosts", str(kh)]

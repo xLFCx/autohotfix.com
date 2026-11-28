@@ -23,6 +23,7 @@ from pathlib import Path
 
 from autohotfix._cli_args import add_key_args
 from autohotfix.config.model import Host
+from autohotfix.cve import osv
 from autohotfix.engine.run import RunCtx, RunReport, exit_code, run_once
 from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
 from autohotfix.target.runner import Runner, SshRunner
@@ -69,6 +70,7 @@ def _ctx(a: argparse.Namespace) -> RunCtx:
         known_hosts=a.known_hosts,
         make_runner=_make_runner,
         fetchers=_make_fetchers(),
+        osv_fetcher=UrllibFetcher(max_bytes=osv.MAX_BYTES),
         now=_now,
         sleep=time.sleep,
         clock=time.monotonic,

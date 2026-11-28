@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from autohotfix.apt.preview import AptPlan
 from autohotfix.config.access import units_for
 from autohotfix.config.model import Config, Host, Tree
+from autohotfix.engine import _run_cve
 from autohotfix.engine._prewrite import DISRUPTIVE
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import payload
@@ -47,6 +48,7 @@ class HostPlan:
     stale: object | None = None  # engine/_run_stale.py StaleSeen: what the plan scan saw
     net: object | None = None  # engine/_run_net.py: the host's net plan, once per pass
     reboot_need: object | None = None  # engine/_run_reboot_plan.py RebootNeed, or None
+    releases: dict[Key, object] = field(default_factory=dict)  # read by _run_cve (0065)
 
 
 def _iso(dt: datetime) -> str:
@@ -96,9 +98,17 @@ def plan_host(
             plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run", why))
             plan.carry_trees.add(tree.path)
             continue
+        tv = _run_cve.scan(ctx.osv, lane, runner, tree)  # decision 0064
+        if isinstance(tv, str):  # 0064 r5: one did_not_run tree row; the updates still plan
+            plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run", tv))
+            tv = {}
         for name in sorted(inv):
+            n, a = len(plan.rows), len(plan.admissible)
             _package(ctx, cfg, host, runner, tree, lane, name, inv[name], blocked, now, plan,
                      probes)  # fmt: skip
+            _run_cve.annotate_package(ctx, cfg, host, tree, lane, plan, name, tv, n, a, now)
+        _run_cve.transitive(ctx, cfg, host, runner, tree, lane, tv, set(inv), now, plan, probes,
+                            _preview, blocked.get(tree.path))  # fmt: skip
     return plan
 
 
@@ -124,6 +134,7 @@ def _package(ctx, cfg, host, runner, tree, lane, name, installed, blocked, now, 
                  f"release lookup failed: {_exc(e)} (decision 0004)"))  # fmt: skip
         plan.carry_keys.add(key)
         return
+    plan.releases[key] = releases
     pick = pick_target(installed, releases, lane.scheme, now, min_age)
     if pick.major is not None:
         why = (
