@@ -248,6 +248,39 @@ def test_direct_unfixed_beside_a_fix_names_both(mk):
     assert f"; fixes {GHSA}; no fixed release for {PYSEC}" in row.why
 
 
+def test_fixes_only_on_rows_that_will_install(mk):
+    """decision 0065 r2: "fixes" is said only by a row that installs (apply_now here); a
+    major row that installs nothing never says it."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "3.0.0": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "3.0.0", CVE))
+    (row,) = _rows(env.run(), "examplelib")
+    assert row.status == "major" and "fixes" not in row.why
+    assert f"3.0.0 would fix {GHSA_LABEL}" in row.why
+
+
+def test_direct_refused_row_says_would_fix(mk):
+    """decision 0065 r2: a refused direct row installs nothing: `<target> would fix <ids>`."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1"))
+    why = "blocked by examplecore 1.0.0's pin (examplelib<2.3.1) (decision 0009)"
+    env.lane.verdicts["examplelib"] = Decision("refuse", why, None, ())
+    (row,) = _rows(env.run(), "examplelib")
+    assert row.status == "refused" and "fixes" not in row.why
+    assert row.why.endswith(f"; 2.3.1 would fix {GHSA}")
+
+
+def test_outside_window_row_says_would_fix(mk):
+    """decision 0065 r2: a row placed outside the window installs nothing this run."""
+    env = mk(_doc([_host("web1", "192.0.2.10", [SVC], window=("02:00", "06:00"))]))
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, tree=SVC)
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1"))
+    (row,) = _rows(env.run(), "examplelib")
+    assert row.status == "outside_window" and "fixes" not in row.why
+    assert f"; 2.3.1 would fix {GHSA}" in row.why and env.changes == []
+
+
 # ---- transitive pip packages (0065 r3) ----
 
 
@@ -333,6 +366,7 @@ def test_transitive_fix_outside_parent_range_is_held(mk):
     rep = env.run()
     (row,) = _rows(rep, "examplecore")
     assert row.status == "refused" and row.why.startswith(why) and row.vulns == (GHSA,)
+    assert "fixes" not in row.why and f"2.3.1 would fix {GHSA}" in row.why
     assert env.changes == []
 
 
@@ -362,6 +396,7 @@ def test_transitive_on_blocked_tree_is_needs_human(mk):
     rep = env.run()
     (row,) = _rows(rep, "examplecore")
     assert row.status == "needs_human" and "ack it first" in row.why
+    assert "fixes" not in row.why and f"; 2.3.1 would fix {GHSA}" in row.why
     assert env.lane.previews == [] and env.changes == []
 
 

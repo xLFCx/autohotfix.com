@@ -19,7 +19,15 @@ from dataclasses import replace
 from autohotfix.cve import Vuln
 from autohotfix.cve.affected import fixes, need, smallest_fix
 from autohotfix.cve.osv import Osv, OsvFailed
-from autohotfix.engine._run_cve_text import _ids, _iso, _major, _no_release, _young, labels
+from autohotfix.engine._run_cve_text import (
+    _ids,
+    _iso,
+    _major,
+    _no_release,
+    _young,
+    fix_text,
+    labels,
+)
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.protocol import Installed, InventoryFailed
 
@@ -66,7 +74,8 @@ def _split(lane, name: str, installed: str, vulns) -> tuple[str | None, tuple, t
 
 
 def _suffix(row: RowPlan, vulns, lane, host_id, tree_path, releases, now, min_age) -> str:
-    """What the row's why gains (0065 r2): `; fixes <ids>`, or what stays open."""
+    """What the row's why gains (0065 r2): `; fixes <ids>` (`<target> would fix <ids>` on a
+    row that installs nothing), or what stays open."""
     name, inst, scheme = row.name, row.installed, lane.scheme
     try:
         scheme.parse(inst)
@@ -78,7 +87,7 @@ def _suffix(row: RowPlan, vulns, lane, host_id, tree_path, releases, now, min_ag
         ids, eco = _ids(fixable), lane.osv_ecosystem
         installs = row.target is not None and row.status != "wait"
         if installs and fixes(fixable, eco, name, row.target, scheme):
-            parts.append(f"fixes {ids}")
+            parts.append(fix_text(row.status, row.target, ids))
         elif releases is None:  # the release list could not be read (decision 0004)
             parts.append(f"{ids} fixed in {top}")
         else:
@@ -217,8 +226,9 @@ def _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, pre
     else:
         plan.keys.append(key)
         if blocked is not None:
-            add("needs_human", f"{blocked}; fixes {ids}{tail}", ripe)
+            add("needs_human", f"{blocked}; {ripe} would fix {ids}{tail}", ripe)
             return
         n, a = len(plan.rows), len(plan.admissible)
         preview(ctx, cfg, host, runner, tree, lane, name, installed, ripe, now, plan, probes)
-        _mark(plan, n, a, key, vulns, lambda r: f"; fixes {ids}{tail}")
+        text = lambda r: f"; {fix_text(r.status, r.target or ripe, ids)}{tail}"
+        _mark(plan, n, a, key, vulns, text)
