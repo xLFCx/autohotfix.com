@@ -146,6 +146,7 @@ def test_read_lock_basic():
         lock({"node_modules/a/../b": ent("1.0.0")}),
         lock({"a": ent("1.0.0")}),
         lock({"node_modules/a": ent("1.0.0", 5)}),
+        lock({"node_modules/a": ent("1.0.0", name=5)}),
     ],
 )
 def test_read_lock_errors(text):
@@ -225,3 +226,11 @@ def test_lock_refusal_origin_change_is_refused():
     )
     same = read_lock(lock({"node_modules/a": ent("1.0.0", REG + "a.tgz")}))
     assert lock_refusal(same, moved) is None
+
+
+def test_read_lock_keeps_an_alias_name():
+    """An alias entry's `name` is kept; it does not change how entries compare."""
+    got = read_lock(lock({"node_modules/a-cjs": ent("1.0.0", name="left-pad-example")}))
+    assert got["node_modules/a-cjs"].name == "left-pad-example"
+    assert got["node_modules/a-cjs"] == LockEntry("1.0.0", None, False)
+    assert read_lock(lock({"node_modules/a": ent("1.0.0")}))["node_modules/a"].name is None

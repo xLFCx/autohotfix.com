@@ -119,6 +119,36 @@ def test_npm_installed_all_nested_paths():
     ]
 
 
+def test_npm_installed_all_reports_an_alias_under_its_real_name():
+    """Decision 0064 r1: an alias entry carries the real package in `name`; it is looked up
+    under that name, and `where` stays the lock path. A non-alias entry is unchanged."""
+    pkg = json.dumps({"dependencies": {"left-pad-example-cjs": "npm:left-pad-example@^1"}})
+    lk = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {},
+                "node_modules/left-pad-example-cjs": {
+                    "name": "left-pad-example",
+                    "version": "1.0.0",
+                },
+                "node_modules/examplecore": {"version": "2.0.0"},
+            },
+        }
+    ).encode()
+    assert all_installed(lk, pkg.encode()) == [
+        ("examplecore", "2.0.0", "node_modules/examplecore", False),
+        ("left-pad-example", "1.0.0", "node_modules/left-pad-example-cjs", True),
+    ]
+
+
+def test_npm_installed_all_invalid_alias_name_fails():
+    """Decision 0021: an alias `name` that does not normalise is InventoryFailed."""
+    lk = lock({"node_modules/b": {"name": "../evil", "version": "1.0.0"}})
+    with pytest.raises(InventoryFailed):
+        all_installed(lk)
+
+
 def test_npm_skips_root_and_links():
     """Decision 0064 r1: the root and `link: true` entries are not installed packages;
     an entry with no version is skipped."""

@@ -86,6 +86,7 @@ def direct_installed(runner: Runner, tree: Tree) -> dict[str, str]:
 def installed_all(runner: Runner, tree: Tree) -> tuple[Installed, ...]:
     """Every lock entry that is an installed package (decision 0064 rule 1). Links and
     entries without a version are skipped; a name that does not normalise is InventoryFailed.
+    An alias is reported under the entry's `name` (the real package), `where` its lock path.
     `direct` = a top-level path whose name package.json lists."""
     names, entries = _read(runner, tree)
     out: list[Installed] = []
@@ -94,10 +95,11 @@ def installed_all(runner: Runner, tree: Tree) -> tuple[Installed, ...]:
             continue
         raw = package_name(path)
         try:
-            name = npm_normalize(raw)
+            pname = npm_normalize(raw)
+            name = pname if entry.name is None else npm_normalize(entry.name)
         except ValueError:
-            raise InventoryFailed(f"lock path {path!r}: invalid package name {raw!r}") from None
-        out.append(
-            Installed(name, entry.version, path, path == f"node_modules/{raw}" and name in names)
-        )
+            bad = raw if entry.name is None else entry.name
+            raise InventoryFailed(f"lock path {path!r}: invalid package name {bad!r}") from None
+        direct = path == f"node_modules/{raw}" and pname in names
+        out.append(Installed(name, entry.version, path, direct))
     return tuple(sorted(out, key=lambda i: (i.name, i.where)))
