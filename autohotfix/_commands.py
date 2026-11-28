@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 WHO = "--by <who> --reason <why>"
+EXPLAIN = "autohotfix explain --config-dir <config-dir> --state <state>"
 
 
 def needs_human_ack(host: str, tag: str) -> str:

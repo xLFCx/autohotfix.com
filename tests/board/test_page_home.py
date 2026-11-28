@@ -136,3 +136,43 @@ def test_home_no_address(tmp_path):
     env = make(tmp_path)
     _summary(env, [_row("web1", "examplelib", "wait", "w")])
     assert "192.0.2" not in _home(env)
+
+
+def _cannot_tell(env, tmp_path, path):
+    r = app_client(env, tmp_path).call("GET", path)
+    assert r["status"] == 503 and "cannot tell" in r["body"] and "<table" not in r["body"]
+    assert "None" not in r["body"]
+
+
+@pytest.mark.parametrize("payload", [{"rows": []}, {"outcome": "passed", "rows": []}])
+def test_home_run_summary_without_outcome_or_reason_cannot_tell(tmp_path, payload):
+    """decision 0068 r6: a run_summary with no outcome or no reason is 503, not 'None: None'."""
+    env = make(tmp_path)
+    env.append("run_summary", None, payload | {"changes": []})
+    _cannot_tell(env, tmp_path, "/")
+
+
+@pytest.mark.parametrize("bad", [5, "CVE-2099-0001"])
+def test_bad_vulns_cannot_tell_on_home_and_host(tmp_path, bad):
+    """decision 0068 r6: vulns that is not a list of strings is 503 on / and /hosts/web1."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "refused", "w") | {"vulns": bad}])
+    c = app_client(env, tmp_path)
+    for path in ("/", "/hosts/web1"):
+        r = c.call("GET", path)
+        assert r["status"] == 503 and "cannot tell" in r["body"] and "<table" not in r["body"]
+
+
+def test_needs_you_rows_show_closing_command(tmp_path):
+    """decision 0068 r2: a needs_human row with a change tag shows the ack command; the other
+    Needs-you statuses point at explain."""
+    env = make(tmp_path)
+    row = _row("web1", "examplelib", "needs_human", "change t9 rolled_back")
+    _summary(env, [row, _row("web2", "examplecore", "refused", "why-r")])
+    env.append("run_summary", None, {"outcome": "passed", "reason": "ok", "rows": [row,
+        _row("web2", "examplecore", "refused", "why-r")],
+        "changes": [{"host": "web1", "tag": "t9", "outcome": "rolled_back",
+                     "all_checks_ran": True}]})  # fmt: skip
+    body = _home(env).replace("&lt;", "<").replace("&gt;", ">")
+    assert _commands.needs_human_ack("web1", "t9") in body
+    assert "see `autohotfix explain" in body.replace("&#x27;", "'")

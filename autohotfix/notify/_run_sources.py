@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from autohotfix._commands import EXPLAIN
 from autohotfix.engine._run_cve import OSV_WHY
 from autohotfix.engine.run import SUMMARY
 from autohotfix.notify import Alert, build
@@ -31,7 +32,7 @@ from autohotfix.state.store import LedgerRow, Store
 NO_RUN_AFTER = timedelta(hours=3)
 BAD = frozenset({"did_not_run", "lock_busy"})
 _BIRTH = ("config_bootstrap", STATE_INIT)  # the kinds `state.check` accepts as ours
-_EXPLAIN = "autohotfix explain --config-dir <config-dir> --state <state>"
+_EXPLAIN = EXPLAIN
 
 
 def row_at(row: LedgerRow) -> datetime:

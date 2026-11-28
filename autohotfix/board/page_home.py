@@ -13,6 +13,14 @@ from autohotfix.views import pages
 ROW_HEAD = ["host", "package", "status", "why", "when", "vulnerabilities"]
 
 
+def check_rows(rows: list[dict]) -> None:
+    """Inside the guarded read: vulns must be a list of str (summary_rows does not check)."""
+    for r in rows:
+        v = r.get("vulns")
+        if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            raise TypeError("a summary row's vulns is not a list of strings")
+
+
 def row_cells(r: dict) -> list[object]:
     vulns = ", ".join(r["vulns"]) if r.get("vulns") else ""
     return [r["host"], r["name"], r["status"], r["why"], r.get("when") or "", vulns]
@@ -20,6 +28,19 @@ def row_cells(r: dict) -> list[object]:
 
 def rows_table(rows: list[dict]) -> str:
     return html.table(ROW_HEAD, [row_cells(r) for r in rows]) if rows else "<p>none</p>"
+
+
+def close_with(r: dict) -> str:
+    tag = (r.get("change") or {}).get("tag")
+    if r["status"] == "needs_human" and isinstance(tag, str) and tag:
+        return _commands.needs_human_ack(r["host"], tag)
+    return f"see `{_commands.EXPLAIN} --host {r['host']}`"
+
+
+def needs_you_table(rows: list[dict]) -> str:
+    if not rows:
+        return "<p>none</p>"
+    return html.table([*ROW_HEAD, "close with"], [[*row_cells(r), close_with(r)] for r in rows])
 
 
 def _cmd(text: str) -> str:
@@ -86,12 +107,21 @@ def _last_run(last: dict | None) -> str:
     return f"<p{cls}>last run {esc(shown)}</p>"
 
 
+def _load(cfg, store, now) -> dict:
+    data = pages.home(cfg, store, now)
+    check_rows(data["needs_you"] + data["automatic"])
+    last = data["last_run"]
+    if last is not None and not all(isinstance(last[k], str) for k in ("outcome", "reason")):
+        raise TypeError("the last run summary has no outcome or reason")
+    return data
+
+
 def render(ctx, store, cfg, params) -> tuple[int, str]:
-    data = read(lambda: pages.home(cfg, store, ctx.clock()))
+    data = read(lambda: _load(cfg, store, ctx.clock()))
     body = (
         _last_run(data["last_run"])
         + "<h2>Needs you</h2>"
-        + rows_table(data["needs_you"])
+        + needs_you_table(data["needs_you"])
         + _needs_human(data["needs_human"])
         + "<h2>Automatic</h2>"
         + rows_table(data["automatic"])

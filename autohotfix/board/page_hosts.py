@@ -9,7 +9,7 @@ from autohotfix import _commands
 from autohotfix.board import html
 from autohotfix.board._guard import read
 from autohotfix.board.html import esc
-from autohotfix.board.page_home import rows_table
+from autohotfix.board.page_home import check_rows, rows_table
 from autohotfix.views import pages
 
 
@@ -40,10 +40,16 @@ def render_list(ctx, store, cfg, params) -> tuple[int, str]:
     return 200, html.page("Hosts", body, params["csrf"])
 
 
+def _checked(cfg, store, now, host) -> list[dict]:
+    rows = pages.host_rows(cfg, store, now, host)
+    check_rows(rows)
+    return rows
+
+
 def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     host = params["id"]
     try:
-        rows = read(lambda: pages.host_rows(cfg, store, ctx.clock(), host))
+        rows = read(lambda: _checked(cfg, store, ctx.clock(), host))
     except KeyError:
         return 404, html.page("Not found", "<p>No such host.</p>", params["csrf"])
     body = f"<h2>Rows of the newest run</h2>{rows_table(rows)}"

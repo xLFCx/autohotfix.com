@@ -30,7 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from autohotfix._commands import breaker_resume, hold_release, kill_clear, needs_human_ack
+from autohotfix._commands import EXPLAIN, breaker_resume, hold_release, kill_clear, needs_human_ack
 from autohotfix.config.model import Config
 from autohotfix.notify import BODY_MAX, TITLE_MAX, Alert, build
 from autohotfix.notify._run_sources import NO_RUN_AFTER, did_not_run, no_run, row_at
@@ -53,7 +53,7 @@ __all__ = [
 ]
 
 OBSERVE_AFTER = timedelta(minutes=30)
-_EXPLAIN = "autohotfix explain --config-dir <config-dir> --state <state>"
+_EXPLAIN = EXPLAIN
 
 
 def needs_human(store: Store) -> dict[str, Alert]:
