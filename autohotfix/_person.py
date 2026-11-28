@@ -26,14 +26,17 @@ _HOST_KEYS = ("approved", "low_risk_during_watch", "hypervisor", "windows", "reb
 # the config's unit-name shape, without its anchors; a unit name never starts with '-'
 _UNIT = "(?!-)" + _UNIT_RE.pattern.removeprefix("^").removesuffix("$")
 _UNIT_KEYS = ("precheck", "pickup", "health")  # 0060 r2 as amended in the plan 9 final review
+_APT_KEYS = ("enabled", "exclude", "origins_off")  # 0060 r2 as amended in plan 10
 ALLOWED: tuple[re.Pattern, ...] = (
     re.compile(rf"\Ahosts\[{_ID}\]\.(?:{'|'.join(_HOST_KEYS)})\Z"),
     re.compile(rf"\Ahosts\[{_ID}\]\.units\[{_UNIT}\]\.(?:{'|'.join(_UNIT_KEYS)})\Z"),
+    re.compile(rf"\Ahosts\[{_ID}\]\.apt\.(?:{'|'.join(_APT_KEYS)})\Z"),
     re.compile(rf"\Ahypervisors\[{_ID}\]\Z"),
 )
 SECRET_KEYS = frozenset({"token", "secret", "password", "private_key"})
 _LIMIT = ("hosts[<id>].{" + ",".join(_HOST_KEYS) + "}, hosts[<id>].units[<name>].{"
-          + ",".join(_UNIT_KEYS) + "} or hypervisors[<id>]")  # fmt: skip
+          + ",".join(_UNIT_KEYS) + "}, hosts[<id>].apt.{" + ",".join(_APT_KEYS)
+          + "} or hypervisors[<id>]")  # fmt: skip
 
 
 def allowed(path: str) -> bool:
@@ -59,6 +62,19 @@ def secret_key(value: Any) -> str | None:
             if (hit := secret_key(v)) is not None:
                 return hit
     return None
+
+
+def refusal(path: str, value: Any) -> str:
+    """'' when a stored `person` proposal still meets r2 (path) and r3 (secret keys), else the
+    one-line rule it breaks (decision 0060 r6: `approve` re-checks before writing)."""
+    try:
+        if not allowed(path):
+            return f"{path!r} is not a path a person adds (allowed: {_LIMIT})"
+        if (key := secret_key(value)) is not None:
+            return f"the value has a key named {key!r}: secrets are never put in a proposal"
+    except RecursionError:
+        return "the value nests too deep"
+    return ""
 
 
 def check(cfg_doc: dict, path: str, value: Any) -> str:

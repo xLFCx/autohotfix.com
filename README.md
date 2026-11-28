@@ -120,7 +120,8 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
 **Values only a person chooses: `proposals add`.** Some things are never proposed by the
 appliance: approving a host (`hosts[<id>].approved: true`, without which nothing is patched),
 a hypervisor connection, a host's `hypervisor`, `windows`, `reboot`, `reboot_group` and
-`low_risk_during_watch`, and a unit's `precheck`, `pickup` and `health`. Add each as a
+`low_risk_during_watch`, a host's `apt.enabled`, `apt.exclude` and `apt.origins_off`, and a
+unit's `precheck`, `pickup` and `health`. Add each as a
 `person` proposal, then approve it like any other:
 
 ```sh
@@ -131,8 +132,14 @@ autohotfix proposals add --state S --config-dir C --by alice \
   --value '"/srv/exampleapp/venv/bin/python -I -c \"import exampleapp\""'
 autohotfix proposals add --state S --config-dir C --by alice \
   --path 'hosts[h_1a2b3c4d].approved' --value true
-autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 7 8 9
+autohotfix proposals add --state S --config-dir C --by alice \
+  --path 'hosts[h_1a2b3c4d].apt.exclude' --value '["examplepkg*"]' --reason "held back"
+autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 7 8 9 10
 ```
+
+`proposals approve` re-checks every `person` proposal against the allowed paths and the
+no-secret rule before it writes (decision 0060): a failing one is refused with exit 2, naming the
+proposal and the rule, and stays open.
 
 - **Before sign-off, give every unit a precheck.** Inventory proposes units without one, and a
   restart or drain pickup with no precheck is refused (decision 0016), so after sign-off every
@@ -283,7 +290,8 @@ wait for a person. apt plans at most every 3 hours per host (index refresh, simu
 apply), and also once each time a deploy window opens, so a short window still gets a
 plan; the check for services running deleted libraries runs every hour.
 
-Per host, the `apt` block:
+Per host, the `apt` block (set it with `proposals add --path 'hosts[<id>].apt.exclude'`, or
+`.apt.enabled` / `.apt.origins_off`, then approve):
 
 ```json
 "apt": {"enabled": true, "exclude": ["examplepkg*"], "origins_off": ["examplevendor"]}

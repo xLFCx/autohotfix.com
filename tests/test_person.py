@@ -28,6 +28,9 @@ def cfg(**top):
         ("hosts[web1].low_risk_during_watch", False),
         ("hosts[web1].windows", {"tz": "UTC", "deploy": [["01:00", "05:00"]]}),
         ("hosts[web1].reboot", "allowed"),
+        ("hosts[web1].apt.enabled", False),
+        ("hosts[web1].apt.exclude", ["nginx*"]),
+        ("hosts[web1].apt.origins_off", ["examplevendor"]),
         ("hosts[web1].reboot_group", "g1"),
         ("hypervisors[lab]", CONN),
     ],
@@ -88,3 +91,11 @@ def test_check_does_not_mutate_the_document():
     d = cfg()
     _person.check(d, "hypervisors[lab]", CONN)
     assert d == cfg()
+
+
+def test_refusal_names_rule_for_path_and_secret():
+    """decision 0060 r6: `refusal` is the approve-time re-check: path (r2), then secret (r3)."""
+    assert _person.refusal("hosts[web1].apt.exclude", ["x"]) == ""
+    assert "not a path a person adds" in _person.refusal("hosts[web1].trees", [])
+    why = _person.refusal("hypervisors[lab]", {"a": {"token": "s3cr3t"}})
+    assert "token" in why and "s3cr3t" not in why
