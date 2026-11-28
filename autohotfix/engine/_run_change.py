@@ -44,7 +44,13 @@ from autohotfix.state.needs_human import breaker, record_breaker_trip
 from autohotfix.state.store import Store
 
 # A scheduler run waives nothing (decision 0011): the same shape `lane` records.
-WAIVERS = {"allow_new": False, "allow_major": False, "by": None, "reason": None}
+WAIVERS = {
+    "allow_new": False,
+    "allow_major": False,
+    "waive_age": False,
+    "by": None,
+    "reason": None,
+}
 # Change numbers are unique per process, so two runs in one second never share a tag (M3).
 _SEQ = itertools.count(1)
 

@@ -286,6 +286,19 @@ def test_transitive_young_fix_wait_row(mk):
     assert env.lane.previews == [] and env.changes == []
 
 
+def test_run_never_waives_age(mk):
+    """decisions 0066, 0011: `run` passes no waiver, so the young transitive fix of Task 8
+    stays a wait row, with no preview and no change; only the hand command waives."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": YOUNG}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert row.status == "wait" and row.target == "2.3.1"
+    assert env.lane.previews == [] and env.changes == []
+
+
 def test_transitive_major_only_fix_is_major_row(mk):
     """decision 0065 r3, decision 0007: a fix only in a major is a major row, never applied."""
     env = mk()
