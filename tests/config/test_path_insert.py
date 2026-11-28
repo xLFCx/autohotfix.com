@@ -40,3 +40,35 @@ def test_final_selector_only_on_hosts():
     d = {"hosts": [{"id": "h_1a2b3c4d", "units": [{"name": "x"}]}]}
     with pytest.raises(_path.PathError):
         _path.apply(d, "hosts[h_1a2b3c4d].units[x]", {"name": "x"})
+
+
+CONN = {"id": "lab", "kind": "proxmox", "url": "https://pve1.example:8006",
+        "token_id": "autohotfix@pve!nets", "tls_fingerprint": "ab" * 32}  # fmt: skip
+
+
+def test_insert_whole_hypervisor_connection():
+    """decision 0060 r2: `hypervisors[<id>]` inserts the whole connection."""
+    d = doc()
+    assert _path.apply(d, "hypervisors[lab]", CONN) is None
+    assert d["hypervisors"] == [CONN]
+
+
+def test_replace_hypervisor_connection_by_id():
+    """decision 0060 r2: `hypervisors[<id>]` replaces the one with that id, in place."""
+    d = doc() | {"hypervisors": [{"id": "other"}, dict(CONN)]}
+    new = CONN | {"url": "https://pve2.example:8006"}
+    assert _path.apply(d, "hypervisors[lab]", new) == CONN
+    assert d["hypervisors"] == [{"id": "other"}, new]
+
+
+def test_hypervisor_value_id_must_equal_selector():
+    d = doc()
+    with pytest.raises(_path.PathError):
+        _path.apply(d, "hypervisors[lab]", CONN | {"id": "x"})
+    assert "hypervisors" not in d
+
+
+def test_bare_hypervisors_still_forbidden():
+    """decision 0060 r2: `hypervisors` stays forbidden without a selector."""
+    with pytest.raises(_path.PathError, match="hypervisors"):
+        _path.apply(doc(), "hypervisors", [CONN])

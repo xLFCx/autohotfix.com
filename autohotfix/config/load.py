@@ -12,7 +12,7 @@ from pathlib import Path
 from autohotfix.config._validate import Failure, build_config, parse_pickup
 from autohotfix.config.model import Config
 
-__all__ = ["ConfigError", "load_config", "parse_pickup"]
+__all__ = ["ConfigError", "load_config", "parse_pickup", "validate_doc"]
 
 
 class ConfigError(Exception):
@@ -54,6 +54,13 @@ def load_config(path: Path) -> Config:
         data = json.loads(text, object_pairs_hook=_no_dupes)
     except (ValueError, RecursionError) as e:
         raise ConfigError(name, "$", f"not valid JSON: {e}") from e
+    return validate_doc(data, name)
+
+
+def validate_doc(data: object, name: str) -> Config:
+    """The full validation `load_config` runs, on a document already in memory (decision 0060
+    r1: a proposal is checked against the config with its value applied, nothing written).
+    `name` is the file name the ConfigError reports."""
     try:
         return build_config(data)
     except Failure as f:

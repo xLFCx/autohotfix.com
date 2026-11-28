@@ -83,9 +83,9 @@ autohotfix pair --state S --config-dir C --by alice
    ports by the unit's main process), `web` and `os`. With a hypervisor connection configured,
    it also proposes `hypervisor` for the one guest that shares a MAC address with the host,
    with `pre_risky: "snapshot"`, but only when every disk of that guest can take a snapshot.
-   When none can, nothing is proposed for it and a note says why: you add the block by hand,
-   with a backup storage or `pre_risky: "none"`. Connections are not proposed either: add the
-   `hypervisors` entry yourself, in a new config version (below). Anything it could not read
+   When none can, nothing is proposed for it and a note says why: add the block yourself
+   with `proposals add` (below), with a backup storage or `pre_risky: "none"`. Connections are
+   not proposed either: add the `hypervisors[<id>]` entry with `proposals add`. Anything it could not read
    is a note, never a guess. `--key F` (one key for every host) works in place of `--keys-dir`.
 4. **Proposals** are approved or rejected by a person:
 
@@ -104,38 +104,49 @@ autohotfix pair --state S --config-dir C --by alice
      review again);
    - 4 when writing failed part-way (the new version file may exist: check the config dir and
      `proposals list` before retrying);
-   - 5 when an inventory proposal was made against an older config version: run `inventory`
-     again and approve its new proposals. Any config version written after an inventory run,
-     by hand or by an approval, makes that run's open proposals stale.
+   - 5 when an inventory or `proposals add` proposal was made against an older config
+     version: run `inventory` again (or add it again) and approve the new proposals. Any
+     config version written after an inventory run, by hand or by an approval, makes that
+     run's open proposals stale.
 
    Rejecting an imported host's `hosts[<id>]` proposal does not remove its key: `reject` prints
    the steps (the `authorized_keys` line commented `autohotfix-<id>`, the key files in `K`, the
    host's line in the known_hosts file).
 
-**Writing the next config version by hand.** Two things are never proposed: a hypervisor
-connection (`hypervisors`) and approving a host (`hosts[<id>].approved: true`, without which
-nothing is patched). Write them in a new version; never edit an existing one:
+**Values only a person chooses: `proposals add`.** Some things are never proposed by the
+appliance: approving a host (`hosts[<id>].approved: true`, without which nothing is patched),
+a hypervisor connection, and a host's `hypervisor`, `windows`, `reboot`, `reboot_group` and
+`low_risk_during_watch`. Add each as a `person` proposal, then approve it like any other:
 
-1. Find the current version N: the highest `C/v<N>.json` (`approve` prints it).
-2. Copy it without replacing anything, readable only by you (every command refuses a config
-   file that group or others can read):
+```sh
+autohotfix proposals add --state S --config-dir C --by alice \
+  --path 'hypervisors[lab]' --value-file lab.json --reason "the lab cluster"
+autohotfix proposals add --state S --config-dir C --by alice \
+  --path 'hosts[h_1a2b3c4d].approved' --value true
+autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 7 8
+```
 
-   ```sh
-   umask 077 && cp -n C/v2.json C/v3.json
-   ```
+- `--value` is JSON (`--value-file F` reads it from a file). Only the paths above are
+  accepted; `hypervisors[<id>]` inserts the whole connection, or replaces the one with that
+  id, and `hypervisors` without an id is refused.
+- The newest config version must load with the value applied, through the same loader every
+  command uses; a value that would not load is refused with the loader's message and nothing
+  is recorded. `add` exits 0 when it recorded the proposal (it prints the `approve` command
+  to run) and 2 on any refusal.
+- A value with a key named `token`, `secret`, `password` or `private_key` (at any depth) is
+  refused. Secrets never go in a proposal: for Proxmox, the connection holds `id`, `kind`,
+  `url`, `token_id` and the certificate's SHA-256 as `tls_fingerprint`, and you still put its
+  token secret by hand in `D/proxmox-<id>.token` (see [`--secrets-dir`](#--secrets-dir)).
+- The proposal records the config version it was checked against: once any other version is
+  written, `approve` refuses it (exit 5), so add it again.
 
-3. In the copy, set `"version"` to N+1 (it must match the file name), `"approved_by"` to who
-   you are and `"approved_at"` to the current UTC time, e.g. `"2026-11-27T10:00:00Z"`.
-4. For Proxmox, add the connection to the top-level `hypervisors` list (`id`, `kind`,
-   `url`, `token_id`, and the certificate's SHA-256 as `tls_fingerprint`), and put its token
-   secret in `D/proxmox-<id>.token` (see [`--secrets-dir`](#--secrets-dir)).
-5. Once you have reviewed the host's proposals, set `"approved": true` on it in `hosts`.
-
+A hand-written version still loads: copy the newest `C/v<N>.json` with `umask 077 && cp -n`,
+set `"version"` to N+1, `"approved_by"` and `"approved_at"`, and edit the copy.
 [`docs/examples/config-next-version.json`](docs/examples/config-next-version.json) is a
 complete example, version 2 after an import: one connection, one approved host (a test loads
 it through the real loader). The newest version always wins and is never skipped: if it does
 not load, every command refuses with the file and the problem, so fix it or move it away.
-Then run `inventory` again, since its earlier proposals are now stale.
+After any new version, run `inventory` again, since its earlier proposals are now stale.
 
 **Lab coverage.** The opt-in lab suite (`tests/lab/test_onboard_lab.py`) runs on a real
 Proxmox node:

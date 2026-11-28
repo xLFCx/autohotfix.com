@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`autohotfix proposals list|approve|reject`: decide the open config proposals (spec §12.6).
+"""`autohotfix proposals list|add|approve|reject`: decide the open config proposals (spec §12.6).
+
+`add` records a value only a person chooses (decision 0060, `_cli_proposals_add`).
 
 `list` prints one line per open proposal: id, source, host, path and the value as JSON, cut
 at 200 characters with "…" (`--json` gives everything). `reject` of an imported host's
@@ -9,8 +11,8 @@ at 200 characters with "…" (`--json` gives everything). `reject` of an importe
 Exit 0 on success, 2 on a refusal (unknown id, not open, bad state), 3 when ``--base-version``
 is not the current config version (the message names the current one),
 4 when approve hit an OSError (the new version file may already exist), 5 when an
-``inventory`` proposal was made against an older config version (re-run inventory; nothing
-was approved).
+``inventory``, ``observe`` or ``person`` proposal was made against an older config version
+(make it again; nothing was approved).
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import json
 import sys
 from pathlib import Path
 
+from autohotfix import _cli_proposals_add
 from autohotfix._text import safe
 from autohotfix.approve import StaleProposal, VersionConflict, approve
 from autohotfix.config.load import ConfigError
@@ -37,6 +40,7 @@ def add_parsers(sub, parser_class) -> None:
     ls.add_argument("--state", required=True, type=Path)
     ls.add_argument("--host", default=None)
     ls.add_argument("--json", action="store_true")
+    _cli_proposals_add.add_parser(ps)
     ap = ps.add_parser("approve")
     ap.add_argument("--state", required=True, type=Path)
     ap.add_argument("--config-dir", required=True, type=Path)
@@ -124,6 +128,8 @@ def run(a: argparse.Namespace) -> int:
     except Exception as e:  # noqa: BLE001
         return _fail(f"{type(e).__name__}: {e}")
     try:
+        if a.action == "add":
+            return _cli_proposals_add.add(store, a, _fail)
         return {"list": _list, "approve": _approve, "reject": _reject}[a.action](store, a)
     finally:
         store.close()

@@ -37,26 +37,33 @@ class VersionConflict(Exception):
         super().__init__(f"config is at version {current}; re-read and retry")
 
 
+# sources whose proposals record `evidence.base_version` and are refused when stale
+# (decisions 0054 r7, 0056, 0060 r4)
+BASED = frozenset({"inventory", "observe", "person"})
+_REDO = {"inventory": "re-run inventory", "observe": "re-run observe propose",
+         "person": "add it again with proposals add"}  # fmt: skip
+
+
 class StaleProposal(Exception):
-    """An inventory proposal merged against an older config version (final review I3):
+    """A proposal from a BASED source made against an older config version (final review I3):
     approving it could undo an operator's edit made since."""
 
-    def __init__(self, pid: int, base: object, current: int) -> None:
+    def __init__(self, pid: int, base: object, current: int, source: str = "inventory") -> None:
         self.pid, self.base, self.current = pid, base, current
         super().__init__(
             f"proposal {pid} was made against config version {base}, config is at "
-            f"{current}: re-run inventory"
+            f"{current}: {_REDO.get(source, 're-run inventory')}"
         )
 
 
 def _check_base(props: list, current: int) -> None:
-    """Every `inventory` proposal must have been merged against the current version."""
+    """Every proposal from a BASED source must have been made against the current version."""
     for p in props:
-        if p.source != "inventory":
+        if p.source not in BASED:
             continue
         base = p.evidence.get("base_version") if isinstance(p.evidence, dict) else None
         if base != current or isinstance(base, bool):
-            raise StaleProposal(p.id, base, current)
+            raise StaleProposal(p.id, base, current, p.source)
 
 
 def _report_corrupt(store: Store, bad: list) -> None:
@@ -129,9 +136,9 @@ def approve(
     LookupError for an unknown proposal id, ValueError for a bad proposal set (empty,
     duplicate ids, a proposal that is not open, two proposals on one path), ConfigError when
     `cfg_dir` does not exist, a path cannot be applied, or the result does not validate (nothing is
-    written, proposals stay open). StaleProposal when an `inventory` proposal's
-    `evidence.base_version` is not the current version (nothing is written, proposals stay
-    open: re-run inventory).
+    written, proposals stay open). StaleProposal when a proposal from a BASED source
+    (inventory, observe, person) has an `evidence.base_version` that is not the current
+    version (nothing is written, proposals stay open: make it again).
 
     The proposals are CLAIMED in a DB write transaction (Store.claim_proposals) that re-checks
     they are all open before the file link and marks them approved, with the

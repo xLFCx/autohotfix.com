@@ -13,6 +13,7 @@ SELECTOR_FIELDS = {
     "vhosts": "name",
     "trees": "path",
     "web": "server",
+    "hypervisors": "id",
 }
 FORBIDDEN_TOP = frozenset({"version", "approved_by", "approved_at", "schema", "hypervisors"})
 
@@ -58,7 +59,9 @@ def parse(path: str) -> list[tuple[str, str | None]]:
 def apply(doc: dict, path: str, value: Any) -> Any:
     """Set `value` at `path` inside `doc` (mutating); return the old value (None if absent)."""
     segs = parse(path)
-    if len(segs) == 1 and segs[0][0] in FORBIDDEN_TOP:
+    if len(segs) == 1 and segs[0][0] in FORBIDDEN_TOP and segs[0][1] is None:
+        if segs[0][0] == "hypervisors":  # decision 0060 r2: one connection at a time
+            raise PathError("'hypervisors' is never set whole: use hypervisors[<id>]")
         raise PathError(f"'{segs[0][0]}' is set by approval, not by a proposal")
     cur: Any = doc
     for name, key in segs[:-1]:
@@ -81,26 +84,31 @@ def apply(doc: dict, path: str, value: Any) -> Any:
         raise PathError("parent of the final key is not an object")
     name, key = segs[-1]
     if key is not None:
-        if len(segs) == 1 and name == "hosts":
-            return _put_host(cur, key, value)
+        if len(segs) == 1 and name in _WHOLE:
+            return _put_whole(cur, name, key, value)
         raise PathError("the final segment must be a plain key, not a selector")
     old = cur.get(name)
     cur[name] = value
     return old
 
 
-def _put_host(doc: dict, host_id: str, value: Any) -> Any:
-    """Insert a whole host, or replace the one with this id in place; return the old element."""
-    if not isinstance(value, dict) or value.get("id") != host_id:
-        raise PathError(f"a whole host must be an object whose id is '{host_id}'")
-    hosts = doc.get("hosts")
-    if hosts is None:
-        hosts = doc["hosts"] = []
-    if not isinstance(hosts, list):
-        raise PathError("'hosts' is not a list")
-    for i, e in enumerate(hosts):
-        if isinstance(e, dict) and e.get("id") == host_id:
-            hosts[i] = value
+_WHOLE = ("hosts", "hypervisors")  # a final `name[<id>]` inserts or replaces a whole element
+
+
+def _put_whole(doc: dict, name: str, eid: str, value: Any) -> Any:
+    """Insert a whole host or hypervisor connection, or replace the one with this id in
+    place; return the old element (decisions 0053 r7, 0060 r2)."""
+    what = "host" if name == "hosts" else "hypervisor connection"
+    if not isinstance(value, dict) or value.get("id") != eid:
+        raise PathError(f"a whole {what} must be an object whose id is '{eid}'")
+    items = doc.get(name)
+    if items is None:
+        items = doc[name] = []
+    if not isinstance(items, list):
+        raise PathError(f"'{name}' is not a list")
+    for i, e in enumerate(items):
+        if isinstance(e, dict) and e.get("id") == eid:
+            items[i] = value
             return e
-    hosts.append(value)
+    items.append(value)
     return None
