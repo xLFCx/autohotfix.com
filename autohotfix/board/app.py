@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The board WSGI app: routing, login, CSRF, headers, cannot-tell pages (decisions 0067, 0068 r6).
+
+Route handlers (Tasks 7-8) register in ``ROUTES`` as ``handler(ctx, store, cfg, params) ->
+(status, full_html)``. ``params`` holds the validated path parameters plus ``"csrf"``, the
+session's token for ``html.page``. A handler that cannot read its source raises ``CannotTell``.
+"""
+
+from __future__ import annotations
+
+import hmac
+import re
+import sqlite3
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from importlib import resources
+from pathlib import Path
+from urllib.parse import parse_qs
+
+from autohotfix._ids import HOST_ID_RE
+from autohotfix._secret import SecretProblem
+from autohotfix.board import html
+from autohotfix.board.auth import Sessions, check_password, read_password
+from autohotfix.config.load import ConfigError
+from autohotfix.config.write import load_live
+from autohotfix.state.check import check_state
+from autohotfix.state.readonly import StateTooOld, open_read_only
+
+SESSION_COOKIE = "ahf_session"
+LOGIN_COOKIE = "ahf_login"
+COOKIE_FLAGS = "HttpOnly; Secure; SameSite=Strict; Path=/"
+MAX_BODY = 4096
+CSP = (
+    "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
+    "frame-ancestors 'none'; base-uri 'none'"
+)
+HEADERS = [
+    ("Content-Security-Policy", CSP),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("Cache-Control", "no-store"),
+]
+_PARAMS = {"id": HOST_ID_RE, "n": re.compile(r"\A[0-9]{1,12}\Z")}
+_REASONS = {
+    200: "OK",
+    303: "See Other",
+    403: "Forbidden",
+    404: "Not Found",
+    405: "Method Not Allowed",
+}
+_REASONS |= {413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error"}
+_REASONS |= {503: "Service Unavailable"}
+READ_ERRORS = (ConfigError, StateTooOld, sqlite3.Error, OSError, SecretProblem)
+
+ROUTES: dict[str, Callable] = {}
+
+
+class CannotTell(Exception):
+    """A source a page needs cannot be read: HTTP 503 'cannot tell', never an empty page."""
+
+
+@dataclass
+class BoardCtx:
+    config_dir: Path
+    state: Path
+    secrets_dir: Path
+    clock: Callable[[], datetime]
+    sessions: Sessions
+
+
+def _match(path: str) -> dict[str, str] | None:
+    """The validated path parameters of the first ROUTES key matching ``path``, else None."""
+    segs = path.split("/")
+    for pattern in ROUTES:
+        want = pattern.split("/")
+        if len(want) != len(segs):
+            continue
+        params: dict[str, str] = {}
+        for w, s in zip(want, segs, strict=True):
+            if w.startswith("<") and w.endswith(">"):
+                rx = _PARAMS.get(w[1:-1])
+                if rx is None or not rx.match(s):
+                    break
+                params[w[1:-1]] = s
+            elif w != s:
+                break
+        else:
+            params["_pattern"] = pattern
+            return params
+    return None
+
+
+def _cookies(environ: dict) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in environ.get("HTTP_COOKIE", "").split(";"):
+        k, sep, v = part.strip().partition("=")
+        if sep:
+            out.setdefault(k, v)
+    return out
+
+
+def _form(environ: dict) -> dict[str, str] | None:
+    try:
+        n = int(environ.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        return None
+    if n < 0 or n > MAX_BODY:
+        return None
+    raw = environ["wsgi.input"].read(n).decode("utf-8", "replace")
+    return {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+
+
+def _origin_ok(environ: dict) -> bool:
+    origin = environ.get("HTTP_ORIGIN")
+    if origin is None:
+        return True
+    own = f"{environ.get('wsgi.url_scheme', 'http')}://{environ.get('HTTP_HOST', '')}"
+    return hmac.compare_digest(origin, own)
+
+
+def _same(a: str | None, b: str | None) -> bool:
+    return bool(a) and bool(b) and hmac.compare_digest(a.encode(), b.encode())
+
+
+class _Resp:
+    def __init__(self, status: int, body: str | bytes, ctype: str = "text/html; charset=utf-8"):
+        self.status, self.ctype = status, ctype
+        self.body = body.encode("utf-8") if isinstance(body, str) else body
+        self.extra: list[tuple[str, str]] = []
+
+
+def _redirect(to: str, *cookies: str) -> _Resp:
+    r = _Resp(303, b"")
+    r.extra = [("Location", to), *[("Set-Cookie", c) for c in cookies]]
+    return r
+
+
+def _static() -> _Resp:
+    css = resources.files("autohotfix.board").joinpath("static/board.css").read_bytes()
+    return _Resp(200, css, "text/css; charset=utf-8")
+
+
+def _login_page(ctx: BoardCtx, error: str = "", status: int = 200) -> _Resp:
+    token = ctx.sessions.login_token()
+    r = _Resp(status, html.login_form(token, error))
+    r.extra = [("Set-Cookie", f"{LOGIN_COOKIE}={token}; {COOKIE_FLAGS}")]
+    return r
+
+
+def _post_login(ctx: BoardCtx, environ: dict, stored: str) -> _Resp:
+    form = _form(environ)
+    if form is None:
+        return _Resp(413, html.cannot_tell("request body too large"))
+    if ctx.sessions.locked():  # 0067 r3: before scrypt, and before the one-use token is spent
+        return _Resp(429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None))
+    token = form.get("csrf")
+    if not _same(token, _cookies(environ).get(LOGIN_COOKIE)) or not ctx.sessions.check_login_token(
+        token
+    ):
+        return _Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
+    session = ctx.sessions.login(check_password(form.get("password", ""), stored))
+    if session is None:
+        if ctx.sessions.locked():
+            return _Resp(429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None))
+        return _login_page(ctx, "wrong password")
+    return _redirect("/", f"{SESSION_COOKIE}={session}; {COOKIE_FLAGS}")
+
+
+def _read_and_route(ctx: BoardCtx, params: dict, csrf: str) -> _Resp:
+    if bad := check_state(ctx.state, ctx.config_dir, read_only=True):
+        raise CannotTell(bad)
+    pattern = params.pop("_pattern")
+    _, cfg = load_live(ctx.config_dir)
+    store = open_read_only(ctx.state)
+    try:
+        status, body = ROUTES[pattern](ctx, store, cfg, {**params, "csrf": csrf})
+    finally:
+        store.close()
+    return _Resp(status, body)
+
+
+def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
+    try:
+        stored = read_password(ctx.secrets_dir)
+    except SecretProblem as e:  # 0044 rejected file: cannot tell, never the set-password page
+        return _Resp(503, html.cannot_tell(f"{type(e).__name__}: {e}"))
+    if stored is None:
+        return _Resp(503, html.set_password_page())
+    method, path = environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "")
+    if method == "POST" and not _origin_ok(environ):
+        return _Resp(403, html.page("Forbidden", "<p>Foreign origin.</p>", None))
+    if path == "/static/board.css" and method == "GET":
+        return _static()
+    if path == "/login" and method == "GET":
+        return _login_page(ctx)
+    if path == "/login" and method == "POST":
+        return _post_login(ctx, environ, stored)
+    session = ctx.sessions.get(_cookies(environ).get(SESSION_COOKIE))
+    if session is None:
+        return _redirect("/login")
+    if method == "POST":
+        form = _form(environ)
+        if form is None or not _same(form.get("csrf"), session.csrf):
+            return _Resp(403, html.page("Forbidden", "<p>Bad or missing CSRF token.</p>", None))
+        if path == "/logout":
+            ctx.sessions.logout(session.token)
+            return _redirect("/login", f"{SESSION_COOKIE}=; Max-Age=0; {COOKIE_FLAGS}")
+        return _Resp(405, html.page("Method not allowed", "<p>The board is read-only.</p>", None))
+    params = _match(path) if method == "GET" else None
+    if params is None:
+        return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    return _read_and_route(ctx, params, session.csrf)
+
+
+def make_app(ctx: BoardCtx) -> Callable:
+    def app(environ, start_response):
+        try:
+            resp = _handle(ctx, environ)
+        except CannotTell as e:
+            resp = _Resp(503, html.cannot_tell(str(e)))
+        except READ_ERRORS as e:
+            resp = _Resp(503, html.cannot_tell(f"{type(e).__name__}: {e}"))
+        except Exception as e:  # noqa: BLE001  # no traceback, no message: the type only (0044)
+            sys.stderr.write(f"board: internal error {type(e).__name__}\n")
+            resp = _Resp(500, html.page("Internal error", "<p>internal error</p>", None))
+        headers = [("Content-Type", resp.ctype), ("Content-Length", str(len(resp.body)))]
+        start_response(
+            f"{resp.status} {_REASONS.get(resp.status, 'Error')}", headers + HEADERS + resp.extra
+        )
+        return [resp.body]
+
+    return app
