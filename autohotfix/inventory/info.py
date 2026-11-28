@@ -38,21 +38,36 @@ _CRON_D_MISSING = missing_lines(["/etc/cron.d"])
 NO_CRONTAB = "crontab not installed: no user crontabs"
 
 
-def _timers(runner: Runner) -> tuple[dict | None, str]:
-    res, why = run_ok(runner, TIMERS, "list-timers")
-    if res is None:
-        return None, why
-    out: list[dict] = []
+def _timer_rows(text: str) -> tuple[list[tuple[str, str]], int]:
+    """(timer, activated-unit-or-"(other)") rows of ``list-timers`` output, and the other lines."""
+    rows: list[tuple[str, str]] = []
     other = 0
-    for line in res.stdout.decode("utf-8", "replace").splitlines():
+    for line in text.splitlines():
         cols = line.split()
         if not cols:
             continue
         if len(cols) >= 2 and _UNIT_RE.fullmatch(cols[-2]) and cols[-2].endswith(".timer"):
-            act = cols[-1] if _UNIT_RE.fullmatch(cols[-1]) else "(other)"
-            out.append({"timer": cols[-2], "activates": act})
+            rows.append((cols[-2], cols[-1] if _UNIT_RE.fullmatch(cols[-1]) else "(other)"))
         else:
             other += 1
+    return rows, other
+
+
+def timer_units(text: str) -> list[str]:
+    """The activated unit names in ``list-timers`` output, first seen first, no repeats."""
+    seen: dict[str, None] = {}
+    for _, act in _timer_rows(text)[0]:
+        if act != "(other)":
+            seen.setdefault(act)
+    return list(seen)
+
+
+def _timers(runner: Runner) -> tuple[dict | None, str]:
+    res, why = run_ok(runner, TIMERS, "list-timers")
+    if res is None:
+        return None, why
+    rows, other = _timer_rows(res.stdout.decode("utf-8", "replace"))
+    out = [{"timer": t, "activates": a} for t, a in rows]
     return {"timers": out, "unreadable_lines": other}, ""
 
 
