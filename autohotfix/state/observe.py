@@ -75,24 +75,45 @@ def start(store: Store, host_id: str, hours: int, now: datetime, by: str) -> Non
         )
 
 
+class _Any:
+    """`expect_last_at` not given: record without the compare-and-set."""
+
+
+ANY = _Any()
+
+
+def _last_at_is(c, host_id: str, expect: datetime | None | _Any) -> bool:
+    if isinstance(expect, _Any):
+        return True
+    r = c.execute("SELECT last_at FROM observe_hosts WHERE host_id = ?", (host_id,)).fetchone()
+    have = None if r is None else r[0]
+    return have == (None if expect is None else _iso(expect))
+
+
 def record(
     store: Store,
     sample: Sample,
     slot: int,
     cursors: dict[str, tuple[int, int]],
     error: str | None = None,
-) -> None:
+    *,
+    expect_last_at: datetime | None | _Any = ANY,
+) -> bool:
     """Fold a sample, replace the cursors, update the host row, apply retention: one transaction.
 
     With an error nothing is folded (did_not_run): only last_error changes.
+    With ``expect_last_at`` (the host's ``last_at`` as the caller read it, None for none), the
+    write is a compare-and-set inside the same transaction: when another pass has recorded the
+    host since, nothing is written and False is returned (no slot or log line folds twice).
     """
     if error is not None:
-        record_error(store, sample.host_id, sample.at, error)
-        return
+        return record_error(store, sample.host_id, sample.at, error, expect_last_at=expect_last_at)
     host, at = sample.host_id, _iso(sample.at)
     hour = _hour_key(sample.at)
     cutoff = _iso(sample.at - RETENTION)
     with store.transaction() as c:
+        if not _last_at_is(c, host, expect_last_at):
+            return False
         row = c.execute(
             "SELECT doc FROM observe_hours WHERE host_id = ? AND hour = ?", (host, hour)
         ).fetchone()
@@ -115,16 +136,30 @@ def record(
             (host, at, DEFAULT_HOURS, slot, at),
         )
         c.execute("DELETE FROM observe_hours WHERE host_id = ? AND hour < ?", (host, cutoff))
+    return True
 
 
-def record_error(store: Store, host_id: str, at: datetime, error: str) -> None:
-    """A did_not_run sample: nothing folded, last_error set (period and last good sample kept)."""
+def record_error(
+    store: Store,
+    host_id: str,
+    at: datetime,
+    error: str,
+    *,
+    expect_last_at: datetime | None | _Any = ANY,
+) -> bool:
+    """A did_not_run sample: nothing folded, last_error set (period and last good sample kept).
+
+    ``expect_last_at``: the same compare-and-set as ``record``.
+    """
     with store.transaction() as c:
+        if not _last_at_is(c, host_id, expect_last_at):
+            return False
         c.execute(
             "INSERT INTO observe_hosts (host_id, last_error) VALUES (?, ?) "
             "ON CONFLICT(host_id) DO UPDATE SET last_error = excluded.last_error",
             (host_id, error),
         )
+    return True
 
 
 def cursors(store: Store, host_id: str) -> dict[str, tuple[int, int]]:

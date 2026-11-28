@@ -69,8 +69,9 @@ def count(
 ) -> tuple[Section, dict[str, tuple[int, int]]]:
     """New lines per access log since ``cursors``, and the cursors to store next.
 
-    On a failed section the returned cursors are ``{}``: the caller must keep the
-    stored cursors, never replace them.
+    On a failed section the returned cursors are ``{}`` and no file's position is known:
+    ``observe.sample`` then clears the stored cursors (Ruling H), so the next good read
+    counts nothing rather than a long interval in one sample.
     """
     stdin = "".join(f"{i} {o} {name}\n" for name, (i, o) in cursors.items())
     try:

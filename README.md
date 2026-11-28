@@ -185,8 +185,9 @@ autohotfix observe status --state S --config-dir C [--host h_1a2b3c4d] [--json]
 
   It exits 0 when every host was sampled or skipped, and 2 when any host did not run. The
   first sample of a host, or one more than 15 minutes after the previous, counts no requests
-  or job starts (there is no interval to count over). Hourly rows older than 35 days are
-  deleted.
+  or job starts (there is no interval to count over); neither does the first good read after
+  an access-log read failed. Two overlapping runs never count a host twice: the later one
+  skips it ("another pass recorded this host"). Hourly rows older than 35 days are deleted.
 - **`start`** begins a host's observation period now, for `--hours` (1–720, default 48). A
   host never started gets a 48 h period from its first sample. Sampling goes on after the
   period ends.

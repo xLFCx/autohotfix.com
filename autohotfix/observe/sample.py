@@ -11,7 +11,12 @@
   interval and ``Sample.at``.
 - With no previous sample, or one more than 15 minutes old, the access-log counts and job
   starts are not counted (no interval to count over) and jobs are not read; the log cursors
-  are still stored. A failed log read keeps the stored cursors.
+  are still stored. A failed log read CLEARS the stored cursors (Ruling H): the next good read
+  sees every file as first-seen and counts nothing, so a long interval's lines never land in
+  one sample or the wrong hour.
+- Every write is a compare-and-set on the ``last_at`` the pass read: when an overlapping pass
+  recorded the host first, this one writes nothing and the host is skipped ("another pass
+  recorded this host"), so no slot or log line folds twice.
 - A host that cannot be reached is did_not_run: nothing is folded and ``last_error`` is set.
   The first failure after a good sample writes ``observe_failed``, the first good sample
   after a failure ``observe_recovered``. Errors and ledger payloads are fixed strings: no
@@ -42,6 +47,7 @@ GAP = timedelta(minutes=15)  # 0056 r5
 FAILED, RECOVERED = "observe_failed", "observe_recovered"
 HELD = "host held (decision 0026)"
 SAME_SLOT = "already sampled in this slot"
+OTHER_PASS = "another pass recorded this host"
 
 Cursors = dict[str, tuple[int, int]]
 
@@ -105,8 +111,10 @@ def _read(
     conns = probes.connections(w)
     sess = probes.sessions(w)
     reqs, new_cursors = logs.count(w, stored)
-    counted = _counted(prev, now)
-    job = jobs.read(w, prev.last_at, now) if counted and prev and prev.last_at else None
+    # Ruling H: cursors cleared by a failed read make every file first-seen: no count then
+    counted = _counted(prev, now) and not (reqs.ok and new_cursors and not stored)
+    timed = _counted(prev, now)
+    job = jobs.read(w, prev.last_at, now) if timed and prev and prev.last_at else None
     if w.lost:
         return _Read(slot, now, error="unreachable")
     failed = {"load": load, "conns": conns, "sessions": sess, "requests": reqs}
@@ -125,24 +133,34 @@ def _read(
         job_seconds=jd[1] if jd else None,
         missing=missing,
     )
-    return _Read(slot, now, smp, new_cursors if reqs.ok else stored)
+    # Ruling H: a failed log read clears the cursors, so its interval is never counted later
+    return _Read(slot, now, smp, new_cursors if reqs.ok else {})
 
 
-def _failed(store: Store, host_id: str, prev: HostObs | None, at: datetime, why: str) -> None:
-    observe.record_error(store, host_id, at, why)
+def _expect(prev: HostObs | None) -> datetime | None:
+    return None if prev is None else prev.last_at
+
+
+def _failed(store: Store, host_id: str, prev: HostObs | None, at: datetime, why: str) -> bool:
+    """False: another pass recorded the host since `prev` was read; nothing was written."""
+    if not observe.record_error(store, host_id, at, why, expect_last_at=_expect(prev)):
+        return False
     if prev is None or prev.last_error is None:
         store.ledger_append(FAILED, host_id, {"host": host_id, "reason": why})
+    return True
 
 
 def _store(store: Store, host: Host, prev: HostObs | None, got: _Read) -> HostSample:
     if got.error is not None or got.sample is None:
         why = got.error or "sample failed"
-        _failed(store, host.id, prev, got.at, why)
+        if not _failed(store, host.id, prev, got.at, why):
+            return HostSample(host.id, "skipped", OTHER_PASS)
         return HostSample(host.id, "did_not_run", why)
-    cur = observe.host_state(store, host.id)  # another pass may have sampled it meanwhile
-    if cur is not None and cur.last_slot == got.slot:
-        return HostSample(host.id, "skipped", SAME_SLOT)
-    observe.record(store, got.sample, got.slot, got.cursors or {})
+    # compare-and-set on last_at: an overlapping pass that recorded first wins (no double fold)
+    if not observe.record(
+        store, got.sample, got.slot, got.cursors or {}, expect_last_at=_expect(prev)
+    ):
+        return HostSample(host.id, "skipped", OTHER_PASS)
     if prev is not None and prev.last_error is not None:
         store.ledger_append(RECOVERED, host.id, {"host": host.id})
     miss = got.sample.missing
@@ -183,8 +201,10 @@ def sample_all(
         except Exception as e:  # noqa: BLE001 - recorded by type only
             why = f"runner could not be built ({type(e).__name__})"
         if why:
-            _failed(store, host.id, prev, pass_at, why)
-            done[host.id] = HostSample(host.id, "did_not_run", why)
+            ok = _failed(store, host.id, prev, pass_at, why)
+            done[host.id] = HostSample(
+                host.id, *(("did_not_run", why) if ok else ("skipped", OTHER_PASS))
+            )
             continue
         queued.append((host, prev, runner, observe.cursors(store, host.id)))
     n = max(1, min(workers, MAX_WORKERS))

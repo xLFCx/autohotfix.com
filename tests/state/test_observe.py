@@ -125,3 +125,19 @@ def test_start_rejects_bad_hours(tmp_path, n):
     """decision 0056 r1: N is 1-720."""
     with pytest.raises(ValueError):
         observe.start(_store(tmp_path), H, n, AT, "x")
+
+
+def test_record_compare_and_set_on_last_at(tmp_path):
+    """decision 0056 r2/r5: a pass that read an older last_at records nothing (no double fold)."""
+    s = _store(tmp_path)
+    assert observe.record(s, _s(), 7, {"a.log": (11, 99)}, expect_last_at=None) is True
+    t1 = AT + timedelta(minutes=5)
+    assert observe.record(s, _s(t1), 8, {"a.log": (11, 120)}, expect_last_at=None) is False
+    assert observe.record_error(s, H, t1, "unreachable", expect_last_at=None) is False
+    st = observe.host_state(s, H)
+    assert (st.last_slot, st.last_at, st.last_error) == (7, AT, None)
+    assert observe.cursors(s, H) == {"a.log": (11, 99)}
+    assert observe.hours(s, H, AT)[0][1]["samples"] == 1
+    assert observe.record(s, _s(t1), 8, {}, expect_last_at=AT) is True
+    assert observe.record_error(s, H, t1, "unreachable", expect_last_at=t1) is True
+    assert observe.host_state(s, H).last_error == "unreachable"

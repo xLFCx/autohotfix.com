@@ -227,8 +227,8 @@ def test_unapproved_host_is_sampled(tmp_path, store):
 
 
 def test_section_failure_counts_missing_others_fold(tmp_path, store):
-    """decision 0056 r7: a failed section is counted in missing; a failed log read keeps
-    the stored cursors."""
+    """decision 0056 r7: a failed section is counted in missing; a failed log read clears
+    the stored cursors (Ruling H)."""
     cfg = config(tmp_path, store)
     run(cfg, store, {"web1": Fake()}, T0)
     t1 = T0 + timedelta(minutes=5)
@@ -241,7 +241,7 @@ def test_section_failure_counts_missing_others_fold(tmp_path, store):
     assert doc["missing"] == {"requests": 1, "sessions": 1}
     assert doc["samples"] == 2 and doc["sessions_sum"] == 1 and doc["load_per_core_sum"] == 0.8
     assert doc["job_starts"] == 2
-    assert observe.cursors(store, "web1") == {"access.log": (11, 500)}
+    assert observe.cursors(store, "web1") == {}  # Ruling H: a failed log read clears them
 
 
 def test_workers_bounded(tmp_path, store, monkeypatch):
@@ -309,3 +309,75 @@ def test_now_is_taken_when_the_host_is_sampled(tmp_path, store):
     st = observe.host_state(store, "web1")
     assert st.last_at == T0 + timedelta(minutes=4, seconds=30)
     assert st.last_slot == observe.slot_of(st.last_at)
+
+
+def test_failed_logs_clear_cursors_so_no_long_interval_lands_in_one_hour(tmp_path, store):
+    """Ruling H / 0056 r5: 12 failed log reads, then a good one counts nothing (first-seen);
+    the next one counts only the lines appended since."""
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    t = T0
+    for _ in range(12):
+        t += timedelta(minutes=5)
+        bad = outputs(at=t)
+        bad["logs"] = ok("", rc=2)
+        run(cfg, store, {"web1": Fake(bad)}, t)
+    t += timedelta(minutes=5)
+    (res,) = run(cfg, store, {"web1": Fake(outputs("11 9000 - access.log\n", t))}, t)
+    assert res == obs.HostSample("web1", "sampled", "")
+    assert observe.cursors(store, "web1") == {"access.log": (11, 9000)}
+    docs = [d for _, d in rows(store)]
+    assert sum(d["requests_samples"] for d in docs) == 0
+    assert sum(d["requests_total"] for d in docs) == 0
+    t += timedelta(minutes=5)
+    run(cfg, store, {"web1": Fake(outputs("11 9100 5 access.log\n", t))}, t)
+    docs = [d for _, d in rows(store)]
+    assert sum(d["requests_samples"] for d in docs) == 1
+    assert sum(d["requests_total"] for d in docs) == 5
+
+
+def test_host_with_no_access_logs_counts_a_real_zero(tmp_path, store):
+    """Positive control for Ruling H: no logs at all is a counted zero, not a gap."""
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake(outputs(""))}, T0)
+    t1 = T0 + timedelta(minutes=5)
+    run(cfg, store, {"web1": Fake(outputs("", t1))}, t1)
+    (_, doc), = rows(store)  # fmt: skip
+    assert doc["requests_samples"] == 1 and doc["requests_total"] == 0
+
+
+def test_overlapping_passes_fold_once(tmp_path, store):
+    """decision 0056 r2/r5: pass 2 reads the host's state, pass 1 then records it, and pass 2
+    (same stale cursors, another slot) records nothing: the log lines are counted once."""
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    t1, t2 = T0 + timedelta(minutes=5), T0 + timedelta(minutes=10)
+    lines = "11 900 4 access.log\n"
+
+    def make_second(host, key):  # called after pass 2 read prev and the cursors
+        (first,) = run(cfg, store, {"web1": Fake(outputs(lines, t1))}, t1)
+        assert first.outcome == "sampled"
+        return Fake(outputs(lines, t2))
+
+    (second,) = obs.sample_all(cfg, store, make_second, (key_path(), None), lambda: t2)
+    assert second == obs.HostSample("web1", "skipped", "another pass recorded this host")
+    (_, doc), = rows(store)  # fmt: skip
+    assert doc["samples"] == 2 and doc["requests_total"] == 4
+    assert observe.host_state(store, "web1").last_at == t1
+    assert kinds(store) == []
+
+
+def test_overlapping_failure_does_not_overwrite_a_newer_good_sample(tmp_path, store):
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    t1, t2 = T0 + timedelta(minutes=5), T0 + timedelta(minutes=10)
+    down = outputs()
+    down[("cat", "/proc/loadavg")] = TargetUnreachable("web1", "down")
+
+    def make_second(host, key):
+        run(cfg, store, {"web1": Fake(outputs(at=t1))}, t1)
+        return Fake(down)
+
+    (second,) = obs.sample_all(cfg, store, make_second, (key_path(), None), lambda: t2)
+    assert second == obs.HostSample("web1", "skipped", "another pass recorded this host")
+    assert observe.host_state(store, "web1").last_error is None and kinds(store) == []
