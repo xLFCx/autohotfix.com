@@ -38,6 +38,7 @@ class HostPlan:
     keys: list[Key] = field(default_factory=list)  # candidates seen this run
     carry_trees: set[str] = field(default_factory=set)  # inventory failed: keep their keys
     carry_keys: set[Key] = field(default_factory=set)  # lookup failed: keep the key
+    unseen: set[Key] = field(default_factory=set)  # shown as watch: no clock (0058 r6)
     trees: dict[str, tuple[Tree, Lane]] = field(default_factory=dict)
     notes: dict[Key, str] = field(default_factory=dict)  # "newer <v> eligible at <t>"
     failed: list[str] = field(default_factory=list)  # a preview changed the target

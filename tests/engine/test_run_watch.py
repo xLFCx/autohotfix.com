@@ -327,3 +327,75 @@ def test_watch_rescan_after_the_apt_batch_is_watch(mk):
     assert [n for n, _ in apt.applied] == [("examplelib",)] and f.pickups == []
     assert [(r.name, r.status, r.why) for r in rep.rows if r.tree == "stale"] == [
         (WORKER, "watch", _why("stale-library restart"))]  # fmt: skip
+
+
+# ---- the waiting clock (decision 0058 r6, decision 0030) ----
+
+
+def _seen(env):
+    s = env.store()
+    try:
+        with s.transaction() as c:
+            found = c.execute("SELECT tree, name, first_seen FROM row_seen")
+            return {(t, n): f for t, n, f in found}
+    finally:
+        s.close()
+
+
+def test_watch_rows_not_marked_seen(mk):
+    """decision 0058 r6: a `watch` row has no row_seen key, so its 0030 clock is not running."""
+    env = mk()
+    _simple(env)
+    _inv(env, {APP: ["app.service"]})
+    rep = env.run()
+    assert _pip(rep) == [(APP, "examplepkg", "watch", _why("tree has an importing unit"))]
+    assert _seen(env) == {}
+
+
+def test_watch_row_stored_key_is_pruned(mk):
+    """decision 0058 r6: a key stored earlier (carried forward from seen_keys) for a row that
+    is now `watch` is pruned by mark_seen."""
+    env = mk()
+    _simple(env)
+    _inv(env, {APP: ["app.service"]})
+    s = env.store()
+    try:
+        with s.transaction() as c:
+            c.execute("INSERT INTO row_seen (host_id, tree, name, first_seen) VALUES (?, ?, ?, ?)",
+                      ("web1", APP, "examplepkg", (NOW - timedelta(days=5)).isoformat()))  # fmt: skip
+    finally:
+        s.close()
+    env.run()
+    assert _seen(env) == {}
+
+
+def test_allowed_watch_row_keeps_clock(mk):
+    """decision 0058 r6 / decision 0030: a row an allowed unitless tree may apply keeps a
+    stored key, and a second run keeps its first_seen."""
+    env = mk()
+    _simple(env)
+    _inv(env, {APP: []})
+    env.outcomes["examplepkg"] = ("failed", True)
+    env.run()
+    first = _seen(env)
+    assert list(first) == [(APP, "examplepkg")]
+    env.run(now=lambda: NOW + timedelta(hours=1))
+    assert _seen(env) == first
+
+
+def test_clock_starts_at_first_run_after_signoff(mk):
+    """decision 0058 r6 / decision 0030: a row that waited as `watch` starts its waiting clock at
+    the first run after sign-off, so it does not jump the 72 h queue."""
+    env = mk()
+    _simple(env)
+    _inv(env, {APP: ["app.service"]})
+    env.run()
+    assert _seen(env) == {}
+    later = NOW + timedelta(hours=30)
+    f = env.cfg / "v1.json"  # the sign-off: the host is approved, the toggle is moot
+    cfg = json.loads(f.read_text())
+    cfg["hosts"][0]["approved"] = True
+    f.write_text(json.dumps(cfg))
+    rep = env.run(now=lambda: later)
+    assert rep.outcome != "did_not_run", rep.reason
+    assert _seen(env) == {(APP, "examplepkg"): later.isoformat(timespec="microseconds")}
