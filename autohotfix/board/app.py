@@ -23,7 +23,7 @@ from urllib.parse import parse_qs
 from autohotfix._ids import HOST_ID_RE
 from autohotfix._secret import SecretProblem
 from autohotfix.board import html
-from autohotfix.board.auth import Sessions, check_password, read_password
+from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash
 from autohotfix.config.load import ConfigError
 from autohotfix.config.write import load_live
 from autohotfix.state.check import check_state
@@ -52,10 +52,24 @@ _REASONS = {
     405: "Method Not Allowed",
 }
 _REASONS |= {413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error"}
-_REASONS |= {503: "Service Unavailable"}
+_REASONS |= {421: "Misdirected Request", 503: "Service Unavailable"}
+_SAFE_PATH = re.compile(r"\A[A-Za-z0-9_.$\[\]-]{1,120}\Z")
 READ_ERRORS = (ConfigError, StateTooOld, sqlite3.Error, OSError, SecretProblem)
 
 ROUTES: dict[str, Callable] = {}
+
+
+def _reason(e: Exception) -> str:
+    """A value-free cannot-tell reason (0068 r5 r7): never an address, a topic or a path."""
+    name = type(e).__name__
+    if isinstance(e, ConfigError):
+        where = e.json_path if _SAFE_PATH.match(e.json_path) else "$"
+        return f"{name}: {Path(e.file).name}: config invalid at {where}"
+    if isinstance(e, (StateTooOld, SecretProblem)):  # fixed texts: versions, mode, uid
+        return f"{name}: {e}"
+    if isinstance(e, OSError):
+        return f"{name}: {e.strerror or 'cannot read'}"  # strerror carries no filename
+    return f"{name}: cannot read the state database"
 
 
 class CannotTell(Exception):
@@ -113,12 +127,20 @@ def _form(environ: dict) -> dict[str, str] | None:
     return {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
 
 
+_HOST_RE = re.compile(r"\A(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?\Z")
+
+
+def _host_ok(environ: dict) -> bool:
+    """0067 r7: only loopback Host names, or a DNS-rebinding page passes the Origin check."""
+    return bool(_HOST_RE.match(environ.get("HTTP_HOST", "")))
+
+
 def _origin_ok(environ: dict) -> bool:
     origin = environ.get("HTTP_ORIGIN")
     if origin is None:
         return True
-    own = f"{environ.get('wsgi.url_scheme', 'http')}://{environ.get('HTTP_HOST', '')}"
-    return hmac.compare_digest(origin, own)
+    own = f"{environ.get('wsgi.url_scheme', 'http')}://{environ['HTTP_HOST']}"
+    return hmac.compare_digest(origin.encode("utf-8", "replace"), own.encode())
 
 
 def _same(a: str | None, b: str | None) -> bool:
@@ -183,12 +205,16 @@ def _read_and_route(ctx: BoardCtx, params: dict, csrf: str) -> _Resp:
 
 
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
+    if not _host_ok(environ):
+        return _Resp(421, html.page("Misdirected request", "<p>Unknown host name.</p>", None))
     try:
         stored = read_password(ctx.secrets_dir)
     except SecretProblem as e:  # 0044 rejected file: cannot tell, never the set-password page
-        return _Resp(503, html.cannot_tell(f"{type(e).__name__}: {e}"))
+        return _Resp(503, html.cannot_tell(_reason(e)))
     if stored is None:
         return _Resp(503, html.set_password_page())
+    if not valid_hash(stored):  # 0021: a corrupt hash is cannot-tell, not a login form
+        return _Resp(503, html.cannot_tell("the board password file is malformed"))
     method, path = environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "")
     if method == "POST" and not _origin_ok(environ):
         return _Resp(403, html.page("Forbidden", "<p>Foreign origin.</p>", None))
@@ -222,7 +248,7 @@ def make_app(ctx: BoardCtx) -> Callable:
         except CannotTell as e:
             resp = _Resp(503, html.cannot_tell(str(e)))
         except READ_ERRORS as e:
-            resp = _Resp(503, html.cannot_tell(f"{type(e).__name__}: {e}"))
+            resp = _Resp(503, html.cannot_tell(_reason(e)))
         except Exception as e:  # noqa: BLE001  # no traceback, no message: the type only (0044)
             sys.stderr.write(f"board: internal error {type(e).__name__}\n")
             resp = _Resp(500, html.page("Internal error", "<p>internal error</p>", None))

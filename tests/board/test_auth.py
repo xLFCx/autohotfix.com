@@ -235,3 +235,9 @@ def test_no_password_in_any_output(tmp_path, sessions, capsys):
     s = sessions.get(sessions.login(True) or "")
     seen.append(repr(s))
     assert not any(PW in x or PW[:5] in x for x in seen if x)
+
+
+def test_valid_hash():
+    """decision 0067 r1: valid_hash checks the stored format without hashing."""
+    assert auth.valid_hash(auth.hash_password(PW))
+    assert not auth.valid_hash("scrypt$garbage")

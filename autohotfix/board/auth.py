@@ -63,6 +63,11 @@ def _parse(stored: str) -> tuple[bytes, bytes] | None:
     return (salt, want) if len(salt) == _SALT and len(want) == _DK else None
 
 
+def valid_hash(stored: str) -> bool:
+    """True when ``stored`` has the 0067 r1 format (checked without hashing anything)."""
+    return _parse(stored) is not None
+
+
 def check_password(pw: str, stored: str) -> bool:
     """True only for the right password; a malformed `stored` is False plus one safe line."""
     parsed = _parse(stored)

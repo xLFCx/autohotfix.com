@@ -339,3 +339,82 @@ def test_page_has_no_script_tag(authed):
         low = r["body"].lower()
         assert "<script" not in low
         assert "onclick" not in low and "style=" not in low
+
+
+def _raise(exc):
+    def f(*a, **k):
+        raise exc
+
+    return f
+
+
+def test_config_error_page_has_no_address_path_or_topic(authed, monkeypatch):
+    """decision 0068 r5 r6 r7: a ConfigError page names the file base name and json path only."""
+    from autohotfix.config.load import ConfigError
+
+    for problem in (
+        "duplicate host addr '192.0.2.10'",
+        "got 'https://ntfy.example/topic-secret-xyz'",
+    ):
+        err = ConfigError("/etc/autohotfix/v7.json", "$.hosts[1].addr", problem)
+        monkeypatch.setattr(board_app, "load_live", _raise(err))
+        r = authed.call("GET", "/")
+        assert r["status"] == 503 and "cannot tell: ConfigError: v7.json" in r["body"]
+        assert "$.hosts[1].addr" in r["body"]
+        for bad in ("192.0.2.", "topic-secret", "/etc/", "ntfy.example"):
+            assert bad not in r["body"]
+
+
+def test_other_read_errors_have_no_path(authed, monkeypatch):
+    """decision 0068 r6 r7: OSError and sqlite errors show no file name."""
+    import sqlite3
+
+    for exc in (
+        FileNotFoundError(2, "No such file or directory", "/var/lib/ahf/192.0.2.9.db"),
+        sqlite3.OperationalError("unable to open /var/lib/ahf/192.0.2.9.db"),
+    ):
+        monkeypatch.setattr(board_app, "open_read_only", _raise(exc))
+        r = authed.call("GET", "/")
+        assert r["status"] == 503 and "cannot tell:" in r["body"]
+        assert "/var/lib" not in r["body"] and "192.0.2." not in r["body"]
+
+
+@pytest.mark.parametrize("host", ["evil.example:8080", "127.0.0.1.evil.example", "", "127.0.0.1:x"])
+def test_rebinding_host_421_everywhere(client, host):
+    """decision 0067 r5 r7: a non-loopback Host is 421 on every path, with the headers."""
+    for method, path in [("GET", "/login"), ("POST", "/login"), ("GET", "/static/board.css")]:
+        r = client.call(method, path, headers={"HTTP_HOST": host})
+        assert r["status"] == 421 and hdr(r, "Content-Security-Policy") == [CSP]
+    assert "ahf_login" not in client.cookies
+
+
+@pytest.mark.parametrize(
+    "host", ["127.0.0.1", "127.0.0.1:8080", "localhost", "localhost:1", "[::1]", "[::1]:9"]
+)
+def test_loopback_hosts_accepted(client, host):
+    """decision 0067 r7: the three loopback names, with or without a port."""
+    assert client.call("GET", "/login", headers={"HTTP_HOST": host})["status"] == 200
+    origin = {"HTTP_HOST": host, "HTTP_ORIGIN": f"http://{host}"}
+    page = client.call("GET", "/login", headers=origin)
+    r = client.call("POST", "/login", {"csrf": client.cookies["ahf_login"], "password": PW}, origin)
+    assert page["status"] == 200 and r["status"] == 303
+
+
+def test_non_ascii_origin_403_and_host_421_never_500(authed):
+    """decision 0067 r5: non-ASCII headers are refused, never an internal error."""
+    csrf = authed.ctx.sessions.get(authed.cookies["ahf_session"]).csrf
+    r = authed.call("POST", "/logout", {"csrf": csrf}, {"HTTP_ORIGIN": "http://hé.example"})
+    assert r["status"] == 403
+    r = authed.call("GET", "/", headers={"HTTP_HOST": "hé.example"})
+    assert r["status"] == 421
+
+
+def test_malformed_hash_file_is_cannot_tell(ctx):
+    """decision 0067 r1, 0021, 0068 r6: a corrupt hash is 503 on every path; no failure counted."""
+    (ctx.secrets_dir / auth.PASSWORD_FILE).write_text("scrypt$garbage\n")
+    c = Client(ctx)
+    r = c.call("GET", "/login")
+    assert r["status"] == 503 and "cannot tell" in r["body"] and "<form" not in r["body"]
+    r = c.call("POST", "/login", {"csrf": "x", "password": PW})
+    assert r["status"] == 503
+    assert ctx.sessions._fails == [] and not ctx.sessions.locked()
