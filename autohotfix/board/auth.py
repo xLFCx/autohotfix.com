@@ -119,6 +119,7 @@ class Session:
     csrf: str = field(repr=False)
     created: datetime
     last: datetime
+    message: str | None = field(default=None, repr=False)
 
 
 class Sessions:
@@ -171,6 +172,37 @@ class Sessions:
                 return None
             s.last = now
             return s
+
+    def _live(self, token: str) -> Session | None:
+        """The unexpired session (idle time NOT refreshed), caller holds the lock."""
+        s = self._sessions.get(token)
+        if s is None:
+            return None
+        now = self._clock()
+        if now - s.created >= ABSOLUTE or now - s.last >= IDLE:
+            del self._sessions[token]
+            return None
+        return s
+
+    def say(self, token: str | None, text: str) -> None:
+        """Leave one message for the next page of a live session; never creates a session."""
+        if not isinstance(token, str):
+            return
+        with self._lock:
+            s = self._live(token)
+            if s is not None:
+                s.message = text
+
+    def take(self, token: str | None) -> str | None:
+        """The session's pending message, cleared by the read; None for an unknown session."""
+        if not isinstance(token, str):
+            return None
+        with self._lock:
+            s = self._live(token)
+            if s is None:
+                return None
+            text, s.message = s.message, None
+            return text
 
     def logout(self, token: str | None) -> None:
         with self._lock:

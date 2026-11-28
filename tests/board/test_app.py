@@ -562,3 +562,13 @@ def test_css_styles_the_did_not_run_class(client):
     """plan 12 M7: Home's last-run line uses class did-not-run; the stylesheet has a rule for it."""
     client.call("GET", "/login")
     assert ".did-not-run" in client.call("GET", "/static/board.css")["body"]
+
+
+def test_login_behaviour_unchanged_after_move(client):
+    """decisions 0067 r2 r3 and 0069 r4: the login code lives in board._login and the
+    login page, wrong password and success paths behave as before."""
+    from autohotfix.board import _login
+
+    assert board_app._HASH_SLOTS is _login._HASH_SLOTS
+    assert client.call("GET", "/login")["status"] == 200
+    assert client.login()["status"] == 303

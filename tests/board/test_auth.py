@@ -241,3 +241,32 @@ def test_valid_hash():
     """decision 0067 r1: valid_hash checks the stored format without hashing."""
     assert auth.valid_hash(auth.hash_password(PW))
     assert not auth.valid_hash("scrypt$garbage")
+
+
+def test_message_shown_once(sessions):
+    """decisions 0067 r2 and 0069 r4: a message left with say() is read once by take()."""
+    tok = sessions.login(True)
+    sessions.say(tok, "done")
+    assert sessions.take(tok) == "done"
+    assert sessions.take(tok) is None
+
+
+def test_message_not_shared_between_sessions(sessions):
+    """decisions 0067 r2 and 0069 r4: one session's message never reaches another session."""
+    a, b = sessions.login(True), sessions.login(True)
+    sessions.say(a, "refused")
+    assert sessions.take(b) is None
+    assert sessions.take(a) == "refused"
+
+
+def test_say_never_creates_a_session_and_unknown_or_expired_is_none(sessions, clock):
+    """decisions 0067 r2 and 0069 r4: say() on an unknown token creates nothing; take() on an
+    unknown, None or expired token is None."""
+    sessions.say("nope", "x")
+    assert sessions.get("nope") is None and sessions.take("nope") is None
+    assert sessions.take(None) is None
+    sessions.say(None, "x")
+    tok = sessions.login(True)
+    sessions.say(tok, "late")
+    clock.adv(minutes=31)
+    assert sessions.take(tok) is None

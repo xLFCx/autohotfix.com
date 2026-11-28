@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The board login: GET form, POST check, the scrypt slot bound (decisions 0067 r2 r3, 0069 r4).
+
+Moved out of ``app.py`` unchanged. It reaches the shared request helpers (and the names tests
+patch on ``autohotfix.board.app``) through the app module at call time, so the two modules do not
+import each other while loading.
+"""
+
+from __future__ import annotations
+
+import threading
+
+from autohotfix.board import html
+
+# Bounds the scrypt work (about 16 MiB each) that parallel POST /login requests can start.
+_HASH_SLOTS = threading.BoundedSemaphore(2)
+
+
+def _app():
+    from autohotfix.board import app
+
+    return app
+
+
+def _bad_form(environ: dict) -> tuple[int, str]:
+    """Why a form body was refused: a malformed length is a 400, an oversize one a 413."""
+    if _app()._length(environ) is None:
+        return 400, html.page("Bad request", "<p>bad request</p>", None)
+    return 413, html.page("Request too large", "<p>The request body is too large.</p>", None)
+
+
+def _login_page(ctx, error: str = "", status: int = 200):
+    app = _app()
+    token = ctx.sessions.login_token()
+    r = app._Resp(status, html.login_form(token, error))
+    r.extra = [("Set-Cookie", f"{app.LOGIN_COOKIE}={token}; {app.COOKIE_FLAGS}")]
+    return r
+
+
+def _post_login(ctx, environ: dict, stored: str):
+    app = _app()
+    form = app._form(
+        environ
+    )  # the body is read BEFORE a hash slot is taken: a slow body holds none
+    if form is None:
+        return app._Resp(*_bad_form(environ))
+    if ctx.sessions.locked():  # 0067 r3: before scrypt, and before the one-use token is spent
+        return app._Resp(429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None))
+    if not _HASH_SLOTS.acquire(blocking=False):  # before the token is spent and before scrypt
+        return app._Resp(429, html.page("Busy", "<p>Try again shortly.</p>", None))
+    try:
+        return _check_login(ctx, environ, stored, form)
+    finally:
+        _HASH_SLOTS.release()
+
+
+def _check_login(ctx, environ: dict, stored: str, form: dict):
+    app = _app()
+    token = form.get("csrf")
+    if not app._same(token, app._cookies(environ).get(app.LOGIN_COOKIE)):
+        return app._Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
+    if not ctx.sessions.check_login_token(token):
+        return app._Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
+    session = ctx.sessions.login(app.check_password(form.get("password", ""), stored))
+    if session is None:
+        if ctx.sessions.locked():
+            return app._Resp(
+                429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None)
+            )
+        return _login_page(ctx, "wrong password")
+    return app._redirect("/", f"{app.SESSION_COOKIE}={session}; {app.COOKIE_FLAGS}")
