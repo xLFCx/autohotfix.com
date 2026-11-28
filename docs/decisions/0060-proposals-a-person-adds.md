@@ -28,7 +28,7 @@ config change keeps one path, one audit trail and one stale-version check.
    - `hosts[<id>].reboot`;
    - `hosts[<id>].reboot_group`;
    - `hypervisors[<id>]` (inserts the whole connection, or replaces the one with that id).
-   - (amended 2026-11-27 (plan 9 final review), pending op confirmation: inventory proposes a
+   - (amended 2026-11-27 (plan 9 final review), confirmed by the op 2026-11-27: inventory proposes a
      unit with no precheck, and 0016 refuses a restart pickup without one, so after sign-off
      every tree with a unit was `refused` and nothing could set the precheck. Also allowed:
      `hosts[<id>].units[<name>].precheck`, `.pickup` and `.health`, where `<name>` has the
