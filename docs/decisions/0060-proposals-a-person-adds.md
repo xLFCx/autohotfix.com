@@ -28,6 +28,12 @@ config change keeps one path, one audit trail and one stale-version check.
    - `hosts[<id>].reboot`;
    - `hosts[<id>].reboot_group`;
    - `hypervisors[<id>]` (inserts the whole connection, or replaces the one with that id).
+   - (amended 2026-11-27 (plan 9 final review), pending op confirmation: inventory proposes a
+     unit with no precheck, and 0016 refuses a restart pickup without one, so after sign-off
+     every tree with a unit was `refused` and nothing could set the precheck. Also allowed:
+     `hosts[<id>].units[<name>].precheck`, `.pickup` and `.health`, where `<name>` has the
+     config's unit-name shape and names a unit the host already defines. The full loader (r1)
+     and the secret scan (r3) apply to them as to every other path.)
 
    Any other path is refused, and `hypervisors` stays forbidden without a selector.
 3. **No secrets.** A value whose keys include `token`, `secret`, `password` or `private_key` (at

@@ -16,18 +16,24 @@ from typing import Any
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.config import _path
+from autohotfix.config._validate import _UNIT_RE
 from autohotfix.config.load import ConfigError, validate_doc
 
 # the config's id shape (hosts and hypervisor connections alike), without its anchors
 _ID = HOST_ID_RE.pattern.removeprefix(r"\A").removesuffix(r"\Z")
 _HOST_KEYS = ("approved", "low_risk_during_watch", "hypervisor", "windows", "reboot",
               "reboot_group")  # fmt: skip
+# the config's unit-name shape, without its anchors; a unit name never starts with '-'
+_UNIT = "(?!-)" + _UNIT_RE.pattern.removeprefix("^").removesuffix("$")
+_UNIT_KEYS = ("precheck", "pickup", "health")  # 0060 r2 as amended in the plan 9 final review
 ALLOWED: tuple[re.Pattern, ...] = (
     re.compile(rf"\Ahosts\[{_ID}\]\.(?:{'|'.join(_HOST_KEYS)})\Z"),
+    re.compile(rf"\Ahosts\[{_ID}\]\.units\[{_UNIT}\]\.(?:{'|'.join(_UNIT_KEYS)})\Z"),
     re.compile(rf"\Ahypervisors\[{_ID}\]\Z"),
 )
 SECRET_KEYS = frozenset({"token", "secret", "password", "private_key"})
-_LIMIT = "hosts[<id>].{" + ",".join(_HOST_KEYS) + "} or hypervisors[<id>]"
+_LIMIT = ("hosts[<id>].{" + ",".join(_HOST_KEYS) + "}, hosts[<id>].units[<name>].{"
+          + ",".join(_UNIT_KEYS) + "} or hypervisors[<id>]")  # fmt: skip
 
 
 def allowed(path: str) -> bool:

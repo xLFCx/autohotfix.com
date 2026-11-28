@@ -4,7 +4,8 @@
 windows -> sign-off -> run (decisions 0052-0058, 0060).
 
 The plan 8 flow (tests/test_onboard_e2e.py) stopped at the runner boundary and signed the host
-off by a hand-written config version. Here the host is run while under watch (a low-risk change
+off by a hand-written config version. Here the unit's precheck is added with `proposals add`
+(0060 r2 as amended), the host is run while under watch (a low-risk change
 only), observed for 48 hours (576 five-minute slots through `observe sample`), given the windows
 `observe propose` chose, signed off with `proposals add` + `proposals approve`, and run again.
 No network, no sleep, no wall clock: every run and sample takes an injected instant.
@@ -29,7 +30,7 @@ from tests.inventory.test_run import HostFake, host_answers
 from tests.observe.test_sample import Fake, ok, outputs
 from tests.test_cli_discover import FakeSock, connect_adapter
 from tests.test_cli_import import SECRET, USER, LocalFake, Session, _hk
-from tests.test_onboard_e2e import ADDR, _hand_version, _scan_lr
+from tests.test_onboard_e2e import ADDR, _scan_lr
 
 T0 = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)  # the observation starts here
 SLOTS = 48 * 12
@@ -125,17 +126,18 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
         s.close()
     assert doc["importers"][TOOLS] == [] and doc["importers"][APP] == ["app-web.service"]
 
-    # the operator adds the unit's precheck by hand (units are not a `proposals add` path; 0016)
-    def precheck(d):
-        (u,) = [u for u in d["hosts"][0]["units"] if u["name"] == "app-web.service"]
-        u["precheck"] = "/srv/app/venv/bin/python -c 'import app'"
-
-    assert _hand_version(cfg, precheck) == 3
+    # the operator adds the unit's precheck with `proposals add` + approve (0016, 0060 r2)
+    pre = "/srv/app/venv/bin/python -c 'import app'"
+    assert cli.main(["proposals", "add", *base, "--by", "alice", "--path",
+                     f"hosts[{hid}].units[app-web.service].precheck", "--value",
+                     json.dumps(pre)]) == 0  # fmt: skip
+    (pid,) = [ln.split()[1] for ln in capsys.readouterr().out.splitlines()[:1]]
+    assert cli.main(["proposals", "approve", *base, "--base-version", "2", "--by", "alice",
+                     pid]) == 0  # fmt: skip
+    capsys.readouterr()
+    assert load_live(cfg)[0] == 3
     (unit,) = [u for u in load_live(cfg)[1].hosts[0].units if u.name == "app-web.service"]
-    assert (
-        unit.name == "app-web.service"
-        and unit.precheck == "/srv/app/venv/bin/python -c 'import app'"
-    )
+    assert unit.precheck == pre
     assert not load_live(cfg)[1].hosts[0].approved
 
     # 4. run while under watch: only the unitless tree's update (and the any-hour apt batch) runs
@@ -251,7 +253,7 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
     assert rows[("apt", "examplesvc")] == "needs_you"
     kinds = [r.kind for r in _ledger(state)]
     assert kinds.count("observe_started") == 1 and kinds.count("observe_propose") == 1
-    assert kinds.count("config_approved") == 3  # inventory, windows and sign-off proposals
+    assert kinds.count("config_approved") == 4  # inventory, precheck, windows, sign-off
     assert kinds.count("run_summary") == 3
     assert kinds.count("change_pip") == 4  # tools (watch run), tools (01:30), tools + app (05:30)
     assert kinds.index("state_init") < kinds.index("host_imported") < kinds.index("inventory_run")

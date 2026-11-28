@@ -19,8 +19,9 @@ true``): it is under watch.
    mtimes are the same just before and just after each sample.
 2. One `run` (the CLI, real registries). The operator first excludes every installed apt
    package except the lab's ``examplelib`` and ``examplesvc`` (as test_apt_lab: the host's own
-   Debian packages are never touched) and gives each tree unit a precheck (0016; never run
-   under watch). No unit's ``ActiveEnterTimestamp`` changes (every
+   Debian packages are never touched; a hand version) and gives each tree unit a precheck
+   with `proposals add` + `proposals approve` (0016, 0060 r2 as amended; never run under
+   watch). No unit's ``ActiveEnterTimestamp`` changes (every
    inventory service and the four lab units; ``user@N`` / ``user-runtime-dir@N`` move with
    every ssh login and are only recorded), the boot id and PID 1's start time are
    unchanged, every row of a tree with a unit, the risky apt row and any stale or reboot row is
@@ -161,24 +162,42 @@ def _versions(root, owner: str) -> dict[str, str]:
 
 
 def _operator_version(cfg: Path, hid: str, keep_out: list[str]) -> int:
-    """The operator's hand version (README): the host's own packages are excluded from apt,
-    and each tree unit gets a precheck (inventory proposes none; without one a unit tree's row
-    is refused by 0016 before the watch narrows it). Under watch no precheck runs."""
+    """The operator's apt exclusions (README hand edit: `hosts[<id>].apt` is not a `proposals
+    add` path): the host's own packages are excluded, so the run touches only the lab's."""
     n, _ = load_live(cfg)
     doc = json.loads((cfg / f"v{n}.json").read_text())
     doc |= {"version": n + 1, "approved_by": "lab-test",
             "approved_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}  # fmt: skip
     (h,) = [x for x in doc["hosts"] if x["id"] == hid]
     h["apt"] = {"enabled": True, "exclude": keep_out, "origins_off": []}
-    pre = {"pip": "{}/venv/bin/python -I -c 'import sys'", "npm": "node -e 0"}
-    of = {u: t for t in h.get("trees", []) for u in t.get("units", [])}
-    for u in h.get("units", []):
-        if u["name"] in of and not u.get("precheck"):
-            u["precheck"] = pre[of[u["name"]]["kind"]].format(of[u["name"]]["path"])
     with config_lock(cfg):
         write_version(cfg, doc)
     assert load_live(cfg)[0] == n + 1
     return n + 1
+
+
+def _add_prechecks(base: list[str], cfg: Path, hid: str) -> list[str]:
+    """Each tree unit gets a precheck through `proposals add` + `proposals approve` (0016,
+    0060 r2 as amended): inventory proposes none, and without one a unit tree's row is
+    refused by 0016 before the watch narrows it. Under watch no precheck runs."""
+    n, conf = load_live(cfg)
+    (h,) = [x for x in conf.hosts if x.id == hid]
+    pre = {"pip": "{}/venv/bin/python -I -c 'import sys'", "npm": "node -e 0"}
+    of = {u: t for t in h.trees for u in t.units}
+    ids: list[str] = []
+    for u in h.units:
+        if u.name in of and u.precheck is None:
+            value = json.dumps(pre[of[u.name].kind].format(of[u.name].path))
+            rc, out, err = cli("proposals", "add", *base, "--by", "lab-test", "--path",
+                               f"hosts[{hid}].units[{u.name}].precheck", "--value", value)  # fmt: skip
+            assert rc == 0, (rc, err)
+            ids.append(out.split()[1])
+    if ids:
+        rc, out, err = cli("proposals", "approve", *base, "--base-version", str(n),
+                           "--by", "lab-test", *ids)  # fmt: skip
+        assert rc == 0, (rc, err)
+        assert load_live(cfg)[0] == n + 1
+    return [u.name for u in h.units if u.name in of and u.precheck is None]
 
 
 @pytest.mark.skipif(not lab_env_set(CT_VARS), reason="AHF_LAB_* not set")
@@ -292,8 +311,11 @@ def test_observe_and_watch_lab(tmp_path):
 
         # --- 2. one run under watch ----------------------------------------------------------
         pkgs = sh(root, ["dpkg-query", "-W", "-f", "${Package}\\n"]).split()
-        n = _operator_version(cfg, hid, sorted(set(pkgs) - set(APT_KEEP)))
-        observed["operator version"] = n
+        _operator_version(cfg, hid, sorted(set(pkgs) - set(APT_KEEP)))
+        observed["prechecks added"] = _add_prechecks(base, cfg, hid)
+        observed["operator version"] = load_live(cfg)[0]
+        with_pre = {u.name for u in load_live(cfg)[1].hosts[0].units if u.precheck}
+        assert set(observed["prechecks added"]) <= with_pre, with_pre
         watched = sorted(set(services) | set(LAB_UNITS))
         enter0, boot0 = _active_enter(root, watched), _boot(root)
         idle = [u for u in LAB_UNITS if not enter0[u]]

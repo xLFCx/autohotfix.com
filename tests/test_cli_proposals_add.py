@@ -191,3 +191,73 @@ def test_bare_hypervisors_still_forbidden(env, capsys):
     """decision 0060 r2: `hypervisors` without a selector is refused."""
     assert add(env, "hypervisors", [CONN]) == 2
     assert rows(env) == []
+
+
+# ---- a unit's precheck, pickup and health (0060 r2 as amended in the plan 9 final review) ----
+
+UNIT = "example-web.service"
+
+
+@pytest.fixture
+def unit_env(tmp_path):
+    """An imported host whose unit has a pickup and no precheck, as inventory proposes it."""
+    state, cfg = tmp_path / "state.db", tmp_path / "cfg"
+    host = HOST | {"units": [{"name": UNIT, "pickup": "restart"}],
+                   "trees": [{"path": "/srv/exampleapp", "kind": "pip", "owner": "app",
+                              "manifest": "requirements.txt", "units": [UNIT]}]}  # fmt: skip
+    s = Store(state)
+    approve.bootstrap(cfg, {"schema": 1, "hosts": [host]}, "op", s)
+    s.close()
+    return state, cfg
+
+
+def test_add_then_approve_unit_precheck_makes_the_unit_admissible(unit_env, capsys):
+    """decisions 0016 / 0060 r2 (amended): a restart pickup with no precheck is refused; a
+    precheck added and approved through `proposals add` makes it usable."""
+    from autohotfix.engine._run_stale import _precheck
+
+    _, live = load_live(unit_env[1])
+    assert _precheck(live.hosts[0].units[0]) == f"{UNIT} has no precheck (decision 0016)"
+    path = f"hosts[web1].units[{UNIT}]"
+    assert add(unit_env, f"{path}.precheck", "/srv/exampleapp/venv/bin/python -c 'import app'") == 0
+    p1 = _added_id(capsys.readouterr().out)
+    assert add(unit_env, f"{path}.health", [{"url": "http://127.0.0.1:8000/healthz"}]) == 0
+    p2 = _added_id(capsys.readouterr().out)
+    assert add(unit_env, f"{path}.pickup", "graceful:/bin/systemctl reload example-web") == 0
+    p3 = _added_id(capsys.readouterr().out)
+    assert approve_ids(unit_env, 1, p1, p2, p3) == 0
+    n, live = load_live(unit_env[1])
+    u = live.hosts[0].units[0]
+    assert n == 2 and _precheck(u) == ("/srv/exampleapp/venv/bin/python", "-c", "import app")
+    assert u.pickup.kind == "graceful" and u.health[0].url == "http://127.0.0.1:8000/healthz"
+
+
+@pytest.mark.parametrize(
+    ("path", "why"),
+    [
+        (f"hosts[web1].units[{UNIT}].ports", "not a path a person adds"),
+        (f"hosts[web1].units[{UNIT}].name", "not a path a person adds"),
+        (f"hosts[web1].units[{UNIT}]", "not a path a person adds"),
+        ("hosts[web1].units[example web].precheck", "not a path a person adds"),
+        ("hosts[web1].units[-x.service].precheck", "not a path a person adds"),
+        ("hosts[web1].units[example-web].precheck", "not a path a person adds"),
+        ("hosts[web1].units[other.service].precheck", "cannot apply"),
+    ],
+)
+def test_add_unit_paths_outside_the_three_fields_refused(unit_env, capsys, path, why):
+    """0060 r2 (amended): only precheck, pickup and health of a unit with a valid name that
+    the host defines; nothing is recorded."""
+    assert add(unit_env, path, "/bin/true") != 0
+    assert why in capsys.readouterr().err
+    assert rows(unit_env) == []
+
+
+def test_add_unit_value_still_goes_through_loader_and_secret_scan(unit_env, capsys):
+    """0060 r1/r3: a bad pickup is the loader's failure; a secret-named key is refused."""
+    path = f"hosts[web1].units[{UNIT}]"
+    assert add(unit_env, f"{path}.pickup", "bounce") != 0
+    assert "the config would not load" in capsys.readouterr().err
+    assert add(unit_env, f"{path}.health", [{"url": "http://127.0.0.1/", "token": "x"}]) != 0
+    err = capsys.readouterr().err
+    assert "'token'" in err and "--secrets-dir" in err
+    assert rows(unit_env) == []

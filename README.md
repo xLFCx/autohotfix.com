@@ -34,6 +34,9 @@ still run, and `pair` pairs them once (it refuses when either side already has a
 autohotfix pair --state S --config-dir C --by alice
 ```
 
+Two such pre-check pairs swapped with each other are not detected until `pair` has been run
+on each (neither side carries an id to compare yet): run `pair` on every legacy pair.
+
 1. **Discover** scans for SSH and never logs in or writes config:
 
    ```sh
@@ -80,7 +83,8 @@ autohotfix pair --state S --config-dir C --by alice
 
    It reads services, listeners, Python and Node.js trees under `/srv`, `/opt`, `/var/www` and
    `/home`, web servers, timers and crontabs. It proposes `trees`, `units` (pickup `restart`,
-   ports by the unit's main process), `web` and `os`. With a hypervisor connection configured,
+   ports by the unit's main process, and no precheck: add one with `proposals add`, below),
+   `web` and `os`. With a hypervisor connection configured,
    it also proposes `hypervisor` for the one guest that shares a MAC address with the host,
    with `pre_risky: "snapshot"`, but only when every disk of that guest can take a snapshot.
    When none can, nothing is proposed for it and a note says why: add the block yourself
@@ -115,20 +119,32 @@ autohotfix pair --state S --config-dir C --by alice
 
 **Values only a person chooses: `proposals add`.** Some things are never proposed by the
 appliance: approving a host (`hosts[<id>].approved: true`, without which nothing is patched),
-a hypervisor connection, and a host's `hypervisor`, `windows`, `reboot`, `reboot_group` and
-`low_risk_during_watch`. Add each as a `person` proposal, then approve it like any other:
+a hypervisor connection, a host's `hypervisor`, `windows`, `reboot`, `reboot_group` and
+`low_risk_during_watch`, and a unit's `precheck`, `pickup` and `health`. Add each as a
+`person` proposal, then approve it like any other:
 
 ```sh
 autohotfix proposals add --state S --config-dir C --by alice \
   --path 'hypervisors[lab]' --value-file lab.json --reason "the lab cluster"
 autohotfix proposals add --state S --config-dir C --by alice \
+  --path 'hosts[h_1a2b3c4d].units[exampleapp.service].precheck' \
+  --value '"/srv/exampleapp/venv/bin/python -I -c \"import exampleapp\""'
+autohotfix proposals add --state S --config-dir C --by alice \
   --path 'hosts[h_1a2b3c4d].approved' --value true
-autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 7 8
+autohotfix proposals approve --state S --config-dir C --base-version 2 --by alice 7 8 9
 ```
 
+- **Before sign-off, give every unit a precheck.** Inventory proposes units without one, and a
+  restart or drain pickup with no precheck is refused (decision 0016), so after sign-off every
+  tree with such a unit is `refused`. Add `hosts[<id>].units[<name>].precheck` (a command that
+  fails when the new code would not start), and if needed `.pickup` and `.health`, for each
+  unit the host defines; the unit must already be in the config (approve the inventory
+  proposals first).
+
 - `--value` is JSON (`--value-file F` reads it from a file). Only the paths above are
-  accepted; `hypervisors[<id>]` inserts the whole connection, or replaces the one with that
-  id, and `hypervisors` without an id is refused.
+  accepted (a unit's `<name>` must be a unit the host already defines); `hypervisors[<id>]`
+  inserts the whole connection, or replaces the one with that id, and `hypervisors` without
+  an id is refused.
 - The newest config version must load with the value applied, through the same loader every
   command uses; a value that would not load is refused with the loader's message and nothing
   is recorded. `add` exits 0 when it recorded the proposal (it prints the `approve` command
@@ -242,6 +258,15 @@ Every other row of the host shows as `watch`, with why `waits for sign-off: <rea
 kill switch, the breaker, needs-human, release age and the fair queue apply as on any host. A
 host with `approved: false` and `low_risk_during_watch: false` is skipped. Approving the host
 ends the watch.
+
+- An imported or otherwise unapproved host defaults to `low_risk_during_watch: true`, so it is
+  under watch and its low-risk changes apply. To keep an unapproved host untouched, set it to
+  false: `proposals add --path 'hosts[<id>].low_risk_during_watch' --value false`, then approve.
+- An any-hour apt upgrade of a library can leave a running service on the old, deleted copy.
+  That service then shows as `watch` (stale-library restart) and is restarted only after
+  sign-off.
+- A container with no `hypervisor` block is recognised by `systemd-detect-virt --container`:
+  its reboot row is `watch` under watch, and `needs_you` (no safety net) once approved.
 
 **Lab coverage.** The same lab test then runs the unsigned container once: the unitless pip
 tree's update and the any-hour apt batch apply; the unit trees, the package shipping a unit and
