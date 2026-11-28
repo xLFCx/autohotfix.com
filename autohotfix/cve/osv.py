@@ -65,8 +65,20 @@ class Osv:
         self._f = fetcher
         self._base = base
         self._memo: dict[str, Vuln | None] = {}
+        self._failed: OsvFailed | None = None  # the pass's first failure, re-raised after
 
     def lookup(
+        self, ecosystem: str, pkgs: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], tuple[Vuln, ...]]:
+        if self._failed is not None:
+            raise OsvFailed(self._failed.why)
+        try:
+            return self._lookup(ecosystem, pkgs)
+        except OsvFailed as e:
+            self._failed = e
+            raise
+
+    def _lookup(
         self, ecosystem: str, pkgs: Sequence[tuple[str, str]]
     ) -> dict[tuple[str, str], tuple[Vuln, ...]]:
         keys = list(dict.fromkeys(pkgs))

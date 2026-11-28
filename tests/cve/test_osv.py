@@ -272,3 +272,29 @@ def test_empty_input_makes_no_request():
     f = FakeOsv()
     assert Osv(f, BASE).lookup("PyPI", []) == {}
     assert f.posts == [] and f.gets == []
+
+
+def test_failure_is_remembered_for_the_pass():
+    """decisions 0064, 0021: after one failure the instance re-raises it with no request."""
+    f = FakeOsv(batch=FetchError(BASE, "timed out"))
+    o = Osv(f, BASE)
+    with pytest.raises(OsvFailed) as first:
+        o.lookup("PyPI", [("examplelib", "1.0")])
+    with pytest.raises(OsvFailed) as second:
+        o.lookup("PyPI", [("examplecore", "2.0")])
+    assert len(f.posts) == 1 and f.gets == []
+    assert second.value.why == first.value.why
+    with pytest.raises(OsvFailed):
+        Osv(f, BASE).lookup("PyPI", [("examplelib", "1.0")])
+    assert len(f.posts) == 2
+
+
+def test_detail_failure_is_remembered_for_the_pass():
+    """decision 0064: a failing detail fetch also stops the pass's later lookups."""
+    f = FakeOsv(batch={"results": [hits(ID1)]}, details={ID1: FetchError(BASE, "timed out")})
+    o = Osv(f, BASE)
+    with pytest.raises(OsvFailed) as first:
+        o.lookup("PyPI", [("examplelib", "1.0")])
+    with pytest.raises(OsvFailed) as second:
+        o.lookup("PyPI", [("examplelib", "1.0")])
+    assert (len(f.posts), len(f.gets)) == (1, 1) and second.value.why == first.value.why
