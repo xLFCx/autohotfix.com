@@ -15,19 +15,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, datetime
 
 from autohotfix.cve import Vuln
 from autohotfix.cve.affected import fixes, need, smallest_fix
 from autohotfix.cve.osv import Osv, OsvFailed
+from autohotfix.engine._run_cve_text import _ids, _iso, _major, _no_release, _young, labels
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.protocol import Installed, InventoryFailed
 
 TreeVulns = dict[str, tuple[Installed, tuple[Vuln, ...]]]  # pip: by name; npm: by lock path
-
-
-def _iso(dt: datetime) -> str:
-    return dt.astimezone(UTC).isoformat(timespec="seconds")
 
 
 def _exc(e: BaseException) -> str:
@@ -36,14 +32,6 @@ def _exc(e: BaseException) -> str:
 
 def _failed(why: str) -> str:
     return f"vulnerability lookup failed: {why} (decision 0004)"
-
-
-def labels(vulns: tuple[Vuln, ...]) -> tuple[str, ...]:
-    return tuple(sorted(v.label for v in vulns))
-
-
-def _ids(vulns: tuple[Vuln, ...]) -> str:
-    return ", ".join(labels(vulns))
 
 
 def scan(osv: Osv | None, lane, runner, tree) -> TreeVulns | str:
@@ -75,26 +63,6 @@ def _split(lane, name: str, installed: str, vulns) -> tuple[str | None, tuple, t
     top, unfixed = need(vulns, lane.osv_ecosystem, name, installed, lane.scheme)
     gone = {id(v) for v in unfixed}
     return top, tuple(v for v in vulns if id(v) not in gone), unfixed
-
-
-def _young(ids: str, young: tuple[str, datetime], lane, host_id: str, tree: str, name: str):
-    v, at = young
-    return (
-        f"{ids} fixed in {v}, eligible at {_iso(at)}; now only by hand: autohotfix lane "
-        f"{lane.kind} --host {host_id} --tree {tree} --pkg {name}=={v} --waive-age --by … "
-        "--reason … (decision 0066)"
-    )
-
-
-def _major(ids: str, v: str, kind: str) -> str:
-    return (
-        f"{ids} fixed only in major {v}; major {v} is never automatic; run `autohotfix lane "
-        f"{kind} --allow-major --by … --reason …` (decision 0007)"
-    )
-
-
-def _no_release(ids: str, top: str) -> str:
-    return f"{ids} fixed in {top}, but no release at or above it can be installed"
 
 
 def _suffix(row: RowPlan, vulns, lane, host_id, tree_path, releases, now, min_age) -> str:

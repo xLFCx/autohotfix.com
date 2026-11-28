@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from autohotfix.config.model import Config
 from autohotfix.config.window import in_window, next_window_start
 from autohotfix.engine._prewrite import OUTSIDE_WINDOW
+from autohotfix.engine._run_cve_text import keep_vuln_text
 from autohotfix.engine._run_plan import HostPlan
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import apply_payload, broken_payload, refusal
@@ -81,7 +82,7 @@ def _exc(e: BaseException) -> str:
 
 def unstarted(r: RowPlan, status: Status, why: str) -> RowPlan:
     if r.status in ("apply_now", "apply_in_window"):
-        return replace(r, status=status, why=why, when=None)
+        return replace(r, status=status, why=keep_vuln_text(r, why), when=None)
     return r
 
 
@@ -177,7 +178,7 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
                                   wrote)  # fmt: skip
     if outcome == "did_not_run":
         refused_why = p.get("refused") or "see the change row"
-        why = f"change {tag} did not run: {refused_why}"
+        why = keep_vuln_text(r, f"change {tag} did not run: {refused_why}")
         if not may_disrupt and str(refused_why).endswith(OUTSIDE_WINDOW):
             nxt = next_window_start(host.windows, "deploy", ctx.now())
             when = None if nxt is None else nxt.astimezone(UTC).isoformat(timespec="seconds")

@@ -477,3 +477,45 @@ def test_pip_inventory_disagreement_is_needs_you_never_automatic(mk):
     (row,) = _rows(rep, "examplecore")
     assert row.status == "needs_you" and "inventory reads disagree" in row.why
     assert row.vulns == (GHSA,) and env.lane.previews == [] and env.changes == []
+
+
+# ---- rows rewritten later keep the ids (ruling T8-W) ----
+
+
+def test_watch_narrowed_vulnerable_row_still_names_ids(mk):
+    """decision 0065 r1, decision 0058: a vulnerable row narrowed to `watch` keeps `vulns`,
+    and its rewritten why still names them."""
+    env = mk(_watch_host(_cve_doc(trees=(SVC,))))
+    _inv(env, {SVC: ["exampleapp.service"]})
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, tree=SVC)
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1", CVE))
+    (row,) = _rows(env.run(), "examplelib")
+    assert row.status == "watch" and row.vulns == (GHSA_LABEL,)
+    assert row.why.startswith("waits for sign-off") and GHSA_LABEL in row.why
+    assert env.changes == []
+
+
+def test_unstarted_vulnerable_row_still_names_ids(mk):
+    """decision 0065 r1, decision 0023: an earlier change on the tree needs a person, so the
+    vulnerable row never starts; its rewritten why still names the ids."""
+    env = mk(_cve_doc(breaker=LOOSE))
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(PYSEC, "examplecore", "2.3.1"))
+    env.outcomes["examplelib"] = ("failed", True)
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert row.status == "needs_human" and "needs a person" in row.why
+    assert row.vulns == (PYSEC,) and f"known vulnerability {PYSEC}" in row.why
+    assert [c[2] for c in env.changes] == ["examplelib"]
+
+
+def test_keep_vuln_text_leaves_clean_rows_alone():
+    """decision 0065 r5: a row with no vulnerability keeps the new why unchanged."""
+    from autohotfix.engine._run_cve_text import keep_vuln_text
+    from autohotfix.engine.schedule import RowPlan
+
+    clean = RowPlan("web1", TREE, "examplelib", "1.0.0", "1.0.1", "apply_now", "x", None)
+    assert keep_vuln_text(clean, "new") == "new"
+    hit = RowPlan("web1", TREE, "examplelib", "1.0.0", "1.0.1", "apply_now", "x", None, (GHSA,))
+    assert keep_vuln_text(hit, "new") == f"new; known vulnerability {GHSA}"

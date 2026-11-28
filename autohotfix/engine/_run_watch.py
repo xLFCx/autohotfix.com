@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 
 from autohotfix.config.model import Host
 from autohotfix.engine._run_apt import APT
+from autohotfix.engine._run_cve_text import keep_vuln_text
 from autohotfix.engine._run_plan import HostPlan
 from autohotfix.engine._run_reboot_plan import REBOOT
 from autohotfix.engine._run_stale import STALE
@@ -59,7 +60,7 @@ def why(reason: str) -> str:
 
 
 def _watch(r: RowPlan, reason: str) -> RowPlan:
-    return replace(r, status="watch", why=why(reason), when=None)
+    return replace(r, status="watch", why=keep_vuln_text(r, why(reason)), when=None)
 
 
 def _importers(store: Store, host_id: str, now: datetime) -> dict | str:
