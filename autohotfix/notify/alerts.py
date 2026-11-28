@@ -2,10 +2,14 @@
 # Copyright (C) 2026 GIGDATA LLC
 """The open alerts, derived from the ledger and the controls on every pass (decision 0061).
 
-Each source is its own function returning {key: Alert}; `open_alerts` runs them all, sorted
-by key. A source that raises becomes `source_failed/<source>` (0021: never "nothing to send"),
+Each source is its own function returning {key: Alert}; `derive` runs them all, sorted by
+key. A source that raises becomes `source_failed/<source>` (0021: never "nothing to send"),
 naming only the exception type and, for `ControlUnreadable`, its ledger row id: exception text
-can carry a recorded value, so it is never shown. The other sources still run.
+can carry a recorded value, so it is never shown. The other sources still run. `derive` also
+returns `covered`: the `hold/<host>` keys of open holds folded into an open needs-human alert
+this pass, so `deliver.due` does not send them RECOVERED (0063; they are not cleared). The
+keys of a failed source are held back by `deliver.due` itself (`_recovery`, 0021).
+`open_alerts` is `derive(...).alerts`.
 
 Sources (priority): `needs_human/<host>/<tag>` (high, 0023), `breaker` (high, a RECORDED trip,
 0025), `hold/<host>` (high, 0026; skipped when its tag is an open needs-human tag on that host),
@@ -22,6 +26,7 @@ and tags appear, never addresses or config values (a tree path is not shown).
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from autohotfix.config.model import Config
@@ -33,7 +38,16 @@ from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import open_needs_human, recorded_trip
 from autohotfix.state.store import Store
 
-__all__ = ["BODY_MAX", "NO_RUN_AFTER", "OBSERVE_AFTER", "TITLE_MAX", "Alert", "open_alerts"]
+__all__ = [
+    "BODY_MAX",
+    "NO_RUN_AFTER",
+    "OBSERVE_AFTER",
+    "TITLE_MAX",
+    "Alert",
+    "Derived",
+    "derive",
+    "open_alerts",
+]
 
 OBSERVE_AFTER = timedelta(minutes=30)
 _WHO = "--by <who> --reason <why>"
@@ -61,18 +75,24 @@ def breaker(store: Store) -> dict[str, Alert]:
     }
 
 
-def hold(store: Store) -> dict[str, Alert]:
+def _holds(store: Store) -> tuple[dict[str, Alert], frozenset[str]]:
+    """The hold alerts, and the keys of open holds folded into a needs-human alert."""
     try:  # the tags a needs-human alert already reports; unreadable: alert every hold
         said = {(n.host, n.tag) for n in open_needs_human(store)}
     except Exception:  # noqa: BLE001 - reported as source_failed/needs_human
         said = set()
-    out = {}
+    out, folded = {}, set()
     for host, h in open_holds(store).items():
         if h.tag is not None and (host, h.tag) in said:
+            folded.add(f"hold/{host}")
             continue
         close = f"autohotfix hold release --state <state> --host {host} {_WHO}"
         out[f"hold/{host}"] = build(f"hold/{host}", "hold", host, h.reason, h.since, close, "high")
-    return out
+    return out, frozenset(folded)
+
+
+def hold(store: Store) -> dict[str, Alert]:
+    return _holds(store)[0]
 
 
 def kill(store: Store) -> dict[str, Alert]:
@@ -111,11 +131,12 @@ def observe(store: Store, cfg: Config, now: datetime) -> dict[str, Alert]:
     return out
 
 
-_Source = Callable[[Store, Config, datetime], dict[str, Alert]]
+_Found = dict[str, Alert] | tuple[dict[str, Alert], frozenset[str]]  # (alerts, covered)
+_Source = Callable[[Store, Config, datetime], _Found]
 SOURCES: tuple[tuple[str, _Source], ...] = (
     ("needs_human", lambda s, c, n: needs_human(s)),
     ("breaker", lambda s, c, n: breaker(s)),
-    ("hold", lambda s, c, n: hold(s)),
+    ("hold", lambda s, c, n: _holds(s)),
     ("did_not_run", lambda s, c, n: did_not_run(s)),
     ("no_run", lambda s, c, n: no_run(s, n)),
     ("kill_switch", lambda s, c, n: kill(s)),
@@ -149,13 +170,29 @@ def _failed(store: Store, name: str, e: Exception) -> Alert:
     return build(key, "cannot read alert source", name, reason, since, close, "default")
 
 
-def open_alerts(store: Store, cfg: Config, now: datetime) -> dict[str, Alert]:
+@dataclass(frozen=True)
+class Derived:
+    alerts: dict[str, Alert]
+    covered: frozenset[str]  # still open, reported under another key: never RECOVERED (0063)
+
+
+def derive(store: Store, cfg: Config, now: datetime) -> Derived:
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     out: dict[str, Alert] = {}
+    covered: set[str] = set()
     for name, source in SOURCES:
         try:
-            out.update(source(store, cfg, now))
+            found = source(store, cfg, now)
         except Exception as e:  # noqa: BLE001 - every failure is an alert, never silence
             out[f"source_failed/{name}"] = _failed(store, name, e)
-    return dict(sorted(out.items()))
+            continue
+        if isinstance(found, tuple):
+            found, more = found
+            covered |= more
+        out.update(found)
+    return Derived(dict(sorted(out.items())), frozenset(covered))
+
+
+def open_alerts(store: Store, cfg: Config, now: datetime) -> dict[str, Alert]:
+    return derive(store, cfg, now).alerts

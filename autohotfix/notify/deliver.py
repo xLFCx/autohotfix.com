@@ -5,7 +5,10 @@
 `due` is pure over the ledger: per channel and key, the "last event" is the newest
 `notify_sent` row (by ledger id) for that channel and key. An open alert whose last event is
 not `alert`, or whose last alert is at least `REPEAT` old, is due as an `alert`; a key no
-longer open whose last event is `alert` is due as `recovered`, titled `<title>: RECOVERED`.
+longer open whose last event is `alert` is due as `recovered`, titled `<title>: RECOVERED`,
+unless `_recovery.held_back` holds it: its source could not be read this pass (a
+`source_failed/<source>` alert, 0021: not cleared, only unknown) or it is `covered` (still open
+under another key). A held key keeps its last event `alert`, so it recovers once really cleared.
 `notify_failed` rows never move the window and never count as sent, so a failed send is due
 again on the next pass. At most `CAP` sends per channel per pass: alerts first (oldest
 `since` first, `UNKNOWN_SINCE` oldest of all, then by key), then recovered; the rest are
@@ -22,6 +25,7 @@ from typing import Literal
 
 from autohotfix.config.model import Channel
 from autohotfix.notify import Alert
+from autohotfix.notify._recovery import held_back, is_held
 from autohotfix.notify.alerts import UNKNOWN_SINCE
 from autohotfix.state.store import LedgerRow, Store
 
@@ -71,7 +75,11 @@ def _alert_order(a: Alert) -> tuple[int, str, str]:
 
 
 def _for_channel(
-    name: str, alerts: dict[str, Alert], last: dict[tuple[str, str], LedgerRow], now: datetime
+    name: str,
+    alerts: dict[str, Alert],
+    last: dict[tuple[str, str], LedgerRow],
+    now: datetime,
+    held: frozenset[str],
 ) -> list[Send]:
     alert_sends: list[tuple[Alert, Send]] = []
     for key, a in alerts.items():
@@ -86,6 +94,8 @@ def _for_channel(
     for (ch, key), row in sorted(last.items(), key=lambda kv: kv[0][1]):
         if ch != name or key in alerts or row.payload.get("event") != "alert":
             continue
+        if is_held(key, held):
+            continue  # its source was not read, or it is still open under another key
         was = str(row.payload.get("title", ""))
         body = f"cleared at {now.isoformat(timespec='seconds')}; was: {was}"
         recovered.append(Send(name, key, "recovered", f"{was}: RECOVERED", body, "", "low"))
@@ -93,14 +103,20 @@ def _for_channel(
 
 
 def due(
-    store: Store, channels: tuple[Channel, ...], alerts: dict[str, Alert], now: datetime
+    store: Store,
+    channels: tuple[Channel, ...],
+    alerts: dict[str, Alert],
+    now: datetime,
+    covered: frozenset[str] = frozenset(),
 ) -> tuple[list[Send], list[Send]]:
-    """Return `(to_send, deferred)` (decision 0063 r1, r3, r6)."""
+    """Return `(to_send, deferred)` (decision 0063 r1, r3, r6). No RECOVERED for a key of a
+    source that failed this pass, nor for a `covered` key (decisions 0061, 0021)."""
     last = _last_sent(store)
+    held = held_back(alerts, covered)
     to_send: list[Send] = []
     deferred: list[Send] = []
     for ch in channels:
-        sends = _for_channel(ch.name, alerts, last, now)
+        sends = _for_channel(ch.name, alerts, last, now, held)
         to_send += sends[:CAP]
         deferred += sends[CAP:]
     return to_send, deferred

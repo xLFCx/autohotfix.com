@@ -8,6 +8,7 @@ from datetime import timedelta
 
 import pytest
 
+from autohotfix.notify import alerts as al
 from autohotfix.notify import deliver
 from autohotfix.notify import run as nr
 from autohotfix.state.lock import NOTIFY_LOCK, named_lock
@@ -164,3 +165,21 @@ def test_status_is_read_only(pair):
     assert out["channels"]["ops-hook"][0]["key"] == "kill_switch"
     assert (state.stat().st_size, state.stat().st_mtime_ns) == before
     assert rows(state, "notify_test", deliver.FAILED) == []
+
+
+def test_send_once_passes_covered_to_due(pair, monkeypatch):
+    """decision 0063 / 0061: `send_once` hands `derive`'s covered keys to `due`, so a hold
+    folded into a needs-human alert is not sent RECOVERED by a real pass."""
+    state, cfg = pair
+    nr.send_once(_ctx(state, cfg, FakeTransport()))  # kill_switch alerted on both channels
+    real = al.derive
+
+    def kill_covered(store, c, now):
+        d = real(store, c, now)
+        return al.Derived(
+            {k: a for k, a in d.alerts.items() if k != "kill_switch"}, d.covered | {"kill_switch"}
+        )
+
+    monkeypatch.setattr(al, "derive", kill_covered)
+    rep = nr.send_once(_ctx(state, cfg, FakeTransport(), now=NOW + timedelta(hours=1)))
+    assert rep.outcome == "passed" and rep.sent == ()

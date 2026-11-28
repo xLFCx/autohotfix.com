@@ -88,9 +88,8 @@ def _id(s: deliver.Send) -> dict:
 def _pass(ctx: NotifyCtx, store: Store, cfg) -> NotifyReport:
     now = ctx.now()
     try:
-        to_send, deferred = deliver.due(
-            store, cfg.global_.notify, alerts.open_alerts(store, cfg, now), now
-        )
+        found = alerts.derive(store, cfg, now)
+        to_send, deferred = deliver.due(store, cfg.global_.notify, found.alerts, now, found.covered)
     except Exception as e:  # noqa: BLE001 - the ledger could not be read
         return NotifyReport("did_not_run", f"cannot derive the alerts: {type(e).__name__}")
     by_name = {ch.name: ch for ch in cfg.global_.notify}
