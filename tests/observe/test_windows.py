@@ -14,7 +14,7 @@ D0 = datetime(2026, 11, 20, tzinfo=UTC)
 def doc(load: float = 1.0, samples: int = 12, **kw) -> dict:
     d = {"samples": samples, "load_per_core_sum": load * samples, "conns_sum": 0,
          "sessions_sum": 0, "requests_total": 0, "requests_samples": samples,
-         "job_seconds": 0.0}  # fmt: skip
+         "job_seconds": 0.0, "jobs_samples": samples}  # fmt: skip
     return d | kw
 
 
@@ -160,7 +160,7 @@ def test_refusal_names_failed_section():
 
 def test_jobs_mean_scaled_by_good_jobs_samples():
     """decision 0057 r2: half the jobs samples missing doubles the jobs mean."""
-    rows = [(D0, doc(job_seconds=60.0, missing={"jobs": 6})),
+    rows = [(D0, doc(job_seconds=60.0, jobs_samples=6, missing={"jobs": 6})),
             (D0 + timedelta(hours=1), doc(job_seconds=60.0))]  # fmt: skip
     sc = scores(buckets(rows, "UTC"))
     # bucket 0: 60 * 12 / 6 / 1 = 120; bucket 1: 60: normalised 1 and 0.5 (load, requests tie)
@@ -169,7 +169,7 @@ def test_jobs_mean_scaled_by_good_jobs_samples():
 
 def test_no_good_jobs_sample_uncovered():
     """decision 0057 r2: every jobs sample missing: the bucket is uncovered."""
-    bks = buckets([(D0, doc(missing={"jobs": 12}))], "UTC")
+    bks = buckets([(D0, doc(jobs_samples=0, missing={"jobs": 12}))], "UTC")
     assert uncovered(bks)[0] == "no good jobs sample"
     assert scores(bks)[0] is None
 
@@ -186,3 +186,20 @@ def test_fixed_48h_dataset_windows_unchanged():
     level = {2: 0.1, 3: 0.1, 4: 0.0, 5: 0.1, 6: 0.1}
     c = choose(scores(buckets(series(level), "UTC")))
     assert c == Choice(("02:30", "06:30"), ("04:00", "05:30"), 2)
+
+
+def test_unread_job_intervals_are_not_good_jobs_samples():
+    """decision 0057 r2: 6 of 12 samples had no jobs read (gap): scaled by the 6 good ones."""
+    rows = [(D0, doc(job_seconds=60.0, jobs_samples=6)),
+            (D0 + timedelta(hours=1), doc(job_seconds=60.0))]  # fmt: skip
+    sc = scores(buckets(rows, "UTC"))
+    assert sc[0] - sc[1] == 0.5  # 60*12/6 = 120 against 60
+
+
+def test_legacy_hour_doc_without_jobs_samples_uses_missing():
+    """decision 0057 r2: rows folded before jobs_samples existed use samples - missing."""
+    old = doc(job_seconds=60.0, missing={"jobs": 6})
+    del old["jobs_samples"]
+    rows = [(D0, old), (D0 + timedelta(hours=1), doc(job_seconds=60.0))]
+    sc = scores(buckets(rows, "UTC"))
+    assert sc[0] - sc[1] == 0.5

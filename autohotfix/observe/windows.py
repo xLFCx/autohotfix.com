@@ -3,10 +3,13 @@
 """Quietest-hours choice from hourly aggregates (decision 0057 r1-r5). Pure: no store, no clock.
 
 `buckets` folds hourly rows into 24 local hour-of-day buckets; `scores` turns them into a
-0..5 busyness score each (None when `uncovered` names a reason: under 12 samples, no good sample
-of a section, or no request counted); `choose` picks the quietest block of 5 covered buckets and derives the deploy and
-reboot windows. A per-sample mean divides by that section's good samples (`samples` minus the
-section's `missing` count; jobs seconds scale by samples / good jobs samples), so a section that failed in busy hours never reads as quiet.
+0..5 busyness score each (None when `uncovered` names a reason: under 12 samples, no good
+sample of a section, or no request counted); `choose` picks the quietest block of 5 covered
+buckets and derives the deploy and reboot windows. A per-sample mean divides by that
+section's good samples (`samples` minus the section's `missing` count), so a section that
+failed in busy hours never reads as quiet. Jobs seconds scale by samples / good jobs
+samples, where a good jobs sample is a read interval counted at fold time (`jobs_samples`;
+legacy rows without it fall back to `samples` minus `missing["jobs"]`).
 """
 
 from __future__ import annotations
@@ -42,9 +45,13 @@ def buckets(rows: list[tuple[datetime, dict]], tz: str) -> list[dict | None]:
         i = at.astimezone(zone).hour
         b = out[i]
         if b is None:
-            b = out[i] = {k: 0 for k in _SUMS} | {"hours": 0, "missing": {}}
+            b = out[i] = {k: 0 for k in _SUMS} | {"hours": 0, "jobs_samples": 0, "missing": {}}
         for k in _SUMS:
             b[k] += doc.get(k, 0)
+        gj = doc.get("jobs_samples")  # legacy rows: the missing-based count
+        b["jobs_samples"] += (
+            gj if gj is not None else doc["samples"] - (doc.get("missing") or {}).get("jobs", 0)
+        )
         for k, v in (doc.get("missing") or {}).items():
             b["missing"][k] = b["missing"].get(k, 0) + v
         b["hours"] += 1
@@ -55,7 +62,8 @@ _SECTIONS = ("requests", "conns", "load", "sessions", "jobs")  # the `missing` k
 
 
 def _good(b: dict) -> dict[str, int]:
-    return {k: b["samples"] - b.get("missing", {}).get(k, 0) for k in _SECTIONS}
+    good = {k: b["samples"] - b.get("missing", {}).get(k, 0) for k in _SECTIONS}
+    return good | {"jobs": b["jobs_samples"]}
 
 
 def _why(b: dict | None) -> str | None:
