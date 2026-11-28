@@ -16,6 +16,8 @@ from urllib.parse import quote
 from autohotfix.registry.fetch import Fetcher, FetchError, NotFound
 from autohotfix.versions import InvalidVersion, Version, normalize_name
 
+PYPI_BASE = "https://pypi.org/"  # the registry the about page lists (decision 0068)
+
 
 class LookupFailed(Exception):
     """The lookup did not run to a verdict. Callers report did-not-run, never a pass."""
@@ -51,7 +53,7 @@ def pypi_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.
         want = Version.parse(version)
     except (ValueError, InvalidVersion, TypeError) as e:
         raise LookupFailed(str(name), str(version), f"invalid name or version: {e}") from e
-    url = f"https://pypi.org/pypi/{quote(name, safe='')}/{quote(version, safe='')}/json"
+    url = f"{PYPI_BASE}pypi/{quote(name, safe='')}/{quote(version, safe='')}/json"
     try:
         body = fetcher.get_json(url, timeout)
     except NotFound:

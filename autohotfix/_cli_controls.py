@@ -21,6 +21,7 @@ from autohotfix.config import load_live
 from autohotfix.config.model import Config
 from autohotfix.state import controls as c
 from autohotfix.state.store import Store
+from autohotfix.views.explain import pause_list
 
 _FOR_RE = re.compile(r"^([0-9]{1,4})([hd])$")
 _MIN, _MAX = timedelta(hours=1), timedelta(days=7)
@@ -123,19 +124,6 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | Non
         out["config_pause_still_holds_until"] = cfg_src.until.isoformat()
         sys.stderr.write("autohotfix: released the ledger pause; the config pause still holds\n")
     return 0, out
-
-
-def pause_list(cfg: Config, store: Store, now: datetime, only: str | None) -> list[dict]:
-    """Every live pause source per host, each named (decision 0045 rules 1-2)."""
-    hosts = {h.id for h in cfg.hosts} | set(c.pauses(store, now))
-    out = []
-    for h in sorted(hosts if only is None else hosts & {only}):
-        for s in c.pause_sources(cfg, store, h, now):
-            out.append(
-                {"host": h, "source": s.source, "until": s.until.isoformat(),
-                 "by": s.by, "reason": s.reason}
-            )  # fmt: skip
-    return out
 
 
 def run_control(a: argparse.Namespace, now: datetime, check_state) -> int:
