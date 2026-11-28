@@ -101,11 +101,13 @@ def _cron(runner: Runner, prev_at: datetime, now: datetime) -> tuple[tuple[int, 
     if res.overflow:
         return None, "cron: output larger than the cap"
     lines = [x for x in res.stdout.decode("utf-8", "replace").splitlines() if x.strip()]
-    if res.rc == 1 and all(x.strip() == _NO_ENTRIES for x in lines):
+    err = res.stderr.decode("utf-8", "replace").strip()
+    if res.rc == 1 and err in ("", _NO_ENTRIES) and all(x.strip() == _NO_ENTRIES for x in lines):
         return (0, 0.0), ""
     if res.rc != 0:
         return None, f"cron: rc {res.rc}"
     end = now.timestamp()
+    begin = prev_at.timestamp()
     opened: dict[str, list[float]] = {}
     starts, seconds = 0, 0.0
     for line in lines:
@@ -114,10 +116,12 @@ def _cron(runner: Runner, prev_at: datetime, now: datetime) -> tuple[tuple[int, 
             continue
         ts, pid, rest = float(m.group(1)), m.group(2), m.group(3)
         if "session opened" in rest:
+            if not begin < ts <= end:
+                continue
             opened.setdefault(pid, []).append(ts)
             starts += 1
         elif "session closed" in rest and opened.get(pid):
-            seconds += max(0.0, ts - opened[pid].pop(0))
+            seconds += max(0.0, min(ts, end) - opened[pid].pop(0))
     seconds += sum(max(0.0, end - t) for ts_list in opened.values() for t in ts_list)
     return (starts, seconds), ""
 

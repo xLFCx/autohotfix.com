@@ -138,3 +138,55 @@ def test_timer_units_extracts_activated_names():
     """decision 0056 r3: the ACTIVATES column, once each, no '(other)'."""
     text = TIMERS + TIMERS + "n/a n/a n/a n/a c.timer weird thing\n"
     assert info.timer_units(text) == ["apt-daily.service"]
+
+
+def _cron_only(cron, rc=0, err=""):
+    out = _show("apt-daily.service", 0, 0)
+    script = [
+        (LT, None, _r(TIMERS)),
+        (UP, None, _r("1000.5 1\n")),
+        ([*SH, "apt-daily.service"], None, _r(out)),
+    ]
+    script += [(JC, None, Result(rc, cron.encode(), err.encode(), False, False))]
+    return jobs.read(FakeRunner(script), PREV, NOW)
+
+
+def test_cron_rc1_with_stderr_fails_with_fixed_why():
+    """decision 0056 r3: rc 1 and empty stdout is a zero only without stderr text."""
+    sec = _cron_only("", 1, "unrecognized option --grep hunter2")
+    assert not sec.ok and sec.why == "cron: rc 1"
+    assert _cron_only("", 1, "").data == (0, 0.0)
+    assert _cron_only("", 1, "-- No entries --").data == (0, 0.0)
+
+
+def _op(ts, pid, what):
+    return f"{ts} web1.example CRON[{pid}]: pam_unix(cron:session): session {what} for user root\n"
+
+
+def test_cron_window_edges():
+    """decision 0056 r3: opens count only in (prev, now]; a late close is clamped."""
+    n = P + 300
+    cron = (
+        _op(f"{P}.0", 1, "opened")  # == prev: excluded
+        + _op(f"{P + 1}.0", 1, "closed")  # its open was outside: ignored
+        + _op(f"{n}.0", 2, "opened")  # == now: counted, 0 s
+        + _op(f"{n + 5}.0", 3, "opened")  # after now: excluded
+        + _op(f"{P + 290}.0", 4, "opened")
+        + _op(f"{n + 50}.0", 4, "closed")  # clamped to now: 10 s
+    )
+    sec = _cron_only(cron)
+    assert sec.ok and sec.data == (2, 10.0)
+
+
+def test_timer_boundaries_and_unparseable():
+    """decision 0056 r3: start == lo excluded, start == uptime included; junk fails."""
+    # uptime 1000.5, gap 300 -> lo 700.5
+    _, sec = _run(_show("apt-daily.service", 700_500_000, 700_500_000))
+    assert sec.data == (0, 0.0)
+    _, sec = _run(_show("apt-daily.service", 1_000_500_000, 1_000_500_000))
+    assert sec.data == (1, 0.0)
+    _, sec = _run(_show("apt-daily.service", "abc", 0))
+    assert not sec.ok and "systemctl show" in sec.why
+    r = FakeRunner([(LT, None, _r(TIMERS)), (UP, None, _r("junk\n")), (JC, None, _r(""))])
+    sec = jobs.read(r, PREV, NOW)
+    assert not sec.ok and "uptime" in sec.why
