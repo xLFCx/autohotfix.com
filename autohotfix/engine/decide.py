@@ -271,7 +271,7 @@ def decide(
     for c in good:
         at = _stamp(c.name)
         assert at is not None
-        if now < at + floor and not waivers.waive_age:  # decision 0066: skips the floor only
+        if now < at + floor and not (waivers.waive_age and c.name in named):  # 0066: named only
             young.append((c.name, at + floor))
     if young:
         eligible = max(t for _, t in young)

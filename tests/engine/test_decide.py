@@ -444,3 +444,13 @@ def test_waive_age_still_refuses_major():
     row = Row("h", "t", (("foo-lib", "2.0.0"),))
     d = run([c], infos=[rel("foo-lib", "2.0.0", age_h=1)], row=row, waivers=Waivers(waive_age=True))
     assert d.verdict == "refuse" and d.reason.startswith("major foo-lib")
+
+
+def test_waive_age_covers_named_packages_only():
+    """decisions 0002, 0066 r1/r2: a young unnamed dependency still waits when waived."""
+    dep = Change("examplecore", "3.0.0", "3.0.1")
+    infos = [rel("foo-lib", "1.2.3", age_h=3), rel("examplecore", "3.0.1", age_h=1)]
+    d = run([FOO, dep], infos=infos, waivers=Waivers(waive_age=True))
+    assert d.verdict == "wait" and d.reason.startswith("too new examplecore")
+    d = run([FOO], infos=infos[:1], waivers=Waivers(waive_age=True))
+    assert (d.verdict, d.reason) == ("apply", "ok")
