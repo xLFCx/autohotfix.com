@@ -17,7 +17,7 @@ from autohotfix.cve import Vuln
 from autohotfix.registry.fetch import Fetcher, FetchError
 
 BATCH = 1000
-PAGES = 10
+PAGES = 10  # per package, the querybatch answer counting as page 1
 TIMEOUT = 30.0
 MAX_BYTES = 5_000_000  # the cap the production fetcher is built with
 ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -98,7 +98,7 @@ class Osv:
                 raise OsvFailed("OSV querybatch result is not an object")
             ids = _stub_ids(res, "querybatch")
             token = _token(res)
-            pages = 0
+            pages = 1
             while token is not None:
                 if pages == PAGES:
                     raise OsvFailed(f"OSV answer has more than {PAGES} pages")
@@ -132,6 +132,9 @@ class Osv:
         alias = next((a for a in aliases if a.startswith("CVE-")), None)
         if alias is not None:
             _id(alias, "detail alias")
-        vuln = None if doc.get("withdrawn") else Vuln(vid, alias, doc)
+        withdrawn = doc.get("withdrawn")
+        if withdrawn is not None and not (isinstance(withdrawn, str) and withdrawn):
+            raise OsvFailed("OSV detail withdrawn is not a timestamp string")
+        vuln = None if withdrawn else Vuln(vid, alias, doc)
         self._memo[vid] = vuln
         return vuln

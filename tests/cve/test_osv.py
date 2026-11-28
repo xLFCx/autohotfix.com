@@ -120,6 +120,23 @@ def test_pagination_followed():
     assert [b["page_token"] for _, b in f.posts[1:]] == ["t1", "t2"]
 
 
+def test_pagination_ten_pages_including_batch_page_ok():
+    """decision 0064 rule 3: 10 pages per package, the batch answer being page 1."""
+    n = iter(range(PAGES - 1))
+
+    def q(b):
+        return {"vulns": [{"id": ID2}], **({"next_page_token": "t"} if next(n) < PAGES - 2 else {})}
+
+    f = FakeOsv(
+        batch={"results": [{**hits(ID1), "next_page_token": "t"}]},
+        query=q,
+        details={ID1: detail(ID1), ID2: detail(ID2)},
+    )
+    out = _lk(f)
+    assert len(f.posts) == PAGES  # 1 batch + 9 follow-ups
+    assert len(out[("examplelib", "1.0")]) == 2
+
+
 def test_pagination_past_10_pages_fails():
     f = FakeOsv(
         batch={"results": [{**hits(ID1), "next_page_token": "t"}]},
@@ -128,7 +145,7 @@ def test_pagination_past_10_pages_fails():
     )
     with pytest.raises(OsvFailed, match="pages"):
         Osv(f, BASE).lookup("PyPI", [("examplelib", "1.0")])
-    assert len(f.posts) == 1 + PAGES
+    assert len(f.posts) == PAGES  # batch + 9 follow-ups, then the 11th page is refused
 
 
 def test_withdrawn_ignored():
@@ -150,6 +167,12 @@ def test_detail_fetched_once_per_id_per_pass():
     # a second Osv is a new pass: fetched again
     Osv(f, BASE).lookup("PyPI", [("examplelib", "1.0")])
     assert len(f.gets) == 2
+
+
+def test_withdrawn_absent_or_none_keeps_the_entry():
+    for d in (detail(ID1), detail(ID1, withdrawn=None)):
+        f = FakeOsv(batch={"results": [hits(ID1)]}, details={ID1: d})
+        assert [v.id for v in _lk(f)[("examplelib", "1.0")]] == [ID1]
 
 
 def test_withdrawn_is_memoised_too():
@@ -186,6 +209,10 @@ SHAPES = {
     "detail id missing": (lambda: GOOD_RESULTS, {"aliases": []}),
     "aliases not list": (lambda: GOOD_RESULTS, detail(ID1, aliases="CVE-2099-0001")),
     "alias not str": (lambda: GOOD_RESULTS, detail(ID1, aliases=[5])),
+    **{
+        f"withdrawn {w!r}": (lambda: GOOD_RESULTS, detail(ID1, withdrawn=w))
+        for w in ("", 0, False, 1, True, {}, [], [0], 1.5)
+    },
     "bad alias": (lambda: GOOD_RESULTS, detail(ID1, aliases=["CVE-2099 0001; rm"])),
 }
 
