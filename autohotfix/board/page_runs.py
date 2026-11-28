@@ -13,6 +13,7 @@ from autohotfix.views import pages
 from autohotfix.views.explain import SUMMARY
 
 DNR = "did_not_run"
+OUTCOMES = ("passed", "failed", DNR)
 
 
 def outcome_cell(outcome: str) -> str:
@@ -22,8 +23,21 @@ def outcome_cell(outcome: str) -> str:
     return f"<td>{esc(outcome)}</td>"
 
 
+def _check_outcome(outcome: object) -> None:
+    """One of the three outcomes (decision 0021), else the row cannot be told."""
+    if outcome not in OUTCOMES:
+        raise ValueError("a run outcome is not passed, failed or did_not_run")
+
+
+def _runs(store) -> list[dict]:
+    runs = pages.runs(store)
+    for r in runs:
+        _check_outcome(r["outcome"])
+    return runs
+
+
 def render_list(ctx, store, cfg, params) -> tuple[int, str]:
-    runs = read(lambda: pages.runs(store))
+    runs = read(lambda: _runs(store))
     if not runs:
         return 200, html.page("Runs", "<p>no run recorded yet</p>", params["csrf"])
     head = "".join(f"<th>{h}</th>" for h in ("run", "at", "outcome", "reason"))
@@ -45,19 +59,30 @@ def _load(store, ledger_id: int) -> dict | None:
         run = pages.run(store, ledger_id)
     except KeyError as e:
         raise ValueError("a run summary could not be read") from e
+    _check_outcome(run["outcome"])
     check_rows(run["rows"])
     for ch in run["changes"]:
         if not isinstance(ch, dict):
             raise TypeError("a run's change is not a mapping")
+        for k in ("host", "tag", "outcome"):
+            if not isinstance(ch.get(k), str) or not ch[k]:
+                raise TypeError(f"a run's change has no {k}")
+        _check_outcome(ch["outcome"])
+        if not isinstance(ch.get("all_checks_ran"), bool):
+            raise TypeError("a run's change has no all_checks_ran")
     return run
 
 
 def _changes(changes: list[dict]) -> str:
     if not changes:
         return "<p>none</p>"
-    cells = [[c.get("host") or "", c.get("tag"), c.get("outcome"), c.get("all_checks_ran")]
-             for c in changes]  # fmt: skip
-    return html.table(["host", "change", "outcome", "all checks ran"], cells)
+    head = "".join(f"<th>{h}</th>" for h in ("host", "change", "outcome", "all checks ran"))
+    body = "".join(
+        f"<tr><td>{esc(c['host'])}</td><td>{esc(c['tag'])}</td>{outcome_cell(c['outcome'])}"
+        f"<td>{esc(c['all_checks_ran'])}</td></tr>"
+        for c in changes
+    )
+    return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
 def render_one(ctx, store, cfg, params) -> tuple[int, str]:

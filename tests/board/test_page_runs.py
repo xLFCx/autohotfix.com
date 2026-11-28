@@ -64,7 +64,7 @@ def test_run_page_rows_and_changes(tmp_path):
     env.append(SUMMARY, None, {
         "outcome": "passed", "reason": "r1", "kill_switch": None, "breaker": None,
         "rows": [_row("web1", "examplelib", "wait", "why <b>x</b>")],
-        "changes": [{"host": "web1", "tag": "t-42", "outcome": "ok", "all_checks_ran": True}],
+        "changes": [{"host": "web1", "tag": "t-42", "outcome": "passed", "all_checks_ran": True}],
     })  # fmt: skip
     status, body = render(env, page_runs.render_one, {"n": str(_ids(env)[0])})
     assert status == 200 and "examplelib" in body and "why &lt;b&gt;x&lt;/b&gt;" in body
@@ -128,3 +128,88 @@ def test_runs_pages_over_the_app(tmp_path):
     n = _ids(env)[0]
     assert "examplelib" in c.call("GET", f"/runs/{n}")["body"]
     assert c.call("GET", "/runs/99999")["status"] == 404
+
+
+def _summary_payload(**kw):
+    base = {"outcome": "passed", "reason": "r", "kill_switch": None, "breaker": None,
+            "rows": [], "changes": []}  # fmt: skip
+    return base | kw
+
+
+def test_run_page_malformed_change_is_cannot_tell(tmp_path):
+    """decision 0021, 0068 r6: a change missing host/tag/outcome, with a non-str field, an
+    unknown outcome or a non-bool all_checks_ran is cannot-tell, never 'None' or a repr."""
+    good = {"host": "web1", "tag": "t1", "outcome": "passed", "all_checks_ran": True}
+    bad = [
+        {"host": "web1"},
+        good | {"tag": None, "all_checks_ran": None},
+        good | {"tag": {"url": "https://x.example/p"}},
+        good | {"host": 5},
+        good | {"outcome": "ok"},
+        good | {"all_checks_ran": "yes"},
+    ]
+    for ch in bad:
+        sub = tmp_path / f"c{bad.index(ch)}"
+        sub.mkdir()
+        env = make(sub)
+        env.append(SUMMARY, None, _summary_payload(changes=[ch]))
+        with pytest.raises(CannotTell):
+            render(env, page_runs.render_one, {"n": str(_ids(env)[0])})
+
+
+def test_run_page_change_did_not_run_is_distinct(tmp_path):
+    """decision 0021: a change's own did_not_run carries outcome-dnr and the words."""
+    env = make(tmp_path)
+    ch = {"host": "web1", "tag": "t9", "outcome": "did_not_run", "all_checks_ran": False}
+    env.append(SUMMARY, None, _summary_payload(changes=[ch]))
+    _, body = render(env, page_runs.render_one, {"n": str(_ids(env)[0])})
+    assert '<td class="outcome-dnr">did not run</td>' in body.split("Changes")[1]
+
+
+@pytest.mark.parametrize("outcome", ["", "PASSED", "did_not_run "])
+def test_run_outcome_not_one_of_three_is_cannot_tell(tmp_path, outcome):
+    """decision 0021: an outcome that is not passed/failed/did_not_run is cannot-tell on both
+    /runs and /runs/<n>, never an empty or look-alike cell."""
+    env = make(tmp_path)
+    env.append(SUMMARY, None, _summary_payload(outcome=outcome))
+    with pytest.raises(CannotTell):
+        render(env, page_runs.render_list)
+    with pytest.raises(CannotTell):
+        render(env, page_runs.render_one, {"n": str(_ids(env)[0])})
+    c = app_client(env, tmp_path)
+    assert c.call("GET", "/runs")["status"] == 503
+
+
+@pytest.mark.parametrize("changes", [0, False, ""])
+def test_run_changes_falsy_non_list_is_cannot_tell(tmp_path, changes):
+    """decision 0021: changes 0/False/'' is not 'no changes'; only a missing key or null is."""
+    env = make(tmp_path)
+    env.append(SUMMARY, None, _summary_payload(changes=changes))
+    with pytest.raises(CannotTell):
+        render(env, page_runs.render_one, {"n": str(_ids(env)[0])})
+
+
+def test_run_changes_missing_or_null_is_none(tmp_path):
+    """decision 0021: a missing or null changes key means no changes."""
+    env = make(tmp_path)
+    p = _summary_payload()
+    del p["changes"]
+    env.append(SUMMARY, None, p)
+    env.append(SUMMARY, None, _summary_payload(changes=None))
+    for n in _ids(env):
+        status, body = render(env, page_runs.render_one, {"n": str(n)})
+        assert status == 200 and "<h2>Changes</h2><p>none</p>" in body
+
+
+def test_row_when_not_str_is_cannot_tell_on_home_and_run(tmp_path):
+    """decision 0021: a row 'when' that is neither null nor a string is cannot-tell on Home
+    and on the run page."""
+    from autohotfix.board import page_home
+
+    env = make(tmp_path)
+    env.append(SUMMARY, None, _summary_payload(
+        rows=[_row("web1", "examplelib", "wait", "w") | {"when": {"k": "v"}}]))  # fmt: skip
+    with pytest.raises(CannotTell):
+        render(env, page_home.render)
+    with pytest.raises(CannotTell):
+        render(env, page_runs.render_one, {"n": str(_ids(env)[0])})

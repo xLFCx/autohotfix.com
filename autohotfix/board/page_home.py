@@ -19,6 +19,8 @@ def check_rows(rows: list[dict]) -> None:
         v = r.get("vulns")
         if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
             raise TypeError("a summary row's vulns is not a list of strings")
+        if r.get("when") is not None and not isinstance(r["when"], str):
+            raise TypeError("a summary row's when is not a string")
 
 
 def row_cells(r: dict) -> list[object]:

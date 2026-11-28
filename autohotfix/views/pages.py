@@ -145,7 +145,9 @@ def run(store: Store, ledger_id: int) -> dict:
     if not found:
         raise KeyError(ledger_id)
     r = found[0]
-    changes = r.payload.get("changes") or []
+    changes = r.payload.get("changes")
+    if changes is None:  # only a missing key or null means "no changes"
+        changes = []
     if not isinstance(changes, list):
         raise TypeError(f"run_summary row {r.id} 'changes' is not a list")
     return _run_fields(r) | {"rows": summary_rows(r.payload), "changes": changes}
