@@ -38,8 +38,19 @@ def _exc(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"[:300]
 
 
-def _failed(why: str) -> str:
-    return f"vulnerability lookup failed: {why} (decision 0004)"
+OSV_WHY = "vulnerability lookup failed"  # the notify source counts rows by this prefix (0061)
+UNREADABLE_WHY = "vulnerability check could not read the tree"
+
+
+def osv_failed(why: str) -> str:
+    """The did_not_run why when OSV itself failed (decision 0064 r5, 0004)."""
+    return f"{OSV_WHY}: {why} (decision 0004)"
+
+
+def unreadable(why: str) -> str:
+    """The did_not_run why when the tree's packages could not be listed (decision 0064 r5
+    amended, plan 12): the tree's own failure, so it still counts for its host (0021)."""
+    return f"{UNREADABLE_WHY}: {why} (decision 0021)"
 
 
 def scan(osv: Osv | None, lane, runner, tree) -> TreeVulns | str:
@@ -51,16 +62,16 @@ def scan(osv: Osv | None, lane, runner, tree) -> TreeVulns | str:
         items = lane.installed_all(runner, tree)
         found = osv.lookup(lane.osv_ecosystem, [(i.name, i.version) for i in items])
     except InventoryFailed as e:
-        return _failed(e.reason)
+        return unreadable(e.reason)
     except OsvFailed as e:
-        return _failed(e.why)
+        return osv_failed(e.why)
     except Exception as e:  # noqa: BLE001 - no answer is never "clean" (decision 0021)
-        return _failed(_exc(e))
+        return osv_failed(_exc(e))
     out: TreeVulns = {}
     for i in items:
         vs = found.get((i.name, i.version)) if isinstance(found, dict) else None
         if not isinstance(vs, tuple):
-            return _failed("the OSV answer does not cover every package")
+            return osv_failed("the OSV answer does not cover every package")
         if vs:
             out[i.where or i.name] = (i, vs)
     return out

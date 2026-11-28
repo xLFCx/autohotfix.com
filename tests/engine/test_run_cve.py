@@ -447,17 +447,33 @@ def test_osv_failure_tree_row_did_not_run_updates_still_planned(mk, how):
     env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
     if how == "osv":
         env.osv.fail = "http 500"
-        reason = "OSV /v1/querybatch: http 500"
+        want = "vulnerability lookup failed: OSV /v1/querybatch: http 500 (decision 0004)"
     else:
         env.lane.all_fail.add(("web1", TREE))
-        reason = "lock has workspace paths"
+        want = (
+            "vulnerability check could not read the tree: lock has workspace paths (decision 0021)"
+        )
     rep = env.run()
     tree_rows = [r for r in rep.rows if r.tree == TREE and r.name == ""]
-    assert [(r.status, r.why) for r in tree_rows] == [
-        ("did_not_run", f"vulnerability lookup failed: {reason} (decision 0004)")
-    ]
+    assert [(r.status, r.why) for r in tree_rows] == [("did_not_run", want)]
     assert [c[2:4] for c in env.changes] == [("examplelib", "2.0.1")]
     assert rep.outcome == "did_not_run"
+
+
+def test_inventory_failure_has_its_own_wording():
+    """decision 0064 r5 amended (plan 12): the unreadable wording and constant."""
+    from autohotfix.engine import _run_cve as rc
+
+    assert rc.UNREADABLE_WHY == "vulnerability check could not read the tree"
+    assert rc.unreadable("x") == "vulnerability check could not read the tree: x (decision 0021)"
+
+
+def test_osv_failure_wording_unchanged():
+    """decision 0064 r5: OSV failures keep `vulnerability lookup failed: <why> (decision 0004)`."""
+    from autohotfix.engine import _run_cve as rc
+
+    assert rc.OSV_WHY == "vulnerability lookup failed"
+    assert rc.osv_failed("x") == "vulnerability lookup failed: x (decision 0004)"
 
 
 def test_cve_disabled_sends_nothing_and_no_vulns(mk):

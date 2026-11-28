@@ -463,7 +463,11 @@ nothing was sent.
 
 `autohotfix notify send` tells a person when something needs them: a needs-human result,
 a hold, the breaker, the kill switch, a host that cannot be reached, runs that stopped, or
-an alert source that cannot be read. Alerts are derived from the ledger on every pass;
+an alert source that cannot be read. An OSV (vulnerability database) outage is ONE alert,
+`vulnerability_lookup` (default priority): it opens when either of the two newest run
+summaries has a row whose why starts `vulnerability lookup failed`, clears when the newest two
+have none, and is not repeated per host (`did_not_run/<host>` ignores those rows; a tree that
+could not be read keeps its host alert). Alerts are derived from the ledger on every pass;
 only what a channel accepted is recorded.
 
 Channels live in `global.notify`; the name is the channel's identity (a renamed channel is
@@ -568,6 +572,9 @@ each an OSV id followed by its CVE alias when there is one, for example
   than 10 pages), the tree gets one row with an empty name, status `did_not_run` and why
   `vulnerability lookup failed: <why> (decision 0004)`, and the run exits 2. It is never
   read as "no vulnerabilities"; the tree's updates are still planned and applied.
+  A tree whose packages could not be listed gets the why `vulnerability check could not
+  read the tree: <why> (decision 0021)` instead; `vulnerability lookup failed` is used only
+  when OSV itself failed.
 
 `autohotfix explain --config-dir C --state S --vulnerable` shows only the last run's rows
 with `vulns` (with `--host` / `--name` as usual).

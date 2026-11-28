@@ -13,7 +13,8 @@ keys of a failed source are held back by `deliver.due` itself (`_recovery`, 0021
 
 Sources (priority): `needs_human/<host>/<tag>` (high, 0023), `breaker` (high, a RECORDED trip,
 0025), `hold/<host>` (high, 0026; skipped when its tag is an open needs-human tag on that host),
-`did_not_run/<host>`, `did_not_run/run`, `no_run` (`_run_sources`), `kill_switch` (low, 0034),
+`did_not_run/<host>`, `did_not_run/run`, `no_run` (`_run_sources`), `vulnerability_lookup`
+(`_vuln_source`, default), `kill_switch` (low, 0034),
 `observe/<host>` (an `observe_failed` row with no later `observe_recovered`, at least
 `OBSERVE_AFTER` old, for a host in the live config, 0056). "Later" is by ledger row id.
 Not alerted: needs-you rows, watch rows, paused hosts, skipped rows.
@@ -32,6 +33,7 @@ from datetime import datetime, timedelta
 from autohotfix.config.model import Config
 from autohotfix.notify import BODY_MAX, TITLE_MAX, Alert, build
 from autohotfix.notify._run_sources import NO_RUN_AFTER, did_not_run, no_run, row_at
+from autohotfix.notify._vuln_source import vulnerability_lookup
 from autohotfix.observe.sample import FAILED, RECOVERED
 from autohotfix.state.controls import ControlUnreadable, kill_switch
 from autohotfix.state.holds import open_holds
@@ -141,6 +143,7 @@ SOURCES: tuple[tuple[str, _Source], ...] = (
     ("no_run", lambda s, c, n: no_run(s, n)),
     ("kill_switch", lambda s, c, n: kill(s)),
     ("observe", observe),
+    ("vulnerability_lookup", lambda s, c, n: vulnerability_lookup(s)),
 )
 
 
