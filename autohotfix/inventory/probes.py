@@ -33,10 +33,12 @@ def fail(why: str) -> Section:
     return Section(False, None, why)
 
 
-def run_ok(runner: Runner, argv: list[str], what: str) -> tuple[Result | None, str]:
+def run_ok(
+    runner: Runner, argv: list[str], what: str, *, timeout: float = 30.0
+) -> tuple[Result | None, str]:
     """(result, "") when the command ran with rc 0; (None, reason) otherwise."""
     try:
-        res = runner.run(argv, timeout=30.0)
+        res = runner.run(argv, timeout=timeout)
     except TargetUnreachable:
         return None, f"{what}: unreachable"
     if res.timed_out:
