@@ -38,3 +38,20 @@ def test_open_read_only_refuses_an_older_db(db):
     with pytest.raises(StateTooOld) as ei:
         open_read_only(db)
     assert (ei.value.have, ei.value.want) == ("0006", "0007")
+
+
+def test_state_newer_than_package_message(db):
+    """decision 0063 r8, decision 0021: a DB AHEAD of this version says so (upgrade), a DB
+    behind says to run a writing command; the CLI and the board print `str(e)`."""
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO schema_migrations (version, applied_at) VALUES ('9999', 'x')")
+    con.commit()
+    con.close()
+    with pytest.raises(StateTooOld) as ei:
+        open_read_only(db)
+    assert str(ei.value) == (
+        "state DB is at migration 9999, newer than this version (0007): upgrade autohotfix"
+    )
+    assert str(StateTooOld("0006", "0007")) == (
+        "state DB is at migration 0006, this version needs 0007: run any writing command first"
+    )

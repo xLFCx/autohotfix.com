@@ -6,8 +6,8 @@ per-run waivers with who and why (decision 0011).
 - pip `--pkg name==version` (PEP 440); npm `--pkg name@version`, split on the LAST `@`
   (`@s/x@1.2.3` -> `@s/x`, `1.2.3`), the name checked by `npm_package_name`, the version
   by `SemVer.parse`.
-- `--allow-new` / `--allow-major` / `--waive-age` (decision 0066) need `--by` and `--reason`: each non-empty, one printable
-  line, at most 200 characters. A waiver without them is refused before any runner call or
+- `--allow-new` / `--allow-major` / `--waive-age` (decision 0066) need `--by` and `--reason`:
+  each non-empty, one printable line, at most 200 characters. A waiver without them is refused before any runner call or
   ledger row. `--by` / `--reason` without a waiver are accepted and recorded as given.
 - `--tag` (`tag_arg`): the lanes' tag rule, refused by the parser (exit 2).
 - `waivers_of` gives the `Waivers` for the change and the record that every ledger row of
@@ -88,7 +88,10 @@ def add_waiver_args(lp: argparse.ArgumentParser) -> None:
 def waiver_error(a: argparse.Namespace) -> str:
     """'' or a one-line refusal: a waiver without who and why (decision 0011)."""
     if (a.allow_new or a.allow_major or a.waive_age) and (a.by is None or a.reason is None):
-        return "--allow-new / --allow-major / --waive-age need --by and --reason (decisions 0011, 0066)"
+        return (
+            "--allow-new / --allow-major / --waive-age need --by and --reason "
+            "(decisions 0011, 0066)"
+        )
     return ""
 
 
