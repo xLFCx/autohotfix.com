@@ -55,7 +55,7 @@ def _decide(store: Store, version: int, host: Host, now: datetime) -> ProposeRes
     tz = host.windows.tz
     bks = windows.buckets(observe.hours(store, host.id, st.period_start), tz)
     sc = windows.scores(bks)
-    ch = windows.choose(sc)
+    ch = windows.choose(sc, windows.uncovered(bks))
     if isinstance(ch, windows.Refusal):
         return ProposeResult("refused", None, ch.why)
     value = {"deploy": [list(ch.deploy)], "reboot": [list(ch.reboot)], "tz": tz}

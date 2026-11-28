@@ -214,7 +214,7 @@ autohotfix observe propose --state S --config-dir C [--host h_1a2b3c4d]
 - **`propose`** turns a finished period into a window proposal per host (decision 0057), for a
   person to approve like any config proposal. The host's hourly rows since the period start go
   into 24 hour-of-day buckets by local time (the host's `windows.tz`); a bucket with under 12
-  samples is never trusted. Each covered bucket is scored 0-5 (requests, established
+  samples, no good sample of a section or no counted request is never trusted, and a refusal names each such bucket with its reason (`04 no good conns sample`). Each covered bucket is scored 0-5 (requests, established
   connections, load per core, sessions and job seconds, each against the busiest bucket). The
   quietest block of 5 consecutive covered buckets (wrapping midnight; ties go to the earliest
   start) gives the deploy window, its middle 4 hours with a 30-minute margin each end, and the

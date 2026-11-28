@@ -6,14 +6,14 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from autohotfix.observe.windows import Choice, Refusal, buckets, choose, scores
+from autohotfix.observe.windows import Choice, Refusal, buckets, choose, scores, uncovered
 
 D0 = datetime(2026, 11, 20, tzinfo=UTC)
 
 
 def doc(load: float = 1.0, samples: int = 12, **kw) -> dict:
     d = {"samples": samples, "load_per_core_sum": load * samples, "conns_sum": 0,
-         "sessions_sum": 0, "requests_total": 0, "requests_samples": 0,
+         "sessions_sum": 0, "requests_total": 0, "requests_samples": samples,
          "job_seconds": 0.0}  # fmt: skip
     return d | kw
 
@@ -57,8 +57,7 @@ def test_short_coverage_proposes_nothing():
     n = {h: 1 for h in range(4, 24)}
     r = choose(scores(buckets(series({}, samples=n), "UTC")))
     assert r == Refusal(
-        "not enough data: buckets " + ", ".join(f"{h:02d}" for h in range(4, 24))
-        + " have under 12 samples"
+        "not enough data: " + "; ".join(f"{h:02d} under 12 samples" for h in range(4, 24))
     )  # fmt: skip
 
 
@@ -101,8 +100,7 @@ def test_zero_traffic_everywhere_still_proposes():
 
 
 def test_score_uses_five_normalised_means():
-    """decision 0057 r2: each mean over its max across covered buckets; zero request samples
-    give a zero requests mean; job seconds are per merged hour row."""
+    """decision 0057 r2: each mean over its max across covered buckets; job seconds are per merged hour row."""
     rows = [
         (D0, doc(0.0, requests_total=240, requests_samples=12, conns_sum=24,
                  sessions_sum=12, job_seconds=60.0)),
@@ -114,7 +112,7 @@ def test_score_uses_five_normalised_means():
     # bucket 0 merges rows 0 and 24: requests 240/24=10 (max), conns 24/24, sessions 12/24,
     # load 0, job 60/2=30 (max) -> 1 + 1 + 1 + 0 + 1 (conns and sessions are the only maxima)
     assert sc[0] == 1 + 1 + 1 + 0 + 1
-    # bucket 1: no requests samples -> requests mean 0; only load (the maximum) counts
+    # bucket 1: requests counted in every sample, all zero; only load (the maximum) counts
     assert sc[1] == 1.0
     assert sc[2] is None
 
@@ -145,3 +143,46 @@ def test_a_section_with_no_good_sample_leaves_the_bucket_uncovered():
                 for t, d in series({}, days=1)]  # fmt: skip
         sc = scores(buckets(rows, "UTC"))
         assert sc[4] is None and sc[5] is not None, section
+
+
+def test_refusal_names_failed_section():
+    """decision 0057 r5: a bucket of 12 samples whose conns all failed says so by name; every
+    fourth hour fails, so no block of 5 exists and the refusal lists each reason."""
+    rows = [(t, d | ({"missing": {"conns": 12}} if t.hour % 4 == 0 else {}))
+            for t, d in series({}, days=1)]  # fmt: skip
+    bks = buckets(rows, "UTC")
+    assert uncovered(bks)[4] == "no good conns sample"
+    r = choose(scores(bks), uncovered(bks))
+    assert r == Refusal(
+        "not enough data: " + "; ".join(f"{h:02d} no good conns sample" for h in range(0, 24, 4))
+    )
+
+
+def test_jobs_mean_scaled_by_good_jobs_samples():
+    """decision 0057 r2: half the jobs samples missing doubles the jobs mean."""
+    rows = [(D0, doc(job_seconds=60.0, missing={"jobs": 6})),
+            (D0 + timedelta(hours=1), doc(job_seconds=60.0))]  # fmt: skip
+    sc = scores(buckets(rows, "UTC"))
+    # bucket 0: 60 * 12 / 6 / 1 = 120; bucket 1: 60: normalised 1 and 0.5 (load, requests tie)
+    assert sc[0] - sc[1] == 0.5
+
+
+def test_no_good_jobs_sample_uncovered():
+    """decision 0057 r2: every jobs sample missing: the bucket is uncovered."""
+    bks = buckets([(D0, doc(missing={"jobs": 12}))], "UTC")
+    assert uncovered(bks)[0] == "no good jobs sample"
+    assert scores(bks)[0] is None
+
+
+def test_no_request_counted_uncovered():
+    """decision 0057 r2, r5: requests_samples == 0 is uncovered, not a zero requests mean."""
+    rows = [(D0, doc(requests_samples=0))]
+    assert uncovered(buckets(rows, "UTC"))[0] == "no request counted"
+    assert scores(buckets(rows, "UTC"))[0] is None
+
+
+def test_fixed_48h_dataset_windows_unchanged():
+    """decision 0057 r2: the plan 9 dataset still gives the same windows."""
+    level = {2: 0.1, 3: 0.1, 4: 0.0, 5: 0.1, 6: 0.1}
+    c = choose(scores(buckets(series(level), "UTC")))
+    assert c == Choice(("02:30", "06:30"), ("04:00", "05:30"), 2)
