@@ -30,6 +30,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from autohotfix._commands import breaker_resume, hold_release, kill_clear, needs_human_ack
 from autohotfix.config.model import Config
 from autohotfix.notify import BODY_MAX, TITLE_MAX, Alert, build
 from autohotfix.notify._run_sources import NO_RUN_AFTER, did_not_run, no_run, row_at
@@ -52,7 +53,6 @@ __all__ = [
 ]
 
 OBSERVE_AFTER = timedelta(minutes=30)
-_WHO = "--by <who> --reason <why>"
 _EXPLAIN = "autohotfix explain --config-dir <config-dir> --state <state>"
 
 
@@ -62,7 +62,7 @@ def needs_human(store: Store) -> dict[str, Alert]:
         key = f"needs_human/{n.host}/{n.tag}"
         ran = "yes" if n.all_checks_ran else "no"
         reason = f"change {n.tag} ended {n.outcome}; all checks ran: {ran}"
-        close = f"autohotfix needs-human ack --state <state> --host {n.host} --tag {n.tag} {_WHO}"
+        close = needs_human_ack(n.host, n.tag)
         out[key] = build(key, "needs-human", n.host, reason, n.at, close, "high")
     return out
 
@@ -71,7 +71,7 @@ def breaker(store: Store) -> dict[str, Alert]:
     trip = recorded_trip(store)
     if trip is None:
         return {}
-    close = f"autohotfix breaker resume --state <state> --config-dir <config-dir> {_WHO}"
+    close = breaker_resume()
     return {
         "breaker": build("breaker", "breaker tripped", "", trip.reason, trip.since, close, "high")
     }
@@ -88,7 +88,7 @@ def _holds(store: Store) -> tuple[dict[str, Alert], frozenset[str]]:
         if h.tag is not None and (host, h.tag) in said:
             folded.add(f"hold/{host}")
             continue
-        close = f"autohotfix hold release --state <state> --host {host} {_WHO}"
+        close = hold_release(host)
         out[f"hold/{host}"] = build(f"hold/{host}", "hold", host, h.reason, h.since, close, "high")
     return out, frozenset(folded)
 
@@ -102,7 +102,7 @@ def kill(store: Store) -> dict[str, Alert]:
     if flag is None:
         return {}
     reason = f"set by {flag.by}: {flag.reason}"
-    close = f"autohotfix kill clear --state <state> {_WHO}"
+    close = kill_clear()
     return {
         "kill_switch": build("kill_switch", "kill switch set", "", reason, flag.since, close, "low")
     }

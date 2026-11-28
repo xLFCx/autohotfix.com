@@ -10,6 +10,7 @@ session's token for ``html.page``. A handler that cannot read its source raises 
 from __future__ import annotations
 
 import hmac
+import importlib
 import re
 import sqlite3
 import sys
@@ -56,7 +57,22 @@ _REASONS |= {421: "Misdirected Request", 503: "Service Unavailable"}
 _SEG = re.compile(r"\A[a-z_][a-z0-9_]{0,40}(\[[0-9]{1,6}\])*\Z")
 READ_ERRORS = (ConfigError, StateTooOld, sqlite3.Error, OSError, SecretProblem)
 
-ROUTES: dict[str, Callable] = {}
+
+def _lazy(module: str, fn: str) -> Callable:
+    """A route that imports its page module on first use (the pages import CannotTell from here)."""
+
+    def route(ctx, store, cfg, params):
+        mod = importlib.import_module(f"autohotfix.board.{module}")
+        return getattr(mod, fn)(ctx, store, cfg, params)
+
+    return route
+
+
+ROUTES: dict[str, Callable] = {
+    "/": _lazy("page_home", "render"),
+    "/hosts": _lazy("page_hosts", "render_list"),
+    "/hosts/<id>": _lazy("page_hosts", "render_one"),
+}
 
 
 def _shown_path(e: ConfigError) -> str:
