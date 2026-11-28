@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Board admin password, login throttle and sessions (decisions 0067 r1-r4 r8, 0044).
+
+The password is stored only as `scrypt$16384$8$1$<salt b64>$<hash b64>` in
+`<secrets_dir>/board-admin.scrypt`, written 0600 through a temp name and an atomic rename.
+Sessions live in memory only. Nothing here logs or raises a password, a hash or a token.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import os
+import secrets
+import sys
+import threading
+from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from autohotfix._secret import read_secret_file
+
+PASSWORD_FILE = "board-admin.scrypt"
+MIN_LEN = 12
+IDLE = timedelta(minutes=30)
+ABSOLUTE = timedelta(hours=12)
+FAILS = 5
+WINDOW = timedelta(minutes=15)
+LOCKOUT = timedelta(seconds=60)
+MAX_LOGIN_TOKENS = 1000
+_N, _R, _P, _SALT, _DK = 16384, 8, 1, 16, 32
+_PREFIX = f"scrypt${_N}${_R}${_P}$"
+
+
+def _scrypt(pw: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=_N, r=_R, p=_P, dklen=_DK)
+
+
+def hash_password(pw: str, salt: bytes | None = None) -> str:
+    salt = secrets.token_bytes(_SALT) if salt is None else salt
+    b64 = lambda b: base64.b64encode(b).decode("ascii")
+    return f"{_PREFIX}{b64(salt)}${b64(_scrypt(pw, salt))}"
+
+
+def _parse(stored: str) -> tuple[bytes, bytes] | None:
+    parts = stored.split("$") if isinstance(stored, str) else []
+    if len(parts) != 6 or "$".join(parts[:4]) + "$" != _PREFIX:
+        return None
+    try:
+        salt = base64.b64decode(parts[4], validate=True)
+        want = base64.b64decode(parts[5], validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    return (salt, want) if len(salt) == _SALT and len(want) == _DK else None
+
+
+def check_password(pw: str, stored: str) -> bool:
+    """True only for the right password; a malformed `stored` is False plus one safe line."""
+    parsed = _parse(stored)
+    if parsed is None:
+        sys.stderr.write("board: password file unreadable\n")
+        return False
+    salt, want = parsed
+    return hmac.compare_digest(_scrypt(pw, salt), want)
+
+
+def read_password(secrets_dir: Path) -> str | None:
+    """The stored hash line; None only when the file is absent (decision 0044).
+
+    A present file that fails the 0044 rules raises SecretProblem: the caller must treat that as
+    "cannot tell", never as "no password yet" (that would open the set-password page).
+    """
+    path = Path(secrets_dir) / PASSWORD_FILE
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return read_secret_file(path)
+
+
+def write_password(secrets_dir: Path, pw: str) -> None:
+    """Atomically write the hash 0600 (temp name, fsync, rename). ValueError under MIN_LEN."""
+    if len(pw) < MIN_LEN:
+        raise ValueError(f"password must be at least {MIN_LEN} characters (decision 0067)")
+    d = Path(secrets_dir)
+    tmp = d / f".{PASSWORD_FILE}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(hash_password(pw) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, d / PASSWORD_FILE)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+@dataclass
+class Session:
+    token: str = field(repr=False)
+    csrf: str = field(repr=False)
+    created: datetime
+    last: datetime
+
+
+class Sessions:
+    """In-memory sessions, the login throttle and the pre-login tokens (decision 0067 r2-r4)."""
+
+    def __init__(self, clock: Callable[[], datetime]) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._sessions: dict[str, Session] = {}
+        self._fails: list[datetime] = []
+        self._locked_until: datetime | None = None
+        self._login_tokens: OrderedDict[str, None] = OrderedDict()
+
+    def _is_locked(self, now: datetime) -> bool:
+        return self._locked_until is not None and now < self._locked_until
+
+    def locked(self) -> bool:
+        with self._lock:
+            return self._is_locked(self._clock())
+
+    def login(self, pw_ok: bool) -> str | None:
+        """A new session token, or None (wrong password, or locked: even the right one)."""
+        with self._lock:
+            now = self._clock()
+            if self._is_locked(now):
+                return None  # does not extend the lock
+            if not pw_ok:
+                self._fails = [t for t in self._fails if now - t < WINDOW] + [now]
+                sys.stderr.write(f"board: login failed ({len(self._fails)} in window)\n")
+                if len(self._fails) >= FAILS:
+                    self._locked_until = now + LOCKOUT
+                return None
+            self._fails = []
+            self._locked_until = None
+            s = Session(secrets.token_urlsafe(32), secrets.token_urlsafe(32), now, now)
+            self._sessions[s.token] = s
+            return s.token
+
+    def get(self, token: str | None) -> Session | None:
+        """The live session (idle time refreshed), or None; an expired one is deleted."""
+        if not isinstance(token, str):
+            return None
+        with self._lock:
+            s = self._sessions.get(token)
+            if s is None:
+                return None
+            now = self._clock()
+            if now - s.created >= ABSOLUTE or now - s.last >= IDLE:
+                del self._sessions[token]
+                return None
+            s.last = now
+            return s
+
+    def logout(self, token: str | None) -> None:
+        with self._lock:
+            self._sessions.pop(token, None) if isinstance(token, str) else None
+
+    def login_token(self) -> str:
+        t = secrets.token_urlsafe(32)
+        with self._lock:
+            self._login_tokens[t] = None
+            while len(self._login_tokens) > MAX_LOGIN_TOKENS:
+                self._login_tokens.popitem(last=False)
+        return t
+
+    def check_login_token(self, token: str | None) -> bool:
+        """True once per issued pre-login token (consumed by the check)."""
+        if not isinstance(token, str):
+            return False
+        with self._lock:
+            return self._login_tokens.pop(token, 1) is None

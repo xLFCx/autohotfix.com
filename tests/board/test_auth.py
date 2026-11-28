@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Board password, throttle and sessions (decisions 0067 r1-r4 r8, 0044)."""
+
+from __future__ import annotations
+
+import base64
+import os
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from autohotfix._secret import SecretProblem
+from autohotfix.board import auth
+
+PW = "correct-horse-battery-example"
+T0 = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = T0
+
+    def __call__(self) -> datetime:
+        return self.t
+
+    def adv(self, **kw) -> None:
+        self.t += timedelta(**kw)
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def sessions(clock):
+    return auth.Sessions(clock)
+
+
+def test_hash_roundtrip_and_format():
+    """decision 0067 r1: scrypt$16384$8$1$salt$hash, 16-byte salt, 32-byte hash."""
+    h = auth.hash_password(PW)
+    parts = h.split("$")
+    assert parts[:4] == ["scrypt", "16384", "8", "1"] and len(parts) == 6
+    assert len(base64.b64decode(parts[4], validate=True)) == 16
+    assert len(base64.b64decode(parts[5], validate=True)) == 32
+    assert auth.check_password(PW, h)
+    assert auth.hash_password(PW) != h  # a fresh salt each time
+    assert auth.hash_password(PW, salt=b"s" * 16) == auth.hash_password(PW, salt=b"s" * 16)
+
+
+def test_wrong_password_false():
+    """decision 0067 r2."""
+    assert not auth.check_password("wrong-password-example", auth.hash_password(PW))
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "",
+        "garbage",
+        "scrypt$16384$8$1$AAAA",
+        "scrypt$16384$8$1$AAAA$BBBB$CCCC",
+        "scrypt$1024$8$1$" + "A" * 24 + "$" + "A" * 44,
+        "bcrypt$16384$8$1$" + "A" * 24 + "$" + "A" * 44,
+        "scrypt$16384$8$1$!!!!$!!!!",
+    ],
+)
+def test_malformed_stored_false(stored, capsys):
+    """decision 0067 r8: a malformed file is False with one safe line."""
+    assert auth.check_password(PW, stored) is False
+    err = capsys.readouterr().err
+    assert err == "board: password file unreadable\n"
+
+
+def test_short_password_refused(tmp_path):
+    """decision 0067 r1: at least 12 characters."""
+    with pytest.raises(ValueError) as e:
+        auth.write_password(tmp_path, "short-pw")
+    assert "short-pw" not in str(e.value)
+    assert not (tmp_path / auth.PASSWORD_FILE).exists()
+
+
+def test_password_file_0600(tmp_path):
+    """decision 0067 r1 and decision 0044: 0600, round-trips, no temp left behind."""
+    tmp_path.chmod(0o700)
+    auth.write_password(tmp_path, PW)
+    p = tmp_path / auth.PASSWORD_FILE
+    assert oct(p.stat().st_mode & 0o777) == "0o600"
+    stored = auth.read_password(tmp_path)
+    assert stored is not None and auth.check_password(PW, stored)
+    assert PW not in p.read_text()
+    assert os.listdir(tmp_path) == [auth.PASSWORD_FILE]
+    auth.write_password(tmp_path, PW + "-2")  # replace
+    assert auth.check_password(PW + "-2", auth.read_password(tmp_path))
+
+
+def test_read_password_absent_none_bad_raises(tmp_path):
+    """decision 0044: absent is None; a present, rejected file raises (never reads as 'no password')."""
+    assert auth.read_password(tmp_path) is None
+    p = tmp_path / auth.PASSWORD_FILE
+    p.write_text(auth.hash_password(PW) + "\n")
+    p.chmod(0o644)
+    with pytest.raises(SecretProblem):
+        auth.read_password(tmp_path)
+
+
+def test_idle_expiry_30min(sessions, clock):
+    """decision 0067 r4."""
+    tok = sessions.login(True)
+    clock.adv(minutes=29)
+    assert sessions.get(tok) is not None  # refreshes idle
+    clock.adv(minutes=29)
+    assert sessions.get(tok) is not None
+    clock.adv(minutes=31)
+    assert sessions.get(tok) is None
+    clock.adv(minutes=1)
+    assert sessions.get(tok) is None  # and it is gone
+
+
+def test_session_absolute_expiry_even_when_active(sessions, clock):
+    """decision 0067 r4: a request every 10 minutes is cut off at 12 hours."""
+    tok = sessions.login(True)
+    for _ in range(12 * 6 - 1):
+        clock.adv(minutes=10)
+        assert sessions.get(tok) is not None
+    clock.adv(minutes=10)  # 12 h exactly after login
+    assert sessions.get(tok) is None
+
+
+def test_logout_kills_token(sessions):
+    """decision 0067 r4."""
+    tok = sessions.login(True)
+    assert sessions.get(tok)
+    sessions.logout(tok)
+    assert sessions.get(tok) is None
+    sessions.logout(tok)  # idempotent
+    sessions.logout("never-issued")
+
+
+def test_session_tokens_are_distinct_and_unknown_is_none(sessions):
+    a, b = sessions.login(True), sessions.login(True)
+    assert a != b and len(a) >= 43
+    assert sessions.get("nope") is None and sessions.get("") is None
+    assert sessions.get(None) is None
+    assert sessions.get(a).csrf != sessions.get(b).csrf
+
+
+def test_throttle_sixth_attempt_refused_even_if_right(sessions, capsys):
+    """decision 0067 r3 and r8: 5 failures lock for 60 s; the right password is refused."""
+    for i in range(5):
+        assert not sessions.locked()
+        assert sessions.login(False) is None
+    assert sessions.locked()
+    assert sessions.login(True) is None
+    assert capsys.readouterr().err.splitlines() == [
+        f"board: login failed ({n} in window)" for n in range(1, 6)
+    ]
+
+
+def test_locked_attempts_do_not_extend_lock(sessions, clock):
+    """decision 0067 r3."""
+    for _ in range(5):
+        sessions.login(False)
+    clock.adv(seconds=59)
+    assert sessions.login(False) is None
+    clock.adv(seconds=2)  # 61 s after the lock began
+    assert not sessions.locked()
+    assert sessions.login(True) is not None
+
+
+def test_throttle_lifts_after_60s(sessions, clock):
+    """decision 0067 r3."""
+    for _ in range(5):
+        sessions.login(False)
+    clock.adv(seconds=59)
+    assert sessions.locked()
+    clock.adv(seconds=1)
+    assert not sessions.locked()
+    assert sessions.login(True) is not None
+
+
+def test_success_clears_count(sessions):
+    """decision 0067 r3."""
+    for _ in range(4):
+        sessions.login(False)
+    assert sessions.login(True) is not None
+    for _ in range(4):
+        assert sessions.login(False) is None
+    assert not sessions.locked()
+
+
+def test_failures_outside_window_forgotten(sessions, clock):
+    """decision 0067 r3: a rolling 15 minutes."""
+    for _ in range(4):
+        sessions.login(False)
+    clock.adv(minutes=15, seconds=1)
+    sessions.login(False)
+    assert not sessions.locked()
+
+
+def test_session_repr_hides_tokens(sessions):
+    """decision 0044 and decision 0067 r8."""
+    tok = sessions.login(True)
+    s = sessions.get(tok)
+    assert tok not in repr(s) and s.csrf not in repr(s)
+    assert tok not in str(s)
+
+
+def test_login_token_one_use_and_bounded(sessions):
+    """decision 0067 r5 (pre-login token): one use, at most 1000 remembered."""
+    t = sessions.login_token()
+    assert sessions.check_login_token(t)
+    assert not sessions.check_login_token(t)
+    assert not sessions.check_login_token("forged") and not sessions.check_login_token(None)
+    first = sessions.login_token()
+    for _ in range(1000):
+        sessions.login_token()
+    assert not sessions.check_login_token(first)
+
+
+def test_no_password_in_any_output(tmp_path, sessions, capsys):
+    """decision 0067 r8 and decision 0044: a sentinel through every failure path."""
+    seen = []
+    for stored in ("", "x$y", auth.hash_password("another-password-here")):
+        auth.check_password(PW, stored)
+    for _ in range(6):
+        sessions.login(False)
+    with pytest.raises(ValueError) as e:
+        auth.write_password(tmp_path, PW[:5])
+    seen += [str(e.value), repr(e.value)]
+    out = capsys.readouterr()
+    seen += [out.out, out.err]
+    s = sessions.get(sessions.login(True) or "")
+    seen.append(repr(s))
+    assert not any(PW in x or PW[:5] in x for x in seen if x)
