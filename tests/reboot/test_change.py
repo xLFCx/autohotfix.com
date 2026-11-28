@@ -21,6 +21,7 @@ from autohotfix.config.model import (
     Apt,
     Breaker,
     Config,
+    Cve,
     Global,
     Health,
     Host,
@@ -76,7 +77,7 @@ def _host(**kw) -> Host:
 
 
 def _cfg(host: Host) -> Config:
-    return Config(1, 1, "op", "2026-11-23T00:00:00+00:00", Global(24, Breaker(3, 10), (), 24, 1),
+    return Config(1, 1, "op", "2026-11-23T00:00:00+00:00", Global(24, Breaker(3, 10), (), 24, 1, Cve(True, "https://api.osv.dev")),
                   (host,))  # fmt: skip
 
 

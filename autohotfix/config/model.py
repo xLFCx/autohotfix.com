@@ -48,12 +48,19 @@ Channel = Ntfy | Webhook | Email
 
 
 @dataclass(frozen=True)
+class Cve:
+    enabled: bool
+    osv_url: str
+
+
+@dataclass(frozen=True)
 class Global:
     min_release_age_h: int
     breaker: Breaker
     notify: tuple[Channel, ...]
     snapshot_retention_h: int
     reboot_parallel: int
+    cve: Cve
 
 
 @dataclass(frozen=True)
