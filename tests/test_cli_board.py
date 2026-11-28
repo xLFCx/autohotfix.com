@@ -88,11 +88,51 @@ def test_cli_passwd_no_tty_without_stdin_refused(sdir, capsys, monkeypatch):
     assert code == 2 and "--stdin" in err
 
 
-def test_cli_passwd_never_reads_argv(sdir, capsys):
-    """decision 0067 r1: no option takes the password on the command line."""
-    for flag in ("--password", "--pw", "--passwd"):
-        code, _, err = run(["board", "passwd", "--secrets-dir", str(sdir), flag, PW], capsys)
-        assert code == 2 and PW not in err
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["passwd", "--secrets-dir", "{d}", "--password", PW],
+        ["passwd", "--secrets-dir", "{d}", "--pw", PW],
+        [PW],
+        ["passwd", "--stdin=" + PW, "--secrets-dir", "{d}"],
+        ["--x=" + PW, "passwd", "--secrets-dir", "{d}"],
+        ["passwd", "--secrets-dir", "{d}", PW],
+        ["passwd", "--secrets-dir", "{d}", "--stdin", "extra-" + PW],
+    ],
+)
+def test_cli_passwd_never_reads_argv(sdir, capsys, extra):
+    """decision 0067 r1 and r8: no option takes the password; argparse never echoes it."""
+    argv = ["board", *[x.replace("{d}", str(sdir)) for x in extra]]
+    code, out, err = run(argv, capsys)
+    assert code == 2 and PW not in out + err
+    assert not (sdir / auth.PASSWORD_FILE).exists()
+
+
+class _BadStdin:
+    def __init__(self, text=None, exc=None):
+        self.text, self.exc = text, exc
+
+    def readline(self):
+        if self.exc:
+            raise self.exc
+        return self.text
+
+    def isatty(self):
+        return False
+
+
+@pytest.mark.parametrize(
+    "stdin",
+    [
+        _BadStdin(text="abcdefghij\udcffklm\n"),  # C locale: surrogateescape
+        _BadStdin(exc=UnicodeDecodeError("utf-8", b"abcdefghij\xffklm", 10, 11, "invalid")),
+    ],
+)
+def test_cli_passwd_stdin_undecodable_refused(sdir, capsys, monkeypatch, stdin):
+    """decision 0067 r8 and decision 0044: no byte, position or traceback; exit 2."""
+    monkeypatch.setattr(sys, "stdin", stdin)
+    code, out, err = run(["board", "passwd", "--secrets-dir", str(sdir), "--stdin"], capsys)
+    assert code == 2 and err == "autohotfix: the password must be valid UTF-8\n" and not out
     assert not (sdir / auth.PASSWORD_FILE).exists()
 
 

@@ -37,6 +37,10 @@ _N, _R, _P, _SALT, _DK = 16384, 8, 1, 16, 32
 _PREFIX = f"scrypt${_N}${_R}${_P}$"
 
 
+class PasswordTooShort(ValueError):
+    """A password under MIN_LEN; the text never holds the password."""
+
+
 def _scrypt(pw: str, salt: bytes) -> bytes:
     return hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=_N, r=_R, p=_P, dklen=_DK)
 
@@ -84,9 +88,9 @@ def read_password(secrets_dir: Path) -> str | None:
 
 
 def write_password(secrets_dir: Path, pw: str) -> None:
-    """Atomically write the hash 0600 (temp name, fsync, rename). ValueError under MIN_LEN."""
+    """Atomically write the hash 0600 (temp name, fsync, rename). PasswordTooShort under MIN_LEN."""
     if len(pw) < MIN_LEN:
-        raise ValueError(f"password must be at least {MIN_LEN} characters (decision 0067)")
+        raise PasswordTooShort(f"password must be at least {MIN_LEN} characters (decision 0067)")
     d = Path(secrets_dir)
     tmp = d / f".{PASSWORD_FILE}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
