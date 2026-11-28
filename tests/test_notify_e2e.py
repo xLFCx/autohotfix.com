@@ -137,7 +137,8 @@ def test_alert_repeat_recovered_kill_no_run_end_to_end(tmp_path, monkeypatch, ca
         return replace(real_ctx(a), make_runner=fns._runner, fetchers=e.fetchers,
                        now=lambda: clock["now"], lanes={"pip": fns.lane}, change=fns._change,
                        probe=e.probe, apt=e.apt, stale=e.stale, reboot=e.reboot,
-                       prune=e.prune, lock_timeout_s=0.0)  # fmt: skip
+                       prune=e.prune, lock_timeout_s=0.0,
+                       osv_fetcher=None)  # fmt: skip
 
     monkeypatch.setattr(_cli_run, "_ctx", ctx)
     run_argv = ["run", *base, "--keys-dir", str(keys), "--known-hosts", str(tmp_path / "kh")]
@@ -185,7 +186,9 @@ def test_alert_repeat_recovered_kill_no_run_end_to_end(tmp_path, monkeypatch, ca
     # 7. four hours with no run: no_run; a run clears it
     clock["now"] = NOW + timedelta(hours=26)
     ntitle = "autohotfix: no run for 3 h"
+    rec.sends.clear()
     assert notify() == [(HOOK, "no_run", "alert", ntitle), (MAIL, "no_run", "alert", ntitle)]
+    assert {s.priority for s in rec.sends} == {"default"}  # decision 0061: needs-human is high
     assert cli_(*run_argv)[0] == 0
     nr_ = f"{ntitle}: RECOVERED"
     assert notify() == [(HOOK, "no_run", "recovered", nr_), (MAIL, "no_run", "recovered", nr_)]

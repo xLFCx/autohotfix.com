@@ -43,6 +43,7 @@ class Row:
 class Waivers:
     allow_new_packages: bool = False
     allow_major: bool = False
+    waive_age: bool = False  # decision 0066: skips the 0002 floor only, for one hand-run row
 
 
 @dataclass(frozen=True)
@@ -270,7 +271,7 @@ def decide(
     for c in good:
         at = _stamp(c.name)
         assert at is not None
-        if now < at + floor:
+        if now < at + floor and not (waivers.waive_age and c.name in named):  # 0066: named only
             young.append((c.name, at + floor))
     if young:
         eligible = max(t for _, t in young)

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from autohotfix.approve import VersionConflict, approve, bootstrap, rollback_to
+from autohotfix.approve import PersonRefused, VersionConflict, approve, bootstrap, rollback_to
 from autohotfix.config.load import ConfigError, load_config
 from autohotfix.config.write import config_dir_versions, current_version, write_version
 from autohotfix.state import pairing
@@ -451,3 +451,16 @@ def test_stale_rollback_conflicts(cfg, store):
 def test_rollback_base_version_is_required(cfg, store):
     with pytest.raises(TypeError):
         rollback_to(cfg, 1, "b", store)  # type: ignore[call-arg]
+
+
+def test_mixed_person_and_machine_approve_refused_whole(cfg, store):
+    """decision 0060 r6: one machine proposal plus one person proposal outside the allowed
+    paths, approved together, are refused whole: no new version, both stay open."""
+    a = _pickup_prop(store)
+    b = store.add_proposal("person", "web1", "hosts[web1].addr", "192.0.2.99", {"base_version": 1})
+    with pytest.raises(PersonRefused) as e:
+        approve(store, cfg, [a, b], "a", 1)
+    assert e.value.pid == b
+    assert config_dir_versions(cfg) == [1]
+    assert {p.id for p in store.open_proposals()} == {a, b}
+    assert not _kinds(store, "config_approved")

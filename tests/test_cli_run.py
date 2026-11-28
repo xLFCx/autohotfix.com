@@ -11,6 +11,7 @@ from dataclasses import replace
 import pytest
 
 from autohotfix import _cli_run, cli
+from autohotfix.cve import osv
 from autohotfix.engine.run import RunReport
 from autohotfix.engine.schedule import RowPlan
 from autohotfix.registry import NPM_FETCH_MAX_BYTES
@@ -38,6 +39,7 @@ def env(tmp_path, monkeypatch):
             reboot=e.ctx().reboot,
             prune=e.ctx().prune,
             lock_timeout_s=0.0,
+            osv_fetcher=None,  # the fake lane lists no packages (test_run_cve.py)
         )
 
     monkeypatch.setattr(_cli_run, "_ctx", ctx)
@@ -108,6 +110,13 @@ def test_default_fetchers_cap_npm_packuments():
     f = _cli_run._make_fetchers()
     assert f["npm"].max_bytes == NPM_FETCH_MAX_BYTES
     assert set(f) == {"pip", "npm"}
+
+
+def test_run_context_has_the_osv_fetcher_with_its_cap():
+    """decision 0064 r3: `run` reads OSV through a fetcher capped at 5 MB per answer."""
+    base = ["run", "--config-dir", "c", "--state", "s", "--keys-dir", "k", "--known-hosts", "f"]
+    c = _cli_run._ctx(cli._parser().parse_args(base))
+    assert c.osv_fetcher.max_bytes == osv.MAX_BYTES and c.osv is None
 
 
 def test_secrets_dir_reaches_the_run_context(tmp_path):

@@ -20,13 +20,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
 
 from autohotfix.config import load_live
 from autohotfix.config.model import Channel
 from autohotfix.notify import alerts, deliver, transports
 from autohotfix.state import check as _check
 from autohotfix.state.lock import NOTIFY_LOCK, LockTimeout, named_lock
+from autohotfix.state.readonly import StateTooOld, open_read_only
 from autohotfix.state.store import Store
 
 NO_CHANNELS = "no channels configured: nothing alerts"
@@ -89,7 +89,11 @@ def _pass(ctx: NotifyCtx, store: Store, cfg) -> NotifyReport:
     now = ctx.now()
     try:
         found = alerts.derive(store, cfg, now)
-        to_send, deferred = deliver.due(store, cfg.global_.notify, found.alerts, now, found.covered)
+        to_send, deferred = deliver.due(
+            store, cfg.global_.notify, found.alerts, now, covered=found.covered
+        )
+    except deliver.SentUnreadable as e:
+        return NotifyReport("did_not_run", str(e))
     except Exception as e:  # noqa: BLE001 - the ledger could not be read
         return NotifyReport("did_not_run", f"cannot derive the alerts: {type(e).__name__}")
     by_name = {ch.name: ch for ch in cfg.global_.notify}
@@ -159,30 +163,27 @@ def notify_test(ctx: NotifyCtx, name: str) -> tuple[int, dict | str]:
     return (0 if not why else 1), out
 
 
-class _ReadOnlyStore(Store):
-    """`Store.ledger` over a `mode=ro` connection: no create, chmod, WAL switch or migration."""
-
-    def __init__(self, path: Path) -> None:  # deliberately not Store.__init__
-        self._path = Path(path)
-        uri = f"file:{quote(str(self._path.resolve()))}?mode=ro"
-        self._conn = sqlite3.connect(uri, uri=True)
-
-    def ledger_append(self, kind: str, host_id: str | None, payload: dict) -> int:
-        raise PermissionError("notify status is read-only")
-
-
 def status(ctx: NotifyCtx) -> tuple[int, dict | str]:
     """Open alerts with `since`, and per channel the last accepted send per key (0063 r8)."""
+    if bad := _check.check_state(Path(ctx.state), Path(ctx.config_dir), read_only=True):
+        return 2, bad
     try:
-        cfg = _gate(ctx)
-        store = _ReadOnlyStore(ctx.state)
-    except _NotRun as e:
-        return 2, str(e)
+        cfg = load_live(ctx.config_dir)[1]
+        store = open_read_only(ctx.state)
+    except StateTooOld as e:
+        return 2, (
+            f"state DB is at migration {e.have}, this version needs {e.want}: "
+            "run any writing command first"
+        )
     except sqlite3.Error as e:
         return 2, f"cannot read state DB {ctx.state}: {type(e).__name__}: {e}"
+    except Exception as e:  # noqa: BLE001 - ConfigError or an unreadable dir
+        return 2, f"config: {type(e).__name__}: {e}"
     try:
         open_ = alerts.open_alerts(store, cfg, ctx.now())
         last = deliver._last_sent(store)
+    except deliver.SentUnreadable as e:
+        return 2, str(e)
     except Exception as e:  # noqa: BLE001
         return 2, f"cannot read the alerts: {type(e).__name__}"
     finally:

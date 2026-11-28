@@ -55,14 +55,29 @@ def _at(row: LedgerRow) -> datetime | None:
     return d.replace(tzinfo=UTC) if d.tzinfo is None else d.astimezone(UTC)
 
 
+class SentUnreadable(Exception):
+    """A `notify_sent` row that cannot be read: what was sent is unknown (0021), so a pass that
+    reads it is did_not_run, never "nothing due" or a duplicate alert."""
+
+    def __init__(self, row_id: int) -> None:
+        super().__init__(f"unreadable notify_sent row {row_id}")
+        self.row_id = row_id
+
+
+def _readable(p: object) -> bool:
+    return isinstance(p, dict) and all(
+        isinstance(p.get(k), str) for k in ("channel", "key", "event", "title")
+    )
+
+
 def _last_sent(store: Store) -> dict[tuple[str, str], LedgerRow]:
     last: dict[tuple[str, str], LedgerRow] = {}
     for r in store.ledger():  # ordered by id: a later row replaces an earlier one
-        p = r.payload
-        if r.kind == SENT and isinstance(p, dict):
-            ch, key = p.get("channel"), p.get("key")
-            if isinstance(ch, str) and isinstance(key, str):
-                last[(ch, key)] = r
+        if r.kind != SENT:
+            continue
+        if not _readable(r.payload):
+            raise SentUnreadable(r.id)
+        last[(r.payload["channel"], r.payload["key"])] = r
     return last
 
 
@@ -107,7 +122,8 @@ def due(
     channels: tuple[Channel, ...],
     alerts: dict[str, Alert],
     now: datetime,
-    covered: frozenset[str] = frozenset(),
+    *,
+    covered: frozenset[str],
 ) -> tuple[list[Send], list[Send]]:
     """Return `(to_send, deferred)` (decision 0063 r1, r3, r6). No RECOVERED for a key of a
     source that failed this pass, nor for a `covered` key (decisions 0061, 0021)."""

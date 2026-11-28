@@ -415,7 +415,13 @@ def test_happy_path_one_non_disruptive_pip_row(mk):
     (ch,) = env.rows("change_pip")
     p = ch.payload
     assert (p["outcome"], p["mode"], p["tree"], p["tag"]) == ("passed", "apply", APP, tag)
-    assert p["waivers"] == {"allow_new": False, "allow_major": False, "by": None, "reason": None}
+    assert p["waivers"] == {
+        "allow_new": False,
+        "allow_major": False,
+        "waive_age": False,
+        "by": None,
+        "reason": None,
+    }
     assert p["host_hold"] is False and p["changes"][0]["new"] == "1.2.0"
     s = _summary(env)
     assert [r["status"] for r in s["rows"]] == ["apply_now"]

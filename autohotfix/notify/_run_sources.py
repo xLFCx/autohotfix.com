@@ -28,6 +28,7 @@ from autohotfix.state.store import LedgerRow, Store
 
 NO_RUN_AFTER = timedelta(hours=3)
 BAD = frozenset({"did_not_run", "lock_busy"})
+OSV_WHY = "vulnerability lookup failed"  # engine/_run_cve.py `_failed`
 _BIRTH = ("config_bootstrap", STATE_INIT)  # the kinds `state.check` accepts as ours
 _EXPLAIN = "autohotfix explain --config-dir <config-dir> --state <state>"
 
@@ -54,11 +55,13 @@ def _rows(r: LedgerRow) -> list[dict]:
 
 
 def _bad_why(r: LedgerRow, host: str) -> str | None:
-    """The why of the host's first did_not_run / lock_busy row in this summary, else None."""
-    for x in _rows(r):
-        if x["host"] == host and x["status"] in BAD:
-            why = x.get("why")
-            return f"{x['status']}: {why}" if isinstance(why, str) else x["status"]
+    """The why of the host's first did_not_run / lock_busy row in this summary, else None;
+    a row that is not an OSV lookup failure comes first (ruling FW-1: an outage hides none)."""
+    bad = [x for x in _rows(r) if x["host"] == host and x["status"] in BAD]
+    real = [x for x in bad if not str(x.get("why", "")).startswith(OSV_WHY)]
+    for x in (real or bad)[:1]:
+        why = x.get("why")
+        return f"{x['status']}: {why}" if isinstance(why, str) else x["status"]
     return None
 
 

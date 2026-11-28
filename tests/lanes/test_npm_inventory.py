@@ -86,3 +86,92 @@ def test_manifest_failures_are_inventory_failed():
         run(script(man=b'{"dependencies": {"../x": "1"}}'))
     with pytest.raises(InventoryFailed, match="root"):
         run([], Tree(PATH, "npm", "root", ("u.service",), "package.json", True))
+
+
+def all_installed(lk, man=PKG):
+    r = FakeRunner(script(man=man, lk=lk))
+    got = NPM_LANE.installed_all(r, TREE)
+    r.assert_done()
+    return [(i.name, i.version, i.where, i.direct) for i in got]
+
+
+def test_npm_installed_all_nested_paths():
+    """Decision 0064 r1: nested and hoisted copies are separate entries; only top-level
+    names in package.json are direct."""
+    pkg = json.dumps({"dependencies": {"examplelib": "1"}}).encode()
+    lk = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {},
+                "node_modules/examplelib": {"version": "1.0.0"},
+                "node_modules/examplelib/node_modules/examplecore": {"version": "1.0.0"},
+                "node_modules/examplecore": {"version": "2.0.0"},
+                "node_modules/@scope/left-pad-example": {"version": "3.0.0"},
+            },
+        }
+    ).encode()
+    assert all_installed(lk, pkg) == [
+        ("@scope/left-pad-example", "3.0.0", "node_modules/@scope/left-pad-example", False),
+        ("examplecore", "2.0.0", "node_modules/examplecore", False),
+        ("examplecore", "1.0.0", "node_modules/examplelib/node_modules/examplecore", False),
+        ("examplelib", "1.0.0", "node_modules/examplelib", True),
+    ]
+
+
+def test_npm_installed_all_reports_an_alias_under_its_real_name():
+    """Decision 0064 r1: an alias entry carries the real package in `name`; it is looked up
+    under that name, and `where` stays the lock path. A non-alias entry is unchanged."""
+    pkg = json.dumps({"dependencies": {"left-pad-example-cjs": "npm:left-pad-example@^1"}})
+    lk = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {},
+                "node_modules/left-pad-example-cjs": {
+                    "name": "left-pad-example",
+                    "version": "1.0.0",
+                },
+                "node_modules/examplecore": {"version": "2.0.0"},
+            },
+        }
+    ).encode()
+    assert all_installed(lk, pkg.encode()) == [
+        ("examplecore", "2.0.0", "node_modules/examplecore", False),
+        ("left-pad-example", "1.0.0", "node_modules/left-pad-example-cjs", True),
+    ]
+
+
+def test_npm_installed_all_invalid_alias_name_fails():
+    """Decision 0021: an alias `name` that does not normalise is InventoryFailed."""
+    lk = lock({"node_modules/b": {"name": "../evil", "version": "1.0.0"}})
+    with pytest.raises(InventoryFailed):
+        all_installed(lk)
+
+
+def test_npm_skips_root_and_links():
+    """Decision 0064 r1: the root and `link: true` entries are not installed packages;
+    an entry with no version is skipped."""
+    lk = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"version": "9.9.9"},
+                "node_modules/examplelib": {"version": "1.0.0"},
+                "node_modules/examplecore": {"resolved": "../core", "link": True},
+                "node_modules/left-pad-example": {"version": "", "resolved": "x"},
+            },
+        }
+    ).encode()
+    assert all_installed(lk) == [("examplelib", "1.0.0", "node_modules/examplelib", False)]
+
+
+def test_npm_bad_name_raises():
+    """Decision 0064 / 0021: a name that does not normalise is never skipped."""
+    lk = json.dumps(
+        {"lockfileVersion": 3, "packages": {"node_modules/bad name!": {"version": "1.0.0"}}}
+    ).encode()
+    with pytest.raises(InventoryFailed):
+        all_installed(lk)
+    with pytest.raises(InventoryFailed):
+        NPM_LANE.installed_all(FakeRunner(script(lk=Result(1, b"", b"x"))), TREE)

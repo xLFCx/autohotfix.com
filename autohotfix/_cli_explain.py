@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`autohotfix explain --config-dir C --state S [--host H] [--name N]`: why each row is where
-it is, and when it is next eligible (decision 0039).
+"""`autohotfix explain --config-dir C --state S [--host H] [--name N] [--vulnerable]`: why each
+row is where it is, and when it is next eligible (decision 0039).
 
 Prints one JSON object {kill_switch, breaker, pauses, holds, needs_human, last_run, rows}.
 Every control comes from the SAME reader the run uses (decision 0045): `kill_switch`,
 `breaker`, `pause_sources`, `open_holds`, `open_needs_human`. `rows` are the rows of the last
-`run_summary` ledger row, filtered by --host / --name (normalized); a row a change ran for
+`run_summary` ledger row, filtered by --host / --name (normalized) and, with --vulnerable, to
+the rows with vulnerability ids (`vulns`, decision 0065); a row a change ran for
 also carries `change` {tag, outcome, all_checks_ran}; no run yet: `last_run` null and
 `rows` []. A kill switch that is set stays visibly flagged (decision 0034).
 Exit 0, or 2 when anything cannot be read (a state DB that is not ours, unreadable config,
@@ -43,6 +44,7 @@ def add_explain_parser(sub, parser_class) -> None:
     p.add_argument("--state", required=True, type=Path)
     p.add_argument("--host", type=host_id, default=None)
     p.add_argument("--name", default=None)
+    p.add_argument("--vulnerable", action="store_true", help="only rows with vulnerability ids")
 
 
 def _norms(name: str) -> set[str]:
@@ -59,7 +61,7 @@ def _flag(f: Flag | None) -> dict | None:
     return None if f is None else asdict(f)
 
 
-def _rows(payload: dict, host: str | None, name: str | None) -> list[dict]:
+def _rows(payload: dict, host: str | None, name: str | None, vulnerable: bool) -> list[dict]:
     rows = payload.get("rows")
     if not isinstance(rows, list):
         raise TypeError("last run_summary has no 'rows' list")
@@ -73,7 +75,9 @@ def _rows(payload: dict, host: str | None, name: str | None) -> list[dict]:
     return [
         _with_change(r, changes)
         for r in rows
-        if (host is None or r["host"] == host) and (want is None or _norms(r["name"]) & want)
+        if (host is None or r["host"] == host)
+        and (want is None or _norms(r["name"]) & want)
+        and (not vulnerable or r.get("vulns"))
     ]
 
 
@@ -116,7 +120,7 @@ def explain(a: argparse.Namespace, store: Store, now: datetime) -> dict:
         "last_run": None
         if run is None
         else {"at": run["_at"], "outcome": run.get("outcome"), "reason": run.get("reason")},
-        "rows": [] if run is None else _rows(run, host, a.name),
+        "rows": [] if run is None else _rows(run, host, a.name, getattr(a, "vulnerable", False)),
     }
 
 

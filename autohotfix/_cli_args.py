@@ -6,7 +6,7 @@ per-run waivers with who and why (decision 0011).
 - pip `--pkg name==version` (PEP 440); npm `--pkg name@version`, split on the LAST `@`
   (`@s/x@1.2.3` -> `@s/x`, `1.2.3`), the name checked by `npm_package_name`, the version
   by `SemVer.parse`.
-- `--allow-new` / `--allow-major` need `--by` and `--reason`: each non-empty, one printable
+- `--allow-new` / `--allow-major` / `--waive-age` (decision 0066) need `--by` and `--reason`: each non-empty, one printable
   line, at most 200 characters. A waiver without them is refused before any runner call or
   ledger row. `--by` / `--reason` without a waiver are accepted and recorded as given.
 - `--tag` (`tag_arg`): the lanes' tag rule, refused by the parser (exit 2).
@@ -80,17 +80,26 @@ def add_key_args(p: argparse.ArgumentParser) -> None:
 def add_waiver_args(lp: argparse.ArgumentParser) -> None:
     lp.add_argument("--allow-new", action="store_true")
     lp.add_argument("--allow-major", action="store_true")
+    lp.add_argument("--waive-age", action="store_true", help="install a young release (0066)")
     lp.add_argument("--by", type=one_line, default=None, help="who waives (0011)")
     lp.add_argument("--reason", type=one_line, default=None, help="why (0011)")
 
 
 def waiver_error(a: argparse.Namespace) -> str:
     """'' or a one-line refusal: a waiver without who and why (decision 0011)."""
-    if (a.allow_new or a.allow_major) and (a.by is None or a.reason is None):
-        return "--allow-new / --allow-major need --by and --reason (decision 0011)"
+    if (a.allow_new or a.allow_major or a.waive_age) and (a.by is None or a.reason is None):
+        return "--allow-new / --allow-major / --waive-age need --by and --reason (decisions 0011, 0066)"
     return ""
 
 
 def waivers_of(a: argparse.Namespace) -> tuple[Waivers, dict]:
-    rec = {"allow_new": a.allow_new, "allow_major": a.allow_major, "by": a.by, "reason": a.reason}
-    return Waivers(a.allow_new, a.allow_major), rec
+    rec = {
+        "allow_new": a.allow_new,
+        "allow_major": a.allow_major,
+        "waive_age": a.waive_age,
+        "by": a.by,
+        "reason": a.reason,
+    }
+    return Waivers(
+        allow_new_packages=a.allow_new, allow_major=a.allow_major, waive_age=a.waive_age
+    ), rec

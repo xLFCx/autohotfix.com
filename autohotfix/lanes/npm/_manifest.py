@@ -11,7 +11,7 @@ two independent `Change`s.
 import json
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -33,6 +33,7 @@ class LockEntry:
     version: str
     resolved: str | None
     link: bool
+    name: str | None = field(default=None, compare=False)  # an alias's real package
 
 
 def _check_semver(value: str, what: str) -> str:
@@ -130,7 +131,10 @@ def read_lock(text: str) -> dict[str, LockEntry]:
         resolved = raw.get("resolved")
         if resolved is not None and not isinstance(resolved, str):
             raise LockError(f"{path}: resolved is not a string")
-        out[path] = LockEntry(version, resolved, link)
+        name = raw.get("name")
+        if name is not None and not isinstance(name, str):
+            raise LockError(f"{path}: name is not a string")
+        out[path] = LockEntry(version, resolved, link, name)
     return out
 
 

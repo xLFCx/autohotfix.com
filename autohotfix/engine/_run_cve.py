@@ -1,0 +1,234 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Vulnerable packages in `run` (engine/_run_plan.py; decisions 0064 and 0065).
+
+- `scan`: every installed package against OSV (0064 r1); a read that did not complete is the
+  tree's did_not_run why (0064 r5, 0021), never "no vulnerabilities".
+- `annotate_package`: a direct package's rows carry `vulns` and say what the target fixes or
+  what stays open; with no other row it gets `needs_you` (0065 r1, r2).
+- `transitive`: a vulnerable pip package the manifest does not name gets a fix row through the
+  SAME preview path as a direct row (0065 r3); every other case, and all of npm (r4), is a row
+  a person reads. Only `Vuln.label` (validated by the OSV client) reaches row text.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+
+from autohotfix.cve import Vuln
+from autohotfix.cve.affected import fixes, need, smallest_fix
+from autohotfix.cve.osv import Osv, OsvFailed
+from autohotfix.engine._run_cve_text import (
+    _ids,
+    _iso,
+    _major,
+    _no_release,
+    _young,
+    fix_text,
+    labels,
+)
+from autohotfix.engine.schedule import RowPlan, Status
+from autohotfix.lanes.protocol import Installed, InventoryFailed
+
+TreeVulns = dict[str, tuple[Installed, tuple[Vuln, ...]]]  # pip: by name; npm: by lock path
+
+
+def _exc(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"[:300]
+
+
+def _failed(why: str) -> str:
+    return f"vulnerability lookup failed: {why} (decision 0004)"
+
+
+def scan(osv: Osv | None, lane, runner, tree) -> TreeVulns | str:
+    """The tree's vulnerable packages, or the did_not_run why. None (disabled): `{}`, and
+    nothing is read or sent (decision 0064 r2)."""
+    if osv is None:
+        return {}
+    try:
+        items = lane.installed_all(runner, tree)
+        found = osv.lookup(lane.osv_ecosystem, [(i.name, i.version) for i in items])
+    except InventoryFailed as e:
+        return _failed(e.reason)
+    except OsvFailed as e:
+        return _failed(e.why)
+    except Exception as e:  # noqa: BLE001 - no answer is never "clean" (decision 0021)
+        return _failed(_exc(e))
+    out: TreeVulns = {}
+    for i in items:
+        vs = found.get((i.name, i.version)) if isinstance(found, dict) else None
+        if not isinstance(vs, tuple):
+            return _failed("the OSV answer does not cover every package")
+        if vs:
+            out[i.where or i.name] = (i, vs)
+    return out
+
+
+def _split(lane, name: str, installed: str, vulns) -> tuple[str | None, tuple, tuple]:
+    """(the version that fixes every fixable vuln, the fixable ones, those with no fix)."""
+    top, unfixed = need(vulns, lane.osv_ecosystem, name, installed, lane.scheme)
+    gone = {id(v) for v in unfixed}
+    return top, tuple(v for v in vulns if id(v) not in gone), unfixed
+
+
+def _suffix(row: RowPlan, vulns, lane, host_id, tree_path, releases, now, min_age) -> str:
+    """What the row's why gains (0065 r2): `; fixes <ids>` (`<target> would fix <ids>` on a
+    row that installs nothing), or what stays open."""
+    name, inst, scheme = row.name, row.installed, lane.scheme
+    try:
+        scheme.parse(inst)
+    except (ValueError, TypeError):
+        return f"; known vulnerability {_ids(vulns)}"
+    top, fixable, unfixed = _split(lane, name, inst, vulns)
+    parts: list[str] = []
+    if fixable:
+        ids, eco = _ids(fixable), lane.osv_ecosystem
+        installs = row.target is not None and row.status != "wait"
+        if installs and fixes(fixable, eco, name, row.target, scheme):
+            parts.append(fix_text(row.status, row.target, ids))
+        elif releases is None:  # the release list could not be read (decision 0004)
+            parts.append(f"{ids} fixed in {top}")
+        else:
+            got = smallest_fix(inst, releases, scheme, now, min_age, top, fixable, eco, name)
+            ripe, young, major = got
+            if ripe is not None:
+                parts.append(f"{ids} fixed in {ripe}")
+            elif young is not None:
+                parts.append(_young(ids, young, lane, host_id, tree_path, name))
+            elif major is not None:
+                parts.append(_major(ids, major, lane.kind))
+            else:
+                parts.append(_no_release(ids, top))
+    if unfixed:
+        parts.append(f"no fixed release for {_ids(unfixed)}")
+    return "".join(f"; {p}" for p in parts)
+
+
+def annotate(row: RowPlan, vulns, lane, host, tree, releases, now, min_age) -> RowPlan:
+    """The row with `vulns` and its why suffix (decision 0065 r1, r2)."""
+    s = _suffix(row, vulns, lane, host.id, tree.path, releases, now, min_age)
+    return replace(row, vulns=labels(vulns), why=row.why + s)
+
+
+def _mark(plan, n: int, a: int, key, vulns, suffix: Callable[[RowPlan], str]) -> None:
+    """Annotate the rows added since (n, a). An admissible row's why is rewritten by
+    `place()`, so its suffix also goes into `plan.notes`, which `_place` appends."""
+    for i in range(n, len(plan.rows)):
+        r = plan.rows[i]
+        plan.rows[i] = replace(r, vulns=labels(vulns), why=r.why + suffix(r))
+    for i in range(a, len(plan.admissible)):
+        r, disruptive = plan.admissible[i]
+        s = suffix(r)
+        plan.admissible[i] = (replace(r, vulns=labels(vulns), why=r.why + s), disruptive)
+        if s:
+            old = plan.notes.get(key)
+            plan.notes[key] = s[2:] if old is None else f"{old}{s}"
+
+
+def _direct(tv: TreeVulns, name: str):
+    return next((iv for iv in tv.values() if iv[0].direct and iv[0].name == name), None)
+
+
+def annotate_package(ctx, cfg, host, tree, lane, plan, name, tv, n, a, now) -> None:
+    """The hook after `_package` (0065 r2): rows added since (n, a) are annotated."""
+    hit = _direct(tv, name)
+    if hit is None:
+        return
+    inst, vulns = hit
+    key = (host.id, tree.path, name)
+    releases = plan.releases.get(key)
+    min_age = cfg.global_.min_release_age_h
+
+    def suffix(r: RowPlan) -> str:
+        return _suffix(r, vulns, lane, host.id, tree.path, releases, now, min_age)
+
+    if len(plan.rows) > n or len(plan.admissible) > a:
+        _mark(plan, n, a, key, vulns, suffix)
+        return
+    alone = RowPlan(host.id, tree.path, name, inst.version, None, "needs_you", "", None)
+    _, fixable, _ = _split(lane, name, inst.version, vulns)
+    why = f"known vulnerability {_ids(vulns)}"
+    why += suffix(alone) if fixable else "; no fixed release"
+    plan.rows.append(replace(alone, why=why, vulns=labels(vulns)))
+
+
+def transitive(ctx, cfg, host, runner, tree, lane, tv: TreeVulns, direct: set[str], now, plan,
+               probes, preview, blocked: str | None = None) -> None:  # fmt: skip
+    """Rows for the vulnerable packages the manifest does not name (0065 r3, r4). `blocked`
+    is the tree's open needs-human why (decision 0023): its fix rows are needs_human."""
+    for inst, vulns in (tv[k] for k in sorted(tv)):
+        if inst.direct and inst.name in direct:
+            continue  # annotated with its direct row
+        if lane.kind == "pip" and not inst.direct and inst.name not in direct:
+            _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, preview,
+                 blocked)  # fmt: skip
+        else:
+            _person(host, tree, lane, inst, vulns, plan)
+
+
+def _person(host, tree, lane, inst: Installed, vulns, plan) -> None:
+    """npm (0065 r4), or a pip package the two inventory reads disagree on: never automatic."""
+    top, _, unfixed = _split(lane, inst.name, inst.version, vulns)
+    why = f"{inst.where} {inst.version} has {_ids(vulns)}; "
+    if lane.kind == "pip":
+        why = f"known vulnerability {_ids(vulns)}; inventory reads disagree on the manifest"
+    elif top is None:
+        why += "no fixed release"
+    else:
+        why += f"fixed in {top}: update the package that requires it"
+        why += f"; no fixed release for {_ids(unfixed)}" if unfixed else ""
+    plan.rows.append(RowPlan(host.id, tree.path, inst.name, inst.version, None, "needs_you",
+                             why, None, labels(vulns)))  # fmt: skip
+
+
+def _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, preview, blocked):
+    name, installed = inst.name, inst.version
+    key = (host.id, tree.path, name)
+    labs = labels(vulns)
+
+    def add(status: Status, why: str, target=None, when=None) -> None:
+        plan.rows.append(RowPlan(host.id, tree.path, name, installed, target, status, why, when,
+                                 labs))  # fmt: skip
+
+    try:
+        lane.scheme.parse(installed)
+    except (ValueError, TypeError):
+        add("needs_you", f"known vulnerability {_ids(vulns)}; installed version does not parse")
+        return
+    top, fixable, unfixed = _split(lane, name, installed, vulns)
+    if top is None:
+        add("needs_you", f"known vulnerability {_ids(vulns)}; no fixed release")
+        return
+    tail = f"; no fixed release for {_ids(unfixed)}" if unfixed else ""
+    if plan.failed:
+        why = "not previewed: an earlier preview on this host changed the target (decision 0015)"
+        add("did_not_run", why)
+        plan.carry_keys.add(key)
+        return
+    try:
+        releases = ctx.releases[lane.kind](ctx.fetchers[lane.kind], name)
+    except Exception as e:  # noqa: BLE001 - LookupFailed or worse: no verdict (decision 0004)
+        add("did_not_run", f"release lookup failed: {_exc(e)} (decision 0004)")
+        plan.carry_keys.add(key)
+        return
+    min_age, eco, ids = cfg.global_.min_release_age_h, lane.osv_ecosystem, _ids(fixable)
+    ripe, young, major = smallest_fix(installed, releases, lane.scheme, now, min_age, top,
+                                      fixable, eco, name)  # fmt: skip
+    if young is not None:
+        why = _young(ids, young, lane, host.id, tree.path, name) + tail
+        add("wait", why, young[0], _iso(young[1]))
+    elif major is not None:
+        add("major", _major(ids, major, lane.kind) + tail, major)
+    elif ripe is None:
+        add("needs_you", f"known vulnerability {_ids(vulns)}; {_no_release(ids, top)}{tail}")
+    else:
+        plan.keys.append(key)
+        if blocked is not None:
+            add("needs_human", f"{blocked}; {ripe} would fix {ids}{tail}", ripe)
+            return
+        n, a = len(plan.rows), len(plan.admissible)
+        preview(ctx, cfg, host, runner, tree, lane, name, installed, ripe, now, plan, probes)
+        text = lambda r: f"; {fix_text(r.status, r.target or ripe, ids)}{tail}"
+        _mark(plan, n, a, key, vulns, text)

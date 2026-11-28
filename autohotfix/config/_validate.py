@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.config import _hypervisors as _hv
+from autohotfix.config import cve as _cve
 from autohotfix.config import notify as _notify
 from autohotfix.config.addr import canonical
 from autohotfix.config.model import (
@@ -456,7 +457,14 @@ def _global(node: Any, path: str) -> Global:
         node,
         path,
         (),
-        ("min_release_age_h", "breaker", "notify", "snapshot_retention_h", "reboot_parallel"),
+        (
+            "min_release_age_h",
+            "breaker",
+            "notify",
+            "snapshot_retention_h",
+            "reboot_parallel",
+            "cve",
+        ),
     )
     return Global(
         min_release_age_h=_int(n, "min_release_age_h", path, 24, lo=1),
@@ -464,6 +472,7 @@ def _global(node: Any, path: str) -> Global:
         notify=_notify.parse_channels(n.get("notify", []), f"{path}.notify"),
         snapshot_retention_h=_int(n, "snapshot_retention_h", path, 24, lo=1),
         reboot_parallel=_int(n, "reboot_parallel", path, 1, lo=1, hi=4),
+        cve=_cve.parse_cve(n.get("cve"), f"{path}.cve"),
     )
 
 

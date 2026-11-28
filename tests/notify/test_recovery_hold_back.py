@@ -20,7 +20,7 @@ def _pass(store, clock, minutes: float):
     at(clock, minutes)
     now = T0 + timedelta(minutes=minutes)
     derived = al.derive(store, CFG, now)
-    to_send, _ = d.due(store, CH, derived.alerts, now, derived.covered)
+    to_send, _ = d.due(store, CH, derived.alerts, now, covered=derived.covered)
     for s in to_send:
         d.record(store, s, True, "")
     return derived.alerts, {(s.key, s.event) for s in to_send}
@@ -127,5 +127,5 @@ def test_due_derives_the_held_back_keys_from_source_failed(store, clock):
         k: Alert(k, "autohotfix: x", "b", "unknown", "default")
         for k in ("source_failed/needs_human", "source_failed/observe", "source_failed/no_run")
     }
-    to_send, _ = d.due(store, CH, failed, T0)
+    to_send, _ = d.due(store, CH, failed, T0, covered=frozenset())
     assert {s.key for s in to_send if s.event == "recovered"} == {"breaker"}

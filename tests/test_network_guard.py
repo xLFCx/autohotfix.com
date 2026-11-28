@@ -40,3 +40,9 @@ def test_guard_allows_unix_socket(tmp_path):
         srv.listen(1)
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
             c.connect(path)
+
+
+def test_guard_allows_ip_literal_and_localhost_lookup():
+    """decision 0041: resolving an IP literal or `localhost` is not a DNS lookup of a name."""
+    assert socket.getaddrinfo("127.0.0.1", 0)
+    assert socket.getaddrinfo("localhost", 0)

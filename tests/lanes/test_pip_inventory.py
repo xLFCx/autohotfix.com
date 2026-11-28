@@ -143,3 +143,25 @@ def test_unreachable_and_no_venv_and_root_owner():
     root = Tree(PATH, "pip", "root", ("u.service",), "requirements.txt", True)
     with pytest.raises(InventoryFailed, match="root"):
         run([], root)
+
+
+def test_pip_installed_all_lists_venv_and_marks_direct():
+    """Decision 0064 r1: every installed package, direct only when the manifest names it."""
+    r = FakeRunner(script())
+    got = PIP_LANE.installed_all(r, TREE)
+    r.assert_done()
+    assert [(i.name, i.version, i.where, i.direct) for i in got] == [
+        ("examplepkg", "1.0.0", "", True),
+        ("other", "2.1", "", True),
+        ("transitive", "3.0", "", False),
+    ]
+
+
+def test_pip_installed_all_read_failure_raises():
+    """Decision 0064 / 0021: a read that could not complete is never an empty list."""
+    with pytest.raises(InventoryFailed):
+        PIP_LANE.installed_all(FakeRunner(script(cat=Result(1, b"", b"boom"))), TREE)
+    with pytest.raises(InventoryFailed):
+        PIP_LANE.installed_all(
+            FakeRunner(script(fingerprint=Result(1, b"", b"x"), cat=False)), TREE
+        )

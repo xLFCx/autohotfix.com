@@ -12,7 +12,8 @@
       {"name": "ops-mail", "kind": "email", "smtp_host": "mail.example", "from": "ahf@mail.example", "to": ["ops@mail.example"]}
     ],
     "snapshot_retention_h": 36,
-    "reboot_parallel": 2
+    "reboot_parallel": 2,
+    "cve": {"enabled": false, "osv_url": "https://osv.example/api"}
   },
   "hypervisors": [
     {

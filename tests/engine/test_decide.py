@@ -414,3 +414,43 @@ def test_scheme_parse_errors_are_value_errors():
     with pytest.raises(ValueError):
         PEP440.parse("not a version")
     assert PEP440.name == "pep440"
+
+
+def test_waive_age_applies_young_release():
+    """decisions 0066, 0002: a hand-run waiver installs a release younger than the floor."""
+    infos = [rel("foo-lib", "1.2.3", age_h=3)]
+    assert run([FOO], infos=infos).verdict == "wait"
+    d = run([FOO], infos=infos, waivers=Waivers(waive_age=True))
+    assert (d.verdict, d.reason, d.eligible_at) == ("apply", "ok", None)
+
+
+def test_waive_age_still_did_not_run_without_publish_time():
+    """decision 0066 r2: a release with no publish time is did_not_run even when waived."""
+    infos = [rel("foo-lib", "1.2.3", published=False)]
+    d = run([FOO], infos=infos, waivers=Waivers(waive_age=True))
+    assert d.verdict == "did_not_run" and d.reason.startswith("no publish time for foo-lib")
+
+
+def test_waive_age_still_refuses_yanked():
+    """decisions 0066, 0003: the waiver is for age only; a yanked release is refused."""
+    infos = [rel("foo-lib", "1.2.3", age_h=1, yanked=True)]
+    d = run([FOO], infos=infos, waivers=Waivers(waive_age=True))
+    assert d.verdict == "refuse" and d.reason.startswith("yanked foo-lib")
+
+
+def test_waive_age_still_refuses_major():
+    """decisions 0066, 0007: waiving age never waives a major bump."""
+    c = Change("foo-lib", "1.2.0", "2.0.0")
+    row = Row("h", "t", (("foo-lib", "2.0.0"),))
+    d = run([c], infos=[rel("foo-lib", "2.0.0", age_h=1)], row=row, waivers=Waivers(waive_age=True))
+    assert d.verdict == "refuse" and d.reason.startswith("major foo-lib")
+
+
+def test_waive_age_covers_named_packages_only():
+    """decisions 0002, 0066 r1/r2: a young unnamed dependency still waits when waived."""
+    dep = Change("examplecore", "3.0.0", "3.0.1")
+    infos = [rel("foo-lib", "1.2.3", age_h=3), rel("examplecore", "3.0.1", age_h=1)]
+    d = run([FOO, dep], infos=infos, waivers=Waivers(waive_age=True))
+    assert d.verdict == "wait" and d.reason.startswith("too new examplecore")
+    d = run([FOO], infos=infos[:1], waivers=Waivers(waive_age=True))
+    assert (d.verdict, d.reason) == ("apply", "ok")

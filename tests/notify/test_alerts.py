@@ -200,3 +200,22 @@ def test_source_failed_row_lookup_failure_falls_back(store, clock, monkeypatch):
     a = al._failed(store, "needs_human", ControlUnreadable(bad, "payload has no usable 'by'"))
     assert a.since == al.UNKNOWN_SINCE and f"ledger row {bad}" in a.body
     assert "db gone" not in a.body and "usable" not in a.body
+
+
+def test_did_not_run_body_prefers_a_real_failure_over_an_osv_outage(store, clock):
+    """decision 0061 (ruling FW-1): during an OSV outage every tree has a lookup-failed row;
+    the alert names the host's other did_not_run row. Count and key are unchanged."""
+    from autohotfix.engine._run_cve import _failed
+    from autohotfix.notify._run_sources import OSV_WHY
+
+    osv = _failed("OSV /v1/querybatch: timed out")
+    assert osv.startswith(OSV_WHY + ":")
+    rows = [("web1", "did_not_run", osv), ("web1", "did_not_run", "preview did not pass: disk")]
+    for _ in range(2):
+        summary(store, rows, outcome="did_not_run")
+    alerts = {k: a for k, a in open_(store).items() if k.startswith("did_not_run")}
+    assert list(alerts) == ["did_not_run/web1"]
+    assert "preview did not pass: disk" in alerts["did_not_run/web1"].body
+    assert "vulnerability lookup failed" not in alerts["did_not_run/web1"].body
+    summary(store, [("web1", "did_not_run", osv)], outcome="did_not_run")
+    assert "vulnerability lookup failed" in open_(store)["did_not_run/web1"].body

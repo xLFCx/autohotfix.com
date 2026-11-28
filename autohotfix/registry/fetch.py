@@ -29,6 +29,8 @@ class NotFound(FetchError):
 class Fetcher(Protocol):
     def get_json(self, url: str, timeout: float) -> object: ...
 
+    def post_json(self, url: str, body: dict, timeout: float) -> object: ...
+
 
 def _is_https_same_host(url: str, host: str | None) -> bool:
     parts = urlsplit(url)
@@ -44,6 +46,13 @@ class _SameHostHttpsRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A POST follows no redirect: urllib would replay a 30x POST as a GET (decision 0004)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        raise FetchError(req.full_url, "refusing redirect on POST")
+
+
 class UrllibFetcher:
     def __init__(self, user_agent: str = "autohotfix", max_bytes: int = 5_000_000) -> None:
         self.user_agent = user_agent
@@ -55,8 +64,33 @@ class UrllibFetcher:
         req = urllib.request.Request(
             url, headers={"User-Agent": self.user_agent, "Accept": "application/json"}
         )
+        return self._send(req, url, _SameHostHttpsRedirect(), timeout)
+
+    def post_json(self, url: str, body: dict, timeout: float) -> object:
+        """POST `body` as JSON; the GET rules apply and any redirect is refused."""
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise FetchError(str(url), "refusing non-https URL")
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            method="POST",
+            headers={
+                "User-Agent": self.user_agent,
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+        )
+        return self._send(req, url, _NoRedirect(), timeout)
+
+    def _send(
+        self,
+        req: urllib.request.Request,
+        url: str,
+        redirects: urllib.request.HTTPRedirectHandler,
+        timeout: float,
+    ) -> object:
         try:
-            opener = urllib.request.build_opener(_SameHostHttpsRedirect())
+            opener = urllib.request.build_opener(redirects)
             with opener.open(req, timeout=timeout) as resp:
                 final = resp.geturl()
                 data = resp.read(self.max_bytes + 1)

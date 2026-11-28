@@ -68,3 +68,6 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0061](0061-what-raises-an-alert.md) | What raises an alert | G. Alerts and visibility |
 | [0062](0062-alert-channels.md) | Alert channels | G. Alerts and visibility |
 | [0063](0063-alert-delivery.md) | Alert delivery | G. Alerts and visibility |
+| [0064](0064-vulnerability-detection.md) | Vulnerability detection | A. Choosing what to install |
+| [0065](0065-vulnerable-packages-in-the-run.md) | Vulnerable packages in the run | A. Choosing what to install |
+| [0066](0066-waiving-the-age-floor-for-one-row.md) | Waiving the age floor for one row | A. Choosing what to install |

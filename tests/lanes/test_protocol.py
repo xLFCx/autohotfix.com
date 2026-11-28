@@ -65,3 +65,11 @@ def test_both_lanes_offer_direct_installed_and_inventory_failed_carries_its_reas
         assert callable(checked.direct_installed)
     e = InventoryFailed("lock unreadable")
     assert (e.reason, str(e)) == ("lock unreadable", "lock unreadable")
+
+
+def test_lanes_declare_osv_ecosystem():
+    """Decision 0064 r1: the ecosystem name OSV uses for each lane."""
+    from autohotfix.lanes.npm import NPM_LANE
+    from autohotfix.lanes.pip import PIP_LANE
+
+    assert (PIP_LANE.osv_ecosystem, NPM_LANE.osv_ecosystem) == ("PyPI", "npm")

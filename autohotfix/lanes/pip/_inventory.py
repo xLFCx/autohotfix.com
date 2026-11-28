@@ -15,7 +15,7 @@ from autohotfix.lanes._common import _exc, _Lane, _Stop
 from autohotfix.lanes._pipparse import _REQ_RE, _logical_lines
 from autohotfix.lanes.pins import first_include_line
 from autohotfix.lanes.pip._preview import _venv, fingerprint
-from autohotfix.lanes.protocol import InventoryFailed
+from autohotfix.lanes.protocol import Installed, InventoryFailed
 from autohotfix.target.runner import Runner
 from autohotfix.versions import normalize_name
 
@@ -49,7 +49,9 @@ def manifest_names(text: str) -> set[str]:
     return names
 
 
-def direct_installed(runner: Runner, tree: Tree) -> dict[str, str]:
+def _read(runner: Runner, tree: Tree) -> tuple[dict[str, str], set[str]]:
+    """(venv versions by normalised name, manifest names): the owner check, the venv probe,
+    the fingerprint and the manifest read both listings share."""
     lane = _Lane(runner, tree)
     try:
         if not lane.owner_ok():
@@ -63,8 +65,7 @@ def direct_installed(runner: Runner, tree: Tree) -> dict[str, str]:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
             raise InventoryFailed("manifest is not UTF-8") from None
-        installed = fp.versions()
-        return {n: installed[n] for n in sorted(manifest_names(text)) if n in installed}
+        return fp.versions(), manifest_names(text)
     except _Stop:
         why = next((s.detail for s in lane.steps if not s.ok), "a read did not run")
         raise InventoryFailed(why) from None
@@ -72,3 +73,14 @@ def direct_installed(runner: Runner, tree: Tree) -> dict[str, str]:
         raise
     except Exception as e:
         raise InventoryFailed(f"unexpected error: {_exc(e)}") from e
+
+
+def direct_installed(runner: Runner, tree: Tree) -> dict[str, str]:
+    installed, names = _read(runner, tree)
+    return {n: installed[n] for n in sorted(names) if n in installed}
+
+
+def installed_all(runner: Runner, tree: Tree) -> tuple[Installed, ...]:
+    """Every package in the venv (decision 0064 rule 1); `direct` = the manifest names it."""
+    installed, names = _read(runner, tree)
+    return tuple(Installed(n, installed[n], "", n in names) for n in sorted(installed))

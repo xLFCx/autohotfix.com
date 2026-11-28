@@ -26,6 +26,7 @@ from pathlib import Path
 
 from autohotfix.config.model import Config, Host
 from autohotfix.engine._run_change import WAIVERS, RunState, check_stops, run_changes, unstarted
+from autohotfix.engine._run_cve_text import final_note
 from autohotfix.engine._run_os import OS, plan_into
 from autohotfix.engine._run_plan import HostPlan, plan_host
 from autohotfix.engine._run_prune import prune_host
@@ -156,6 +157,6 @@ def _place(store: Store, host: Host, plan: HostPlan, now: datetime) -> list[RowP
     rows = [(r, d, seen[(host.id, r.tree, r.name)]) for r, d in plan.admissible]
     out = []
     for r in place(host, rows, now):
-        note = plan.notes.get((host.id, r.tree, r.name))
+        note = final_note(plan.notes.get((host.id, r.tree, r.name)), r)  # 0065 r2
         out.append(replace(r, why=f"{r.why}; {note}") if note else r)
     return out

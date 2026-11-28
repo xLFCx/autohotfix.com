@@ -19,7 +19,7 @@ _NO_ROW = (
 )
 
 
-def check_state(state: Path, config_dir: Path | None = None) -> str:
+def check_state(state: Path, config_dir: Path | None = None, *, read_only: bool = False) -> str:
     """'' when ``state`` is a bootstrapped state DB, else a one-line refusal. A mistyped
     path must not become a fresh empty DB with no holds (it is never created here).
 
@@ -33,7 +33,10 @@ def check_state(state: Path, config_dir: Path | None = None) -> str:
     With ``config_dir`` (every command that takes both), the pairing check (decision 0059 r2)
     runs after the read-only probe and before the Store open, itself reading the DB read-only:
     a swapped --state or --config-dir is refused without touching the DB. Commands with no
-    config dir (discover, proposals list/reject) skip it."""
+    config dir (discover, proposals list/reject) skip it.
+
+    ``read_only`` (`notify status`, 0063 r8) stops after the probe and the pairing check: the
+    Store open would migrate and switch the DB to WAL."""
     if not state.is_file():
         return f"state DB {state} not found (wrong --state? a new one: `autohotfix init`)"
     try:
@@ -54,6 +57,8 @@ def check_state(state: Path, config_dir: Path | None = None) -> str:
         return f"state DB {state} {_NO_ROW}"
     if config_dir is not None and (bad := pairing.check(state, Path(config_dir))):
         return bad
+    if read_only:
+        return ""
     try:
         store = Store(state)
         try:

@@ -16,6 +16,7 @@ from autohotfix.config.model import (
     Apt,
     Breaker,
     Config,
+    Cve,
     Global,
     Health,
     Host,
@@ -96,7 +97,7 @@ def mk_cfg(units=None, web=()):
         web=tuple(web),
         low_risk_during_watch=False,
     )
-    g = Global(24, Breaker(3, 10), (), 24, 1)
+    g = Global(24, Breaker(3, 10), (), 24, 1, Cve(True, "https://api.osv.dev"))
     return Config(1, 1, "op", "2026-11-23T00:00:00+00:00", g, (host,)), host, tree
 
 
