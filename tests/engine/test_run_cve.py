@@ -15,6 +15,7 @@ import pytest
 from autohotfix.engine.decide import Decision
 from autohotfix.lanes.protocol import Installed, InventoryFailed
 from autohotfix.lanes.result import LaneResult
+from autohotfix.registry import pypi_releases
 from autohotfix.registry.fetch import FetchError
 from autohotfix.versions.scheme import NPM
 from tests.engine.test_run import (
@@ -447,17 +448,50 @@ def test_osv_failure_tree_row_did_not_run_updates_still_planned(mk, how):
     env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
     if how == "osv":
         env.osv.fail = "http 500"
-        reason = "OSV /v1/querybatch: http 500"
+        want = "vulnerability lookup failed: OSV /v1/querybatch: http 500 (decision 0004)"
     else:
         env.lane.all_fail.add(("web1", TREE))
-        reason = "lock has workspace paths"
+        want = (
+            "vulnerability check could not read the tree: lock has workspace paths (decision 0021)"
+        )
     rep = env.run()
     tree_rows = [r for r in rep.rows if r.tree == TREE and r.name == ""]
-    assert [(r.status, r.why) for r in tree_rows] == [
-        ("did_not_run", f"vulnerability lookup failed: {reason} (decision 0004)")
-    ]
+    assert [(r.status, r.why) for r in tree_rows] == [("did_not_run", want)]
     assert [c[2:4] for c in env.changes] == [("examplelib", "2.0.1")]
     assert rep.outcome == "did_not_run"
+
+
+def test_installed_all_crash_is_unreadable_not_osv(mk, monkeypatch):
+    """A crash of `installed_all` (not InventoryFailed) blames the tree, never OSV (plan 12 M4)."""
+    env = mk()
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
+
+    def boom(runner, tree):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(env.lane, "installed_all", boom)
+    rep = env.run()
+    (row,) = [r for r in rep.rows if r.tree == TREE and r.name == ""]
+    assert row.status == "did_not_run"
+    assert row.why.startswith("vulnerability check could not read the tree: ")
+    assert "vulnerability lookup failed" not in row.why
+    assert env.osv.posts == []
+
+
+def test_inventory_failure_has_its_own_wording():
+    """decision 0064 r5 amended (plan 12): the unreadable wording and constant."""
+    from autohotfix.engine import _run_cve as rc
+
+    assert rc.UNREADABLE_WHY == "vulnerability check could not read the tree"
+    assert rc.unreadable("x") == "vulnerability check could not read the tree: x (decision 0021)"
+
+
+def test_osv_failure_wording_unchanged():
+    """decision 0064 r5: OSV failures keep `vulnerability lookup failed: <why> (decision 0004)`."""
+    from autohotfix.engine import _run_cve as rc
+
+    assert rc.OSV_WHY == "vulnerability lookup failed"
+    assert rc.osv_failed("x") == "vulnerability lookup failed: x (decision 0004)"
 
 
 def test_cve_disabled_sends_nothing_and_no_vulns(mk):
@@ -567,3 +601,58 @@ def test_keep_vuln_text_leaves_clean_rows_alone():
     assert keep_vuln_text(clean, "new") == "new"
     hit = RowPlan("web1", TREE, "examplelib", "1.0.0", "1.0.1", "apply_now", "x", None, (GHSA,))
     assert keep_vuln_text(hit, "new") == f"new; known vulnerability {GHSA}"
+
+
+# ---- plan 12 task 3: plan 11 carry ----
+
+
+def test_npm_alias_of_direct_dep_does_not_annotate_direct_row(mk):
+    """decision 0065 r2: an npm alias copy (lock path `node_modules/examplelib-alias`, real
+    name `examplelib`) is its own direct package; its vulnerability never annotates the direct
+    `examplelib` row, and the alias gets its own needs_you row."""
+    env = mk(kind="npm")
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD}, where="node_modules/examplelib")
+    env.pkg(
+        "examplelib-alias",
+        "1.0.0",
+        {"0.9.0": OLD, "1.0.0": OLD},
+        where="node_modules/examplelib-alias",
+    )
+    env.lane.all[("web1", TREE)][1] = Installed(
+        "examplelib", "1.0.0", "node_modules/examplelib-alias", True
+    )
+    env.vuln("examplelib", "1.0.0", _fixed(GHSA, "examplelib", "1.0.1", eco="npm"))
+    rep = env.run(releases={"npm": pypi_releases})  # the fake registry body is PyPI-shaped
+    assert all(
+        r.vulns == () and "known vulnerability" not in r.why for r in _rows(rep, "examplelib")
+    )
+    (alias,) = _rows(rep, "examplelib-alias")
+    assert alias.status == "needs_you" and alias.vulns == (GHSA,)
+
+
+def test_osv_failure_keeps_transitive_queue_age(mk):
+    """decision 0030, decision 0064 r5: a transitive key stored at t0 keeps its first_seen
+    across a run whose OSV lookup failed (the tree could not be judged, so its transitive
+    keys are carried, never pruned)."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1", CVE))
+
+    def seen():
+        s = env.store()
+        try:
+            with s.transaction() as c:
+                return c.execute("SELECT tree, name, first_seen FROM row_seen").fetchall()
+        finally:
+            s.close()
+
+    env.run(change=lambda *a, **k: (_ for _ in ()).throw(AssertionError("no change")))
+    first = seen()
+    assert [(t, n) for t, n, _ in first] == [(TREE, "examplecore")]
+    env.osv.fail = "http 500"
+    env.run(now=lambda: NOW + timedelta(hours=1))
+    assert seen() == first
+    env.osv.fail = None
+    env.run(now=lambda: NOW + timedelta(hours=2))
+    assert seen() == first

@@ -21,8 +21,10 @@ _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 class SecretProblem(Exception):
     """A secret file that must not be used. `reason` never contains the secret."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, name: str = "", why: str = "") -> None:
         self.reason = reason
+        self.name = name  # the file's base name only: safe to show on a page
+        self.why = why
         super().__init__(reason)
 
     def __str__(self) -> str:
@@ -40,7 +42,9 @@ def mode_problem(st: os.stat_result) -> str:
 
 
 def fail(path: Path, why: str) -> SecretProblem:
-    return SecretProblem(f"secret file {path}: {why} (decision 0044)")
+    return SecretProblem(
+        f"secret file {path}: {why} (decision 0044)", name=Path(path).name, why=why
+    )
 
 
 def checked_stat(path: Path) -> os.stat_result:

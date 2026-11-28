@@ -1,0 +1,50 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0067 Board access
+
+Status: accepted (op 2026-11-28) · Area: H. Self-protection
+
+## Decision
+
+every board page needs a logged-in admin session. A session ends after 30 minutes idle or 12 hours in all, and every state-changing request carries a CSRF token.
+
+## Rules
+
+1. **The password.**
+   - It is set only by `autohotfix board passwd`, which reads it from the terminal twice, or once from stdin with `--stdin`. It is never taken from argv.
+   - It must be at least 12 characters.
+   - It is stored as `scrypt$16384$8$1$<salt b64>$<hash b64>` (16-byte salt, 32-byte hash) in `<secrets_dir>/board-admin.scrypt`, under the 0044 file rules (0600, owned by the service user).
+   - No default password ships. Until the file exists, the board answers every path with the "set a password" page (HTTP 503).
+2. **Login.**
+   - `POST /login` with `password` and the login token.
+   - It is checked with `hmac.compare_digest` against a fresh scrypt of the input.
+   - Success sets the `ahf_session` cookie (`HttpOnly; Secure; SameSite=Strict; Path=/`) to a new 32-byte random token, then redirects to `/`.
+   - Failure re-shows the form with "wrong password" and no other detail.
+3. **Throttle.**
+   - After 5 failures within 15 minutes, every login attempt is refused for 60 seconds with HTTP 429, password right or wrong.
+   - A success clears the count.
+   - No client address is stored.
+4. **Sessions.**
+   - A session is kept in memory only.
+   - It ends 30 minutes after its last request, 12 hours after login, at `POST /logout`, or when the board restarts.
+   - An ended or unknown session gets a redirect to `/login`.
+5. **CSRF.**
+   - Every POST needs a token equal to its session's token: the pre-login token for `/login`, set as cookie `ahf_login`.
+   - When an `Origin` header is present, it must equal the request's own origin.
+   - Anything else is HTTP 403 and changes nothing.
+6. **Headers on every response.**
+   - `Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
+   - `X-Content-Type-Options: nosniff`
+   - `Referrer-Policy: no-referrer`
+   - `Cache-Control: no-store`
+7. **Bind.** `board serve` listens on `127.0.0.1` or `::1` only. Any other address is refused before binding.
+8. **Logs.** A failed login logs one line, `board: login failed (n in window)`, with no password, address or session token. No secret ever appears in a page, a log or an error.
+
+## Tests
+
+- No password file gives the set-password page on every path.
+- A wrong password is refused, and the sixth attempt inside 15 minutes is a 429 even with the right password.
+- An idle session expires at 30 minutes, and any session at 12 hours.
+- A POST without the token, or with a foreign `Origin`, is a 403.
+- Every response carries the headers.
+- A non-loopback bind is refused.
+- A sentinel password appears in no output.

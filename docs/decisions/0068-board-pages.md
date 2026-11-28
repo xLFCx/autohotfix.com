@@ -1,0 +1,56 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0068 Board pages
+
+Status: accepted (op 2026-11-28) · Area: G. Alerts and visibility
+
+## Decision
+
+the board shows what the engine reads (0045). It is read-only, every row says why and when (0039), and a page that cannot read its source says so.
+
+## Rules
+
+1. **Sources.** The data comes from the live config and the state DB, opened read-only (0063 r8 behaviour): the same readers `explain`, `needs-human`, `hold list`, `pause list` and `notify status` use. The board never writes.
+2. **Home.**
+   - **Needs you.** Rows with status `needs_you`, `needs_human`, `major` or `refused`, and open needs-human results. Each one shows its why and the exact closing command.
+   - **Automatic.** Rows with status `wait`, `apply_in_window`, `queued`, `outside_window` or `watch`, each with its why and its `when`.
+   - **Applied in the last 24 h.** Ledger `change_*` rows (not `change_started`) of the last 24 hours: host, kind, tag, outcome and all_checks_ran.
+   - **Held.** The kill switch, the breaker, host holds and pauses (config and ledger), each with who, why and until.
+   - **Open alerts.** The `open_alerts` set, with since and priority.
+   - Rows with vulnerability ids show them (0065).
+3. **Hosts.** One row per host in the config:
+   - id;
+   - approved or watch;
+   - paused until;
+   - hold;
+   - deploy and reboot windows with their time zone;
+   - the newest summary's row counts per status, plus its did_not_run whys.
+   - `/hosts/<id>` lists that host's rows.
+4. **Runs.**
+   - `/runs` lists the 50 newest `run_summary` rows, newest first, with at, outcome and reason. A `did_not_run` outcome is shown distinctly, never as passed.
+   - `/runs/<ledger id>` shows that summary's rows and changes.
+5. **About.**
+   - the version;
+   - the source link (`autohotfix.SOURCE_URL`), which also appears in every page's footer;
+   - the outbound destinations in use:
+     - the PyPI and npm registries;
+     - `global.cve.osv_url` while CVE is enabled;
+     - each notify channel's host name (never its path, topic or secret).
+6. **Cannot tell.**
+   - A source that cannot be read (config, state pairing 0059, a DB at another migration, an unreadable control row) gives HTTP 503.
+   - The page says `cannot tell: <reason>` with the exception type and any row id, never an empty table.
+   - No traceback is ever shown.
+7. **Text.**
+   - Every value passes through `_text.safe` and then HTML escaping.
+   - Host ids and package names appear; addresses do not (Hosts shows the id, not `addr`).
+   - Nothing about request content or clients is stored or shown.
+
+## Tests
+
+- Each Home section lists its statuses and nothing else.
+- A did_not_run run is shown as did_not_run.
+- An unreadable control row gives a 503 with "cannot tell" and the row id.
+- A swapped state and config pair gives a 503.
+- The DB file's size and mtime are unchanged after every page.
+- A `<script>` in a reason is shown escaped.
+- About lists OSV only while it is enabled, and never a channel secret or topic.
+- No host address appears in any page.

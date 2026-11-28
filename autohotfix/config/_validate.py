@@ -45,8 +45,10 @@ _CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class Failure(Exception):
-    def __init__(self, json_path: str, problem: str) -> None:
+    def __init__(self, json_path: str, problem: str, shown_path: str | None = None) -> None:
         self.json_path = json_path
+        # The path a page may show: for an unknown key, its parent (the key is document text).
+        self.shown_path = json_path if shown_path is None else shown_path
         self.problem = problem
         super().__init__(f"{json_path}: {problem}")
 
@@ -60,7 +62,7 @@ def _obj(node: Any, path: str, required: tuple[str, ...], optional: tuple[str, .
         raise Failure(path, f"expected object, got {_kind(node)}")
     for k in node:
         if k not in required and k not in optional:
-            raise Failure(f"{path}.{k}", f"unknown key '{k}'")
+            raise Failure(f"{path}.{k}", f"unknown key '{k}'", shown_path=path)
     for k in required:
         if k not in node:
             raise Failure(path, f"missing required key '{k}'")

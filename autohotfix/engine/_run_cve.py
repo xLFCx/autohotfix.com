@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 
 from autohotfix.cve import Vuln
@@ -30,6 +30,7 @@ from autohotfix.engine._run_cve_text import (
 )
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.protocol import Installed, InventoryFailed
+from autohotfix.state.seen import Key
 
 TreeVulns = dict[str, tuple[Installed, tuple[Vuln, ...]]]  # pip: by name; npm: by lock path
 
@@ -38,8 +39,19 @@ def _exc(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"[:300]
 
 
-def _failed(why: str) -> str:
-    return f"vulnerability lookup failed: {why} (decision 0004)"
+OSV_WHY = "vulnerability lookup failed"  # the notify source counts rows by this prefix (0061)
+UNREADABLE_WHY = "vulnerability check could not read the tree"
+
+
+def osv_failed(why: str) -> str:
+    """The did_not_run why when OSV itself failed (decision 0064 r5, 0004)."""
+    return f"{OSV_WHY}: {why} (decision 0004)"
+
+
+def unreadable(why: str) -> str:
+    """The did_not_run why when the tree's packages could not be listed (decision 0064 r5
+    amended, plan 12): the tree's own failure, so it still counts for its host (0021)."""
+    return f"{UNREADABLE_WHY}: {why} (decision 0021)"
 
 
 def scan(osv: Osv | None, lane, runner, tree) -> TreeVulns | str:
@@ -49,18 +61,21 @@ def scan(osv: Osv | None, lane, runner, tree) -> TreeVulns | str:
         return {}
     try:
         items = lane.installed_all(runner, tree)
-        found = osv.lookup(lane.osv_ecosystem, [(i.name, i.version) for i in items])
     except InventoryFailed as e:
-        return _failed(e.reason)
+        return unreadable(e.reason)
+    except Exception as e:  # noqa: BLE001 - the tree could not be read: not an OSV outage
+        return unreadable(_exc(e))
+    try:
+        found = osv.lookup(lane.osv_ecosystem, [(i.name, i.version) for i in items])
     except OsvFailed as e:
-        return _failed(e.why)
+        return osv_failed(e.why)
     except Exception as e:  # noqa: BLE001 - no answer is never "clean" (decision 0021)
-        return _failed(_exc(e))
+        return osv_failed(_exc(e))
     out: TreeVulns = {}
     for i in items:
         vs = found.get((i.name, i.version)) if isinstance(found, dict) else None
         if not isinstance(vs, tuple):
-            return _failed("the OSV answer does not cover every package")
+            return osv_failed("the OSV answer does not cover every package")
         if vs:
             out[i.where or i.name] = (i, vs)
     return out
@@ -128,7 +143,26 @@ def _mark(plan, n: int, a: int, key, vulns, suffix: Callable[[RowPlan], str]) ->
 
 
 def _direct(tv: TreeVulns, name: str):
-    return next((iv for iv in tv.values() if iv[0].direct and iv[0].name == name), None)
+    """The direct package `name`'s vulnerable entry. npm is matched on the lock path, since an
+    alias copy carries a direct dependency's real name (0065 r2); pip on the name."""
+    for i, vs in tv.values():
+        if i.direct and (i.where == f"node_modules/{name}" if i.where else i.name == name):
+            return i, vs
+    return None
+
+
+def carried_keys(store_keys: Iterable[Key], host: str, tree: str, direct: set[str]) -> set[Key]:
+    """The stored keys of a tree whose vulnerability scan failed, except its direct packages
+    (their rows come from the inventory, which was read). A failed scan cannot say which
+    transitive packages are still vulnerable, so their queue age is kept (decision 0030)."""
+    return {k for k in store_keys if k[0] == host and k[1] == tree and k[2] not in direct}
+
+
+def carry_failed(plan, store_keys: Iterable[Key], host: str) -> None:
+    """Add the stored transitive keys of every tree with a failed scan to `plan.carry_keys`."""
+    stored = set(store_keys)
+    for tree in plan.cve_failed:
+        plan.carry_keys |= carried_keys(stored, host, tree, plan.direct.get(tree, set()))
 
 
 def annotate_package(ctx, cfg, host, tree, lane, plan, name, tv, n, a, now) -> None:

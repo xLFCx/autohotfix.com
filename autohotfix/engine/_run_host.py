@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 
 from autohotfix.config.model import Config, Host
+from autohotfix.engine import _run_cve
 from autohotfix.engine._run_change import WAIVERS, RunState, check_stops, run_changes, unstarted
 from autohotfix.engine._run_cve_text import final_note
 from autohotfix.engine._run_os import OS, plan_into
@@ -149,6 +150,7 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
 def _place(store: Store, host: Host, plan: HostPlan, now: datetime) -> list[RowPlan]:
     try:
         stored = seen_keys(store, host.id)
+        _run_cve.carry_failed(plan, stored, host.id)  # a failed OSV scan keeps queue age
         keep = {k for k in stored if k[1] in plan.carry_trees or k in plan.carry_keys} - plan.unseen
         seen = mark_seen(store, host.id, [*plan.keys, *sorted(keep)], now)
     except Exception as e:  # noqa: BLE001 - no queue position: start nothing

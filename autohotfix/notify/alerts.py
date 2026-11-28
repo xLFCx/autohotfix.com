@@ -13,7 +13,8 @@ keys of a failed source are held back by `deliver.due` itself (`_recovery`, 0021
 
 Sources (priority): `needs_human/<host>/<tag>` (high, 0023), `breaker` (high, a RECORDED trip,
 0025), `hold/<host>` (high, 0026; skipped when its tag is an open needs-human tag on that host),
-`did_not_run/<host>`, `did_not_run/run`, `no_run` (`_run_sources`), `kill_switch` (low, 0034),
+`did_not_run/<host>`, `did_not_run/run`, `no_run` (`_run_sources`), `vulnerability_lookup`
+(`_vuln_source`, default), `kill_switch` (low, 0034),
 `observe/<host>` (an `observe_failed` row with no later `observe_recovered`, at least
 `OBSERVE_AFTER` old, for a host in the live config, 0056). "Later" is by ledger row id.
 Not alerted: needs-you rows, watch rows, paused hosts, skipped rows.
@@ -29,9 +30,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from autohotfix._commands import EXPLAIN, breaker_resume, hold_release, kill_clear, needs_human_ack
 from autohotfix.config.model import Config
 from autohotfix.notify import BODY_MAX, TITLE_MAX, Alert, build
 from autohotfix.notify._run_sources import NO_RUN_AFTER, did_not_run, no_run, row_at
+from autohotfix.notify._vuln_source import vulnerability_lookup
 from autohotfix.observe.sample import FAILED, RECOVERED
 from autohotfix.state.controls import ControlUnreadable, kill_switch
 from autohotfix.state.holds import open_holds
@@ -50,8 +53,7 @@ __all__ = [
 ]
 
 OBSERVE_AFTER = timedelta(minutes=30)
-_WHO = "--by <who> --reason <why>"
-_EXPLAIN = "autohotfix explain --config-dir <config-dir> --state <state>"
+_EXPLAIN = EXPLAIN
 
 
 def needs_human(store: Store) -> dict[str, Alert]:
@@ -60,7 +62,7 @@ def needs_human(store: Store) -> dict[str, Alert]:
         key = f"needs_human/{n.host}/{n.tag}"
         ran = "yes" if n.all_checks_ran else "no"
         reason = f"change {n.tag} ended {n.outcome}; all checks ran: {ran}"
-        close = f"autohotfix needs-human ack --state <state> --host {n.host} --tag {n.tag} {_WHO}"
+        close = needs_human_ack(n.host, n.tag)
         out[key] = build(key, "needs-human", n.host, reason, n.at, close, "high")
     return out
 
@@ -69,7 +71,7 @@ def breaker(store: Store) -> dict[str, Alert]:
     trip = recorded_trip(store)
     if trip is None:
         return {}
-    close = f"autohotfix breaker resume --state <state> --config-dir <config-dir> {_WHO}"
+    close = breaker_resume()
     return {
         "breaker": build("breaker", "breaker tripped", "", trip.reason, trip.since, close, "high")
     }
@@ -86,7 +88,7 @@ def _holds(store: Store) -> tuple[dict[str, Alert], frozenset[str]]:
         if h.tag is not None and (host, h.tag) in said:
             folded.add(f"hold/{host}")
             continue
-        close = f"autohotfix hold release --state <state> --host {host} {_WHO}"
+        close = hold_release(host)
         out[f"hold/{host}"] = build(f"hold/{host}", "hold", host, h.reason, h.since, close, "high")
     return out, frozenset(folded)
 
@@ -100,7 +102,7 @@ def kill(store: Store) -> dict[str, Alert]:
     if flag is None:
         return {}
     reason = f"set by {flag.by}: {flag.reason}"
-    close = f"autohotfix kill clear --state <state> {_WHO}"
+    close = kill_clear()
     return {
         "kill_switch": build("kill_switch", "kill switch set", "", reason, flag.since, close, "low")
     }
@@ -141,6 +143,7 @@ SOURCES: tuple[tuple[str, _Source], ...] = (
     ("no_run", lambda s, c, n: no_run(s, n)),
     ("kill_switch", lambda s, c, n: kill(s)),
     ("observe", observe),
+    ("vulnerability_lookup", lambda s, c, n: vulnerability_lookup(s)),
 )
 
 

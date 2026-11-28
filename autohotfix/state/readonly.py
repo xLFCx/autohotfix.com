@@ -19,7 +19,13 @@ from autohotfix.state.store import Store
 
 class StateTooOld(Exception):
     def __init__(self, have: str, want: str) -> None:
-        super().__init__(f"state DB is at migration {have}, this version needs {want}")
+        if have > want:  # zero-padded versions: string order is migration order
+            msg = f"state DB is at migration {have}, newer than this version ({want}): "
+            msg += "upgrade autohotfix"
+        else:
+            msg = f"state DB is at migration {have}, this version needs {want}: "
+            msg += "run any writing command first"
+        super().__init__(msg)
         self.have = have
         self.want = want
 

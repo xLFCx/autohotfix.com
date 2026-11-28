@@ -463,8 +463,17 @@ nothing was sent.
 
 `autohotfix notify send` tells a person when something needs them: a needs-human result,
 a hold, the breaker, the kill switch, a host that cannot be reached, runs that stopped, or
-an alert source that cannot be read. Alerts are derived from the ledger on every pass;
+an alert source that cannot be read. An OSV (vulnerability database) outage is ONE alert,
+`vulnerability_lookup` (default priority): it opens when either of the two newest run
+summaries has a row whose why starts `vulnerability lookup failed`, clears when the newest two
+have none, and is not repeated per host (`did_not_run/<host>` ignores those rows; a tree that
+could not be read keeps its host alert). Alerts are derived from the ledger on every pass;
 only what a channel accepted is recorded.
+
+Upgrading during an OSV outage: on the first notify pass after the upgrade, each
+`did_not_run/<host>` alert that was open only because of `vulnerability lookup failed` rows
+sends RECOVERED once (those rows no longer count for the host), and a single
+`vulnerability_lookup` alert opens in their place. Nothing else changes.
 
 Channels live in `global.notify`; the name is the channel's identity (a renamed channel is
 a new one and gets the open alerts again, a removed one gets nothing more):
@@ -568,6 +577,9 @@ each an OSV id followed by its CVE alias when there is one, for example
   than 10 pages), the tree gets one row with an empty name, status `did_not_run` and why
   `vulnerability lookup failed: <why> (decision 0004)`, and the run exits 2. It is never
   read as "no vulnerabilities"; the tree's updates are still planned and applied.
+  A tree whose packages could not be listed gets the why `vulnerability check could not
+  read the tree: <why> (decision 0021)` instead; `vulnerability lookup failed` is used only
+  when OSV itself failed.
 
 `autohotfix explain --config-dir C --state S --vulnerable` shows only the last run's rows
 with `vulns` (with `--host` / `--name` as usual).
@@ -593,6 +605,77 @@ it is refused before anything runs.
   read, so its check is `did_not_run` on every run: the lock reader refuses such a lock,
   the tree gets one `did_not_run` row (`inventory failed: … invalid lock path …`), and its
   updates are not planned either.
+
+## Board
+
+A read-only web board shows what autohotfix knows: Home (what needs you, what is held, what
+will apply by itself), Hosts and one host, Runs and one run, and About (version, source link and
+the outbound destinations by host name). It shows no secret, no host address and no channel
+topic (decisions 0067, 0068). A why the engine recorded that quotes an address (an ssh error) or
+a directory (a missing key) is redacted when the page is built: a host or hypervisor address
+becomes `<address of web1>`, and the config, secrets and state locations and the keys
+directory become `<config-dir>`, `<secrets-dir>`, `<state-dir>`, `<state>` and `<keys-dir>`.
+
+**Set the password.** It is at least 12 characters and is never taken from argv:
+
+```
+autohotfix board passwd --secrets-dir /etc/autohotfix/secrets          # asks twice
+printf '%s\n' "$PASSWORD" | autohotfix board passwd --secrets-dir /etc/autohotfix/secrets --stdin
+```
+
+Until it is set, every path answers "set a password" (HTTP 503). The hash (scrypt) is stored in
+`board-admin.scrypt` in the secrets directory, mode 0600.
+
+**Serve it on loopback.** The board listens on `127.0.0.1` or `::1` only; any other address is
+refused (exit 2) before a socket is made:
+
+```
+autohotfix board serve --config-dir /etc/autohotfix --state /var/lib/autohotfix/state.db \
+    --secrets-dir /etc/autohotfix/secrets --listen 127.0.0.1 --port 8080
+```
+
+A session ends after 30 minutes idle or 12 hours in all, and five wrong passwords in 15 minutes
+lock logins for a minute. The request log on stderr holds the method, the path (no query string)
+and the status, and nothing else.
+
+**Reach it from a browser.**
+- The session cookie is `Secure`. Over plain `http://127.0.0.1:8080` Chrome and Firefox accept it
+  (they treat loopback as a secure context); Safari may drop it. Put nginx with TLS in front, or
+  use an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 board.example.test`) and browse to the tunnel's
+  `127.0.0.1` end.
+- Any reverse proxy must send `Host: 127.0.0.1` (nginx: `proxy_set_header Host 127.0.0.1;`).
+  The board answers every other Host name with 421, which stops a DNS-rebinding page.
+- A POST (login, logout) is accepted only when its `Origin` equals the request's own origin, and
+  the board sees `http://127.0.0.1`. A browser at `https://board.example.test` sends that name as
+  its Origin, so the proxy must rewrite exactly that one origin, or every login gets 403:
+
+```
+map $http_origin $board_origin {
+    "https://board.example.test" "http://127.0.0.1";
+    default                      $http_origin;
+}
+server {
+    listen 443 ssl;
+    server_name board.example.test;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header Origin $board_origin;
+    }
+}
+```
+
+  Any other Origin still passes through unchanged and is refused.
+
+**Which user.** Run `board serve` as the owner of the state database, with write access to the
+state directory. SQLite makes `state.db-wal` and `state.db-shm` there on the first read, even
+though the board opens the database read-only; without that access every page answers 503. The
+database file itself is never written, and nothing else is written to disk.
+
+**Read-only.** The board never changes anything: every page is a read, it opens the state
+database read-only, and a POST other than login and logout is refused. Every change is made
+through the CLI commands the board shows next to each row (for example the `needs-human ack`
+line under a needs-human result).
 
 ## License
 

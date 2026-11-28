@@ -49,6 +49,8 @@ class HostPlan:
     net: object | None = None  # engine/_run_net.py: the host's net plan, once per pass
     reboot_need: object | None = None  # engine/_run_reboot_plan.py RebootNeed, or None
     releases: dict[Key, object] = field(default_factory=dict)  # read by _run_cve (0065)
+    cve_failed: set[str] = field(default_factory=set)  # trees whose OSV scan failed (0030)
+    direct: dict[str, set[str]] = field(default_factory=dict)  # tree -> direct names
 
 
 def _iso(dt: datetime) -> str:
@@ -101,6 +103,8 @@ def plan_host(
         tv = _run_cve.scan(ctx.osv, lane, runner, tree)  # decision 0064
         if isinstance(tv, str):  # 0064 r5: one did_not_run tree row; the updates still plan
             plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run", tv))
+            plan.cve_failed.add(tree.path)
+            plan.direct[tree.path] = set(inv)
             tv = {}
         for name in sorted(inv):
             n, a = len(plan.rows), len(plan.admissible)

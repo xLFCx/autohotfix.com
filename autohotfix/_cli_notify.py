@@ -49,7 +49,7 @@ def _print(doc: object) -> None:
 def run_notify(a: argparse.Namespace, now, check_state) -> int:
     """`now` is a callable (one reading per pass); `check_state` is cli._check_state."""
     ctx = nr.NotifyCtx(a.config_dir, a.state, getattr(a, "secrets_dir", None), now,
-                       check=None if a.action == "status" else check_state)  # fmt: skip
+                       check=check_state)  # fmt: skip
     if a.action == "send":
         rep = nr.send_once(ctx)
         if rep.outcome == "did_not_run":

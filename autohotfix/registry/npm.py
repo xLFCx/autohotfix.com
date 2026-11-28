@@ -16,6 +16,7 @@ from autohotfix.versions.semver import SemVer, npm_package_name
 
 # Packuments are large; the CLI builds UrllibFetcher(max_bytes=NPM_FETCH_MAX_BYTES) for npm.
 NPM_FETCH_MAX_BYTES = 64_000_000
+NPM_BASE = "https://registry.npmjs.org/"  # the registry the about page lists (decision 0068)
 
 
 def npm_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.0) -> ReleaseInfo:
@@ -26,7 +27,7 @@ def npm_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.0
     except (ValueError, TypeError) as e:
         raise LookupFailed(str(name), str(version), f"invalid name or version: {e}") from e
     # safe only because the name was validated to the npm charset above
-    url = "https://registry.npmjs.org/" + name.replace("/", "%2F")
+    url = NPM_BASE + name.replace("/", "%2F")
     try:
         body = fetcher.get_json(url, timeout)
     except NotFound:

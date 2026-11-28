@@ -202,20 +202,87 @@ def test_source_failed_row_lookup_failure_falls_back(store, clock, monkeypatch):
     assert "db gone" not in a.body and "usable" not in a.body
 
 
-def test_did_not_run_body_prefers_a_real_failure_over_an_osv_outage(store, clock):
-    """decision 0061 (ruling FW-1): during an OSV outage every tree has a lookup-failed row;
-    the alert names the host's other did_not_run row. Count and key are unchanged."""
-    from autohotfix.engine._run_cve import _failed
-    from autohotfix.notify._run_sources import OSV_WHY
+def _osv(why="OSV /v1/querybatch: timed out"):
+    from autohotfix.engine._run_cve import osv_failed
 
-    osv = _failed("OSV /v1/querybatch: timed out")
-    assert osv.startswith(OSV_WHY + ":")
-    rows = [("web1", "did_not_run", osv), ("web1", "did_not_run", "preview did not pass: disk")]
+    return osv_failed(why)
+
+
+def test_osv_outage_one_alert_for_many_hosts(store, clock):
+    """decision 0061 plan 12, decision 0064 r5: an OSV outage on three hosts is exactly one
+    `vulnerability_lookup` alert and no `did_not_run/<host>`."""
+    rows = [(h, "did_not_run", _osv()) for h in ("web1", "web2", "web3")]
+    for _ in range(2):
+        at(clock, 0)
+        summary(store, rows, outcome="did_not_run")
+    alerts = open_(store)
+    assert keys(store) == ["vulnerability_lookup"]
+    a = alerts["vulnerability_lookup"]
+    assert (a.title, a.priority) == ("autohotfix: vulnerability lookup failed", "default")
+    assert "OSV /v1/querybatch: timed out" in a.body
+    assert "check the route to the vulnerability database (global.cve.osv_url)" in a.body
+
+
+def test_osv_row_plus_real_failure_still_alerts_host(store, clock):
+    """decision 0061 plan 12: a host with a real did_not_run row in both summaries keeps its
+    alert, and names that row, not the OSV one; the outage alert is separate."""
+    rows = [("web1", "did_not_run", _osv()), ("web1", "did_not_run", "preview did not pass: disk")]
     for _ in range(2):
         summary(store, rows, outcome="did_not_run")
-    alerts = {k: a for k, a in open_(store).items() if k.startswith("did_not_run")}
-    assert list(alerts) == ["did_not_run/web1"]
+    alerts = open_(store)
+    assert sorted(alerts) == ["did_not_run/web1", "vulnerability_lookup"]
     assert "preview did not pass: disk" in alerts["did_not_run/web1"].body
     assert "vulnerability lookup failed" not in alerts["did_not_run/web1"].body
-    summary(store, [("web1", "did_not_run", osv)], outcome="did_not_run")
-    assert "vulnerability lookup failed" in open_(store)["did_not_run/web1"].body
+
+
+def test_inventory_failure_counts_for_host(store, clock):
+    """decision 0064 r5 amended: a tree that could not be listed has its own wording and
+    still raises `did_not_run/<host>`, with no `vulnerability_lookup`."""
+    from autohotfix.engine._run_cve import unreadable
+
+    for _ in range(2):
+        summary(store, [("web1", "did_not_run", unreadable("lock has workspace paths"))])
+    alerts = open_(store)
+    assert list(alerts) == ["did_not_run/web1"]
+    assert "could not read the tree" in alerts["did_not_run/web1"].body
+
+
+def test_vulnerability_lookup_opens_on_either_summary_since_older(store, clock):
+    """decision 0061 plan 12: it opens when either newest summary has the row; since is the
+    older summary that carries one (or the only one)."""
+    summary(store)
+    at(clock, 5)
+    summary(store, [("web1", "did_not_run", _osv("first"))], outcome="did_not_run")
+    a = open_(store, 6)["vulnerability_lookup"]
+    first_at = a.since
+    assert "first" in a.body
+    at(clock, 20)
+    summary(store, [("web1", "did_not_run", _osv("second"))], outcome="did_not_run")
+    b = open_(store, 21)["vulnerability_lookup"]
+    assert b.since == first_at and "second" in b.body
+    summary(store)  # older one still has a row: stays open, older of the carriers
+    c = open_(store, 22)["vulnerability_lookup"]
+    assert c.since != first_at and "second" in c.body
+
+
+def test_vulnerability_lookup_clears_and_recovers(store, clock):
+    """decision 0061 plan 12, decision 0063: two clean newest summaries close it, and the
+    deliver path sends RECOVERED."""
+    from autohotfix.config.model import Ntfy
+    from autohotfix.notify import deliver as d
+
+    chan = Ntfy("a", "https://ntfy.example", "t", False, None)
+    summary(store, [("web1", "did_not_run", _osv())], outcome="did_not_run")
+    summary(store, [("web1", "did_not_run", _osv())], outcome="did_not_run")
+    alerts = open_(store)
+    to, _ = d.due(store, (chan,), alerts, T0, covered=frozenset())
+    at(clock, 0)
+    d.record(store, to[0], True, "")
+    summary(store)
+    assert "vulnerability_lookup" in open_(store)
+    summary(store)
+    now = T0 + timedelta(hours=1)
+    assert open_(store, 60) == {}
+    to, _ = d.due(store, (chan,), {}, now, covered=frozenset())
+    assert [(x.event, x.key) for x in to] == [("recovered", "vulnerability_lookup")]
+    assert to[0].title == "autohotfix: vulnerability lookup failed: RECOVERED"

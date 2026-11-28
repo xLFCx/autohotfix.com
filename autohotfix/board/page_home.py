@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The Home page (decision 0068 r2): needs you, automatic, applied, held, open alerts."""
+
+from __future__ import annotations
+
+from autohotfix import _commands
+from autohotfix.board import html
+from autohotfix.board._guard import read
+from autohotfix.board._shape import check_outcome, check_rows
+from autohotfix.board.html import esc
+from autohotfix.views import pages
+
+ROW_HEAD = ["host", "package", "status", "why", "when", "vulnerabilities"]
+
+
+def row_cells(r: dict) -> list[object]:
+    vulns = ", ".join(r["vulns"]) if r.get("vulns") else ""
+    return [r["host"], r["name"], r["status"], r["why"], r.get("when") or "", vulns]
+
+
+def rows_table(rows: list[dict]) -> str:
+    return html.table(ROW_HEAD, [row_cells(r) for r in rows]) if rows else "<p>none</p>"
+
+
+def close_with(r: dict) -> str:
+    tag = (r.get("change") or {}).get("tag")
+    if r["status"] == "needs_human" and isinstance(tag, str) and tag:
+        return _commands.needs_human_ack(r["host"], tag)
+    return f"see `{_commands.EXPLAIN} --host {r['host']}`"
+
+
+def needs_you_table(rows: list[dict]) -> str:
+    if not rows:
+        return "<p>none</p>"
+    return html.table([*ROW_HEAD, "close with"], [[*row_cells(r), close_with(r)] for r in rows])
+
+
+def _cmd(text: str) -> str:
+    return f"<code>{esc(text)}</code>"
+
+
+def _needs_human(items: list[dict]) -> str:
+    if not items:
+        return ""
+    rows = "".join(
+        f"<tr><td>{esc(n['host'])}</td><td>{esc(n['tag'])}</td><td>{esc(n['outcome'])}</td>"
+        f"<td>{esc(n['at'])}</td><td>{_cmd(_commands.needs_human_ack(n['host'], n['tag']))}</td></tr>"
+        for n in items
+    )
+    head = "".join(f"<th>{h}</th>" for h in ("host", "change", "outcome", "since", "close with"))
+    return f"<h3>Open needs-human results</h3><table><tr>{head}</tr>{rows}</table>"
+
+
+def _held(held: dict) -> str:
+    out = []
+    if (k := held["kill_switch"]) is not None:
+        out.append(("kill switch", "", k["since"], f"{k['by']}: {k['reason']}", "",
+                    _commands.kill_clear()))  # fmt: skip
+    if (b := held["breaker"]) is not None:
+        out.append(("breaker", "", b["since"], b["reason"], "", _commands.breaker_resume()))
+    for h in held["holds"]:
+        out.append(("hold", h["host"], h["since"], h["reason"], "",
+                    _commands.hold_release(h["host"])))  # fmt: skip
+    for p in held["pauses"]:
+        who = f"{p['by']}: {p['reason']}" if p["by"] else p["source"]
+        out.append(("pause", p["host"], "", who, p["until"], "expires by itself"))
+    if not out:
+        return "<p>nothing held</p>"
+    head = ["what", "host", "since", "who and why", "until", "close with"]
+    return html.table(head, out)
+
+
+def _alerts(alerts: list[dict]) -> str:
+    if not alerts:
+        return "<p>none</p>"
+    return html.table(
+        ["alert", "since", "priority"], [[a["title"], a["since"], a["priority"]] for a in alerts]
+    )
+
+
+def _applied(rows: list[dict]) -> str:
+    if not rows:
+        return "<p>none</p>"
+    head = ["at", "host", "kind", "tag", "outcome", "all checks ran"]
+    return html.table(
+        head,
+        [
+            [r["at"], r["host"], r["kind"], r["tag"] or "", r["outcome"], r["all_checks_ran"]]
+            for r in rows
+        ],
+    )
+
+
+def _last_run(last: dict | None) -> str:
+    if last is None:
+        return "<p>no run recorded yet</p>"
+    shown = f"{last['at']}: {last['outcome']}: {last['reason']}"
+    cls = ' class="did-not-run"' if last["outcome"] == "did_not_run" else ""
+    return f"<p{cls}>last run {esc(shown)}</p>"
+
+
+def _load(cfg, store, now) -> dict:
+    data = pages.home(cfg, store, now)
+    check_rows(data["needs_you"] + data["automatic"])
+    last = data["last_run"]
+    if last is not None:
+        if not all(isinstance(last[k], str) for k in ("outcome", "reason")):
+            raise TypeError("the last run summary has no outcome or reason")
+        check_outcome(last["outcome"])
+    return data
+
+
+def render(ctx, store, cfg, params) -> tuple[int, str]:
+    data = read(lambda: _load(cfg, store, ctx.clock()))
+    body = (
+        _last_run(data["last_run"])
+        + "<h2>Needs you</h2>"
+        + needs_you_table(data["needs_you"])
+        + _needs_human(data["needs_human"])
+        + "<h2>Automatic</h2>"
+        + rows_table(data["automatic"])
+        + "<h2>Applied in the last 24 h</h2>"
+        + _applied(data["applied"])
+        + "<h2>Held</h2>"
+        + _held(data["held"])
+        + "<h2>Open alerts</h2>"
+        + _alerts(data["alerts"])
+    )
+    return 200, html.page("Home", body, params["csrf"])

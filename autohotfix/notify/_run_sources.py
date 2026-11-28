@@ -5,6 +5,7 @@
 - `did_not_run/<host>`: in both of the two newest summaries the host has a row with status
   `did_not_run` or `lock_busy` (any such row of the host counts; `kill_switch` and `breaker`
   rows have their own sources). `since` is the first summary of that unbroken streak.
+  Rows whose why starts `vulnerability lookup failed` do not count (`vulnerability_lookup`).
 - `did_not_run/run`: the two newest summaries both have outcome `did_not_run`, no rows, and
   a null or absent `kill_switch` and `breaker` (a run that selected no host while one of
   those stopped it is that control's own alert, not a duplicate here).
@@ -20,6 +21,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from autohotfix._commands import EXPLAIN
+from autohotfix.engine._run_cve import OSV_WHY
 from autohotfix.engine.run import SUMMARY
 from autohotfix.notify import Alert, build
 from autohotfix.state.controls import ControlUnreadable
@@ -28,9 +31,8 @@ from autohotfix.state.store import LedgerRow, Store
 
 NO_RUN_AFTER = timedelta(hours=3)
 BAD = frozenset({"did_not_run", "lock_busy"})
-OSV_WHY = "vulnerability lookup failed"  # engine/_run_cve.py `_failed`
 _BIRTH = ("config_bootstrap", STATE_INIT)  # the kinds `state.check` accepts as ours
-_EXPLAIN = "autohotfix explain --config-dir <config-dir> --state <state>"
+_EXPLAIN = EXPLAIN
 
 
 def row_at(row: LedgerRow) -> datetime:
@@ -54,12 +56,22 @@ def _rows(r: LedgerRow) -> list[dict]:
     return rows
 
 
+def _bad_rows(r: LedgerRow, host: str | None = None) -> list[dict]:
+    """The did_not_run / lock_busy rows of this summary that count for a host: a row whose why
+    starts `vulnerability lookup failed` is the `vulnerability_lookup` alert's (decision 0061
+    plan 12 amendment, 0064 r5), never a host's."""
+    return [
+        x
+        for x in _rows(r)
+        if x["status"] in BAD
+        and (host is None or x["host"] == host)
+        and not str(x.get("why", "")).startswith(OSV_WHY)
+    ]
+
+
 def _bad_why(r: LedgerRow, host: str) -> str | None:
-    """The why of the host's first did_not_run / lock_busy row in this summary, else None;
-    a row that is not an OSV lookup failure comes first (ruling FW-1: an outage hides none)."""
-    bad = [x for x in _rows(r) if x["host"] == host and x["status"] in BAD]
-    real = [x for x in bad if not str(x.get("why", "")).startswith(OSV_WHY)]
-    for x in (real or bad)[:1]:
+    """The why of the host's first counted did_not_run / lock_busy row, else None."""
+    for x in _bad_rows(r, host)[:1]:
         why = x.get("why")
         return f"{x['status']}: {why}" if isinstance(why, str) else x["status"]
     return None
@@ -88,7 +100,7 @@ def did_not_run(store: Store) -> dict[str, Alert]:
         return {}
     older, newest = summaries[-2], summaries[-1]
     out: dict[str, Alert] = {}
-    hosts = sorted({x["host"] for x in _rows(newest) if x["status"] in BAD})
+    hosts = sorted({x["host"] for x in _bad_rows(newest)})
     for host in hosts:
         if _bad_why(older, host) is None:
             continue
