@@ -14,6 +14,7 @@ import importlib
 import re
 import sqlite3
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -34,6 +35,8 @@ SESSION_COOKIE = "ahf_session"
 LOGIN_COOKIE = "ahf_login"
 COOKIE_FLAGS = "HttpOnly; Secure; SameSite=Strict; Path=/"
 MAX_BODY = 4096
+# Bounds the scrypt work (about 16 MiB each) that parallel POST /login requests can start.
+_HASH_SLOTS = threading.BoundedSemaphore(2)
 CSP = (
     "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
     "frame-ancestors 'none'; base-uri 'none'"
@@ -209,6 +212,15 @@ def _login_page(ctx: BoardCtx, error: str = "", status: int = 200) -> _Resp:
 
 
 def _post_login(ctx: BoardCtx, environ: dict, stored: str) -> _Resp:
+    if not _HASH_SLOTS.acquire(blocking=False):  # before the token is spent and before scrypt
+        return _Resp(429, html.page("Busy", "<p>Try again shortly.</p>", None))
+    try:
+        return _post_login_slot(ctx, environ, stored)
+    finally:
+        _HASH_SLOTS.release()
+
+
+def _post_login_slot(ctx: BoardCtx, environ: dict, stored: str) -> _Resp:
     form = _form(environ)
     if form is None:
         return _Resp(413, html.cannot_tell("request body too large"))

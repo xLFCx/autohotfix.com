@@ -41,6 +41,12 @@ def add_parsers(sub, parser_class) -> None:
     p = bsub.add_parser("passwd", help="set the board admin password")
     p.add_argument("--secrets-dir", required=True, type=Path)
     p.add_argument("--stdin", action="store_true", help="read one line from stdin, not a terminal")
+    sv = bsub.add_parser("serve", help="serve the board on loopback (read-only)")
+    sv.add_argument("--config-dir", required=True, type=Path)
+    sv.add_argument("--state", required=True, type=Path)
+    sv.add_argument("--secrets-dir", required=True, type=Path)
+    sv.add_argument("--listen", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=8080)
 
 
 def _board_parse(self, args=None, namespace=None):
@@ -66,7 +72,36 @@ def _read(use_stdin: bool) -> str | None:
     return first if first == getpass.getpass("Repeat it: ") else ""
 
 
+def _serve(a) -> int:
+    from datetime import UTC, datetime
+
+    from autohotfix.board import app, serve
+
+    try:
+        serve.check_listen(a.listen)
+    except ValueError as e:
+        return _refuse(str(e))
+    if not 0 <= a.port <= 65535:
+        return _refuse("the port must be 0-65535")
+    clock = lambda: datetime.now(UTC)
+    ctx = app.BoardCtx(a.config_dir, a.state, a.secrets_dir, clock, auth.Sessions(clock))
+    try:
+        server = serve.make_server(a.listen, a.port, app.make_app(ctx))
+    except OSError as e:
+        return _refuse(f"cannot listen: {e.strerror or type(e).__name__}")
+    sys.stderr.write(f"board: serving on {a.listen}:{server.server_port}\n")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def run(a) -> int:
+    if a.board == "serve":
+        return _serve(a)
     try:
         pw = _read(a.stdin)
         if pw:

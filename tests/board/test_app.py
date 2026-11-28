@@ -494,3 +494,22 @@ def test_state_check_reasons_have_no_state_path(authed, monkeypatch, tmp_path):
     authed.ctx.state = bad
     r = authed.call("GET", "/")
     assert r["status"] == 503 and "junk" not in r["body"] and "192.0.2." not in r["body"]
+
+
+def test_login_busy_429_without_hashing_or_spending_token(client, monkeypatch):
+    """decision 0067 r3: while both hash slots are taken a login POST gets 429, runs no scrypt
+    and does not consume the one-use login token; it works once a slot is free."""
+    hashed = []
+    monkeypatch.setattr(board_app, "check_password", lambda *a: hashed.append(1) or True)
+    client.call("GET", "/login")
+    token = client.cookies["ahf_login"]
+    slots = board_app._HASH_SLOTS
+    assert slots.acquire(blocking=False) and slots.acquire(blocking=False)
+    try:
+        r = client.call("POST", "/login", {"csrf": token, "password": PW})
+    finally:
+        slots.release()
+        slots.release()
+    assert r["status"] == 429 and "shortly" in r["body"] and not hashed
+    assert client.call("POST", "/login", {"csrf": token, "password": PW})["status"] == 303
+    assert hashed == [1]

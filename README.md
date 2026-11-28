@@ -601,6 +601,59 @@ it is refused before anything runs.
   the tree gets one `did_not_run` row (`inventory failed: … invalid lock path …`), and its
   updates are not planned either.
 
+## Board
+
+A read-only web board shows what autohotfix knows: Home (what needs you, what is held, what
+will apply by itself), Hosts and one host, Runs and one run, and About (version, source link and
+the outbound destinations by host name). It shows no secret, no host address and no channel
+topic (decisions 0067, 0068).
+
+**Set the password.** It is at least 12 characters and is never taken from argv:
+
+```
+autohotfix board passwd --secrets-dir /etc/autohotfix/secrets          # asks twice
+printf '%s\n' "$PASSWORD" | autohotfix board passwd --secrets-dir /etc/autohotfix/secrets --stdin
+```
+
+Until it is set, every path answers "set a password" (HTTP 503). The hash (scrypt) is stored in
+`board-admin.scrypt` in the secrets directory, mode 0600.
+
+**Serve it on loopback.** The board listens on `127.0.0.1` or `::1` only; any other address is
+refused (exit 2) before a socket is made:
+
+```
+autohotfix board serve --config-dir /etc/autohotfix --state /var/lib/autohotfix/state.db \
+    --secrets-dir /etc/autohotfix/secrets --listen 127.0.0.1 --port 8080
+```
+
+A session ends after 30 minutes idle or 12 hours in all, and five wrong passwords in 15 minutes
+lock logins for a minute. The request log on stderr holds the method, the path (no query string)
+and the status, and nothing else.
+
+**Reach it from a browser.**
+- The session cookie is `Secure`. Over plain `http://127.0.0.1:8080` Chrome and Firefox accept it
+  (they treat loopback as a secure context); Safari may drop it. Put nginx with TLS in front, or
+  use an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 board.example.test`) and browse to the tunnel's
+  `127.0.0.1` end.
+- Any reverse proxy must send `Host: 127.0.0.1` (nginx: `proxy_set_header Host 127.0.0.1;`).
+  The board answers every other Host name with 421, which stops a DNS-rebinding page.
+
+```
+server {
+    listen 443 ssl;
+    server_name board.example.test;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host 127.0.0.1;
+    }
+}
+```
+
+**Read-only.** The board never changes anything: every page is a read, it opens the state
+database read-only, and a POST other than login and logout is refused. Every change is made
+through the CLI commands the board shows next to each row (for example the `needs-human ack`
+line under a needs-human result).
+
 ## License
 
 Copyright (C) 2026 GIGDATA LLC (d/b/a Lake Forest Computer)
