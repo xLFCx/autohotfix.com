@@ -58,6 +58,7 @@ from autohotfix._cli_args import (
     add_key_args,
     add_waiver_args,
     npm_pkg,
+    one_line,
     pip_pkg,
     tag_arg,
     waiver_error,
@@ -147,8 +148,8 @@ def _parser() -> argparse.ArgumentParser:
     hr = hsub.add_parser("release", help="release an open hold, with who and why")
     hr.add_argument("--state", required=True, type=Path)
     hr.add_argument("--host", required=True)
-    hr.add_argument("--by", required=True)
-    hr.add_argument("--reason", required=True)
+    hr.add_argument("--by", required=True, type=_who_arg)
+    hr.add_argument("--reason", required=True, type=_who_arg)
     add_parsers(sub, _Parser)
     add_review_parsers(sub, _Parser)
     add_run_parser(sub, _Parser)
@@ -259,6 +260,11 @@ def _held(state: Path, host_id: str) -> str:
     if hold is None:
         return ""
     return f"host held since {hold.since}: {hold.reason}"
+
+
+def _who_arg(value: str) -> str:
+    """one_line, except empty/blank passes so `_hold_cmd` keeps its own refusal text."""
+    return one_line(value) if value.strip() else value
 
 
 def _hold_cmd(a: argparse.Namespace) -> int:

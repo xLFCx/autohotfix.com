@@ -391,3 +391,42 @@ def test_via_accepts_only_none_or_board(env):  # noqa: F811
         assert len(s.ledger()) == n
     finally:
         s.close()
+
+
+@pytest.mark.parametrize("field", ["--by", "--reason"])
+@pytest.mark.parametrize("bad", ["a\nb", "a\tb", "x" * 201, "a\u202eb"])
+def test_hold_release_refuses_a_bad_who_before_any_write(env, capsys, field, bad):  # noqa: F811
+    """0011, 0026: `hold release` gets the one_line refusal (argparse), never a ValueError,
+    and the host stays held."""
+    s = Store(env.state)
+    _seed_hold(s)
+    s.close()
+    argv = ["hold", "release", "--state", str(env.state), "--host", "web1", *CLI_WHO]
+    argv[argv.index(field) + 1] = bad
+    with pytest.raises(SystemExit) as ei:
+        cli.main(argv)
+    err = capsys.readouterr().err
+    assert ei.value.code == 2 and "one non-empty printable line" in err
+    assert "ValueError" not in err
+    s = Store(env.state)
+    try:
+        assert "web1" in open_holds(s)
+    finally:
+        s.close()
+
+
+def test_hold_release_strips_padding_and_keeps_the_empty_refusal(env, capsys):  # noqa: F811
+    """0011, 0026: padded values are stored stripped; a blank one keeps the old text."""
+    s = Store(env.state)
+    _seed_hold(s)
+    s.close()
+    base = ["hold", "release", "--state", str(env.state), "--host", "web1"]
+    assert cli.main([*base, "--by", "  ", "--reason", "r"]) == 2
+    assert "--by and --reason must not be empty (decision 0011)" in capsys.readouterr().err
+    assert cli.main([*base, "--by", "  alex  ", "--reason", " why "]) == 0
+    s = Store(env.state)
+    try:
+        row = s.ledger()[-1]
+        assert row.payload == {"host": "web1", "by": "alex", "reason": "why"}
+    finally:
+        s.close()
