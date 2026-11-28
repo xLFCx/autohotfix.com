@@ -209,6 +209,15 @@ autohotfix observe propose --state S --config-dir C [--host h_1a2b3c4d]
   against, and `proposals approve` refuses it (exit 5) once the config has moved on: run
   `propose` again. One line per host; exit 0 when every host was proposed or equal, 2 otherwise.
 
+**Lab coverage.** `tests/lab/test_observe_lab.py` (opt-in, on a real LXC container after
+`init`, `discover`, a password import, `inventory` and approving its proposals) takes three
+`sample` passes over real ssh with an injected clock 5 minutes apart: every section folds with
+nothing missing, no stored observe row or ledger payload holds the host's address, hostname or
+a user name, and sampling leaves the access logs' sizes and mtimes as they were. Request
+counting is exercised on a real host only when it runs nginx or Apache; the lab container runs
+neither, so there it is reported as skipped and the requests section must be an honest zero
+(unit tests cover the counting).
+
 Until the image ships its timer, run `sample` every 5 minutes from cron:
 
 ```cron
@@ -233,6 +242,13 @@ Every other row of the host shows as `watch`, with why `waits for sign-off: <rea
 kill switch, the breaker, needs-human, release age and the fair queue apply as on any host. A
 host with `approved: false` and `low_risk_during_watch: false` is skipped. Approving the host
 ends the watch.
+
+**Lab coverage.** The same lab test then runs the unsigned container once: the unitless pip
+tree's update and the any-hour apt batch apply; the unit trees, the package shipping a unit and
+the stale-library restart are `watch`; no unit's `ActiveEnterTimestamp` and neither the boot id
+nor PID 1's start time change. Known gap: on a container with no hypervisor connection the
+reboot row is `did_not_run` (its boot-facts probe needs `linux-version`, which a container
+lacks), so that run exits 2.
 
 ## Configuration: apt
 
