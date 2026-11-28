@@ -8,10 +8,11 @@ import subprocess
 from autohotfix.observe import logs
 
 
-def _run(root, cursors=""):
+def _run(root, cursors="", env=None):
     p = subprocess.run(
         ["sh", "-c", logs.SCRIPT, "sh", str(root)],
         input=cursors,
+        env=env,
         capture_output=True,
         text=True,
         check=True,
@@ -88,3 +89,27 @@ def test_cursor_input_is_data(tmp_path):
     f.write_text("x\n")
     _run(tmp_path, f"1 1 $(touch {tmp_path}/pwned)\n`touch {tmp_path}/pwned2` 1 n-access.log\n")
     assert not (tmp_path / "pwned").exists() and not (tmp_path / "pwned2").exists()
+
+
+def test_failing_read_is_reported_not_zero(tmp_path):
+    """decision 0056 r4: a failed tail is a marker line, never a count of 0."""
+    f = _dir(tmp_path) / "a-access.log"
+    f.write_text("x\ny\n")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "tail").write_text("#!/bin/sh\nexit 1\n")
+    (bin_ / "tail").chmod(0o755)
+    env = {"PATH": f"{bin_}:{os.environ['PATH']}"}
+    assert _run(tmp_path, f"{_ino(f)} 2 a-access.log\n", env) == [["!", "a-access.log"]]
+
+
+def test_unreadable_file_is_reported(tmp_path):
+    """decision 0056 r4: chmod 000 fails loudly (not testable as root)."""
+    import pytest
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    f = _dir(tmp_path) / "a-access.log"
+    f.write_text("x\ny\n")
+    f.chmod(0)
+    assert _run(tmp_path, f"{_ino(f)} 0 a-access.log\n") == [["!", "a-access.log"]]

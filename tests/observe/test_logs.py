@@ -32,3 +32,9 @@ def test_unreachable_and_rc_fail():
     r = FakeRunner([(ARGV, None, TargetUnreachable("web1.example", "down"))])
     assert not logs.count(r, {})[0].ok
     assert not _run("", rc=1)[1][0].ok
+
+
+def test_unreadable_marker_fails_section_no_cursors():
+    """decision 0056 r4: a marker line fails the section; no cursor advances."""
+    _, (sec, cur) = _run("5 100 3 a.log\n! b.log\n", {"a.log": (5, 40)})
+    assert not sec.ok and sec.why == "access log unreadable: b.log" and cur == {}
