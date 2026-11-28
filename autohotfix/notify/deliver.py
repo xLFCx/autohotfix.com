@@ -29,7 +29,7 @@ REPEAT = timedelta(hours=23)
 CAP = 20
 SENT = "notify_sent"
 FAILED = "notify_failed"
-Event = Literal["alert", "recovered"]
+Event = Literal["alert", "recovered", "test"]  # "test": `notify test` only, never recorded as sent
 
 
 @dataclass(frozen=True)

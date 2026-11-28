@@ -58,6 +58,7 @@ from autohotfix._cli_args import (
 )
 from autohotfix._cli_controls import add_parsers, kill_record, paused_reason, run_control
 from autohotfix._cli_explain import add_explain_parser, run_explain
+from autohotfix._cli_notify import add_notify_parser, run_notify
 from autohotfix._cli_reboot import add_reboot_parser, run_reboot
 from autohotfix._cli_revert import add_revert_parser, run_revert
 from autohotfix._cli_review import add_review_parsers, run_review
@@ -152,6 +153,7 @@ def _parser() -> argparse.ArgumentParser:
     _cli_proposals.add_parsers(sub, _Parser)
     _cli_inventory.add_parsers(sub, _Parser)
     _observe.add_parsers(sub, _Parser)  # decision 0056
+    add_notify_parser(sub, _Parser)  # decision 0063
     return p
 
 
@@ -301,6 +303,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_cmd(a)
     if a.cmd == "explain":
         return run_explain(a, _now(), _check_state)
+    if a.cmd == "notify":
+        return run_notify(a, _now, _check_state)
     if a.cmd == "revert":
         return run_revert(a, _check_state)
     if a.cmd == "reboot":

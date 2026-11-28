@@ -459,6 +459,67 @@ with `reboot: "ask"` (`"never"` is refused). Outside the reboot window it refuse
 Exit 0 when the reboot passed every check, 1 when it failed after it started, 2 when
 nothing was sent.
 
+## Alerts
+
+`autohotfix notify send` tells a person when something needs them: a needs-human result,
+a hold, the breaker, the kill switch, a host that cannot be reached, runs that stopped, or
+an alert source that cannot be read. Alerts are derived from the ledger on every pass;
+only what a channel accepted is recorded.
+
+Channels live in `global.notify`; the name is the channel's identity (a renamed channel is
+a new one and gets the open alerts again, a removed one gets nothing more):
+
+```json
+"global": {
+  "notify": [
+    {"name": "ops-ntfy", "kind": "ntfy", "url": "https://ntfy.example/", "topic": "alerts", "auth": true},
+    {"name": "ops-hook", "kind": "webhook", "url": "https://hooks.example/in"},
+    {"name": "ops-mail", "kind": "email", "smtp_host": "mail.example", "port": 587, "tls": "starttls",
+     "user": "autohotfix", "from": "autohotfix@mail.example", "to": ["ops@mail.example"]}
+  ]
+}
+```
+
+- `auth: true` (ntfy, webhook) needs an `https` url and sends the token as a Bearer header;
+  an email `user` logs in over `tls` or `starttls` (never `none`). The token or password is
+  the file `<secrets_dir>/notify-<name>.secret` (mode `0600`, read at send time, never in
+  the config, the ledger or the output). Without `--secrets-dir`, a send on such a channel
+  fails with a reason naming the missing file, and is tried again next pass.
+- `tls_fingerprint` (ntfy, webhook) pins the server certificate instead of the CA check.
+- A redirect is never followed. An email counts as accepted only when EVERY recipient
+  accepted it: a partial refusal is a failure and the message is sent again next pass, so
+  the recipients that accepted it get it again.
+
+Run `notify send` every 15 minutes, on its own schedule, separate from `run`:
+
+```sh
+autohotfix notify send --config-dir C --state S --secrets-dir D
+```
+
+An open alert is sent once, then again at most every 23 h while it stays open; when it
+clears, each channel that got it receives `<title>: RECOVERED`. An alert that opens and
+clears between two passes sends nothing. At most 20 sends per channel per pass; the rest
+are `deferred` and go out on the next pass. One pass runs at a time: a pass that finds
+another running does not wait and is did-not-run.
+
+Stdout is one JSON object:
+
+```json
+{"deferred": [], "failed": [{"channel": "ops-hook", "event": "alert", "key": "kill_switch", "why": "http 503"}],
+ "outcome": "failed", "reason": "1 of 2 sends failed",
+ "sent": [{"channel": "ops-ntfy", "event": "alert", "key": "kill_switch", "title": "autohotfix: kill switch set"}]}
+```
+
+Exit 0 when every due send was accepted (or nothing was due, or no channel is configured:
+reason "no channels configured: nothing alerts"), 1 when any send failed, 2 when the pass
+did not run (a state DB not paired with the config dir, a config that does not load, the
+notify lock busy).
+
+`autohotfix notify test --config-dir C --state S --secrets-dir D --channel ops-ntfy` sends
+one test message and records it (exit 0 accepted, 1 not, 2 for an unknown channel).
+`autohotfix notify status --config-dir C --state S` is read-only: the open alerts with
+their `since`, and per channel the last accepted send per alert.
+
 ## License
 
 Copyright (C) 2026 GIGDATA LLC (d/b/a Lake Forest Computer)
