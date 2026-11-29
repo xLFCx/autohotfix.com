@@ -14,14 +14,27 @@ No network, no sleep, no wall clock: every run and sample takes an injected inst
 from __future__ import annotations
 
 import io
+import itertools
 import json
 import sys
 from datetime import UTC, datetime, timedelta
 
-from autohotfix import _cli_discover, _cli_import, _cli_inventory, _cli_observe, _cli_run, cli
+from autohotfix import (
+    _cli_discover,
+    _cli_import,
+    _cli_inventory,
+    _cli_observe,
+    _cli_run,
+    approve,
+    cli,
+)
 from autohotfix.config.write import load_live
+from autohotfix.importer import write as importer_write
 from autohotfix.inventory import trees
+from autohotfix.state import discovered as state_discovered
 from autohotfix.state import inventory as inv_docs
+from autohotfix.state import observe as state_observe
+from autohotfix.state import store as state_store
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Result
 from tests.engine.test_run import Env, FakeLane, _body, _doc
@@ -33,6 +46,7 @@ from tests.test_cli_import import SECRET, USER, LocalFake, Session, _hk
 from tests.test_onboard_e2e import ADDR, _scan_lr
 
 T0 = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)  # the observation starts here
+ONBOARD = T0 - timedelta(days=2)  # init, import and inventory happen here
 SLOTS = 48 * 12
 APP, TOOLS = "/srv/app", "/srv/tools"  # APP has a unit (app-web.service); TOOLS has none
 OLD = "2026-01-01T00:00:00+00:00"
@@ -72,7 +86,34 @@ def _ledger(state) -> list:
         s.close()
 
 
+def _inject_clock(monkeypatch, clock: dict) -> None:
+    """Every wall-clock source of the flow reads the test's clock: the CLI `_now`s, the
+    ledger/proposal `at` stamps, the inventory, discovery and import stamps. A stamp is the
+    clock plus a running microsecond, so stamps stay strictly ordered between clock moves."""
+    tick = itertools.count()
+
+    def wall() -> datetime:
+        return clock["now"] + timedelta(microseconds=next(tick))
+
+    def iso() -> str:
+        return wall().isoformat(timespec="microseconds")
+
+    class Wall(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return wall().astimezone(tz) if tz is not None else wall().replace(tzinfo=None)
+
+    for mod in (state_store, approve, state_observe, importer_write):
+        monkeypatch.setattr(mod, "utc_now_iso", iso)
+    for mod in (inv_docs, state_discovered):
+        monkeypatch.setattr(mod, "datetime", Wall)
+    for mod in (cli, _cli_observe, _cli_run):
+        monkeypatch.setattr(mod, "_now", wall)
+
+
 def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, capsys):
+    clock = {"now": ONBOARD}
+    _inject_clock(monkeypatch, clock)
     state, cfg, keys, kh = (tmp_path / n for n in ("state.db", "cfg", "keys", "known_hosts"))
     base = ["--state", str(state), "--config-dir", str(cfg)]
 
@@ -147,7 +188,8 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
     for n in ("toolpkg", "apppkg"):
         fns.fetcher.bodies[n] = _body({"1.0.0": OLD, "1.1.0": OLD})
     apt = FakeApt([_auto("examplelib"), _risky("examplesvc")])
-    clock = {"now": (taken + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)}
+    assert ONBOARD <= taken < T0 - timedelta(days=1)  # the injected clock, not the wall
+    clock["now"] = (taken + timedelta(days=1)).replace(hour=12, minute=0, second=0, microsecond=0)
     real = _cli_run._ctx
 
     def ctx(a):
@@ -177,7 +219,6 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
     assert "restarts or needs a net" in why[("apt", "examplesvc")]
 
     # 5. 48 h of `observe sample`: 576 slots of a fake traffic shape (quiet 02:00-06:59 UTC)
-    monkeypatch.setattr(_cli_observe, "_now", lambda: clock["now"])
     clock["now"] = T0
     assert (
         cli.main(["observe", "start", *base, "--host", hid, "--hours", "48", "--by", "alice"]) == 0
@@ -263,3 +304,6 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
         < kinds.index("observe_started")
         < kinds.index("observe_propose")
     )
+    # no wall-clock stamp leaked into the ledger: every `at` is the injected clock's
+    ats = [datetime.fromisoformat(r.at) for r in _ledger(state)]
+    assert all(ONBOARD <= a < T0 + timedelta(days=4) for a in ats), (min(ats), max(ats))
