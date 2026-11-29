@@ -5,8 +5,8 @@ facts, decide, `npm ls` baseline.
 
 Nothing here writes to the tree (decision 0015): npm resolves `--package-lock-only
 --ignore-scripts` inside a `mktemp -d` copy of package.json, the lock and the tree's
-`.npmrc` (if any), with npm's cache and logs in that temp dir too (final review I2a, I3). The temp dir is
-removed on every path once it exists, and the real files are fingerprinted again afterwards;
+`.npmrc` (if any), with npm's cache and logs in that temp dir too (final review I2a, I3). The temp
+dir is removed on every path once it exists, and the real files are fingerprinted again afterwards;
 a difference is `failed`. Every other failure is did_not_run.
 """
 

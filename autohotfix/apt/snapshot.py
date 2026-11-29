@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Whole-system package snapshot, so an apply or rollback cannot change anything unseen (decision 0020).
+"""Whole-system package snapshot, so an apply or rollback cannot change anything unseen (decision
+0020).
 
 `apply` and `rollback` verify the named packages with `installed()`; this catches the rest:
 a package removed, newly installed, or moved by a dependency the install pulled in.

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Each candidate's Origin (``o=``) and Label (``l=``) from `apt-cache policy` (decisions 0021, 0043).
+"""Each candidate's Origin (``o=``) and Label (``l=``) from `apt-cache policy` (decisions 0021,
+0043).
 
 `apt-cache policy` with package names lists, per version, the package files that offer it;
 only the plain `apt-cache policy` listing carries each file's ``release o=…,l=…`` line. So

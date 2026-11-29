@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The row text of vulnerable packages (decision 0065): pure helpers for engine/_run_cve.py,
-`final_note` (engine/_run_host.py: "fixes" only on a row that installs), and `keep_vuln_text`, which keeps the ids in a why that a later step rewrites (0065 r1:
+`final_note` (engine/_run_host.py: "fixes" only on a row that installs), and `keep_vuln_text`, which
+keeps the ids in a why that a later step rewrites (0065 r1:
 engine/_run_watch.py, engine/_run_change.py). Only validated `Vuln.label`s are printed."""
 
 from __future__ import annotations

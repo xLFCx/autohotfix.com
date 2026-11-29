@@ -81,7 +81,8 @@ class PsRunner:
             "-o", "ProxyJump=none", "-o", "PermitLocalCommand=no",
             "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
             "-l", self.user, "--", self.addr,
-            "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(script_id),
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+            encoded(script_id),
         ]  # fmt: skip
 
     def call(self, script_id: str, inputs: dict, timeout_s: float) -> dict:

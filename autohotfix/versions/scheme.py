@@ -4,8 +4,9 @@
 package names. `decide` runs every parse, normalise and major test through one, so a lane
 for another ecosystem (npm: SemVer) reuses the same decisions (0001-0011).
 
-Contract: `is_prerelease(v)` is True for a pre-release or dev build; `parse` raises a ValueError subclass for a string it cannot read; parsed values
-compare with == / < / > and hash; `normalize_name` raises ValueError for an invalid name.
+Contract: `is_prerelease(v)` is True for a pre-release or dev build; `parse` raises a ValueError
+subclass for a string it cannot read; parsed values compare with == / < / > and hash;
+`normalize_name` raises ValueError for an invalid name.
 """
 
 from __future__ import annotations

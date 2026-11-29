@@ -27,7 +27,8 @@ GRUB_CFG = ["cat", "--", "/boot/grub/grub.cfg"]
 GRUB_REBOOT_BIN = ["test", "-x", "/usr/sbin/grub-reboot"]
 GRUB_ENV = ["grub-editenv", "/boot/grub/grubenv", "list"]
 SYSTEMD_BOOT = ["test", "-e",
-                "/sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"]  # fmt: skip
+                ("/sys/firmware/efi/efivars/"
+                 "LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f")]  # fmt: skip
 PROXMOX_BOOT = ["test", "-e", "/etc/kernel/proxmox-boot-uuids"]
 
 

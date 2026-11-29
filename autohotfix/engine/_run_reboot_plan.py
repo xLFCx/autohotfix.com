@@ -60,7 +60,8 @@ def _pkg_arg(a: AptRow) -> str:
 
 
 def reboot_need(host: Host, facts: BootFacts, packages: Sequence[AptRow],
-                stale_rows: Sequence[RowPlan], pve_node: bool, lxc: bool) -> RebootNeed | None:  # fmt: skip
+                stale_rows: Sequence[RowPlan], pve_node: bool,
+                lxc: bool) -> RebootNeed | None:  # fmt: skip
     """The need of one host, or None when nothing asks for a reboot; it carries the boot id
     it was read on (ruling R)."""
     need = _need(host, facts, packages, stale_rows, pve_node, lxc)

@@ -143,7 +143,8 @@ def _values(s: dict[str, Section], hv: _hv_match.HvOutcome, notes: list[str]):
     full = importers_doc(found, imp) if ok["trees"] and ok["services"] else None
     wb = s["web"].data if ok["web"] else None
     values = propose.host_values(found, imp, web=web.proposal(wb) if wb else None,
-                                 hv_match=hv.value, os_name=s["os"].data.os if ok["os"] else None)  # fmt: skip
+                                 hv_match=hv.value,
+                                 os_name=s["os"].data.os if ok["os"] else None)  # fmt: skip
     ls = s["listeners"].data if ok["listeners"] else None
     full_ports = ls is not None and not ls.unattributed
     health = dict(wb.unit_health) if wb else {}

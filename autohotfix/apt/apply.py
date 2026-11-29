@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The apt write: install exact versions, then verify on the host (decisions 0001, 0020, 0021, 0028).
+"""The apt write: install exact versions, then verify on the host (decisions 0001, 0020, 0021,
+0028).
 
 Everything before `on_write_start()` can only end `did_not_run`. From the moment the
 install command is sent, a problem is `failed` -- except a lock error that proves dpkg

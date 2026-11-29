@@ -73,7 +73,8 @@ def lost_why(p: dict) -> str:
     return (f"guest {p.get('guest')} not found (deleted, moved, or not visible to the "
             f"configured account); its net {p.get('ref')} cannot be removed by the appliance; "
             f"remove it by hand if it still exists, then close this row with `autohotfix "
-            f"needs-human ack --host {p.get('host')} --tag {p.get('tag')}` (decision 0048)")  # fmt: skip
+            f"needs-human ack --host {p.get('host')} --tag {p.get('tag')}` "
+            f"(decision 0048)")  # fmt: skip
 
 
 def fingerprint(cfg: Config, host: Host) -> list | None:

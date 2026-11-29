@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Bounded capture of a local process's output (decision 0021: overflow is a check that could not run).
+"""Bounded capture of a local process's output (decision 0021: overflow is a check that could not
+run).
 
 Reader threads drain stdout and stderr, keeping at most ``cap`` bytes each and flagging the
 rest as overflow. A writer thread feeds ``input`` so full pipes cannot deadlock. Every thread

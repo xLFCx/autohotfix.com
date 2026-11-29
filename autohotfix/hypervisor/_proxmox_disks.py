@@ -102,7 +102,10 @@ def snapshot_capacity(
         st = by_name.get(name)
         need = need_snapshot(sum(d.size for d in mine))
         if mine[0].passthrough:
-            why = f"disk {mine[0].key} on {name} (passthrough) cannot be snapshotted; use pre_risky backup"
+            why = (
+                f"disk {mine[0].key} on {name} (passthrough) cannot be snapshotted; "
+                "use pre_risky backup"
+            )
             out.append(Capacity(name, 0, need, False, why))
             continue
         if st is None:

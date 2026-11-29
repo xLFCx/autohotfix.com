@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The apt plan for one host: refresh, simulate, classify, check rollback copies (0006, 0028, 0035, 0036).
+"""The apt plan for one host: refresh, simulate, classify, check rollback copies (0006, 0028, 0035,
+0036).
 
 Everything after the recorded index refresh is read-only, except that a missing rollback
 copy may be downloaded into the 0700 save directory (decision 0028). Nothing is installed.

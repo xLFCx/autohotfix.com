@@ -10,11 +10,12 @@ root-run command check, every web plan's configtest (decision 0017), a re-probe.
 
 After `lane.apply`: lane did_not_run is returned as is; lane failed before the install needs
 no rollback, unless a manifest write may have happened and its restore is not proven
-(`write_sent`, `manifest_restored` not True: final review I1), which takes the rollback path; lane failed after the install, a refused re-plan, or a pickup that is not ok
-goes to the rollback path (decision 0022, `_rollback_flow`). That path always ends
-`failed`; a rollback that is not proven sets `host_hold` (decision 0026). After the unit
-pickups pass, each web plan runs in config order (`run_web`: configtest, graceful reload,
-vhost health); one that is not ok also goes to the rollback path.
+(`write_sent`, `manifest_restored` not True: final review I1), which takes the rollback path; lane
+failed after the install, a refused re-plan, or a pickup that is not ok goes to the rollback path
+(decision 0022, `_rollback_flow`). That path always ends `failed`; a rollback that is not proven
+sets `host_hold` (decision 0026). After the unit pickups pass, each web plan runs in config order
+(`run_web`: configtest, graceful reload, vhost health); one that is not ok also goes to the rollback
+path.
 
 Never raises, except a ValueError before any runner call when the tree is not of the lane's
 kind (a caller error). An unexpected error before `lane.apply` returned is did_not_run (apply

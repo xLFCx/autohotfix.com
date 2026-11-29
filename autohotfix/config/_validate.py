@@ -308,7 +308,14 @@ def _tree(node: Any, path: str) -> Tree:
         raise Failure(
             f"{path}.manifest", f"an npm tree's manifest must be package.json, got {manifest!r}"
         )
-    return Tree(tpath, kind, owner, units, manifest, _bool(n, "enabled", path, True))  # type: ignore[arg-type]
+    return Tree(
+        tpath,
+        kind,
+        owner,
+        units,
+        manifest,
+        _bool(n, "enabled", path, True),  # type: ignore[arg-type]
+    )
 
 
 def _vhost(node: Any, path: str) -> Vhost:
@@ -438,7 +445,9 @@ def _host(node: Any, path: str) -> Host:
         approved=_bool(n, "approved", path, False),
         paused_until=paused_until,
         windows=windows,
-        reboot=_enum(n, "reboot", path, ("allowed", "never", "ask"), "ask"),  # type: ignore[arg-type]
+        reboot=_enum(  # type: ignore[arg-type]
+            n, "reboot", path, ("allowed", "never", "ask"), "ask"
+        ),
         reboot_group=_opt_str(n, "reboot_group", path),
         hypervisor=hyp,
         apt=apt,

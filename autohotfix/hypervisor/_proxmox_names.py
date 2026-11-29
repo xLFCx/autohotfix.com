@@ -14,7 +14,8 @@ NOTES_PREFIX = "notes:"
 
 
 def snapshot_name(name: object) -> str:
-    """The shared rule (hypervisor.names); kept here so Proxmox callers check every name in one place."""
+    """The shared rule (hypervisor.names); kept here so Proxmox callers check every name in one
+    place."""
     return valid_snapshot_name(name)
 
 

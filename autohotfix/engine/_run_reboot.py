@@ -11,8 +11,8 @@ Its input is `RunState.reboot_needs`: only needs whose planned row was `apply_in
    `queued` "group G stopped: H needs a person".
 2. ONE group per run (`choose_group`): a host's group is `host.reboot_group`, else its id.
    The group whose oldest reboot row was seen earliest goes; that puts a waiter of 72 h or
-   more first by itself (decision 0030); "seen" is the row's first_seen in `row_seen`, carried across runs that
-   could not read it. A need with no first_seen has no queue position: did_not_run.
+   more first by itself (decision 0030); "seen" is the row's first_seen in `row_seen`, carried
+   across runs that could not read it. A need with no first_seen has no queue position: did_not_run.
 3. Up to `global.reboot_parallel` hosts of it, oldest first, ONE AFTER ANOTHER: each turn
    (`_run_reboot_turn.host_turn`) re-takes the lock, re-reads the stops, the holds and the
    reboot window, refuses a host rebooted since it was planned (ruling R,

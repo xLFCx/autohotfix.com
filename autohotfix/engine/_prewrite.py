@@ -167,6 +167,7 @@ def _reprobe(
         except ProbeFailed as e:
             return refused(f"unit {u.name}: could not probe again: {e.reason}", False, pre)
         if now.active != first.active:
-            why = f"unit {u.name} changed state during the preview ({first.active} → {now.active})"
+            why = (f"unit {u.name} changed state during the preview "
+                   f"({first.active} → {now.active})")  # fmt: skip
             return refused(why, True, pre)
     return Ready(tuple(units), tuple(states), web)

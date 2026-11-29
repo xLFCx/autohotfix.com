@@ -98,7 +98,8 @@ _RESTORE = (
 """
 )
 
-# Every VM, read-only (0055). The stdin document is read but no value is used: it is a complete script, not _HEAD + body.
+# Every VM, read-only (0055). The stdin document is read but no value is used: it is a complete
+# script, not _HEAD + body.
 _LIST_VMS = r"""$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try {

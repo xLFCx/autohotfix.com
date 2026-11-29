@@ -126,7 +126,8 @@ def verify_boot(fns, runner, cfg: Config, host: Host, got: BootFacts, want_kerne
         try:
             st, p, r, b = _unit(fns, cfg, host, runner, unit, state, sleep, clock)
         except Exception as e:  # noqa: BLE001 - never escape after a write
-            st, p, r, b = [Step(f"{unit}: verify", False, f"could not run: {_exc(e)}")], None, False, None  # fmt: skip
+            st, p, r, b = ([Step(f"{unit}: verify", False, f"could not run: {_exc(e)}")],
+                           None, False, None)  # fmt: skip
         steps += st
         pickups += [p] if p is not None else []
         ran, bad = ran and r, bad or b

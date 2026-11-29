@@ -16,8 +16,9 @@ argument (and the ``/path`` of every ``--opt=/path`` value) must pass ``check_ro
 path once), and an option's attached ``/path`` (``-c/path``); any other argument holding a
 ``/`` that is not absolute is refused outright. Launchers (env, the shells, sudo, timeout,
 xargs, nsenter, systemd-run, ssh, ...) run whatever their arguments
-say, so they are refused as argv0 outright; awk is one too; an interpreter (python, perl, node, ruby, php,
-lua, tclsh) is allowed only as ``<interp> /absolute/script [args]`` (no option before the script). The same rules apply to the RESOLVED basename of argv0, so a root-owned link to a shell is
+say, so they are refused as argv0 outright; awk is one too; an interpreter (python, perl, node,
+ruby, php, lua, tclsh) is allowed only as ``<interp> /absolute/script [args]`` (no option before the
+script). The same rules apply to the RESOLVED basename of argv0, so a root-owned link to a shell is
 refused. Shape refusals of the given name are verdicts made before any runner call.
 """
 

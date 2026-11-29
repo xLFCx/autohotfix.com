@@ -60,7 +60,8 @@ def run_stale(ctx, cfg, host: Host, store, st: RunState, runner, plan, group):
         return _verify(ctx, runner, unit.name, res, held)
 
     outcome, p, hold = settle(ctx, store, st, host.id, "change_restart", STALE, r.name, tag,
-                              change, wrote, hold_why=lambda: held[0] if held else None)  # fmt: skip
+                              change, wrote,
+                              hold_why=lambda: held[0] if held else None)  # fmt: skip
     if outcome == "did_not_run":
         why = f"change {tag} did not run: {p.get('refused') or 'see the change row'}"
         return [replace(r, status="did_not_run", why=why, when=None)], outcome, tag, None

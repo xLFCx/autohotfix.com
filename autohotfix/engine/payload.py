@@ -108,8 +108,8 @@ def broken_payload(
 ) -> tuple[int, dict, str]:
     """0021/0040: the change ran but its result could not be built. Record its own outcome
     with the error and salvage the rollback facts, each on its own (Task 2 carry-forward):
-    install_sent and write_sent (assumed True when unreadable: they may have run), backups, before, and
-    host_hold. Exit 1 unless the outcome is did_not_run (nothing was written)."""
+    install_sent and write_sent (assumed True when unreadable: they may have run), backups, before,
+    and host_hold. Exit 1 unless the outcome is did_not_run (nothing was written)."""
     outcome = _get(lambda: res.outcome, "failed")  # type: ignore[attr-defined]
     if outcome not in ("passed", "failed", "did_not_run"):
         outcome = "failed"
@@ -127,7 +127,11 @@ def broken_payload(
     sent, wrote = _flag("install_sent"), _flag("write_sent")
     payload = {
         "outcome": outcome,
-        "all_checks_ran": _get(lambda: res.all_checks_ran, False) is True,  # type: ignore[attr-defined]
+        "all_checks_ran": _get(
+            lambda: res.all_checks_ran,  # type: ignore[attr-defined]
+            False,
+        )
+        is True,
         "mode": "apply",
         "payload_error": msg,
         "install_sent": sent,
@@ -143,7 +147,10 @@ def broken_payload(
         payload["host_hold"] = hold
     payload["tag"] = tag
     if hold is True and host_id is not None:
-        why = _get(lambda: hold_reason(res.rollback_steps), "rollback not proven")  # type: ignore[attr-defined]
+        why = _get(
+            lambda: hold_reason(res.rollback_steps),  # type: ignore[attr-defined]
+            "rollback not proven",
+        )
         payload["hold_reason"] = why
         payload["_hold"] = {"host": host_id, "tag": tag, "reason": why}
     return (2 if outcome == "did_not_run" else 1), payload, f"cannot build the result: {msg}"

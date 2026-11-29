@@ -2,8 +2,8 @@
 # Copyright (C) 2026 GIGDATA LLC
 """vSphere vim25 SOAP over the pinned HTTPS: envelopes, session, task wait (decisions 0050, 0051).
 
-EXPERIMENTAL: built from the public vim25 WSDL shapes and tested against hand-written responses only.
-Every envelope is built with ElementTree (0043): no value is ever formatted into XML text. The
+EXPERIMENTAL: built from the public vim25 WSDL shapes and tested against hand-written responses
+only. Every envelope is built with ElementTree (0043): no value is ever formatted into XML text. The
 session cookie lives in this object only; the password is used for Login and then dropped.
 """
 
@@ -21,7 +21,8 @@ NS_XSI = "http://www.w3.org/2001/XMLSchema-instance"
 SOAP_ACTION = "urn:vim25/7.0"
 POLL_S = 2.0
 _COOKIE = re.compile(r"vmware_soap_session=([^;\s]+)")
-# XML 1.0 cannot carry these at all (nor UTF-8 a lone surrogate); refuse rather than send a malformed envelope.
+# XML 1.0 cannot carry these at all (nor UTF-8 a lone surrogate); refuse rather than send a
+# malformed envelope.
 _NOT_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _TASK_STATES = frozenset({"queued", "running", "success", "error"})
 
@@ -227,7 +228,8 @@ def retrieve(s: VimSession, obj: MoRef, paths: list[str]) -> dict[str, ET.Elemen
 def wait_vim_task_why(
     s: VimSession, task: MoRef, timeout_s: float, sleep: Sleep, clock: Clock
 ) -> tuple[bool, str]:
-    """(True, "") on success, (False, localizedMessage or "") on error; HvFailed past the deadline."""
+    """(True, "") on success, (False, localizedMessage or "") on error; HvFailed past the
+    deadline."""
     if task.type != "Task":
         raise HvFailed("vmware did not return a task")
     deadline = clock() + timeout_s

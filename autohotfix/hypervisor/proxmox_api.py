@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Proxmox VE API client over the pinned HTTPS (decision 0050). The secret never leaves the header."""
+"""Proxmox VE API client over the pinned HTTPS (decision 0050). The secret never leaves the
+header."""
 
 import json
 import urllib.parse
@@ -58,7 +59,8 @@ class PveApi:
 def wait_pve_task(
     api: PveApi, node: str, upid: str, timeout_s: float, sleep: Sleep, clock: Clock
 ) -> bool:
-    """True when the task stopped with exitstatus OK, False on any other exit; HvFailed past the deadline."""
+    """True when the task stopped with exitstatus OK, False on any other exit; HvFailed past the
+    deadline."""
     deadline = clock() + timeout_s
     path = pve_path("nodes", node, "tasks", upid, "status")
     while True:

@@ -75,7 +75,8 @@ def _spec(name: str) -> str:
 
 
 def refresh_index(runner: Runner) -> Step:
-    """`apt-get update`: the one metadata write allowed before the change (recorded, not a preview)."""
+    """`apt-get update`: the one metadata write allowed before the change (recorded, not a
+    preview)."""
     what = "apt-get update"
     res = _run(runner, ["apt-get", "update", "-q"], what, timeout=600.0)
     _lock_check(res, what)

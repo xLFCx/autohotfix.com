@@ -5,9 +5,10 @@ re-read -> `npm ls` check -> drift.
 
 Every failure from the first backup on is `failed` (decision 0021). Both files are written
 with `tee` (same inode and permissions) and re-read; `write_sent` is set before the first
-write, so a caller rolls back a write whose restore is not proven (final review I1). When the writes, the install, the
-version re-read (0020) or the dependency check fail, package.json and the lock are restored
-from the backups in place; node_modules is left as it is (package rollback is not done here).
+write, so a caller rolls back a write whose restore is not proven (final review I1). When the
+writes, the install, the version re-read (0020) or the dependency check fail, package.json and the
+lock are restored from the backups in place; node_modules is left as it is (package rollback is not
+done here).
 """
 
 from __future__ import annotations

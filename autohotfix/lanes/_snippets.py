@@ -38,8 +38,8 @@ sys.stdout.write(json.dumps(out) + "\\n")
 # Decision 0009: for every installed distribution (first found per name wins), take its own
 # Requires-Dist, or replaced[name] when that package is being changed (it is then reported at
 # its target version). A marker is evaluated against this interpreter's environment with
-# extra="" (so an extras-only requirement never applies, `... or extra == "x"` may). One naming a target
-# whose specifier excludes the target version is one blocked entry. Prints ONE JSON line
+# extra="" (so an extras-only requirement never applies, `... or extra == "x"` may). One naming a
+# target whose specifier excludes the target version is one blocked entry. Prints ONE JSON line
 #   {"blocked": [[target, dependent, dependent_version, specifier], ...]}
 # with canonical names, sorted and unique. Uses only the stdlib and pip's vendored
 # `packaging`: if that cannot be imported, exit 3; any other error exits 4 (naming the

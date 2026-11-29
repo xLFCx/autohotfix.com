@@ -226,7 +226,8 @@ def _send_email(ch: Email, send: Send, secrets_dir: Path | None, at: str) -> Non
 
 
 def send(ch: Channel, send: Send, secrets_dir: Path | None, at: str) -> None:
-    """Deliver `send` on `ch`; returns when accepted (HTTP 2xx, every recipient), else SendFailed."""
+    """Deliver `send` on `ch`; returns when accepted (HTTP 2xx, every recipient), else
+    SendFailed."""
     if isinstance(ch, Email):
         _send_email(ch, send, secrets_dir, at)
     elif isinstance(ch, Ntfy | Webhook):

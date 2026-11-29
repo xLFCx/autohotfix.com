@@ -92,7 +92,9 @@ def _backends(cfg: Config, a) -> tuple[dict[str, Backend], dict[str, str]]:
             errors[conn.id] = "not listed: no --secrets-dir"
             continue
         try:
-            backends[conn.id] = _ListOnce(_make_backend(conn, a.secrets_dir, a.known_hosts))  # type: ignore[assignment]
+            backends[conn.id] = _ListOnce(  # type: ignore[assignment]
+                _make_backend(conn, a.secrets_dir, a.known_hosts)
+            )
         except SecretProblem as e:
             errors[conn.id] = f"secret: {e.reason}"
         except HvFailed as e:

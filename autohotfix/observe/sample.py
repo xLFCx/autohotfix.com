@@ -181,7 +181,9 @@ def sample_all(
 
     ``keys`` is ``(key, keys_dir)``, as ``target.keys.key_for`` takes them.
     """
-    clock: Callable[[], datetime] = now if callable(now) else (lambda: now)  # type: ignore[assignment,return-value]
+    clock: Callable[[], datetime] = (  # type: ignore[assignment,return-value]
+        now if callable(now) else (lambda: now)
+    )
     pass_at = clock()  # the gate checks; each host's own instant is taken as it is read
     holds = open_holds(store)
     done: dict[str, HostSample] = {}

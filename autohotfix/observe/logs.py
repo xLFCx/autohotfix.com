@@ -17,7 +17,8 @@ _TIMEOUT = 20.0  # 0056 r8
 _BAD = re.compile(r"! ([A-Za-z0-9._-]{1,128})")
 _LINE = re.compile(r"(\d+) (\d+) (\d+|-) ([A-Za-z0-9._-]{1,128})")
 
-SCRIPT = r"""
+SCRIPT = (
+    r"""
 root=$1
 cur=$(cat)
 seen=" "
@@ -51,7 +52,8 @@ EOC
   if [ "$ci" != "$ino" ] || [ "$size" -lt "$off" ]; then
     off=0
   fi
-  res=$( { { tail -c +$((off+1)) "$f"; echo "rc=$?" >&3; } | head -c $((size-off)) | { echo "c=$(wc -l)" >&3; } ; } 3>&1 ) || res=
+  res=$( { { tail -c +$((off+1)) "$f"; echo "rc=$?" >&3; } | head -c $((size-off)) | """
+    r"""{ echo "c=$(wc -l)" >&3; } ; } 3>&1 ) || res=
   nrc=$(printf '%s\n' "$res" | grep -c '^rc=[0-9][0-9]*$')
   ncc=$(printf '%s\n' "$res" | grep -c '^c=[0-9][0-9]*$')
   rc=$(printf '%s\n' "$res" | sed -n 's/^rc=\([0-9][0-9]*\)$/\1/p')
@@ -62,6 +64,7 @@ EOC
   esac
 done
 """
+)
 
 
 def count(

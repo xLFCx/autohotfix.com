@@ -5,9 +5,10 @@
 Exit 0 when every host was imported; 1 when any host failed AFTER its key was installed (the
 undo ran, or the line is named for hand removal); 2 when any was refused before a write and
 none failed, or on a usage error; 130 on Ctrl-C, after every host whose key may be installed
-but is not in the config got its ``host_import_failed`` row and its removal steps. Hosts run one after another. With no config version the
-verified hosts are written together as v1 at the end (only when at least one verified); with
-one, each host becomes a ``hosts[<id>]`` proposal as soon as it verifies.
+but is not in the config got its ``host_import_failed`` row and its removal steps. Hosts run one
+after another. With no config version the verified hosts are written together as v1 at the end (only
+when at least one verified); with one, each host becomes a ``hosts[<id>]`` proposal as soon as it
+verifies.
 
 The credential (decision 0044) is a bytearray wiped in a ``finally``. Nothing here prints a
 value that came from it, and no traceback is ever rendered (a frame's locals could hold it).

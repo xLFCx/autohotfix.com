@@ -102,7 +102,8 @@ def _repickup(ctx: Ctx, u: Unit, plan: PickupPlan, pre: UnitState) -> PickupResu
 
 def _verify_only(ctx: Ctx, u: Unit, before: UnitState) -> PickupResult:
     """Nothing was restarted for this unit: if it was active before the change, it must be
-    active, listening on its pre-change ports (or its `ports` allowlist), and pass its health checks."""
+    active, listening on its pre-change ports (or its `ports` allowlist), and pass its health
+    checks."""
     plan = PickupPlan(u.name, "none", None, None, None, "verify on the old code")
     health = health_for(ctx.cfg, ctx.host.id, u.name)
     return run_pickup(

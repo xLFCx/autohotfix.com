@@ -3,8 +3,9 @@
 """Find services still running deleted copies of upgraded libraries (decision 0037).
 
 One fixed read-only command runs as the SSH user. The snippet takes no values from
-the caller (decision 0043) and ends with ``END <hits> SCANNED <n> READ <m> PID1 <0|1>``: no END line, or
-a hit count that disagrees with the lines before it, means the probe did not run (decision 0021).
+the caller (decision 0043) and ends with ``END <hits> SCANNED <n> READ <m> PID1 <0|1>``: no END
+line, or a hit count that disagrees with the lines before it, means the probe did not run (decision
+0021).
 """
 
 from __future__ import annotations

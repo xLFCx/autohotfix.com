@@ -39,7 +39,8 @@ def _channel_url(value: str, path: str) -> str:
     if not ok:
         raise v.Failure(
             path,
-            f"expected http(s)://host[:port][/path] with no query, fragment or userinfo, got {value!r}",
+            "expected http(s)://host[:port][/path] with no query, fragment or userinfo, "
+            f"got {value!r}",
         )
     return value
 

@@ -126,8 +126,8 @@ def _server_package(exec_argv: tuple[str, ...]) -> str | None:
     """The normalised package name of the unit's server program, if it can be told.
 
     A leading ``env``, its options (``-i``, ``-u NAME``, ``-C DIR`` and their long forms)
-    and its ``VAR=val`` arguments are skipped; ``env -S`` makes it unknown (None). For a Python interpreter
-    (python, python3, python3.N, python3.Nt) the server is the top-level module after
+    and its ``VAR=val`` arguments are skipped; ``env -S`` makes it unknown (None). For a Python
+    interpreter (python, python3, python3.N, python3.Nt) the server is the top-level module after
     ``-m``, or else the basename of the script (``.py`` dropped); interpreter options are
     scanned only up to the first argument that is not an option.
     """

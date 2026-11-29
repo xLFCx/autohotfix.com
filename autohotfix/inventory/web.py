@@ -58,7 +58,8 @@ class WebInventory:
 
 
 def _present(runner: Runner, binary: str) -> tuple[bool | None, str]:
-    """(True|False, "") by `command -v` (rc 0 / rc 1 or 127); (None, reason) when it could not say."""
+    """(True|False, "") by `command -v` (rc 0 / rc 1 or 127); (None, reason) when it could not
+    say."""
     try:
         res = runner.run(["sh", "-c", 'command -v "$1"', "sh", binary], timeout=30.0)
     except TargetUnreachable:
