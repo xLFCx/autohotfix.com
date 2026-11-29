@@ -395,3 +395,13 @@ def test_ledger_last_id(store):
     store.ledger_append("a", None, {})
     j = store.ledger_append("b", "h1", {"x": 1})
     assert store.ledger_last_id() == j
+
+
+def test_has_ledger_kind(store):
+    """0059: the writable state check asks for a bootstrap row without decoding the ledger."""
+    assert store.has_ledger_kind(("state_init", "config_bootstrap")) is False
+    store.ledger_append("state_init", None, {})
+    assert store.has_ledger_kind(("state_init", "config_bootstrap")) is True
+    assert store.has_ledger_kind(("config_bootstrap",)) is False
+    with pytest.raises(ValueError):
+        store.has_ledger_kind(())

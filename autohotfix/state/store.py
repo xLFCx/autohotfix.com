@@ -357,6 +357,14 @@ class Store:
         """The newest ledger row id, 0 when empty: growth without decoding the ledger."""
         return self._conn.execute("SELECT coalesce(max(id), 0) FROM ledger").fetchone()[0]
 
+    def has_ledger_kind(self, kinds: tuple[str, ...]) -> bool:
+        """Whether any ledger row has one of ``kinds``, without decoding a payload."""
+        if not kinds:
+            raise ValueError("kinds must not be empty")
+        marks = ", ".join("?" * len(kinds))
+        sql = f"SELECT 1 FROM ledger WHERE kind IN ({marks}) LIMIT 1"
+        return self._conn.execute(sql, kinds).fetchone() is not None
+
     def ledger(self, host_id: str | None = None, since: datetime | None = None) -> list[LedgerRow]:
         sql = "SELECT id, at, kind, host_id, payload FROM ledger WHERE 1=1"
         args: list[Any] = []

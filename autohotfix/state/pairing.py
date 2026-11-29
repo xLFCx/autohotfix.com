@@ -93,7 +93,7 @@ def check(state: Path, config_dir: Path) -> str:
         sid, cid = state_id(state), dir_id(config_dir)
     except PairingError as e:
         return str(e)
-    except (sqlite3.Error, OSError, ValueError) as e:
+    except (sqlite3.Error, OSError, ValueError, RuntimeError) as e:
         return f"cannot read the pairing of state DB {state}: {type(e).__name__}: {e}"
     if sid == cid:
         return ""

@@ -58,7 +58,7 @@ def check_state(
             )
         finally:
             con.close()
-    except sqlite3.Error as e:
+    except (sqlite3.Error, RuntimeError) as e:
         return f"cannot read state DB {state}: {type(e).__name__}: {e}"
     if not boot:
         return f"state DB {state} {_NO_ROW}"
@@ -69,7 +69,7 @@ def check_state(
     try:
         store = Store(state, busy_timeout=busy_timeout)
         try:
-            boot = any(r.kind in _KINDS for r in store.ledger())
+            boot = store.has_ledger_kind(_KINDS)
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - cannot read it: do not run
