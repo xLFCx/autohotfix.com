@@ -11,7 +11,7 @@ from autohotfix.board._guard import read
 from autohotfix.board._shape import check_rows
 from autohotfix.board.html import esc
 from autohotfix.board.page_home import rows_table
-from autohotfix.views import pages
+from autohotfix.views import explain, pages
 
 
 def _wins(spans: list[list[str]]) -> str:
@@ -32,12 +32,40 @@ def _row(h: dict) -> list[object]:
             counts, "; ".join(h["did_not_run"])]  # fmt: skip
 
 
+def _controls(host: str, h: dict, ledger: bool, csrf: str, back: str) -> str:
+    """The pause form (or the release form of a ledger pause) and the hold release (0069 r1)."""
+    out = []
+    if ledger:
+        out.append(_cmd(_commands.pause_release(host)))
+        out.append(html.action_form("pause_release", {"host": host}, "Release pause", csrf, back))
+    else:
+        out.append(_cmd(_commands.pause_set(host)))
+        out.append(html.action_form("pause_set", {"host": host}, "Pause", csrf, back, True))
+    if h["hold"] is not None:
+        out.append(_cmd(_commands.hold_release(host)))
+        out.append(html.action_form("hold_release", {"host": host}, "Release hold", csrf, back))
+    return f"<div><strong>{esc(host)}</strong> {''.join(out)}</div>"
+
+
+def _cmd(text: str) -> str:
+    return f"<code>{esc(text)}</code>"
+
+
+def _ledger_hosts(cfg, store, now) -> set[str]:
+    return {p["host"] for p in explain.pause_list(cfg, store, now, None) if p["source"] == "ledger"}
+
+
+def _load_list(cfg, store, now) -> tuple[list[dict], set[str]]:
+    return pages.hosts(cfg, store, now), _ledger_hosts(cfg, store, now)
+
+
 def render_list(ctx, store, cfg, params) -> tuple[int, str]:
-    got = read(lambda: pages.hosts(cfg, store, ctx.clock()))
+    got, ledger = read(lambda: _load_list(cfg, store, ctx.clock()))
     head = ["host", "state", "paused until", "hold", "windows", "newest run rows", "did not run"]
     cells = [_row(h) for h in got]
     links = "".join(f'<li><a href="/hosts/{esc(h["id"])}">{esc(h["id"])}</a></li>' for h in got)
-    body = html.table(head, cells) + f"<ul>{links}</ul>"
+    forms = "".join(_controls(h["id"], h, h["id"] in ledger, params["csrf"], "/hosts") for h in got)
+    body = html.table(head, cells) + f"<ul>{links}</ul>" + forms
     return 200, html.page("Hosts", body, params["csrf"], params.get("message"))
 
 
@@ -56,7 +84,7 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
             "Not found", "<p>No such host.</p>", params["csrf"], params.get("message")
         )
     body = f"<h2>Rows of the newest run</h2>{rows_table(rows)}"
-    hold = next(h for h in read(lambda: pages.hosts(cfg, store, ctx.clock())) if h["id"] == host)
-    if hold["hold"] is not None:
-        body += f"<p>hold: <code>{esc(_commands.hold_release(host))}</code></p>"
+    got, ledger = read(lambda: _load_list(cfg, store, ctx.clock()))
+    this = next(h for h in got if h["id"] == host)
+    body += _controls(host, this, host in ledger, params["csrf"], f"/hosts/{host}")
     return 200, html.page(f"Host {host}", body, params["csrf"], params.get("message"))

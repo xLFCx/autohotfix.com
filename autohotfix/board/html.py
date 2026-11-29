@@ -47,6 +47,37 @@ def table(headers: list[str], rows: list[list[object]]) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+_PAUSE_LABELS = (("1h", "1 hour"), ("4h", "4 hours"), ("24h", "24 hours"), ("7d", "7 days"))
+
+
+def action_form(
+    name: str,
+    fields: dict[str, str],
+    label: str,
+    csrf: str,
+    back: str,
+    pause_choice: bool = False,
+) -> str:
+    """One `POST /act/<name>` form (decision 0069 r1): hidden fixed fields, csrf and back,
+    required by/reason inputs (never prefilled), and for a pause a length `<select>`.
+    Every attribute value and the label go through `esc`; no script is involved."""
+    hidden = "".join(
+        f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">'
+        for k, v in {**fields, "csrf": csrf, "back": back}.items()
+    )
+    length = ""
+    if pause_choice:
+        opts = "".join(f'<option value="{k}">{t}</option>' for k, t in _PAUSE_LABELS)
+        length = f'<label>for <select name="for">{opts}</select></label> '
+    box = 'type="text" required maxlength="200" autocomplete="off"'
+    return (
+        f'<form class="act" method="post" action="/act/{esc(name)}">{hidden}{length}'
+        f'<label>by <input name="by" {box}></label> '
+        f'<label>why <input name="reason" {box}></label> '
+        f'<button type="submit">{esc(label)}</button></form>'
+    )
+
+
 def page(title: str, body: str, csrf: str | None, message: str | None = None) -> str:
     """The layout. ``body`` is trusted HTML the caller built with esc(); ``csrf`` shows logout;
     ``message`` is the session's one-shot action result (0069 r4), escaped, at the top."""

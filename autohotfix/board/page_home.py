@@ -40,35 +40,67 @@ def _cmd(text: str) -> str:
     return f"<code>{esc(text)}</code>"
 
 
-def _needs_human(items: list[dict]) -> str:
+def _cell(text: str, form: str) -> str:
+    return f"<td>{_cmd(text)}{form}</td>"
+
+
+def _needs_human(items: list[dict], csrf: str) -> str:
     if not items:
         return ""
     rows = "".join(
         f"<tr><td>{esc(n['host'])}</td><td>{esc(n['tag'])}</td><td>{esc(n['outcome'])}</td>"
-        f"<td>{esc(n['at'])}</td><td>{_cmd(_commands.needs_human_ack(n['host'], n['tag']))}</td></tr>"
+        f"<td>{esc(n['at'])}</td>"
+        + _cell(
+            _commands.needs_human_ack(n["host"], n["tag"]),
+            html.action_form(
+                "needs_human_ack", {"host": n["host"], "tag": n["tag"]}, "Ack", csrf, "/"
+            ),
+        )
+        + "</tr>"
         for n in items
     )
     head = "".join(f"<th>{h}</th>" for h in ("host", "change", "outcome", "since", "close with"))
     return f"<h3>Open needs-human results</h3><table><tr>{head}</tr>{rows}</table>"
 
 
-def _held(held: dict) -> str:
+def _held_row(what: str, host: str, since: str, who: str, until: str, close: str) -> str:
+    cells = "".join(f"<td>{esc(c)}</td>" for c in (what, host, since, who, until))
+    return f"<tr>{cells}{close}</tr>"
+
+
+def _held(held: dict, csrf: str) -> str:
     out = []
+
+    def form(name: str, label: str, fields: dict[str, str] | None = None) -> str:
+        return html.action_form(name, fields or {}, label, csrf, "/")
+
     if (k := held["kill_switch"]) is not None:
-        out.append(("kill switch", "", k["since"], f"{k['by']}: {k['reason']}", "",
-                    _commands.kill_clear()))  # fmt: skip
+        out.append(_held_row("kill switch", "", k["since"], f"{k['by']}: {k['reason']}", "",
+                   _cell(_commands.kill_clear(), form("kill_clear", "Clear kill switch"))))  # fmt: skip
     if (b := held["breaker"]) is not None:
-        out.append(("breaker", "", b["since"], b["reason"], "", _commands.breaker_resume()))
+        out.append(_held_row("breaker", "", b["since"], b["reason"], "",
+                   _cell(_commands.breaker_resume(), form("breaker_resume", "Resume breaker"))))  # fmt: skip
     for h in held["holds"]:
-        out.append(("hold", h["host"], h["since"], h["reason"], "",
-                    _commands.hold_release(h["host"])))  # fmt: skip
+        f = form("hold_release", "Release hold", {"host": h["host"]})
+        out.append(_held_row("hold", h["host"], h["since"], h["reason"], "",
+                   _cell(_commands.hold_release(h["host"]), f)))  # fmt: skip
     for p in held["pauses"]:
         who = f"{p['by']}: {p['reason']}" if p["by"] else p["source"]
-        out.append(("pause", p["host"], "", who, p["until"], "expires by itself"))
-    if not out:
-        return "<p>nothing held</p>"
-    head = ["what", "host", "since", "who and why", "until", "close with"]
-    return html.table(head, out)
+        f = form("pause_release", "Release pause", {"host": p["host"]})
+        close = _cell("expires by itself", f if p["source"] == "ledger" else "")
+        out.append(_held_row("pause", p["host"], "", who, p["until"], close))
+    if out:
+        head = "".join(
+            f"<th>{h}</th>" for h in ("what", "host", "since", "who and why", "until", "close with")
+        )
+        body = f"<table><tr>{head}</tr>{''.join(out)}</table>"
+    else:
+        body = "<p>nothing held</p>"
+    if held["kill_switch"] is None:
+        body += f"<p>Stop all changes: {_cmd(_commands.kill_set())}</p>" + form(
+            "kill_set", "Set kill switch"
+        )
+    return body
 
 
 def _alerts(alerts: list[dict]) -> str:
@@ -117,13 +149,13 @@ def render(ctx, store, cfg, params) -> tuple[int, str]:
         _last_run(data["last_run"])
         + "<h2>Needs you</h2>"
         + needs_you_table(data["needs_you"])
-        + _needs_human(data["needs_human"])
+        + _needs_human(data["needs_human"], params["csrf"])
         + "<h2>Automatic</h2>"
         + rows_table(data["automatic"])
         + "<h2>Applied in the last 24 h</h2>"
         + _applied(data["applied"])
         + "<h2>Held</h2>"
-        + _held(data["held"])
+        + _held(data["held"], params["csrf"])
         + "<h2>Open alerts</h2>"
         + _alerts(data["alerts"])
     )

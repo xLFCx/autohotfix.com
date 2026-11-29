@@ -10,3 +10,7 @@ th { background: #eee; }
 .cannot-tell { border: 2px solid #b00020; padding: 0.5rem 1rem; }
 footer { color: #555; font-size: 0.85em; }
 .outcome-dnr, .did-not-run { border: 2px solid #b00020; font-weight: bold; }
+.message { border: 2px solid #1b5e20; background: #e8f5e9; padding: 0.5rem 1rem; }
+form.act { display: block; margin: 0.25rem 0; }
+form.act label { margin-right: 0.5rem; }
+form.act input[type="text"] { width: 10rem; }
