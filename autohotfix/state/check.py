@@ -19,7 +19,13 @@ _NO_ROW = (
 )
 
 
-def check_state(state: Path, config_dir: Path | None = None, *, read_only: bool = False) -> str:
+def check_state(
+    state: Path,
+    config_dir: Path | None = None,
+    *,
+    read_only: bool = False,
+    busy_timeout: float = 5.0,
+) -> str:
     """'' when ``state`` is a bootstrapped state DB, else a one-line refusal. A mistyped
     path must not become a fresh empty DB with no holds (it is never created here).
 
@@ -36,7 +42,8 @@ def check_state(state: Path, config_dir: Path | None = None, *, read_only: bool 
     config dir (discover, proposals list/reject) skip it.
 
     ``read_only`` (`notify status`, 0063 r8) stops after the probe and the pairing check: the
-    Store open would migrate and switch the DB to WAL."""
+    Store open would migrate and switch the DB to WAL. ``busy_timeout`` is the writable Store
+    open's lock wait (the board passes 2 s, 0069 r5)."""
     if not state.is_file():
         return f"state DB {state} not found (wrong --state? a new one: `autohotfix init`)"
     try:
@@ -60,7 +67,7 @@ def check_state(state: Path, config_dir: Path | None = None, *, read_only: bool 
     if read_only:
         return ""
     try:
-        store = Store(state)
+        store = Store(state, busy_timeout=busy_timeout)
         try:
             boot = any(r.kind in _KINDS for r in store.ledger())
         finally:

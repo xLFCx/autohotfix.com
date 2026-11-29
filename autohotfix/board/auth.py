@@ -204,11 +204,18 @@ class Sessions:
 
     def say(self, token: str | None, text: str) -> None:
         """Leave one message for the next page of a live session; never creates a session."""
+        self._put(token, text, replace=True)
+
+    def say_if_empty(self, token: str | None, text: str) -> None:
+        """say(), unless a message is already waiting: a put-back never hides a newer one."""
+        self._put(token, text, replace=False)
+
+    def _put(self, token: str | None, text: str, *, replace: bool) -> None:
         if not isinstance(token, str):
             return
         with self._lock:
             s = self._live(token)
-            if s is not None:
+            if s is not None and (replace or s.message is None):
                 s.message = text
 
     def take(self, token: str | None) -> str | None:

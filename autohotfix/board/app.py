@@ -37,7 +37,7 @@ from autohotfix.state.store import Store
 SESSION_COOKIE = "ahf_session"
 LOGIN_COOKIE = "ahf_login"
 COOKIE_FLAGS = "HttpOnly; Secure; SameSite=Strict; Path=/"
-MAX_BODY = 4096
+MAX_BODY, BOARD_BUSY_TIMEOUT = 4096, 2.0  # bytes; the board's lock wait, s (0069 r5)
 CSP = (
     "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
     "frame-ancestors 'none'; base-uri 'none'"
@@ -93,7 +93,7 @@ class BoardCtx:
     secrets_dir: Path
     clock: Callable[[], datetime]
     sessions: Sessions
-    open_store: Callable[[Path], Store] = Store  # the writable store of POST /act (0069)
+    open_store: Callable[[Path], Store] = lambda p: Store(p, busy_timeout=BOARD_BUSY_TIMEOUT)
 
 
 def _match(path: str) -> dict[str, str] | None:
@@ -175,7 +175,7 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
                 ctx, store, cfg, {**params, "csrf": session.csrf, "message": msg}
             )
     except BaseException:  # the page did not show it: kept for the next page
-        _ = msg and ctx.sessions.say(session.token, msg)
+        _ = msg and ctx.sessions.say_if_empty(session.token, msg)
         raise
     finally:
         store.close()

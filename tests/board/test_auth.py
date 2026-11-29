@@ -325,3 +325,18 @@ def test_write_password_returns_false_when_dir_sync_fails(tmp_path, monkeypatch)
     monkeypatch.setattr(os, "fsync", flaky)
     assert auth.write_password(sdir, PW) is False
     assert auth.check_password(PW, (sdir / auth.PASSWORD_FILE).read_text().strip())
+
+
+def test_put_back_never_overwrites_newer_message(sessions):
+    """decisions 0069 r4 r5 and 0021: a page that failed puts its message back with
+    say_if_empty(); a newer message (an action that finished meanwhile) is never overwritten,
+    and with no message waiting the put-back is kept. Unknown or None tokens create nothing."""
+    tok = sessions.login(True)
+    sessions.say(tok, "done: newer")
+    sessions.say_if_empty(tok, "refused: older")
+    assert sessions.take(tok) == "done: newer"
+    sessions.say_if_empty(tok, "refused: older")
+    assert sessions.take(tok) == "refused: older"
+    sessions.say_if_empty("nope", "x")
+    sessions.say_if_empty(None, "x")
+    assert sessions.get("nope") is None

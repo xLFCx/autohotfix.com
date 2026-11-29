@@ -353,6 +353,10 @@ class Store:
             raise
         return row_id
 
+    def ledger_last_id(self) -> int:
+        """The newest ledger row id, 0 when empty: growth without decoding the ledger."""
+        return self._conn.execute("SELECT coalesce(max(id), 0) FROM ledger").fetchone()[0]
+
     def ledger(self, host_id: str | None = None, since: datetime | None = None) -> list[LedgerRow]:
         sql = "SELECT id, at, kind, host_id, payload FROM ledger WHERE 1=1"
         args: list[Any] = []

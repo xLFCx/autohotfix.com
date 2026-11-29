@@ -4,11 +4,16 @@
 
 The app has already checked the Host, the Origin, the session and the CSRF token (0067 r5).
 Here: the action's fields are checked before any read (a bad one is 400 and names the field,
-never its value), then the writable state check (0059), the live config, one store and ONE
+never its value), then the live config, the writable state check (0059), one store and ONE
 `actions.*` call with via="board". Every outcome but 400 is a 303 to the form's `back` page
 with a one-shot message, so a reload is a GET and never repeats the write (post, redirect,
 get). Anything that cannot be read is "cannot tell" and writes nothing (0021). The log line
 names the action and the outcome only: never who, why, host or tag (0044, 0069 r6).
+
+Order (0069 r5): the read-only config load, then the host check (an unknown host is 400 before
+any writable open), then the writable state check. Every writable open waits at most
+BOARD_BUSY_TIMEOUT for the lock. A write that happened never reads as "cannot tell": a failed
+close after the action returned keeps its outcome and says the database did not close cleanly.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ from autohotfix import actions
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.board import _redact, html
 from autohotfix.board._reasons import _reason, _state_reason
-from autohotfix.board.app import READ_ERRORS, CannotTell, _redirect, _Resp
+from autohotfix.board.app import BOARD_BUSY_TIMEOUT, READ_ERRORS, CannotTell, _redirect, _Resp
 from autohotfix.config.write import load_live
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.state.check import check_state
@@ -46,6 +51,8 @@ _FIELD_OK: dict[str, Callable[[str], bool]] = {
 }
 _BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?)?\Z")
 _UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError)
+_SHAPE = (ValueError, TypeError, KeyError, AttributeError)
+_UNCLEAN = " (the state database did not close cleanly)"
 # Board writers run one at a time (serve.py threads): every action reads its controls and then
 # appends, so two parallel clicks would both pass the check. Held from the store open to its
 # close. The CLI-versus-board race is unchanged (0069 review I1).
@@ -130,24 +137,30 @@ def _why(e: BaseException) -> str:
         return "the state database is busy; try again"
     if isinstance(e, READ_ERRORS):
         return _reason(e)
-    return f"{type(e).__name__}: a stored row has an unexpected shape"
+    if isinstance(e, _SHAPE):
+        return f"{type(e).__name__}: a stored row has an unexpected shape"
+    return f"{type(e).__name__}: an unexpected error"
 
 
-def _rows(store) -> int:
-    return len(store.ledger())
+def _closed(store) -> bool:
+    """Close the store; False when the close itself failed (the caller says so, 0021)."""
+    try:
+        store.close()
+    except Exception:  # noqa: BLE001 - reported as a suffix, never as "cannot tell"
+        return False
+    return True
 
 
 def _act(ctx, name: str, f: dict[str, str], who, now: datetime) -> tuple[str, str, object]:
     """(outcome, message, cfg or None). One store, one action call, the store always closed."""
-    cfg = None
-    if bad := check_state(ctx.state, ctx.config_dir):
-        return "cannot tell", f"cannot tell: {_state_reason(bad)}", cfg
     try:
-        _, cfg = load_live(ctx.config_dir)
+        _, cfg = load_live(ctx.config_dir)  # read-only: first
     except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
         return "cannot tell", f"cannot tell: {_why(e)}", None
     if "host" in f and all(h.id != f["host"] for h in cfg.hosts):
         raise _Bad("host")  # a host not in the config is a malformed request (0069 r4)
+    if bad := check_state(ctx.state, ctx.config_dir, busy_timeout=BOARD_BUSY_TIMEOUT):
+        return "cannot tell", f"cannot tell: {_state_reason(bad)}", cfg
     with _LOCK:
         try:
             store = ctx.open_store(ctx.state)
@@ -155,15 +168,17 @@ def _act(ctx, name: str, f: dict[str, str], who, now: datetime) -> tuple[str, st
             return "cannot tell", f"cannot tell: {_why(e)}", cfg
         before = None
         try:
-            before = _rows(store)
-            r = _call(name, f, store, cfg, now, who)
-        except Exception as e:  # noqa: BLE001 - any failure: the type only, and did it write?
-            return "cannot tell", f"cannot tell: {_why(e)}{_after(store, before)}", cfg
+            try:  # a pre-count failure: no action, cannot tell, no suffix (before stays None)
+                before = store.ledger_last_id()
+                r = _call(name, f, store, cfg, now, who)
+            except Exception as e:  # noqa: BLE001 - any failure: the type only, and did it write?
+                return "cannot tell", f"cannot tell: {_why(e)}{_after(store, before)}", cfg
         finally:
-            store.close()
+            clean = _closed(store)
+    tail = "" if clean else _UNCLEAN  # the action returned: its outcome stands (0021)
     if r.code == 0 and isinstance(r.out, dict):
-        return "done", _done(name, f, r.out), cfg
-    return "refused", f"refused: {r.out}", cfg
+        return "done", _done(name, f, r.out) + tail, cfg
+    return "refused", f"refused: {r.out}{tail}", cfg
 
 
 def _after(store, before: int | None) -> str:
@@ -172,7 +187,7 @@ def _after(store, before: int | None) -> str:
     if before is None:
         return ""
     try:
-        grew = _rows(store) != before
+        grew = store.ledger_last_id() != before
     except Exception:  # noqa: BLE001 - cannot re-read: say so
         grew = True
     if not grew:

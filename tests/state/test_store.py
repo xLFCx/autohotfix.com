@@ -386,3 +386,12 @@ def test_refused_add_changes_nothing(store):
     with pytest.raises(ValueError):
         store.add_proposal("s", "web2", "hosts[web1].reboot", "allowed", {})
     assert [p.id for p in store.open_proposals()] == [a]
+
+
+def test_ledger_last_id(store):
+    """0069 r5, 0021: the board measures ledger growth by the last row id, never by decoding
+    the whole ledger. An empty store is 0; after two appends it is the second row's id."""
+    assert store.ledger_last_id() == 0
+    store.ledger_append("a", None, {})
+    j = store.ledger_append("b", "h1", {"x": 1})
+    assert store.ledger_last_id() == j

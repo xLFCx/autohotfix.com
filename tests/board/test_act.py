@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import functools
 import re
 import sqlite3
 import threading
@@ -14,6 +13,7 @@ import pytest
 
 from autohotfix import cli
 from autohotfix.board import _act
+from autohotfix.board import app as board_app
 from autohotfix.state import check as state_check
 from autohotfix.state import controls
 from autohotfix.state import needs_human as nh
@@ -162,7 +162,7 @@ def test_action_while_db_locked_cannot_tell(board, monkeypatch, when):
     the op clicks. The answer is "cannot tell" and no row, within the store's busy timeout
     (set to zero here, so the test never waits)."""
     env, c = board
-    fast = functools.partial(Store, busy_timeout=0)
+    fast = lambda p, **_: Store(p, busy_timeout=0)  # overrides the 2 s board wait
     blocker = sqlite3.connect(env.state, isolation_level=None)
     n = _count(env)
     if when == "before_the_request":
@@ -423,3 +423,172 @@ def test_failure_after_the_append_says_maybe_recorded(board, monkeypatch, capsys
     assert "payload" not in msg
     assert capsys.readouterr().err.splitlines() == ["board: action kill_set cannot tell"]
     assert _count(env, "kill_switch_set") == n + 1
+
+
+_UNCLEAN = " (the state database did not close cleanly)"
+
+
+def _close_raises(p):
+    """A writable store whose close() closes and then raises OSError (a failed close)."""
+    s = Store(p, busy_timeout=0)
+    real = s.close
+
+    def close():
+        real()
+        raise OSError(5, "Input/output error")
+
+    s.close = close
+    return s
+
+
+def test_close_failure_after_write_keeps_done(board, capsys):
+    """0069 r5 (amended 2026-11-29), 0021: the close fails AFTER the action returned. The
+    write happened, so it is never "cannot tell": 303, exactly one row, "done: ..." with the
+    close suffix, and the log line says done."""
+    env, c = board
+    c.ctx.open_store = _close_raises
+    n = _count(env, "kill_switch_set")
+    capsys.readouterr()
+    r = _post(c, "kill_set")
+    assert r["status"] == 303
+    msg = c.ctx.sessions.take(c.cookies["ahf_session"])
+    assert msg == "done: kill switch set" + _UNCLEAN
+    assert _count(env, "kill_switch_set") == n + 1
+    assert capsys.readouterr().err.splitlines() == ["board: action kill_set done"]
+
+
+def test_close_failure_after_refusal_keeps_refused(board, capsys):
+    """0069 r5 (amended 2026-11-29), 0021: a refusal whose close fails stays "refused" with
+    the close suffix, writes nothing, and logs refused."""
+    env, c = board
+    c.ctx.open_store = _close_raises
+    n = _count(env)
+    capsys.readouterr()
+    r = _post(c, "kill_clear")
+    assert r["status"] == 303
+    msg = c.ctx.sessions.take(c.cookies["ahf_session"])
+    assert msg == "refused: kill switch is already clear" + _UNCLEAN
+    assert _count(env) == n
+    assert capsys.readouterr().err.splitlines() == ["board: action kill_clear refused"]
+
+
+def test_close_failure_after_action_raised_keeps_cannot_tell(board, monkeypatch):
+    """0069 r5, 0021: the action raised before any write and then the close fails: today's
+    cannot-tell message, no close suffix, no row."""
+    env, c = board
+    c.ctx.open_store = _close_raises
+    monkeypatch.setattr(controls, "kill_switch", lambda s: (_ for _ in ()).throw(KeyError("k")))
+    n = _count(env)
+    _post(c, "kill_set")
+    msg = c.ctx.sessions.take(c.cookies["ahf_session"])
+    assert msg == "cannot tell: KeyError: a stored row has an unexpected shape"
+    assert _count(env) == n
+
+
+def test_unknown_host_400_before_writable_open(board, monkeypatch):
+    """0069 r4 r5, 0021: the read-only config load runs first, then the host check: a host
+    not in the config is a 400 before the writable state check opens anything."""
+    _, c = board
+    calls: list = []
+    real = _act.check_state
+    monkeypatch.setattr(_act, "check_state", lambda *a, **k: calls.append(1) or real(*a, **k))
+    opened: list = []
+    c.ctx.open_store = lambda p: opened.append(p) or Store(p, busy_timeout=0)
+    r = _post(c, "pause_set", host="web9", for_="1h")
+    assert r["status"] == 400 and "bad request: host" in r["body"]
+    assert calls == [] and opened == []
+    assert _msg(c, _post(c, "kill_set")) == "done: kill switch set"
+    assert calls == [1] and len(opened) == 1  # the probe really is wired in
+
+
+def test_board_busy_timeout_is_two_seconds(board, monkeypatch):
+    """0069 r5, 0021: every board writable open waits at most BOARD_BUSY_TIMEOUT (2 s) for
+    the lock: the default open_store and check_state's own Store open both get it."""
+    _, c = board
+    assert _act.BOARD_BUSY_TIMEOUT == 2.0
+    seen: list = []
+
+    def recording(p, **k):
+        seen.append(k.get("busy_timeout"))
+        return Store(p, busy_timeout=0)
+
+    monkeypatch.setattr(state_check, "Store", recording)
+    monkeypatch.setattr(board_app, "Store", recording)
+    c.ctx.open_store = board_app.BoardCtx.open_store  # the dataclass default, not Store
+    assert c.ctx.open_store is not Store
+    assert _msg(c, _post(c, "kill_set")) == "done: kill switch set"
+    assert seen == [2.0, 2.0]  # check_state's open, then the action's open
+
+
+def test_growth_measured_by_last_id(board, monkeypatch):
+    """0069 r5, 0021: _act measures ledger growth with ledger_last_id(), never by decoding
+    the whole ledger with store.ledger() (the action itself is stubbed out here)."""
+    _, c = board
+    used: list = []
+
+    def opener(p):
+        s = Store(p, busy_timeout=0)
+        s.ledger = lambda *a, **k: used.append("ledger") or []
+        last = s.ledger_last_id
+        s.ledger_last_id = lambda: used.append("last_id") or last()
+        return s
+
+    c.ctx.open_store = opener
+    monkeypatch.setattr(_act, "_call", lambda *a: _act.actions.Result(0, {}))
+    assert _msg(c, _post(c, "kill_set")) == "done: kill switch set"
+    assert used == ["last_id"]
+    used.clear()
+    monkeypatch.setattr(_act, "_call", lambda *a: (_ for _ in ()).throw(KeyError("k")))
+    _post(c, "kill_set")
+    assert used == ["last_id", "last_id"]  # before, and the _after re-read
+
+
+def test_unexpected_error_reason_is_not_shape(board, monkeypatch):
+    """0069 r5, 0021, 0068 r7: an exception outside the shape errors is "<Type>: an
+    unexpected error"; ValueError, TypeError, KeyError and AttributeError keep "a stored
+    row has an unexpected shape". Type only, never the text."""
+    _, c = board
+    for exc, want in [
+        (RuntimeError("qqzv"), "RuntimeError: an unexpected error"),
+        (KeyError("qqzv"), "KeyError: a stored row has an unexpected shape"),
+    ]:
+        monkeypatch.setattr(controls, "kill_switch", lambda s, e=exc: (_ for _ in ()).throw(e))
+        _post(c, "kill_set")
+        assert c.ctx.sessions.take(c.cookies["ahf_session"]) == f"cannot tell: {want}"
+    for exc in (ValueError(), TypeError(), AttributeError()):
+        assert _act._why(exc).endswith(": a stored row has an unexpected shape")
+    assert _act._why(LookupError("x")) == "LookupError: an unexpected error"
+
+
+def test_page_put_back_never_overwrites_newer_message(board, monkeypatch):
+    """0069 r4 r5, 0021: a page that fails puts its one-shot message back, but never over a
+    newer message (an action that finished while the page was rendering)."""
+    _, c = board
+    tok = c.cookies["ahf_session"]
+    c.ctx.sessions.say(tok, "done: older")
+
+    def page(ctx, store, cfg, params):
+        ctx.sessions.say(tok, "done: newer")
+        raise board_app.CannotTell("x")
+
+    monkeypatch.setitem(board_app.ROUTES, "/", page)
+    assert c.call("GET", "/")["status"] == 503
+    assert c.ctx.sessions.take(tok) == "done: newer"
+
+
+def test_pre_count_failure_runs_no_action(board):
+    """0069 r5, 0021: the pre-action ledger_last_id() read fails: no action runs, the answer
+    is "cannot tell" with no may-have-been-recorded suffix, and no row is written."""
+    env, c = board
+
+    def opener(p):
+        s = Store(p, busy_timeout=0)
+        s.ledger_last_id = lambda: (_ for _ in ()).throw(sqlite3.DatabaseError("qqzv"))
+        return s
+
+    c.ctx.open_store = opener
+    n = _count(env)
+    _post(c, "kill_set")
+    msg = c.ctx.sessions.take(c.cookies["ahf_session"])
+    assert msg == "cannot tell: DatabaseError: cannot read the state database"
+    assert _count(env) == n
