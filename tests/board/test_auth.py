@@ -266,7 +266,7 @@ def test_take_leaves_idle_time_alone(sessions, clock):
     sessions.say(tok, "hello")
     clock.adv(minutes=29)
     assert sessions.take(tok) == "hello"
-    clock.adv(minutes=2)  # 31 minutes since the last get(): take() did not move it
+    clock.adv(minutes=2)  # 31 minutes since the login (`last`): take() did not move it
     assert sessions.get(tok) is None
 
 

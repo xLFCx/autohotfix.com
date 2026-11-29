@@ -563,18 +563,27 @@ def test_css_styles_the_did_not_run_class(client):
     assert ".did-not-run" in client.call("GET", "/static/board.css")["body"]
 
 
-def test_login_behaviour_unchanged_after_move(client):
+def test_login_behaviour_unchanged_after_move(client, monkeypatch, capsys):
     """decisions 0067 r2 r3 and 0069 r4: the login code lives in board._login; the login page
-    answers 200, a wrong password is refused with no session cookie and a logged failure, and
-    the right one is a 303 that opens a session. `_login` reads app.check_password at call
-    time, so a patch of the app's name reaches it."""
+    answers 200, a wrong password is refused with no session cookie and a `board: login failed
+    (n in window)` line on stderr, and the right one is a 303 that opens a session.
+    `_login` reads app.check_password at call time: a patch of the app's name is called and
+    decides the login."""
     from autohotfix.board import _login
 
     assert board_app._HASH_SLOTS is _login._HASH_SLOTS
     assert client.call("GET", "/login")["status"] == 200
+    capsys.readouterr()
     bad = client.call("POST", "/login", {"csrf": client.cookies["ahf_login"], "password": "no"})
     assert bad["status"] != 303 and "ahf_session" not in client.cookies
+    assert "board: login failed (1 in window)\n" in capsys.readouterr().err
     assert client.login()["status"] == 303 and "ahf_session" in client.cookies
+    calls = []
+    monkeypatch.setattr(board_app, "check_password", lambda pw, st: calls.append(pw) or True)
+    client.cookies.pop("ahf_session")
+    client.call("GET", "/login")
+    page = client.call("POST", "/login", {"csrf": client.cookies["ahf_login"], "password": "x"})
+    assert page["status"] == 303 and calls == ["x"] and "ahf_session" in client.cookies
 
 
 def test_message_kept_when_the_page_cannot_tell(authed, monkeypatch):
