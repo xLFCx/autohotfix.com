@@ -148,15 +148,20 @@ def _proposed(proposals) -> tuple[dict[str, str], set[str]]:
 
 
 def _addresses(cfg, proposals=()) -> dict[str, str]:
-    out, ids = _proposed(proposals)
+    """Config addresses always win: a proposal id filters only the proposals' own addresses,
+    so an open `hypervisors[<web1's addr>]` never un-redacts web1 (fix round 1 I2)."""
+    out: dict[str, str] = {}
     for h in cfg.hosts:
         out[h.addr] = f"<address of {h.id}>"
     hyps = tuple(getattr(cfg, "hypervisors", ()))
     for c in hyps:
         _connection(out, c.id, c.addr, c.url)
-    ids |= {str(x.id) for x in (*cfg.hosts, *hyps)}
-    low = {i.lower() for i in ids}
-    return {k: v for k, v in out.items() if k and k.lower() not in low}
+    ids = {str(x.id).lower() for x in (*cfg.hosts, *hyps)}
+    mine = {k: v for k, v in out.items() if k and k.lower() not in ids}
+    proposed, pids = _proposed(proposals)
+    skip = ids | {i.lower() for i in pids}
+    theirs = {k: v for k, v in proposed.items() if k and k.lower() not in skip}
+    return theirs | mine
 
 
 def _trees(cfg) -> tuple[str, ...]:

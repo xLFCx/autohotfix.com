@@ -5,6 +5,9 @@
 from __future__ import annotations
 
 import html as std_html
+import json
+
+import pytest
 
 from autohotfix import approve
 from autohotfix._cli_proposals import _short
@@ -127,3 +130,45 @@ def test_render_helper_redacts(tmp_path):
     status, body = render(env, page_home.render)
     assert status == 200
     assert "192.0.2.10" not in body and "&lt;address of web1&gt;" in body
+
+
+def _straddling(url: str) -> dict:
+    """A proxmox connection whose sorted JSON puts `url` across the 200-character cut."""
+    for k in range(200):
+        value = {**LAB2, "url": url, "token_id": "autohotfix@pve!" + "n" * k}
+        text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+        if text.index(url) == 180:
+            assert len(text) > 200
+            return value
+    raise AssertionError("no padding puts the url across the cut")
+
+
+@pytest.mark.parametrize("url", ["https://pve9.example:8006", "https://192.0.2.45:8006"])
+def test_cut_never_shows_part_of_an_address(tmp_path, url):
+    """decision 0070 r1 r2 (0068 r7), fix round 1 I1: the value is address-redacted as a whole
+    BEFORE the 200-character cut, so a url straddling the cut shows no part of itself."""
+    env = _one(tmp_path)
+    _add(env, "person", None, "hypervisors[lab2]", _straddling(url), {"base_version": 1})
+    page = app_client(env, tmp_path).call("GET", "/proposals")
+    assert page["status"] == 200
+    host = url.removeprefix("https://")
+    for n in range(4, len(host) + 1):
+        assert host[:n] not in page["body"], host[:n]
+    for n in range(len("https://") + 1, len(url) + 1):
+        assert url[:n] not in page["body"], url[:n]
+
+
+def test_proposal_id_never_unredacts_a_config_address(tmp_path):
+    """decision 0070 r2 (0068 r7), fix round 1 I2: an open `hypervisors[192.0.2.10]` proposal
+    (an id shaped like web1's address) never switches off the redaction of web1's 192.0.2.10:
+    config addresses always win, on /, /hosts/web1 and /proposals."""
+    env = _one(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "did_not_run", "ssh: connect to host 192.0.2.10")])
+    conn = {**LAB2, "id": "192.0.2.10"}
+    _add(env, "person", None, "hypervisors[192.0.2.10]", conn, {"base_version": 1})
+    c = app_client(env, tmp_path)
+    for path in ("/", "/hosts/web1", "/proposals"):
+        page = c.call("GET", path)
+        assert page["status"] == 200, path
+        assert "192.0.2.10" not in page["body"], path
+        assert "&lt;address of web1&gt;" in page["body"], path

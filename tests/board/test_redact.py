@@ -274,3 +274,12 @@ def test_build_takes_proposal_addresses():
     )
     assert r.free("web1 192.0.2.60") == "web1 192.0.2.60"
     assert build(_cfg(("web1", "192.0.2.10")), _ctx())("192.0.2.20") == "192.0.2.20"
+
+
+def test_proposal_id_never_filters_a_config_address():
+    """decision 0070 r2, fix round 1 I2: a proposal id equal to web1's address filters only
+    proposal-derived addresses; the config's 192.0.2.10 stays redacted."""
+    P = SimpleNamespace
+    props = [P(path="hypervisors[192.0.2.10]", value={"id": "192.0.2.10", "addr": "192.0.2.30"})]
+    r = build(_cfg(("web1", "192.0.2.10")), _ctx(), props)
+    assert r.free("192.0.2.10 192.0.2.30") == "<address of web1> <address of 192.0.2.10>"

@@ -73,10 +73,19 @@ def _fail(msg: str, code: int = 2) -> int:
     return code
 
 
+def _line(value) -> str:
+    """The value as one line of JSON, uncut."""
+    return safe(json.dumps(value, sort_keys=True, ensure_ascii=False))
+
+
+def _cut(text: str) -> str:
+    """`text` cut at VALUE_MAX characters with "…" (the board redacts before it cuts, 0070)."""
+    return text if len(text) <= VALUE_MAX else text[: VALUE_MAX - 1] + "\u2026"
+
+
 def _short(value) -> str:
     """The value as one line of JSON, cut at VALUE_MAX characters (Minor 12)."""
-    text = safe(json.dumps(value, sort_keys=True, ensure_ascii=False))
-    return text if len(text) <= VALUE_MAX else text[: VALUE_MAX - 1] + "\u2026"
+    return _cut(_line(value))
 
 
 def _list(store: Store, a: argparse.Namespace) -> int:

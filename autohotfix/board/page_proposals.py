@@ -12,7 +12,7 @@ is free text to the redactor, so an address in it never reaches the page (0068 r
 from __future__ import annotations
 
 from autohotfix import _person
-from autohotfix._cli_proposals import _short
+from autohotfix._cli_proposals import _cut, _line
 from autohotfix.approve import _REDO, BASED
 from autohotfix.board import html
 from autohotfix.board._guard import read
@@ -35,10 +35,14 @@ def _masked(value: object) -> object:
 
 
 def _value(value: object) -> str:
+    """Secrets masked, then the WHOLE line address-redacted, then cut (fix round 1 I1): a cut
+    first could leave part of an address that the redactor no longer matches."""
     try:
-        return _short(_masked(value))
+        text = _line(_masked(value))
     except RecursionError:
         return "<the value nests too deep to show>"
+    redact = html._REDACT.get()
+    return _cut(redact.free(text) if redact is not None else text)
 
 
 def _base(p) -> object:
