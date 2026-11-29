@@ -3,7 +3,7 @@
 """The proposals page (decision 0070 r1, r2): every open config proposal, oldest first.
 
 Each row shows the id, source, host, path, the value as one line of JSON cut at 200 characters
-with "…" (the `proposals list` form, `_cli_proposals._short`), the config version it was made
+with "…" (the `proposals list` form, `_proposal_text`), the config version it was made
 against or `-`, and its state: `ready`, or `stale: <what to do>` (`approve`'s own text, 0054
 r7). A value key named like a secret (0044) shows as "<secret>" at any depth, and the value
 is free text to the redactor, so an address in it never reaches the page (0068 r7, 0070 r2).
@@ -12,10 +12,9 @@ is free text to the redactor, so an address in it never reaches the page (0068 r
 from __future__ import annotations
 
 from autohotfix import _person
-from autohotfix._cli_proposals import _cut, _line
-from autohotfix.approve import _REDO, BASED
+from autohotfix._proposal_text import cut, line
+from autohotfix.approve import stale_text
 from autohotfix.board import html
-from autohotfix.board._guard import read
 from autohotfix.board.html import esc
 
 HEAD = ["id", "source", "host", "path", "value", "made against", "state"]
@@ -42,11 +41,11 @@ def _value(value: object) -> str:
     """Secrets masked, then the WHOLE line address-redacted, then cut (fix round 1 I1): a cut
     first could leave part of an address that the redactor no longer matches."""
     try:
-        text = _line(_masked(value))
+        text = line(_masked(value))
     except RecursionError:
         return "<the value nests too deep to show>"
-    redact = html._REDACT.get()
-    return _cut(redact.free(text) if redact is not None else text)
+    redact = html.current_redactor()
+    return cut(redact.free(text) if redact is not None else text)
 
 
 def _base(p) -> object:
@@ -55,10 +54,8 @@ def _base(p) -> object:
 
 
 def _state(p, live_n: int) -> str:
-    """`approve`'s own stale check and text (0054 r7, 0060 r4): never a copy of either."""
-    if p.source in BASED and _base(p) != live_n:
-        return f"stale: {_REDO.get(p.source, 're-run inventory')}"
-    return "ready"
+    """`approve.stale_text` is the one stale rule (0054 r7, 0060 r4)."""
+    return "ready" if (todo := stale_text(p, live_n)) is None else f"stale: {todo}"
 
 
 def table(props: list, live_n: int) -> str:
@@ -102,7 +99,7 @@ def form(props: list, live_n: int, csrf: str, back: str) -> str:
 
 
 def render(ctx, store, cfg, params) -> tuple[int, str]:
-    props = read(store.open_proposals)
+    props = params["proposals"]  # read once per request by the app
     body = f"<p>The live config is config version {esc(cfg.version)}.</p>" + table(
         props, cfg.version
     )

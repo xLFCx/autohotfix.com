@@ -43,7 +43,8 @@ def render(env, fn, params=None):
     try:
         ctx = BoardCtx(env.cfg, env.state, env.tmp, lambda: NOW, None)  # type: ignore[arg-type]
         cfg = load_live(env.cfg)[1]
-        with html.redacting(_redact.build(cfg, ctx, store.open_proposals())):
-            return fn(ctx, store, cfg, {"csrf": "tok", **(params or {})})
+        props = store.open_proposals()  # read once, as app._read_and_route does
+        with html.redacting(_redact.build(cfg, ctx, props)):
+            return fn(ctx, store, cfg, {"csrf": "tok", "proposals": props, **(params or {})})
     finally:
         store.close()

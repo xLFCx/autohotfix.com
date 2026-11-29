@@ -172,3 +172,58 @@ def test_proposal_id_never_unredacts_a_config_address(tmp_path):
         assert page["status"] == 200, path
         assert "192.0.2.10" not in page["body"], path
         assert "&lt;address of web1&gt;" in page["body"], path
+
+
+@pytest.mark.parametrize("base", [1, 1.0, True, "1", None], ids=repr)
+def test_page_state_matches_approve_for_odd_bases(tmp_path, base):
+    """Plan 16 task 4: the page's state is approve's own rule (`stale_text`), so base 1.0 against
+    live 1 is `ready` exactly as `approve._check_base` treats it."""
+    env = _one(tmp_path)
+    evidence = {} if base is None else {"base_version": base}
+    pid = _add(env, "inventory", "web1", "hosts[web1].os", "debian-13", evidence)
+    s = env.store()
+    props = s.open_proposals()
+    s.close()
+    try:
+        approve._check_base(props, 1)
+        ready = True
+    except approve.StaleProposal:
+        ready = False
+    _, body = render(env, page_proposals.render)
+    row = body[body.index(f"<td>{pid}</td>") :]
+    assert ("<td>ready</td>" in row) is ready
+    assert ("stale: re-run inventory" in row) is (not ready)
+
+
+def test_board_imports_no_private_cli_names():
+    """Plan 16 task 4: the board reaches no private CLI or approve name."""
+    from pathlib import Path
+
+    from autohotfix import board
+
+    for f in Path(board.__file__).parent.glob("*.py"):
+        src = f.read_text()
+        assert "_cli_proposals" not in src, f.name
+        assert "approve._REDO" not in src and "_REDO" not in src, f.name
+        if f.name != "html.py":
+            assert "html._REDACT" not in src and "_REDACT" not in src, f.name
+
+
+@pytest.mark.parametrize("path", ["/", "/proposals", "/hosts/web1"])
+def test_page_reads_open_proposals_once(tmp_path, monkeypatch, path):
+    """Plan 16 task 4: one GET reads the open proposals exactly once."""
+    from autohotfix.state.store import Store
+
+    env = _one(tmp_path)
+    _add(env, "inventory", "web1", "hosts[web1].os", "debian-13", {"base_version": 1})
+    c = app_client(env, tmp_path)
+    calls = []
+    real = Store.open_proposals
+
+    def counted(self, *a, **k):
+        calls.append(a)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Store, "open_proposals", counted)
+    assert c.call("GET", path)["status"] == 200
+    assert len(calls) == 1

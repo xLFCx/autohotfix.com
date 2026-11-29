@@ -166,7 +166,7 @@ def _load(cfg, store, now) -> dict:
 def render(ctx, store, cfg, params) -> tuple[int, str]:
     data = read(lambda: _load(cfg, store, ctx.clock()))
     known = {h.id for h in cfg.hosts}  # a host out of the config would only get a 400
-    props = read(store.open_proposals)  # the count only (0070 r1)
+    props = params["proposals"]  # the count only (0070 r1)
     body = (
         _last_run(data["last_run"])
         + "<h2>Needs you</h2>"

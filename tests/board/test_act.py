@@ -1069,3 +1069,15 @@ def test_suffix_order_unclean_close_then_no_props(tmp_path, monkeypatch):
     monkeypatch.setattr(_act, "_closed", lambda store: store.close() or False)
     msg = _msg_raw(c, _post(c, "kill_set"))
     assert msg == f"done: kill switch set{_act._UNCLEAN}{_act._NO_PROPS}"
+
+
+def test_no_action_field_starts_with_p():
+    """Plan 16 task 4: no field any action reads starts with `p`, so `_act_proposals.ids` (which
+    treats every `p...` key as a proposal id) can never mistake one for an id. The set is
+    derived from the code: every ACTIONS field, every checked field and the common ones."""
+    from autohotfix.board import _act
+
+    fields = {f for names in _act.ACTIONS.values() for f in names}
+    fields |= set(_act._FIELD_OK) | {"by", "reason", "csrf", "back"}
+    assert {"host", "tag", "for", "base_version", "by", "reason", "csrf", "back"} <= fields
+    assert not [f for f in fields if f.startswith("p")]

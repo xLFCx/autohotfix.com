@@ -106,7 +106,7 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     got, ledger = read(lambda: _load_list(cfg, store, ctx.clock()))
     this = next(h for h in got if h["id"] == host)
     body += _controls(host, this, host in ledger, params["csrf"], f"/hosts/{host}")
-    props = read(lambda: store.open_proposals(host))
+    props = [p for p in params["proposals"] if p.host_id == host]
     body += f"<h2>Open proposals</h2>{page_proposals.table(props, cfg.version)}"  # 0070 r1
     back = f"/hosts/{host}"
     body += page_proposals.form(props, cfg.version, params["csrf"], back)  # 0070 r3

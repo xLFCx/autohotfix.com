@@ -40,6 +40,11 @@ def redacting(fn: Redactors | Callable[[str], str]) -> Iterator[None]:
         _REDACT.reset(token)
 
 
+def current_redactor() -> Redactors | None:
+    """The redactors of the request being rendered, or None outside one."""
+    return _REDACT.get()
+
+
 class Free:
     """A free-text value (a why, a reason, a message) handed to `table` or `esc`: it is
     escaped exactly once, by `free`. It has no `str()`, so it cannot be put into HTML

@@ -163,9 +163,13 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
     _, cfg = load_live(ctx.config_dir)
     store, msg = open_read_only(ctx.state), ctx.sessions.take(session.token)  # 0069 r4 one-shot
     try:
-        with html.redacting(_redact.build(cfg, ctx, read(store.open_proposals))):  # 0070 r2
+        props = read(store.open_proposals)  # once per request (0070 r2)
+        with html.redacting(_redact.build(cfg, ctx, props)):
             status, body = ROUTES[pattern](
-                ctx, store, cfg, {**params, "csrf": session.csrf, "message": msg}
+                ctx,
+                store,
+                cfg,
+                {**params, "csrf": session.csrf, "message": msg, "proposals": props},
             )
     except BaseException:  # the page did not show it: kept for the next page
         _ = msg and ctx.sessions.say_if_empty(session.token, msg)

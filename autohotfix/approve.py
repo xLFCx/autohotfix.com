@@ -48,7 +48,7 @@ class VersionConflict(Exception):
 # sources whose proposals record `evidence.base_version` and are refused when stale
 # (decisions 0054 r7, 0056, 0060 r4)
 BASED = frozenset({"inventory", "observe", "person"})
-_REDO = {"inventory": "re-run inventory", "observe": "re-run observe propose",
+REDO = {"inventory": "re-run inventory", "observe": "re-run observe propose",
          "person": "add it again with proposals add"}  # fmt: skip
 
 
@@ -60,7 +60,7 @@ class StaleProposal(Exception):
         self.pid, self.base, self.current = pid, base, current
         super().__init__(
             f"proposal {pid} was made against config version {base}, config is at "
-            f"{current}: {_REDO.get(source, 're-run inventory')}"
+            f"{current}: {REDO.get(source, 're-run inventory')}"
         )
 
 
@@ -72,13 +72,22 @@ class PersonRefused(Exception):
         super().__init__(f"proposal {pid} is refused: {why}")
 
 
+def stale_text(p, current: int) -> str | None:
+    """What to do about `p` when it is a BASED proposal not made against `current`, else None.
+    The one stale rule: `_check_base` and the board's proposals page both use it."""
+    if p.source not in BASED:
+        return None
+    base = p.evidence.get("base_version") if isinstance(p.evidence, dict) else None
+    if base != current or isinstance(base, bool):
+        return REDO.get(p.source, "re-run inventory")
+    return None
+
+
 def _check_base(props: list, current: int) -> None:
     """Every proposal from a BASED source must have been made against the current version."""
     for p in props:
-        if p.source not in BASED:
-            continue
-        base = p.evidence.get("base_version") if isinstance(p.evidence, dict) else None
-        if base != current or isinstance(base, bool):
+        if stale_text(p, current) is not None:
+            base = p.evidence.get("base_version") if isinstance(p.evidence, dict) else None
             raise StaleProposal(p.id, base, current, p.source)
 
 
