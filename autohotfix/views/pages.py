@@ -77,7 +77,8 @@ def _applied_row(r) -> dict:
 
 
 def home(cfg: Config, store: Store, now: datetime) -> dict:
-    """The Home page (decision 0068 rule 2): rows by status (needs you, did not run, automatic), applied, held, alerts.
+    """The Home page (decision 0068 rule 2): rows by status (needs you, did not run,
+    automatic), applied, held, alerts.
     `alerts` is `open_alerts` (the open set the notifier sends from; covered keys unused)."""
     data = explain_data(cfg, store, now)
     rows = data["rows"]

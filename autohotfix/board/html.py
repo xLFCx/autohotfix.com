@@ -99,7 +99,7 @@ def action_form(
 ) -> str:
     """One `POST /act/<name>` form (decision 0069 r1): hidden fixed fields, csrf and back,
     required by/reason inputs (never prefilled), and for a pause a length `<select>`.
-    Every attribute value and the label go through `esc`; no script is involved."""
+    Every attribute value goes through `attr` and the label through `esc`; no script is involved."""
     hidden = "".join(
         f'<input type="hidden" name="{attr(k)}" value="{attr(v)}">'
         for k, v in {**fields, "csrf": csrf, "back": back}.items()

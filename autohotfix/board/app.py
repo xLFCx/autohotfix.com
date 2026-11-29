@@ -218,7 +218,7 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
             return importlib.import_module("autohotfix.board._act").handle(
                 ctx, session, path[5:], form, ctx.clock()
             )
-        return _Resp(405, html.page("Method not allowed", "<p>The board is read-only.</p>", None))
+        return _Resp(405, html.page("Method not allowed", "<p>No such action.</p>", None))
     params = _match(path) if method == "GET" else None
     if params is None:
         return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))

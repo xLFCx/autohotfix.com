@@ -6,8 +6,8 @@
 (see `board/serve.py`).
 
 `board passwd` sets the board admin password. The password is read from the terminal twice, or
-once from stdin with `--stdin`; there is no option that takes it on argv. Exit 0 written, 2
-refused (the message never holds the password).
+read from stdin until end of input with `--stdin`; there is no option that takes it on argv.
+Exit 0 written, 2 refused (the message never holds the password).
 """
 
 from __future__ import annotations

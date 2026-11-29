@@ -30,7 +30,10 @@ def breaker_resume() -> str:
 
 
 def pause_set(host: str) -> str:
-    return f"autohotfix pause set --state <state> --config-dir <config-dir> --host {host} --for <length> {WHO}"
+    return (
+        f"autohotfix pause set --state <state> --config-dir <config-dir> --host {host} "
+        f"--for <length> {WHO}"
+    )
 
 
 def pause_release(host: str) -> str:

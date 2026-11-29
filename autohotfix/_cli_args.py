@@ -70,6 +70,11 @@ def one_line(value: str) -> str:
     return text
 
 
+def who_arg(value: str) -> str:
+    """one_line, except empty/blank passes so `_hold_cmd` keeps its own refusal text."""
+    return one_line(value) if value.strip() else value
+
+
 def add_key_args(p: argparse.ArgumentParser) -> None:
     """`--key F` (one key for every host) or `--keys-dir K` (`K/host-<id>.key`, the keys the
     import made; decision 0053 r5): exactly one, resolved by `target.keys.key_for`."""
