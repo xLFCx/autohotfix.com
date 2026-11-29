@@ -4,8 +4,7 @@
 
 EXPERIMENTAL: built from the public vim25 WSDL shapes and tested against hand-written responses
 only. Every envelope is built with ElementTree (0043): no value is ever formatted into XML text. The
-session cookie lives in this object only; the password is used for Login and then dropped.
-"""
+session cookie lives in this object only; the password is used for Login and then dropped."""
 
 import re
 import xml.etree.ElementTree as ET

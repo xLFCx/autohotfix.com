@@ -21,9 +21,9 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from autohotfix._ids import HOST_ID_RE
+from autohotfix._ids import HOST_ID_RE  # check_password (30): read by board._login at call time
 from autohotfix._secret import SecretProblem
-from autohotfix.board import _redact, html  # check_password: read by board._login at call time
+from autohotfix.board import _redact, html
 from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login  # noqa: F401
 from autohotfix.board._origin import _host_ok, _origin_ok
 from autohotfix.board._reasons import _reason, _state_reason

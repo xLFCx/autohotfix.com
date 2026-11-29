@@ -310,11 +310,11 @@ def _tree(node: Any, path: str) -> Tree:
         )
     return Tree(
         tpath,
-        kind,
+        kind,  # type: ignore[arg-type]
         owner,
         units,
         manifest,
-        _bool(n, "enabled", path, True),  # type: ignore[arg-type]
+        _bool(n, "enabled", path, True),
     )
 
 
