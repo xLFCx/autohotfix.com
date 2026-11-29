@@ -19,6 +19,7 @@ the board can run seven control actions with the CLI's own rules. Each one recor
    - `breaker_resume`.
 
    Nothing else is a board action.
+   - (amended 2026-11-29 (plan 15): three more actions, `proposals_approve`, `proposals_reject` and `sign_off`, are defined in 0070.)
 2. **One implementation.** Each action is one function in `autohotfix/actions.py`, called by both the CLI and the board. Both give the same refusals, the same row kind and the same payload. The board adds `"via": "board"`.
 3. **Who and why.** `by` and `reason` are required form fields under the 0011 rules: one non-empty printable line of at most 200 characters. A missing or bad value is HTTP 400, names the field without echoing its value, and writes nothing.
 4. **The request.**
@@ -33,6 +34,7 @@ the board can run seven control actions with the CLI's own rules. Each one recor
 
    The message passes through the page text rules (0068 r7).
    - (amended 2026-11-29 (plan 14): "cannot tell" means nothing was written, unless the message adds "the action may have been recorded; reload the page to see": a failure after the write (the ledger grew, or could not be re-read) is never reported as nothing written (0021).)
+   - (amended 2026-11-29 (plan 15): when the state database fails to close after the action, "done" and "refused" stay as they are and the message adds " (the state database did not close cleanly)".)
 6. **Log.** Each action logs one line, `board: action <name> <done|refused|cannot tell|bad request>`. There is no who, why, address or token in it.
 
 ## Tests
