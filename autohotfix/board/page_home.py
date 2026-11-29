@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The Home page (decision 0068 r2): needs you, did not run, automatic, applied, held, open alerts."""
+"""The Home page (decision 0068 r2): needs you, did not run, automatic, applied, held, open
+alerts."""
 
 from __future__ import annotations
 
@@ -79,11 +80,12 @@ def _held(held: dict, csrf: str, known: set[str]) -> str:
         return html.action_form(name, fields or {}, label, csrf, "/")
 
     if (k := held["kill_switch"]) is not None:
-        out.append(_held_row("kill switch", "", k["since"], f"{k['by']}: {k['reason']}", "",
-                   _cell(_commands.kill_clear(), form("kill_clear", "Clear kill switch"))))  # fmt: skip
+        who = f"{k['by']}: {k['reason']}"
+        close = _cell(_commands.kill_clear(), form("kill_clear", "Clear kill switch"))
+        out.append(_held_row("kill switch", "", k["since"], who, "", close))
     if (b := held["breaker"]) is not None:
-        out.append(_held_row("breaker", "", b["since"], b["reason"], "",
-                   _cell(_commands.breaker_resume(), form("breaker_resume", "Resume breaker"))))  # fmt: skip
+        close = _cell(_commands.breaker_resume(), form("breaker_resume", "Resume breaker"))
+        out.append(_held_row("breaker", "", b["since"], b["reason"], "", close))
     for h in held["holds"]:
         f = form("hold_release", "Release hold", {"host": h["host"]})
         f = f if h["host"] in known else ""

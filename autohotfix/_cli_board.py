@@ -4,8 +4,9 @@
 
 `board serve` runs the read-only board on a loopback address (see `board/serve.py`).
 
-`board passwd` sets the board admin password. The password is read from the terminal twice, or once from stdin with `--stdin`; there is no
-option that takes it on argv. Exit 0 written, 2 refused (the message never holds the password).
+`board passwd` sets the board admin password. The password is read from the terminal twice, or
+once from stdin with `--stdin`; there is no option that takes it on argv. Exit 0 written, 2
+refused (the message never holds the password).
 """
 
 from __future__ import annotations
@@ -42,7 +43,11 @@ def add_parsers(sub, parser_class) -> None:
     bsub = b.add_subparsers(dest="board", required=True, parser_class=quiet)
     p = bsub.add_parser("passwd", help="set the board admin password")
     p.add_argument("--secrets-dir", required=True, type=Path)
-    p.add_argument("--stdin", action="store_true", help="read one line from stdin, not a terminal")
+    p.add_argument(
+        "--stdin",
+        action="store_true",
+        help="read the password from stdin until end of input, not a terminal",
+    )
     sv = bsub.add_parser("serve", help="serve the board on loopback (read-only)")
     sv.add_argument("--config-dir", required=True, type=Path)
     sv.add_argument("--state", required=True, type=Path)

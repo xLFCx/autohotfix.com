@@ -89,8 +89,9 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
    with `pre_risky: "snapshot"`, but only when every disk of that guest can take a snapshot.
    When none can, nothing is proposed for it and a note says why: add the block yourself
    with `proposals add` (below), with a backup storage or `pre_risky: "none"`. Connections are
-   not proposed either: add the `hypervisors[<id>]` entry with `proposals add`. Anything it could not read
-   is a note, never a guess. `--key F` (one key for every host) works in place of `--keys-dir`.
+   not proposed either: add the `hypervisors[<id>]` entry with `proposals add`. Anything it could
+   not read is a note, never a guess. `--key F` (one key for every host) works in place of
+   `--keys-dir`.
 4. **Proposals** are approved or rejected by a person:
 
    ```sh
@@ -221,7 +222,9 @@ autohotfix observe propose --state S --config-dir C [--host h_1a2b3c4d]
 - **`propose`** turns a finished period into a window proposal per host (decision 0057), for a
   person to approve like any config proposal. The host's hourly rows since the period start go
   into 24 hour-of-day buckets by local time (the host's `windows.tz`); a bucket with under 12
-  samples, no good sample of a section or no counted request is never trusted, and a refusal names each such bucket with its reason (`04 no good conns sample`). Each covered bucket is scored 0-5 (requests, established
+  samples, no good sample of a section or no counted request is never trusted, and a refusal names
+  each such bucket with its reason (`04 no good conns sample`). Each covered bucket is scored 0-5
+  (requests, established
   connections, load per core, sessions and job seconds, each against the busiest bucket). The
   quietest block of 5 consecutive covered buckets (wrapping midnight; ties go to the earliest
   start) gives the deploy window, its middle 4 hours with a 30-minute margin each end, and the
@@ -334,8 +337,10 @@ a person and no reboot pending this run.
 **Revert** is only ever run by a person, never by `run`:
 
 ```sh
-autohotfix revert show  --state S --config-dir C --host web1 --snapshot autohotfix-20261124-0300-1a2b3c4d
-autohotfix revert apply --state S --config-dir C --host web1 --snapshot autohotfix-20261124-0300-1a2b3c4d \
+autohotfix revert show  --state S --config-dir C --host web1 \
+  --snapshot autohotfix-20261124-0300-1a2b3c4d
+autohotfix revert apply --state S --config-dir C --host web1 \
+  --snapshot autohotfix-20261124-0300-1a2b3c4d \
   --confirm autohotfix-20261124-0300-1a2b3c4d --by alice --reason "kernel broke the app" \
   --secrets-dir D --known-hosts F --key K
 ```
@@ -481,10 +486,12 @@ a new one and gets the open alerts again, a removed one gets nothing more):
 ```json
 "global": {
   "notify": [
-    {"name": "ops-ntfy", "kind": "ntfy", "url": "https://ntfy.example/", "topic": "alerts", "auth": true},
+    {"name": "ops-ntfy", "kind": "ntfy", "url": "https://ntfy.example/", "topic": "alerts",
+     "auth": true},
     {"name": "ops-hook", "kind": "webhook", "url": "https://hooks.example/in"},
-    {"name": "ops-mail", "kind": "email", "smtp_host": "mail.example", "port": 587, "tls": "starttls",
-     "user": "autohotfix", "from": "autohotfix@mail.example", "to": ["ops@mail.example"]}
+    {"name": "ops-mail", "kind": "email", "smtp_host": "mail.example", "port": 587,
+     "tls": "starttls", "user": "autohotfix", "from": "autohotfix@mail.example",
+     "to": ["ops@mail.example"]}
   ]
 }
 ```
@@ -525,9 +532,11 @@ another running does not wait and is did-not-run.
 Stdout is one JSON object:
 
 ```json
-{"deferred": [], "failed": [{"channel": "ops-hook", "event": "alert", "key": "kill_switch", "why": "http 503"}],
+{"deferred": [],
+ "failed": [{"channel": "ops-hook", "event": "alert", "key": "kill_switch", "why": "http 503"}],
  "outcome": "failed", "reason": "1 of 2 sends failed",
- "sent": [{"channel": "ops-ntfy", "event": "alert", "key": "kill_switch", "title": "autohotfix: kill switch set"}]}
+ "sent": [{"channel": "ops-ntfy", "event": "alert", "key": "kill_switch",
+           "title": "autohotfix: kill switch set"}]}
 ```
 
 Exit 0 when every due send was accepted (or nothing was due, or no channel is configured:
@@ -608,10 +617,11 @@ it is refused before anything runs.
 
 ## Board
 
-A read-only web board shows what autohotfix knows: Home (what needs you, what is held, what
+A loopback-only web board shows what autohotfix knows: Home (what needs you, what is held, what
 will apply by itself), Hosts and one host, Runs and one run, and About (version, source link and
 the outbound destinations by host name). It shows no secret, no host address and no channel
-topic (decisions 0067, 0068). A why the engine recorded that quotes an address (an ssh error) or
+topic (decisions 0067, 0068), and it can run seven control actions (below). A why the engine
+recorded that quotes an address (an ssh error) or
 a directory (a missing key) is redacted when the page is built: a host or hypervisor address
 becomes `<address of web1>`, and the config, secrets and state locations and the keys
 directory become `<config-dir>`, `<secrets-dir>`, `<state-dir>`, `<state>` and `<keys-dir>`.
@@ -645,11 +655,13 @@ and the status, and nothing else.
   `127.0.0.1` end.
 - Any reverse proxy must send `Host: 127.0.0.1` (nginx: `proxy_set_header Host 127.0.0.1;`).
   The board answers every other Host name with 421, which stops a DNS-rebinding page.
-- A POST (login, logout) is accepted only when its `Origin` equals the request's own origin, and
+- A POST (login, logout, an action) is accepted only when its `Origin` equals the request's own
+  origin, and
   the board sees `http://127.0.0.1`. A browser at `https://board.example.test` sends that name as
   its Origin, so the proxy must rewrite exactly that one origin, or every login gets 403:
 
 ```
+# in the http context, outside any server block
 map $http_origin $board_origin {
     "https://board.example.test" "http://127.0.0.1";
     default                      $http_origin;
@@ -657,6 +669,8 @@ map $http_origin $board_origin {
 server {
     listen 443 ssl;
     server_name board.example.test;
+    ssl_certificate     /etc/autohotfix/tls/fullchain.pem;
+    ssl_certificate_key /etc/autohotfix/tls/privkey.pem;
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host 127.0.0.1;
@@ -665,17 +679,50 @@ server {
 }
 ```
 
-  Any other Origin still passes through unchanged and is refused.
+  The `map` goes in the `http` context (for example in `conf.d/`), not inside `server`. The
+  key is the Origin exactly as the browser sends it: when the site is not on port 443 it
+  includes the port (`"https://board.example.test:8443"`), or the rewrite never matches and
+  every POST gets 403. Any other Origin still passes through unchanged and is refused.
 
 **Which user.** Run `board serve` as the owner of the state database, with write access to the
 state directory. SQLite makes `state.db-wal` and `state.db-shm` there on the first read, even
-though the board opens the database read-only; without that access every page answers 503. The
-database file itself is never written, and nothing else is written to disk.
+though the board opens the database read-only; without that access every page answers 503. A
+page never writes the database file; only an action does (one ledger row), and nothing else is
+written to disk.
 
-**Read-only.** The board never changes anything: every page is a read, it opens the state
-database read-only, and a POST other than login and logout is refused. Every change is made
-through the CLI commands the board shows next to each row (for example the `needs-human ack`
-line under a needs-human result).
+**Actions.** Each page shows, next to the CLI command, a form for the same change (decision
+0069). There are seven, and nothing else is a board action:
+
+| Action | Where | Fields |
+|---|---|---|
+| `pause_set` | Hosts | host, length: 1 h, 4 h, 24 h or 7 d |
+| `pause_release` | Hosts, Home (Held) | host |
+| `hold_release` | Hosts, Home (Held) | host |
+| `needs_human_ack` | Home | host, change tag |
+| `kill_set` | Home | none |
+| `kill_clear` | Home (Held) | none |
+| `breaker_resume` | Home (Held) | none |
+
+- **Who and why are required.** Every form has `by` and `reason`: one non-empty printable line
+  of at most 200 characters each. A form without them is refused (HTTP 400, naming the field,
+  never echoing it) and writes nothing. They are recorded in the ledger row and shown in the
+  Held table; they are never written to a log line.
+- **Same rules as the CLI.** An action is the CLI's own function: it refuses what the CLI
+  refuses (an unknown host, shortening a pause, a kill switch already set) and writes the same
+  row. The answer is a redirect back to the page you were on with a one-shot message:
+  `done: ...`, `refused: ...`, or `cannot tell: ...` when the state or a control could not be
+  read, in which case nothing was written.
+- **A reload does not repeat an action.** The POST answers 303, so the browser reloads a page
+  with a GET; the message is shown once. A repeated submit is judged again by the CLI's rules.
+- **`via` on rows.** A ledger row written by the board carries `"via": "board"` beside the
+  CLI's own payload fields; a CLI row has no `via`. `autohotfix pause list` shows the pause
+  itself, and the ledger tells you which way it was set.
+- **Still CLI-only:** `approve` and proposals, waivers (`--allow-new`, `--allow-major`,
+  `--waive-age`), `rollback` and `revert`, lane runs, config edits, and the board password.
+  The board never starts a run or changes a config.
+
+Every other request is a read: the board opens the state database read-only for pages, and
+opens it for writing only inside an action.
 
 ## License
 
