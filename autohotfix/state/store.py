@@ -92,15 +92,15 @@ class Claim:
 
 
 class Store:
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, busy_timeout: float = 5.0) -> None:
         path = Path(path)
         # Create with 0600 before sqlite touches it, so it is never world-readable.
         os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         os.chmod(path, 0o600)
         self._path = path
-        self._conn = sqlite3.connect(path, isolation_level=None, timeout=5.0)
+        self._conn = sqlite3.connect(path, isolation_level=None, timeout=busy_timeout)
         try:
-            self._conn.execute("PRAGMA busy_timeout = 5000")
+            self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
             self._enable_wal()
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._migrate()

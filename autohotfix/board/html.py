@@ -14,31 +14,62 @@ from contextvars import ContextVar
 
 from autohotfix import SOURCE_URL
 from autohotfix._text import safe
+from autohotfix.actions import PAUSE_FOR
+from autohotfix.board._redact import Redactors
 
 NAV = (("/", "Home"), ("/hosts", "Hosts"), ("/runs", "Runs"), ("/about", "About"))
 
 
-_REDACT: ContextVar[Callable[[str], str] | None] = ContextVar("board_redact", default=None)
+_REDACT: ContextVar[Redactors | None] = ContextVar("board_redact", default=None)
 
 
 @contextmanager
-def redacting(fn: Callable[[str], str]) -> Iterator[None]:
-    """For the duration of one request, `esc` passes every value through `fn` first."""
-    token = _REDACT.set(fn)
+def redacting(fn: Redactors | Callable[[str], str]) -> Iterator[None]:
+    """For the duration of one request, `esc` passes every value through `fn.default` and
+    `free` through `fn.free` first (a plain function serves as both)."""
+    token = _REDACT.set(fn if isinstance(fn, Redactors) else Redactors(fn, fn))
     try:
         yield
     finally:
         _REDACT.reset(token)
 
 
+class Free:
+    """A free-text value (a why, a reason, a message) handed to `table` or `esc`: it is
+    escaped exactly once, by `free`. It has no `str()`, so it cannot be put into HTML
+    without that escaping (an f-string or a join of it raises)."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: object) -> None:
+        self.value = value
+
+    def __str__(self) -> str:
+        raise TypeError("a Free value is rendered with html.esc or html.free only")
+
+
+def _render(text: str, pick: Callable[[Redactors], Callable[[str], str]]) -> str:
+    if (r := _REDACT.get()) is not None:
+        text = pick(r)(text)
+    return _html.escape(safe(text), quote=True)
+
+
 def esc(value: object) -> str:
     """The request's redaction (no address or appliance path, 0068 r7), then invisible and
     direction-changing characters made visible, then HTML-escaped. Every page value goes
-    through here, so the redaction cannot be forgotten by a page."""
-    text = str(value)
-    if (redact := _REDACT.get()) is not None:
-        text = redact(text)
-    return _html.escape(safe(text), quote=True)
+    through here, so the redaction cannot be forgotten by a page. A `Free` value gets the
+    free-text redaction instead (see `free`)."""
+    if isinstance(value, Free):
+        return free(value.value)
+    return _render(str(value), lambda r: r.default)
+
+
+def free(value: object) -> str:
+    """A why, reason or message: the full redaction, single-label addresses included
+    (0068 r7, N1), then the same escaping as `esc`."""
+    if isinstance(value, Free):
+        value = value.value
+    return _render(str(value), lambda r: r.free)
 
 
 def table(headers: list[str], rows: list[list[object]]) -> str:
@@ -47,8 +78,48 @@ def table(headers: list[str], rows: list[list[object]]) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-def page(title: str, body: str, csrf: str | None) -> str:
-    """The layout. ``body`` is trusted HTML the caller built with esc(); ``csrf`` shows logout."""
+_PAUSE_TEXT = {"1h": "1 hour", "4h": "4 hours", "24h": "24 hours", "7d": "7 days"}
+_PAUSE_LABELS = tuple((k, _PAUSE_TEXT.get(k, k)) for k in PAUSE_FOR)
+
+
+def attr(value: object) -> str:
+    """A machine field's attribute value: HTML-escaped only, never redacted. These are
+    regex-validated ids, tags, action names and tokens; redaction would rewrite a host id
+    that equals its address and the form would post the wrong value (0068 r7)."""
+    return _html.escape(str(value), quote=True)
+
+
+def action_form(
+    name: str,
+    fields: dict[str, str],
+    label: str,
+    csrf: str,
+    back: str,
+    pause_choice: bool = False,
+) -> str:
+    """One `POST /act/<name>` form (decision 0069 r1): hidden fixed fields, csrf and back,
+    required by/reason inputs (never prefilled), and for a pause a length `<select>`.
+    Every attribute value goes through `attr` and the label through `esc`; no script is involved."""
+    hidden = "".join(
+        f'<input type="hidden" name="{attr(k)}" value="{attr(v)}">'
+        for k, v in {**fields, "csrf": csrf, "back": back}.items()
+    )
+    length = ""
+    if pause_choice:
+        opts = "".join(f'<option value="{k}">{t}</option>' for k, t in _PAUSE_LABELS)
+        length = f'<label>for <select name="for">{opts}</select></label> '
+    box = 'type="text" required maxlength="200" autocomplete="off"'
+    return (
+        f'<form class="act" method="post" action="/act/{attr(name)}">{hidden}{length}'
+        f'<label>by <input name="by" {box}></label> '
+        f'<label>why <input name="reason" {box}></label> '
+        f'<button type="submit">{esc(label)}</button></form>'
+    )
+
+
+def page(title: str, body: str, csrf: str | None, message: str | None = None) -> str:
+    """The layout. ``body`` is trusted HTML the caller built with esc(); ``csrf`` shows logout;
+    ``message`` is the session's one-shot action result (0069 r4), escaped, at the top."""
     nav = "".join(f'<a href="{href}">{esc(label)}</a>' for href, label in NAV)
     if csrf is not None:
         nav += (
@@ -56,12 +127,13 @@ def page(title: str, body: str, csrf: str | None) -> str:
             f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
             '<button type="submit">Log out</button></form>'
         )
+    note = f'<p class="message" role="status">{free(message)}</p>' if message else ""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
         f"<title>{esc(title)} - autohotfix</title>"
         '<link rel="stylesheet" href="/static/board.css"></head><body>'
-        f"<header><nav>{nav}</nav></header><main><h1>{esc(title)}</h1>{body}</main>"
+        f"<header><nav>{nav}</nav></header><main>{note}<h1>{esc(title)}</h1>{body}</main>"
         f'<footer><a href="{esc(SOURCE_URL)}">Source</a></footer></body></html>'
     )
 

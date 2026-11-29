@@ -87,3 +87,14 @@ def test_open_start_and_host_hold_report_the_hold_reason(store):
     (h,) = open_holds(store).values()
     assert h.reason == "rb t2"
     assert h.since == rows[0].at
+
+
+def test_hold_without_reason_reads_reason_missing(store):
+    """decision 0068 r7 (plan 13): a hold row with no reason says so; it never claims a
+    rollback failed (0021: the board and the engine's held why must not invent a cause)."""
+    store.ledger_append("host_hold", "web1", {"tag": "t1"})
+    store.ledger_append("host_hold", "web2", {"reason": "", "tag": "t2"})
+    assert {h.host: h.reason for h in open_holds(store).values()} == {
+        "web1": "reason missing",
+        "web2": "reason missing",
+    }

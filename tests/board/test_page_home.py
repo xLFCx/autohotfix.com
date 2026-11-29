@@ -225,3 +225,34 @@ def test_home_unknown_row_status_is_503_not_missing(tmp_path):
     env = make(tmp_path)
     _summary(env, [_row("web1", "examplelib", "needs-you", "why-x")])
     _cannot_tell(env, tmp_path, "/")
+
+
+def test_home_did_not_run_lists_every_host(tmp_path):
+    """decision 0068 r2 amended, 0021: web1 and web2 both did not run; both are listed with why."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "did_not_run", "why-web1-unreachable"),
+                   _row("web2", "examplelib", "did_not_run", "why-web2-locked")])  # fmt: skip
+    body = _home(env)
+    sect = body[body.index("Did not run</h2>") : body.index("Automatic</h2>")]
+    for s in ("web1", "web2", "why-web1-unreachable", "why-web2-locked"):
+        assert s in sect
+
+
+def test_lock_busy_listed(tmp_path):
+    """decision 0068 r2 amended: a lock_busy row sits in Did not run, not in Automatic."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "lock_busy", "why-lock-busy")])
+    body = _home(env)
+    assert (
+        body.index("Did not run</h2>") < body.index("why-lock-busy") < body.index("Automatic</h2>")
+    )
+
+
+def test_did_not_run_section_between_needs_you_and_automatic(tmp_path):
+    """decision 0068 r2 amended: the order is Needs you, Did not run, Automatic; an empty
+    section still shows, with none (0021: empty never reads as missing)."""
+    env = make(tmp_path)
+    body = _home(env)
+    a, b, c = (body.index(f"{h}</h2>") for h in ("Needs you", "Did not run", "Automatic"))
+    assert a < b < c
+    assert "<p>none</p>" in body[b:c]

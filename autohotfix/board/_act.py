@@ -1,0 +1,200 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""`POST /act/<name>`: the seven control actions with the CLI's own rules (decision 0069).
+
+The app has already checked the Host, the Origin, the session and the CSRF token (0067 r5).
+Here: the action's fields are checked before any read (a bad one is 400 and names the field,
+never its value), then the writable state check (0059), the live config, one store and ONE
+`actions.*` call with via="board". Every outcome but 400 is a 303 to the form's `back` page
+with a one-shot message, so a reload is a GET and never repeats the write (post, redirect,
+get). Anything that cannot be read is "cannot tell" and writes nothing (0021). The log line
+names the action and the outcome only: never who, why, host or tag (0044, 0069 r6).
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import sys
+import threading
+from collections.abc import Callable
+from datetime import datetime
+
+from autohotfix import actions
+from autohotfix._ids import HOST_ID_RE
+from autohotfix.board import _redact, html
+from autohotfix.board._reasons import _reason, _state_reason
+from autohotfix.board.app import READ_ERRORS, CannotTell, _redirect, _Resp
+from autohotfix.config.write import load_live
+from autohotfix.lanes._common import TAG_RE
+from autohotfix.state.check import check_state
+from autohotfix.state.controls import ControlUnreadable
+
+ACTIONS: dict[str, tuple[str, ...]] = {
+    "pause_set": ("host", "for"),
+    "pause_release": ("host",),
+    "hold_release": ("host",),
+    "needs_human_ack": ("host", "tag"),
+    "kill_set": (),
+    "kill_clear": (),
+    "breaker_resume": (),
+}
+_FIELD_OK: dict[str, Callable[[str], bool]] = {
+    "host": lambda v: HOST_ID_RE.fullmatch(v) is not None,
+    "tag": lambda v: TAG_RE.fullmatch(v) is not None,
+    "for": lambda v: v in actions.PAUSE_FOR,
+}
+_BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?)?\Z")
+_UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError)
+# Board writers run one at a time (serve.py threads): every action reads its controls and then
+# appends, so two parallel clicks would both pass the check. Held from the store open to its
+# close. The CLI-versus-board race is unchanged (0069 review I1).
+_LOCK = threading.Lock()
+
+
+class _Bad(Exception):
+    """A malformed request: HTTP 400 naming the field (a fixed name, never a value)."""
+
+
+def _back(form: dict[str, str]) -> str:
+    """The form's own board page (`/`, `/hosts`, `/hosts/<id>`), else `/` (0069 r4)."""
+    raw = form.get("back")
+    m = _BACK.match(raw) if isinstance(raw, str) else None
+    if m is None or (m["id"] is not None and HOST_ID_RE.fullmatch(m["id"]) is None):
+        return "/"
+    return raw
+
+
+def _fields(name: str, form: dict[str, str]) -> tuple[dict[str, str], actions.Who]:
+    """The action's fields and who/why, checked with no read at all; else _Bad(<field>)."""
+    if name not in ACTIONS:
+        raise _Bad("action")
+    out: dict[str, str] = {}
+    for f in ACTIONS[name]:
+        v = form.get(f)
+        if not isinstance(v, str) or not _FIELD_OK[f](v):
+            raise _Bad(f)
+        out[f] = v
+    by, reason = (v.strip() if isinstance(v := form.get(k), str) else v for k in ("by", "reason"))
+    if (bad := actions.check_who(by, reason)) is not None:
+        raise _Bad(bad)
+    try:
+        return out, actions.Who(by, reason)  # type: ignore[arg-type]
+    except ValueError as e:  # Who re-checks itself: the field name only
+        raise _Bad(e.args[0] if e.args and e.args[0] in ("by", "reason") else "by") from None
+
+
+def _call(name: str, f: dict[str, str], store, cfg, now: datetime, who) -> actions.Result:
+    via = "board"
+    if name in ("kill_set", "kill_clear"):
+        return actions.kill(store, "set" if name == "kill_set" else "clear", who, via)
+    if name == "pause_set":
+        return actions.pause_set(store, cfg, f["host"], actions.PAUSE_FOR[f["for"]], now, who, via)
+    if name == "pause_release":
+        return actions.pause_release(store, cfg, f["host"], now, who, via)
+    if name == "hold_release":
+        return actions.hold_release(store, f["host"], who, via)
+    if name == "needs_human_ack":
+        return actions.needs_human_ack(store, f["host"], f["tag"], who, via)
+    return actions.breaker_resume(store, cfg, now, who, via)
+
+
+def _done(name: str, f: dict[str, str], out: dict) -> str:
+    """A short summary of what changed, built from the action's own result."""
+    host = f.get("host", "")
+    text = {
+        "kill_set": "kill switch set",
+        "kill_clear": "kill switch cleared",
+        "pause_set": f"paused {host} until {out.get('until')}",
+        "pause_release": f"released the pause of {host}",
+        "hold_release": f"released the hold of {host}",
+        "needs_human_ack": f"acked {f.get('tag')} on {host}",
+        "breaker_resume": "breaker resumed",
+    }[name]
+    if still := out.get("config_pause_still_holds_until"):
+        text += f"; the config pause still holds until {still}"
+    if note := out.get("note"):
+        text += f"; {note}"
+    return f"done: {text}"
+
+
+def _why(e: BaseException) -> str:
+    """A value-free cannot-tell reason: the exception's type, never its text (0068 r7)."""
+    if isinstance(e, CannotTell):
+        return str(e)
+    if isinstance(e, ControlUnreadable):
+        return f"ControlUnreadable: ledger row {e.row_id}"
+    if isinstance(e, sqlite3.OperationalError) and any(
+        w in str(e).lower() for w in ("locked", "busy")
+    ):
+        return "the state database is busy; try again"
+    if isinstance(e, READ_ERRORS):
+        return _reason(e)
+    return f"{type(e).__name__}: a stored row has an unexpected shape"
+
+
+def _rows(store) -> int:
+    return len(store.ledger())
+
+
+def _act(ctx, name: str, f: dict[str, str], who, now: datetime) -> tuple[str, str, object]:
+    """(outcome, message, cfg or None). One store, one action call, the store always closed."""
+    cfg = None
+    if bad := check_state(ctx.state, ctx.config_dir):
+        return "cannot tell", f"cannot tell: {_state_reason(bad)}", cfg
+    try:
+        _, cfg = load_live(ctx.config_dir)
+    except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
+        return "cannot tell", f"cannot tell: {_why(e)}", None
+    if "host" in f and all(h.id != f["host"] for h in cfg.hosts):
+        raise _Bad("host")  # a host not in the config is a malformed request (0069 r4)
+    with _LOCK:
+        try:
+            store = ctx.open_store(ctx.state)
+        except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
+            return "cannot tell", f"cannot tell: {_why(e)}", cfg
+        before = None
+        try:
+            before = _rows(store)
+            r = _call(name, f, store, cfg, now, who)
+        except Exception as e:  # noqa: BLE001 - any failure: the type only, and did it write?
+            return "cannot tell", f"cannot tell: {_why(e)}{_after(store, before)}", cfg
+        finally:
+            store.close()
+    if r.code == 0 and isinstance(r.out, dict):
+        return "done", _done(name, f, r.out), cfg
+    return "refused", f"refused: {r.out}", cfg
+
+
+def _after(store, before: int | None) -> str:
+    """'' when the ledger provably did not grow (nothing written), else a warning: a failure
+    after the write must never read as 'nothing was written' (0021)."""
+    if before is None:
+        return ""
+    try:
+        grew = _rows(store) != before
+    except Exception:  # noqa: BLE001 - cannot re-read: say so
+        grew = True
+    if not grew:
+        return ""
+    return " (the action may have been recorded; reload the page to see)"
+
+
+def _log(name: str, outcome: str) -> None:
+    shown = name if name in ACTIONS else "unknown"
+    sys.stderr.write(f"board: action {shown} {outcome}\n")
+
+
+def handle(ctx, session, name: str, form: dict[str, str], now: datetime) -> _Resp:
+    """One `POST /act/<name>` after the app's Origin, session and CSRF checks."""
+    try:
+        f, who = _fields(name, form)
+        outcome, msg, cfg = _act(ctx, name, f, who, now)
+    except _Bad as e:
+        _log(name, "bad request")
+        body = f"<p>bad request: {html.esc(e.args[0])}</p>"
+        return _Resp(400, html.page("Bad request", body, session.csrf))
+    redact = _redact.build(cfg, ctx) if cfg is not None else _redact.paths_only(ctx)
+    ctx.sessions.say(session.token, redact.free(msg))  # free text (0068 r7)
+    _log(name, outcome)
+    return _redirect(_back(form))

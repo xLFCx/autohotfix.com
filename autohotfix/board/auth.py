@@ -92,14 +92,23 @@ def read_password(secrets_dir: Path) -> str | None:
     return read_secret_file(path)
 
 
-def write_password(secrets_dir: Path, pw: str) -> None:
-    """Atomically write the hash 0600 (temp name, fsync, rename). PasswordTooShort under MIN_LEN."""
+def write_password(secrets_dir: Path, pw: str) -> bool:
+    """Atomically write the hash 0600 (temp name, fsync, rename). PasswordTooShort under MIN_LEN.
+
+    Returns True when the directory entry was also fsynced. False means the password IS written
+    and live but the directory sync failed (0021: written, not "failed"); the caller warns.
+    """
     if len(pw) < MIN_LEN:
         raise PasswordTooShort(f"password must be at least {MIN_LEN} characters (decision 0067)")
     d = Path(secrets_dir)
     tmp = d / f".{PASSWORD_FILE}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
+        try:
+            os.fchmod(fd, 0o600)  # whatever the umask (0067 r1, 0044)
+        except BaseException:
+            os.close(fd)
+            raise
         with os.fdopen(fd, "w", encoding="ascii") as f:
             f.write(hash_password(pw) + "\n")
             f.flush()
@@ -111,6 +120,15 @@ def write_password(secrets_dir: Path, pw: str) -> None:
         except OSError:
             pass
         raise
+    try:  # after the rename the password is live: a failure here is a warning, not a refusal
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        return False
+    return True
 
 
 @dataclass
@@ -119,6 +137,7 @@ class Session:
     csrf: str = field(repr=False)
     created: datetime
     last: datetime
+    message: str | None = field(default=None, repr=False)
 
 
 class Sessions:
@@ -171,6 +190,37 @@ class Sessions:
                 return None
             s.last = now
             return s
+
+    def _live(self, token: str) -> Session | None:
+        """The unexpired session (idle time NOT refreshed), caller holds the lock."""
+        s = self._sessions.get(token)
+        if s is None:
+            return None
+        now = self._clock()
+        if now - s.created >= ABSOLUTE or now - s.last >= IDLE:
+            del self._sessions[token]
+            return None
+        return s
+
+    def say(self, token: str | None, text: str) -> None:
+        """Leave one message for the next page of a live session; never creates a session."""
+        if not isinstance(token, str):
+            return
+        with self._lock:
+            s = self._live(token)
+            if s is not None:
+                s.message = text
+
+    def take(self, token: str | None) -> str | None:
+        """The session's pending message, cleared by the read; None for an unknown session."""
+        if not isinstance(token, str):
+            return None
+        with self._lock:
+            s = self._live(token)
+            if s is None:
+                return None
+            text, s.message = s.message, None
+            return text
 
     def logout(self, token: str | None) -> None:
         with self._lock:

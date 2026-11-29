@@ -17,9 +17,24 @@ def hold_release(host: str) -> str:
     return f"autohotfix hold release --state <state> --host {host} {WHO}"
 
 
+def kill_set() -> str:
+    return f"autohotfix kill set --state <state> {WHO}"
+
+
 def kill_clear() -> str:
     return f"autohotfix kill clear --state <state> {WHO}"
 
 
 def breaker_resume() -> str:
     return f"autohotfix breaker resume --state <state> --config-dir <config-dir> {WHO}"
+
+
+def pause_set(host: str) -> str:
+    return (
+        f"autohotfix pause set --state <state> --config-dir <config-dir> --host {host} "
+        f"--for <length> {WHO}"
+    )
+
+
+def pause_release(host: str) -> str:
+    return f"autohotfix pause release --state <state> --config-dir <config-dir> --host {host} {WHO}"

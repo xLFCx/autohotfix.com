@@ -4,10 +4,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from autohotfix.board import page_hosts
 from autohotfix.state.controls import PAUSE
 from autohotfix.state.holds import HOLD
-from tests.board._pages_env import make, render
+from tests.board._pages_env import app_client, make, render
 from tests.test_cli_explain import _row, _summary
 
 
@@ -42,3 +44,19 @@ def test_host_page_rows_only_that_host(tmp_path):
     status, body = render(env, page_hosts.render_one, {"id": "web2"})
     assert status == 200 and "examplecore" in body and "examplelib" not in body
     assert "192.0.2" not in body
+
+
+@pytest.mark.parametrize(
+    "row, outcome",
+    [(_row("web1", "examplelib", "made_up_status", "w"), "passed"),
+     (_row("web1", "examplelib", "wait", "w"), 5)],
+)  # fmt: skip
+def test_hosts_list_cannot_tell_on_bad_summary(tmp_path, row, outcome):
+    """decisions 0068 r6, 0021: an unknown status or a non-str run outcome is a 503 on /hosts
+    and /hosts/<id>, the same as on /, never a page that counts it."""
+    env = make(tmp_path)
+    _summary(env, [row], outcome=outcome)
+    c = app_client(env, tmp_path)
+    for path in ("/", "/hosts", "/hosts/web1"):
+        r = c.call("GET", path)
+        assert r["status"] == 503 and "cannot tell" in r["body"], path

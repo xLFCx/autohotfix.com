@@ -19,6 +19,15 @@ def check_outcome(outcome: object) -> None:
         raise ValueError("a run outcome is not passed, failed or did_not_run")
 
 
+def check_last_run(last: dict | None) -> None:
+    """The newest summary's outcome and reason, as Home and Hosts both read it (0068 r6)."""
+    if last is None:
+        return
+    if not all(isinstance(last.get(k), str) for k in ("outcome", "reason")):
+        raise TypeError("the last run summary has no outcome or reason")
+    check_outcome(last["outcome"])
+
+
 def check_rows(rows: list[dict]) -> None:
     """A summary row's vulns is a list of str, its when a str; summary_rows checks the rest."""
     for r in rows:

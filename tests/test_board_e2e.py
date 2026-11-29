@@ -9,9 +9,13 @@ from __future__ import annotations
 import hashlib
 import http.client
 import io
+import itertools
+import json
 import sqlite3
 import sys
 import threading
+from datetime import datetime, timedelta
+from html.parser import HTMLParser
 from urllib.parse import urlencode
 
 import pytest
@@ -20,12 +24,16 @@ from autohotfix import _commands, cli
 from autohotfix.board import app as board_app
 from autohotfix.board import auth, serve
 from autohotfix.board.app import LOGIN_COOKIE, SESSION_COOKIE
+from autohotfix.lanes._common import TAG_RE
+from autohotfix.state import store as state_store
+from autohotfix.state.controls import KILL_CLEAR, KILL_SET, PAUSE
+from autohotfix.state.needs_human import open_needs_human
+from autohotfix.target.runner import TargetUnreachable
 from autohotfix.views.explain import SUMMARY
-from tests.engine.test_run import APP, Env, _doc, _host
-from tests.test_cli_explain import _row, _summary
+from tests.engine.test_run import APP, NOW, OLD, Env, _body, _doc, _host
 
 PW = "correct-horse-battery-example"
-CHANGE = {"tag": "t1", "outcome": "failed", "all_checks_ran": True, "tree": "/srv/app"}
+WHO, WHY = "alex-example", "sentinel-reason-q7 board check"
 ADDR1, ADDR2 = "192.0.2.10", "192.0.2.11"
 CHANNEL = {"name": "n1", "kind": "ntfy", "url": "https://push.example.test/sentinel-path-q7",
            "topic": "sentinel-topic-q7", "auth": True}  # fmt: skip
@@ -70,14 +78,34 @@ class Browser:
 
 
 def _env(tmp_path):
+    """The summary is the engine's own: `run_once` through the engine tests' FakeRunner
+    pattern. web1 has one pip change whose checks fail (an open needs-human result); the runner
+    for web2 cannot be made (TargetUnreachable), so the engine writes a did_not_run row."""
     doc = _doc([_host("web1", ADDR1, [APP]), _host("web2", ADDR2, [APP])])
     doc["global"]["notify"] = [CHANNEL]
+    doc["global"]["breaker"] = {"needs_human": 5, "per_h": 24}
     d = tmp_path / "e"
     d.mkdir()
     env = Env(d, doc)
-    env.append("change_pip", "web1", CHANGE)  # an open needs-human row
-    _summary(env, [_row("web1", "examplelib", "wait", "why-wait", "2026-11-29T09:00:00+00:00")])
-    _summary(env, [], outcome="did_not_run", reason="no ssh to web1")
+    env.lane.inv[("web1", APP)] = {"examplelib": "1.0.0"}
+    env.fetcher.bodies["examplelib"] = _body({"1.0.0": OLD, "1.1.0": OLD})
+    env.outcomes["examplelib"] = ("failed", True)
+    real = env._runner
+
+    def runner(host, key, kh):
+        if host.id == "web2":
+            raise TargetUnreachable("web2", f"ssh: connect to host {ADDR2} port 22: refused")
+        return real(host, key, kh)
+
+    env._runner = runner
+    rep = env.run()
+    assert ("web2", "did_not_run") in {(r.host, r.status) for r in rep.rows}
+    assert [c[:3] for c in env.changes] == [("web1", APP, "examplelib")]
+    s = env.store()
+    try:
+        assert len(open_needs_human(s)) == 1 and sum(r.kind == SUMMARY for r in s.ledger()) == 1
+    finally:
+        s.close()
     sdir = tmp_path / "secrets"
     sdir.mkdir(mode=0o700)
     (sdir / "notify-n1.secret").write_text(CHANNEL_SECRET)
@@ -85,14 +113,29 @@ def _env(tmp_path):
     return env, sdir
 
 
+def _inject_clock(monkeypatch, clock: dict) -> None:
+    """Every wall-clock source of this flow reads the test's clock (no sleep, no real time):
+    the ledger stamps, the CLI's `now` and the board's clock. A reading is the clock plus a
+    running microsecond, so stamps stay strictly ordered."""
+    tick = itertools.count()
+
+    def wall() -> datetime:
+        return clock["now"] + timedelta(microseconds=next(tick))
+
+    monkeypatch.setattr(state_store, "_now", lambda: wall().isoformat(timespec="microseconds"))
+    monkeypatch.setattr(cli, "_now", wall)
+    clock["wall"] = wall
+
+
 @pytest.fixture
 def board(tmp_path, monkeypatch):
+    clock = {"now": NOW + timedelta(minutes=5)}
+    _inject_clock(monkeypatch, clock)
     env, sdir = _env(tmp_path)
     monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "\n"))
     argv = ["board", "passwd", "--secrets-dir", str(sdir), "--stdin"]
     assert cli.main(argv) == 0
-    clock = lambda: board_app.datetime.now(board_app.datetime.now().astimezone().tzinfo)
-    ctx = board_app.BoardCtx(env.cfg, env.state, sdir, clock, auth.Sessions(clock))
+    ctx = board_app.BoardCtx(env.cfg, env.state, sdir, clock["wall"], auth.Sessions(clock["wall"]))
     before = set(threading.enumerate())
     server = serve.make_server("127.0.0.1", 0, board_app.make_app(ctx))
     thread = threading.Thread(target=server.serve_forever)
@@ -118,6 +161,24 @@ def _runs(env):
         s.close()
 
 
+def _open_tag_gone(env) -> bool:
+    s = env.store()
+    try:
+        return not open_needs_human(s)
+    finally:
+        s.close()
+
+
+def _open_tag(env) -> str:
+    s = env.store()
+    try:
+        (n,) = open_needs_human(s)
+        assert n.host == "web1"
+        return n.tag
+    finally:
+        s.close()
+
+
 def test_board_end_to_end(board):
     """decisions 0067 r2 r4 r6, 0068 r2: / redirects to /login; a login opens Home with the
     needs-human row and its ack command; each page answers 200 with the headers; logout
@@ -127,7 +188,7 @@ def test_board_end_to_end(board):
     assert status == 303 and h["Location"] == "/login"
     assert b.login()[0] == 303 and SESSION_COOKIE in b.jar
     status, _, home = b.go("GET", "/")
-    cmd = _commands.needs_human_ack("web1", "t1")
+    cmd = _commands.needs_human_ack("web1", _open_tag(board))
     assert status == 200 and cmd in home.replace("&lt;", "<").replace("&gt;", ">")
     newest = max(_runs(board))
     for path in ("/hosts", "/hosts/web1", "/runs", f"/runs/{newest}", "/about"):
@@ -153,21 +214,156 @@ def test_non_loopback_host_header_421(board):
     c.close()
 
 
+class _Forms(HTMLParser):
+    """Every `<form action="/act/NAME">` of a page: (name, {field: value}) with the select's
+    options kept apart. What the page offers is what the test posts, never a hand-built field."""
+
+    def __init__(self):
+        super().__init__()
+        self.forms: list[tuple[str, dict[str, str], list[str]]] = []
+        self._cur = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "form" and a.get("action", "").startswith("/act/"):
+            assert a.get("method") == "post"
+            self._cur = (a["action"][len("/act/") :], {}, [])
+        elif self._cur is not None and tag == "input" and "name" in a:
+            self._cur[1][a["name"]] = a.get("value", "")
+        elif self._cur is not None and tag == "option":
+            self._cur[2].append(a["value"])
+
+    def handle_endtag(self, tag):
+        if tag == "form" and self._cur is not None:
+            self.forms.append(self._cur)
+            self._cur = None
+
+
+def _forms(page: str, name: str, **want) -> list[tuple[dict[str, str], list[str]]]:
+    p = _Forms()
+    p.feed(page)
+    return [(f, o) for n, f, o in p.forms if n == name and want.items() <= f.items()]
+
+
+def _act(b, page, name, who=WHO, why=WHY, **pick):
+    """Fill in and POST the one form of `page` called `name` that carries `pick` as hidden
+    fields; `for` is a select, set from its own options."""
+    ((fields, opts),) = _forms(page, name, **{k: v for k, v in pick.items() if k != "for"})
+    form = dict(fields) | {"by": who, "reason": why}
+    if "for" in pick:
+        assert pick["for"] in opts
+        form["for"] = pick["for"]
+    status, h, _ = b.go("POST", f"/act/{name}", form)
+    assert status == 303
+    return h["Location"], form
+
+
+def _ids(env) -> list[int]:
+    s = env.store()
+    try:
+        return [r.id for r in s.ledger()]
+    finally:
+        s.close()
+
+
+def _new_rows(env, after: int):
+    s = env.store()
+    try:
+        return [r for r in s.ledger() if r.id > after]
+    finally:
+        s.close()
+
+
+def test_board_end_to_end_with_actions(board, capsys):
+    """decisions 0069 r1-r6, 0068 r2: an engine-written run (a needs-human result on web1, a
+    did_not_run host web2) is acted on through the forms the pages render: pause web1 for 4 h
+    (the CLI sees it, the row says via board), ack the needs-human result, set and clear the
+    kill switch, then log out: the old cookie reaches /login and writes nothing."""
+    b = Browser(board.port)
+    assert b.login()[0] == 303
+    home = b.go("GET", "/")[2]
+    tag = _open_tag(board)
+    assert TAG_RE.fullmatch(tag) and _forms(home, "needs_human_ack", host="web1", tag=tag)
+    assert "<h2>Did not run</h2>" in home and "web2" in home.split("<h2>Did not run</h2>")[1]
+    start = max(_ids(board))
+    # pause web1 for 4 h from the Hosts page; the CLI shows the same pause
+    hosts = b.go("GET", "/hosts")[2]
+    assert not _forms(hosts, "pause_release", host="web1")
+    where, _ = _act(b, hosts, "pause_set", host="web1", **{"for": "4h"})
+    assert where == "/hosts"
+    after = b.go("GET", where)[2]
+    assert "done: paused web1 until" in after and _forms(after, "pause_release", host="web1")
+    (row,) = _new_rows(board, start)
+    assert (row.kind, row.host_id) == (PAUSE, "web1") and row.payload["via"] == "board"
+    assert (row.payload["by"], row.payload["reason"]) == (WHO, WHY)
+    until = (NOW + timedelta(minutes=5, hours=4)).isoformat()[:16]
+    assert until in after
+    argv = ["pause", "list", "--state", str(board.state), "--config-dir", str(board.cfg)]
+    capsys.readouterr()
+    assert cli.main(argv + ["--host", "web1"]) == 0
+    (listed,) = json.loads(capsys.readouterr().out)
+    assert (listed["host"], listed["source"], listed["by"]) == ("web1", "ledger", WHO)
+    assert listed["until"].startswith(until)
+    # ack the needs-human result: the form and the open row are gone from Home
+    home = b.go("GET", "/")[2]
+    assert "Open needs-human results" in home
+    where, _ = _act(b, home, "needs_human_ack", host="web1", tag=tag)
+    assert where == "/" and f"done: acked {tag} on web1" in b.go("GET", where)[2]
+    home = b.go("GET", "/")[2]
+    assert "Open needs-human results" not in home and not _forms(home, "needs_human_ack")
+    assert _open_tag_gone(board)
+    # the kill switch: set, then clear; Home shows each state
+    _act(b, home, "kill_set")
+    home = b.go("GET", "/")[2]
+    assert "done: kill switch set" in home and _forms(home, "kill_clear")
+    _act(b, home, "kill_clear")
+    home = b.go("GET", "/")[2]
+    assert "done: kill switch cleared" in home and not _forms(home, "kill_clear")
+    rows = _new_rows(board, start)
+    assert [r.kind for r in rows if r.kind in (KILL_SET, KILL_CLEAR)] == [KILL_SET, KILL_CLEAR]
+    assert all(r.payload.get("via") == "board" for r in rows)
+    # a reload of a result page does not repeat the action
+    n = len(_ids(board))
+    again = b.go("GET", "/")[2]
+    b.go("GET", "/hosts")
+    assert len(_ids(board)) == n
+    assert "done: kill switch cleared" not in again and "done:" not in again  # shown once
+    # log out; the old cookie cannot act any more
+    old = dict(b.jar)
+    page = b.go("GET", "/about")[2]
+    out = {"csrf": page.split('name="csrf" value="')[1].split('"')[0]}
+    assert b.go("POST", "/logout", out)[0] == 303
+    stale = dict(_forms(hosts, "pause_set", host="web1")[0][0])
+    stale |= {"by": WHO, "reason": WHY, "for": "1h"}
+    status, h, _ = b.go("POST", "/act/pause_set", stale, cookies=old)
+    assert status == 303 and h["Location"] == "/login"
+    assert len(_ids(board)) == n
+
+
 def _sentinels(env) -> list[str]:
     return [PW, CHANNEL["topic"], "sentinel-path-q7", CHANNEL_SECRET, ADDR1, ADDR2, "192.0.2",
             str(env.cfg), str(env.state), str(env.sdir), str(env.tmp_path)]  # fmt: skip
 
 
 def test_no_secret_or_address_in_any_page(board, capsys):
-    """decisions 0067 r8, 0068 r5 r7 (Review Focus 3): the password, a channel topic, path and
-    secret file content, a host address and the three directories appear in no page body, no
-    response header and not in the server's log: for every page, a 404, the login page and a
-    503 cannot-tell page."""
+    """decisions 0067 r8, 0068 r5 r7, 0069 r6 (Review Focus 3): the password, a channel topic,
+    path and secret file content, a host address and the three directories appear in no page
+    body, no response header, no action message and not in the server's log: for every page, a
+    404, the login page and a 503 cannot-tell page, before and after five kinds of action
+    typed with a sentinel who and why. Those two appear only where the board shows them on
+    purpose (a Held row, 0068 r2); never in the log, never on a page that has no Held table."""
     b = Browser(board.port)
     b.go("GET", "/login")
     b.login("wrong-password-example")  # the failure path logs a line too
     b.login()
     newest = max(_runs(board))
+    tag = _open_tag(board)
+    hosts = b.go("GET", "/hosts")[2]
+    _act(b, hosts, "pause_set", host="web1", **{"for": "24h"})
+    _act(b, b.go("GET", "/")[2], "needs_human_ack", host="web1", tag=tag)
+    _act(b, b.go("GET", "/")[2], "kill_set")
+    _act(b, b.go("GET", "/hosts")[2], "pause_release", host="web1")
+    _act(b, b.go("GET", "/")[2], "kill_clear")
     for p in ("/", "/hosts", "/hosts/web1", "/hosts/web2", "/runs", f"/runs/{newest}", "/about",
               "/static/board.css", "/login", "/nope", "/hosts/nope", "/runs/99999"):  # fmt: skip
         b.go("GET", p)
@@ -183,10 +379,19 @@ def test_no_secret_or_address_in_any_page(board, capsys):
     assert len(b.seen) > n_ok
     log = capsys.readouterr().err
     assert "board: login failed" in log and "board: GET /hosts/web1 200" in log
+    assert "board: action pause_set done" in log and "board: action kill_set done" in log
+    assert "board: action needs_human_ack done" in log
+    assert "board: action pause_release done" in log and "board: action kill_clear done" in log
     blobs = [log] + [body + "\n".join(f"{k}: {v}" for k, v in h) for _, h, body in b.seen]
     for secret in _sentinels(board):
         for blob in blobs:
             assert secret not in blob, secret
+    assert WHO not in log and "sentinel-reason" not in log  # who and why never reach the log
+    for _, h, _ in b.seen:  # nor a header: the one-shot message and the redirect carry neither
+        assert WHO not in "\n".join(f"{k}: {v}" for k, v in h)
+    for page in ("/about", "/runs", "/static/board.css", "/login"):  # no Held table here
+        _, h, body = b.go("GET", page)
+        assert WHO not in body and "sentinel-reason" not in body, page
 
 
 def _db_files(env):

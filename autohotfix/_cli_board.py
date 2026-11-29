@@ -2,10 +2,12 @@
 # Copyright (C) 2026 GIGDATA LLC
 """`board passwd` and `board serve` (decisions 0067 r1, 0044).
 
-`board serve` runs the read-only board on a loopback address (see `board/serve.py`).
+`board serve` runs the board (pages, and the seven actions of 0069) on a loopback address
+(see `board/serve.py`).
 
-`board passwd` sets the board admin password. The password is read from the terminal twice, or once from stdin with `--stdin`; there is no
-option that takes it on argv. Exit 0 written, 2 refused (the message never holds the password).
+`board passwd` sets the board admin password. The password is read from the terminal twice, or
+read from stdin until end of input with `--stdin`; there is no option that takes it on argv.
+Exit 0 written, 2 refused (the message never holds the password).
 """
 
 from __future__ import annotations
@@ -42,8 +44,12 @@ def add_parsers(sub, parser_class) -> None:
     bsub = b.add_subparsers(dest="board", required=True, parser_class=quiet)
     p = bsub.add_parser("passwd", help="set the board admin password")
     p.add_argument("--secrets-dir", required=True, type=Path)
-    p.add_argument("--stdin", action="store_true", help="read one line from stdin, not a terminal")
-    sv = bsub.add_parser("serve", help="serve the board on loopback (read-only)")
+    p.add_argument(
+        "--stdin",
+        action="store_true",
+        help="read the password from stdin until end of input, not a terminal",
+    )
+    sv = bsub.add_parser("serve", help="serve the board on loopback (pages and actions)")
     sv.add_argument("--config-dir", required=True, type=Path)
     sv.add_argument("--state", required=True, type=Path)
     sv.add_argument("--secrets-dir", required=True, type=Path)
@@ -64,10 +70,19 @@ def _refuse(why: str) -> int:
     return 2
 
 
+class _OneLine(Exception):
+    """The stdin password held a stray CR or LF (0067); carries no text."""
+
+
 def _read(use_stdin: bool) -> str | None:
     if use_stdin:
         line = sys.stdin.readline()
-        return line.removesuffix("\n")
+        line.encode("utf-8")  # a bad byte is a UTF-8 refusal before anything else is read
+        rest = sys.stdin.read()  # all of stdin: a second line is refused, not ignored
+        line = line.removesuffix("\r\n") if line.endswith("\r\n") else line.removesuffix("\n")
+        if rest or "\r" in line or "\n" in line:
+            raise _OneLine
+        return line
     if not sys.stdin.isatty():
         return None
     first = getpass.getpass("New board password: ")
@@ -110,15 +125,22 @@ def run(a) -> int:
             pw.encode("utf-8")  # surrogateescape bytes from a C locale fail here
     except UnicodeError:
         return _refuse("the password must be valid UTF-8")
+    except _OneLine:
+        return _refuse("the password must be one line")
     if pw is None:
         return _refuse("no terminal: use --stdin to read the password from stdin")
     if not pw:
         return _refuse("the two entries did not match, or nothing was entered")
     try:
-        auth.write_password(a.secrets_dir, pw)
+        synced = auth.write_password(a.secrets_dir, pw)
     except auth.PasswordTooShort as e:
         return _refuse(str(e))
     except (OSError, SecretProblem) as e:
         return _refuse(f"cannot write the password file: {type(e).__name__}")
+    if not synced:
+        sys.stderr.write(
+            "autohotfix: the password was written; the directory sync failed, "
+            "so it may not survive a power cut\n"
+        )
     sys.stdout.write("board password set\n")
     return 0

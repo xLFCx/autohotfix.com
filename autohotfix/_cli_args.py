@@ -8,7 +8,8 @@ per-run waivers with who and why (decision 0011).
   by `SemVer.parse`.
 - `--allow-new` / `--allow-major` / `--waive-age` (decision 0066) need `--by` and `--reason`:
   each non-empty, one printable line, at most 200 characters. A waiver without them is refused
-  before any runner call or ledger row. `--by` / `--reason` without a waiver are accepted and recorded as given.
+  before any runner call or ledger row. `--by` / `--reason` without a waiver are accepted and
+  recorded as given.
 - `--tag` (`tag_arg`): the lanes' tag rule, refused by the parser (exit 2).
 - `waivers_of` gives the `Waivers` for the change and the record that every ledger row of
   the run carries (`change_started`, `change_<lane>`, `lane_<lane>_plan`).
@@ -67,6 +68,11 @@ def one_line(value: str) -> str:
             f"must be one non-empty printable line of at most {MAX_WHO_WHY} characters"
         )
     return text
+
+
+def who_arg(value: str) -> str:
+    """one_line, except empty/blank passes so `_hold_cmd` keeps its own refusal text."""
+    return one_line(value) if value.strip() else value
 
 
 def add_key_args(p: argparse.ArgumentParser) -> None:

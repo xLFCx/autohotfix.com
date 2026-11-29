@@ -9,14 +9,14 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
 
 ## Rules
 
-1. **Sources.** The data comes from the live config and the state DB, opened read-only (0063 r8 behaviour): the same readers `explain`, `needs-human`, `hold list`, `pause list` and `notify status` use. The board never writes.
+1. **Sources.** The data comes from the live config and the state DB, opened read-only (0063 r8 behaviour): the same readers `explain`, `needs-human`, `hold list`, `pause list` and `notify status` use. The board never writes. (amended 2026-11-28 (plan 13): pages never write; the actions of 0069 are the only writes, made through POST /act.)
 2. **Home.**
    - **Needs you.** Rows with status `needs_you`, `needs_human`, `major` or `refused`, and open needs-human results. Each one shows its why and the exact closing command.
    - **Automatic.** Rows with status `wait`, `apply_in_window`, `queued`, `outside_window` or `watch`, each with its why and its `when`.
    - **Applied in the last 24 h.** Ledger `change_*` rows (not `change_started`) of the last 24 hours: host, kind, tag, outcome and all_checks_ran.
    - **Held.** The kill switch, the breaker, host holds and pauses (config and ledger), each with who, why and until.
    - **Open alerts.** The `open_alerts` set, with since and priority.
-   - Rows with vulnerability ids show them (0065).
+   - Rows with vulnerability ids show them (0065). (amended 2026-11-28 (plan 13), Did not run: Home lists every row with status did_not_run or lock_busy in the newest run_summary, with host, why and when, in its own section between Needs you and Automatic.)
 3. **Hosts.** One row per host in the config:
    - id;
    - approved or watch;
@@ -43,6 +43,7 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
    - Every value passes through `_text.safe` and then HTML escaping.
    - Host ids and package names appear; addresses do not (Hosts shows the id, not `addr`).
    - Nothing about request content or clients is stored or shown.
+   - (amended 2026-11-28 (plan 13), redaction: a configured host or hypervisor address is shown as "<address of <id>>". An addr equal to a host or hypervisor id is never redacted. A single-label addr (no dot, not an IP literal) is redacted only in free text (whys, reasons, by, messages), bounded by start or end, whitespace, @, :, quotes, brackets or a comma; /, ., -, ;, !, ?, = and | are not boundaries. The state file and its -wal, -shm and -journal paths are always redacted; the state directory only when no configured tree path starts with it.)
 
 ## Tests
 

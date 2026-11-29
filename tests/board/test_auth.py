@@ -241,3 +241,87 @@ def test_valid_hash():
     """decision 0067 r1: valid_hash checks the stored format without hashing."""
     assert auth.valid_hash(auth.hash_password(PW))
     assert not auth.valid_hash("scrypt$garbage")
+
+
+def test_message_shown_once(sessions):
+    """decisions 0067 r2 and 0069 r4: a message left with say() is read once by take()."""
+    tok = sessions.login(True)
+    sessions.say(tok, "done")
+    assert sessions.take(tok) == "done"
+    assert sessions.take(tok) is None
+
+
+def test_message_not_shared_between_sessions(sessions):
+    """decisions 0067 r2 and 0069 r4: one session's message never reaches another session."""
+    a, b = sessions.login(True), sessions.login(True)
+    sessions.say(a, "refused")
+    assert sessions.take(b) is None
+    assert sessions.take(a) == "refused"
+
+
+def test_say_never_creates_a_session_and_unknown_or_expired_is_none(sessions, clock):
+    """decisions 0067 r2 and 0069 r4: say() on an unknown token creates nothing; take() on an
+    unknown, None or expired token is None."""
+    sessions.say("nope", "x")
+    assert sessions.get("nope") is None and sessions.take("nope") is None
+    assert sessions.take(None) is None
+    sessions.say(None, "x")
+    tok = sessions.login(True)
+    sessions.say(tok, "late")
+    clock.adv(minutes=31)
+    assert sessions.take(tok) is None
+
+
+def test_password_file_0600_under_umask_0277(tmp_path, monkeypatch):
+    """decision 0067 r1, 0044: the file is exactly 0600 whatever the umask; the directory is fsynced."""
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    synced: list[bool] = []
+    real = os.fsync
+
+    def rec(fd):
+        synced.append(os.path.isdir(f"/proc/self/fd/{fd}"))
+        return real(fd)
+
+    monkeypatch.setattr(os, "fsync", rec)
+    old = os.umask(0o277)
+    try:
+        auth.write_password(sdir, PW)
+    finally:
+        os.umask(old)
+    assert (sdir / auth.PASSWORD_FILE).stat().st_mode & 0o777 == 0o600
+    assert synced[-1] is True and False in synced  # file first, then the directory
+
+
+def test_fchmod_failure_closes_fd_and_unlinks_temp(tmp_path, monkeypatch):
+    """decision 0067 r1, 0044: a failing fchmod leaks no fd and leaves no temp file."""
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    closed: list[int] = []
+    real_close = os.close
+    monkeypatch.setattr(os, "close", lambda fd: (closed.append(fd), real_close(fd))[1])
+
+    def boom(fd, mode):
+        raise OSError("no")
+
+    monkeypatch.setattr(os, "fchmod", boom)
+    with pytest.raises(OSError):
+        auth.write_password(sdir, PW)
+    assert closed and list(sdir.iterdir()) == []
+
+
+def test_write_password_returns_false_when_dir_sync_fails(tmp_path, monkeypatch):
+    """decision 0021, 0044: the file is live and True/False reports only the directory sync."""
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    assert auth.write_password(sdir, PW) is True
+    real = os.fsync
+
+    def flaky(fd):
+        if os.path.isdir(f"/proc/self/fd/{fd}"):
+            raise OSError(5, "io")
+        return real(fd)
+
+    monkeypatch.setattr(os, "fsync", flaky)
+    assert auth.write_password(sdir, PW) is False
+    assert auth.check_password(PW, (sdir / auth.PASSWORD_FILE).read_text().strip())

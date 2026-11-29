@@ -26,4 +26,4 @@ def render(ctx, store, cfg, params) -> tuple[int, str]:
         f'<p>Source: <a href="{esc(data["source_url"])}">{esc(data["source_url"])}</a></p>'
         f"<h2>Outbound destinations</h2><ul>{items}</ul>"
     )
-    return 200, html.page("About", body, params["csrf"])
+    return 200, html.page("About", body, params["csrf"], params.get("message"))
