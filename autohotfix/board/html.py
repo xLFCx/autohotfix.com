@@ -14,6 +14,7 @@ from contextvars import ContextVar
 
 from autohotfix import SOURCE_URL
 from autohotfix._text import safe
+from autohotfix.actions import PAUSE_FOR
 
 NAV = (("/", "Home"), ("/hosts", "Hosts"), ("/runs", "Runs"), ("/about", "About"))
 
@@ -47,7 +48,15 @@ def table(headers: list[str], rows: list[list[object]]) -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
-_PAUSE_LABELS = (("1h", "1 hour"), ("4h", "4 hours"), ("24h", "24 hours"), ("7d", "7 days"))
+_PAUSE_TEXT = {"1h": "1 hour", "4h": "4 hours", "24h": "24 hours", "7d": "7 days"}
+_PAUSE_LABELS = tuple((k, _PAUSE_TEXT.get(k, k)) for k in PAUSE_FOR)
+
+
+def attr(value: object) -> str:
+    """A machine field's attribute value: HTML-escaped only, never redacted. These are
+    regex-validated ids, tags, action names and tokens; redaction would rewrite a host id
+    that equals its address and the form would post the wrong value (0068 r7)."""
+    return _html.escape(str(value), quote=True)
 
 
 def action_form(
@@ -62,7 +71,7 @@ def action_form(
     required by/reason inputs (never prefilled), and for a pause a length `<select>`.
     Every attribute value and the label go through `esc`; no script is involved."""
     hidden = "".join(
-        f'<input type="hidden" name="{esc(k)}" value="{esc(v)}">'
+        f'<input type="hidden" name="{attr(k)}" value="{attr(v)}">'
         for k, v in {**fields, "csrf": csrf, "back": back}.items()
     )
     length = ""
@@ -71,7 +80,7 @@ def action_form(
         length = f'<label>for <select name="for">{opts}</select></label> '
     box = 'type="text" required maxlength="200" autocomplete="off"'
     return (
-        f'<form class="act" method="post" action="/act/{esc(name)}">{hidden}{length}'
+        f'<form class="act" method="post" action="/act/{attr(name)}">{hidden}{length}'
         f'<label>by <input name="by" {box}></label> '
         f'<label>why <input name="reason" {box}></label> '
         f'<button type="submit">{esc(label)}</button></form>'

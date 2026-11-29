@@ -10,7 +10,7 @@ from autohotfix.board import html
 from autohotfix.board._guard import read
 from autohotfix.board._shape import check_rows
 from autohotfix.board.html import esc
-from autohotfix.board.page_home import rows_table
+from autohotfix.board.page_home import _cmd, rows_table
 from autohotfix.views import explain, pages
 
 
@@ -45,10 +45,6 @@ def _controls(host: str, h: dict, ledger: bool, csrf: str, back: str) -> str:
         out.append(_cmd(_commands.hold_release(host)))
         out.append(html.action_form("hold_release", {"host": host}, "Release hold", csrf, back))
     return f"<div><strong>{esc(host)}</strong> {''.join(out)}</div>"
-
-
-def _cmd(text: str) -> str:
-    return f"<code>{esc(text)}</code>"
 
 
 def _ledger_hosts(cfg, store, now) -> set[str]:

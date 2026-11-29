@@ -9,6 +9,7 @@ from autohotfix.board import html
 from autohotfix.board._guard import read
 from autohotfix.board._shape import check_outcome, check_rows
 from autohotfix.board.html import esc
+from autohotfix.lanes._common import TAG_RE
 from autohotfix.views import pages
 
 ROW_HEAD = ["host", "package", "status", "why", "when", "vulnerabilities"]
@@ -44,7 +45,7 @@ def _cell(text: str, form: str) -> str:
     return f"<td>{_cmd(text)}{form}</td>"
 
 
-def _needs_human(items: list[dict], csrf: str) -> str:
+def _needs_human(items: list[dict], csrf: str, known: set[str]) -> str:
     if not items:
         return ""
     rows = "".join(
@@ -54,7 +55,9 @@ def _needs_human(items: list[dict], csrf: str) -> str:
             _commands.needs_human_ack(n["host"], n["tag"]),
             html.action_form(
                 "needs_human_ack", {"host": n["host"], "tag": n["tag"]}, "Ack", csrf, "/"
-            ),
+            )
+            if n["host"] in known and TAG_RE.fullmatch(str(n["tag"]))
+            else "",
         )
         + "</tr>"
         for n in items
@@ -68,7 +71,7 @@ def _held_row(what: str, host: str, since: str, who: str, until: str, close: str
     return f"<tr>{cells}{close}</tr>"
 
 
-def _held(held: dict, csrf: str) -> str:
+def _held(held: dict, csrf: str, known: set[str]) -> str:
     out = []
 
     def form(name: str, label: str, fields: dict[str, str] | None = None) -> str:
@@ -82,12 +85,16 @@ def _held(held: dict, csrf: str) -> str:
                    _cell(_commands.breaker_resume(), form("breaker_resume", "Resume breaker"))))  # fmt: skip
     for h in held["holds"]:
         f = form("hold_release", "Release hold", {"host": h["host"]})
+        f = f if h["host"] in known else ""
         out.append(_held_row("hold", h["host"], h["since"], h["reason"], "",
                    _cell(_commands.hold_release(h["host"]), f)))  # fmt: skip
     for p in held["pauses"]:
         who = f"{p['by']}: {p['reason']}" if p["by"] else p["source"]
         f = form("pause_release", "Release pause", {"host": p["host"]})
-        close = _cell("expires by itself", f if p["source"] == "ledger" else "")
+        if p["source"] == "ledger":
+            close = _cell("expires by itself", f if p["host"] in known else "")
+        else:
+            close = _cell("expires by itself; edit the config to lift it early", "")
         out.append(_held_row("pause", p["host"], "", who, p["until"], close))
     if out:
         head = "".join(
@@ -145,17 +152,18 @@ def _load(cfg, store, now) -> dict:
 
 def render(ctx, store, cfg, params) -> tuple[int, str]:
     data = read(lambda: _load(cfg, store, ctx.clock()))
+    known = {h.id for h in cfg.hosts}  # a host out of the config would only get a 400
     body = (
         _last_run(data["last_run"])
         + "<h2>Needs you</h2>"
         + needs_you_table(data["needs_you"])
-        + _needs_human(data["needs_human"], params["csrf"])
+        + _needs_human(data["needs_human"], params["csrf"], known)
         + "<h2>Automatic</h2>"
         + rows_table(data["automatic"])
         + "<h2>Applied in the last 24 h</h2>"
         + _applied(data["applied"])
         + "<h2>Held</h2>"
-        + _held(data["held"], params["csrf"])
+        + _held(data["held"], params["csrf"], known)
         + "<h2>Open alerts</h2>"
         + _alerts(data["alerts"])
     )

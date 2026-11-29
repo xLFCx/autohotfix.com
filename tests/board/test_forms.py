@@ -7,9 +7,11 @@ from __future__ import annotations
 import re
 from html.parser import HTMLParser
 
+from autohotfix import actions
 from autohotfix.board import html, page_home, page_hosts
 from autohotfix.state.controls import KILL_SET, PAUSE
 from tests.board._pages_env import app_client, make, render
+from tests.engine.test_run import APP, _doc, _host
 
 
 class _Forms(HTMLParser):
@@ -72,7 +74,7 @@ def test_hosts_pause_form_has_four_lengths(tmp_path):
     _, body = render(env, page_hosts.render_list)
     forms = _forms(body)
     assert [f["action"] for f in forms] == ["/act/pause_set"] * 2
-    assert forms[0]["options"] == ["1h", "4h", "24h", "7d"]
+    assert forms[0]["options"] == list(actions.PAUSE_FOR)
     assert forms[0]["fields"]["back"] == "/hosts"
     attrs = {a["name"]: a for t, a in forms[0]["attrs"] if t == "input"}
     for n in ("by", "reason"):
@@ -100,7 +102,7 @@ def test_config_pause_has_no_release_form(tmp_path):
     held = {"kill_switch": None, "breaker": None, "holds": [],
             "pauses": [{"host": "web1", "source": "config", "by": None, "reason": None,
                         "until": "2026-11-29T00:00:00+00:00"}]}  # fmt: skip
-    out = page_home._held(held, "tok")
+    out = page_home._held(held, "tok", {"web1"})
     assert "pause_release" not in out and "expires by itself" in out
 
 
@@ -117,7 +119,8 @@ def test_page_still_has_no_script_tag(tmp_path):
     _seed(env)
     for fn in (page_home.render, page_hosts.render_list):
         _, body = render(env, fn)
-        assert "<script" not in body.lower() and " on" not in re.sub(r'"[^"]*"', "", body)
+        assert "<script" not in body.lower()
+        assert re.search(r"<[^>]*\son\w+\s*=", body) is None
 
 
 def test_form_round_trip(tmp_path):
@@ -138,3 +141,51 @@ def test_form_round_trip(tmp_path):
         "POST", f["action"], {**f["fields"], "for": "1h", "by": "alex-example", "reason": "x"}
     )
     assert r["status"] == 303 and len(env.rows()) == before + 2
+
+
+def test_no_forms_for_a_host_out_of_the_config(tmp_path):
+    """0069 r4 (a host outside the config is 400), 0068 r2: a host in the ledger but not the
+    config keeps its rows and CLI commands on Home but gets no form."""
+    env = make(tmp_path)
+    env.append("host_hold", "gone1", {"host": "gone1", "tag": "t1", "reason": "rollback failed"})
+    env.append(PAUSE, "gone1", {"until": "2026-11-29T00:00:00+00:00", "by": "a", "reason": "r"})
+    env.append("change_started", "gone1", {"host": "gone1", "tag": "t0", "tree": APP})
+    env.append("change_pip", "gone1", {"outcome": "failed", "all_checks_ran": True,
+                                       "mode": "apply", "tag": "t0"})  # fmt: skip
+    _, body = render(env, page_home.render)
+    assert "gone1" in body and "hold release" in body
+    assert [n for n in _names(body) if n != "kill_set"] == []
+
+
+def test_forms_post_the_real_host_id_when_id_equals_address(tmp_path):
+    """0068 r7, 0069 r1: redaction rewrites visible text only. With id == addr == app the
+    hidden host field stays `app`, so the Hosts forms round-trip to 303."""
+    env = make(tmp_path, _doc([_host("app", "app", [APP])]))
+    env.append("host_hold", "app", {"host": "app", "tag": "t1", "reason": "x"})
+    c = app_client(env, tmp_path)
+    forms = _forms(c.call("GET", "/hosts")["body"])
+    assert [f["action"] for f in forms] == ["/act/pause_set", "/act/hold_release"]
+    for f in forms:
+        assert f["fields"]["host"] == "app"
+        r = c.call(
+            "POST", f["action"], {**f["fields"], "for": "1h", "by": "alex-example", "reason": "x"}
+        )
+        assert r["status"] == 303, r["body"]
+
+
+def test_config_pause_row_says_edit_the_config(tmp_path):
+    """0045, 0069 r1: a live config pause shows 'edit the config to lift it early' and no form."""
+    h = _host("web1", "192.0.2.10", [APP])
+    h["paused_until"] = "2026-11-29T00:00:00+00:00"
+    env = make(tmp_path, _doc([h]))
+    _, body = render(env, page_home.render)
+    assert "edit the config to lift it early" in body
+    assert "pause_release" not in _names(body)
+
+
+def test_ack_form_needs_a_valid_tag(tmp_path):
+    """0043: a tag that fails TAG_RE gets the CLI text only, never a form that would 400."""
+    out = page_home._needs_human(
+        [{"host": "web1", "tag": "bad tag!", "outcome": "failed", "at": "t"}], "tok", {"web1"}
+    )
+    assert "<form" not in out and "needs-human ack" in out
