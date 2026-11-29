@@ -36,6 +36,9 @@ class Clock:
 class Store:
     closed = False
 
+    def open_proposals(self, host_id=None):  # the request's redactor reads them (0070 r2)
+        return []
+
     def close(self):
         self.closed = True
 

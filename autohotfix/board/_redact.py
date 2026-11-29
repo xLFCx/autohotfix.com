@@ -15,8 +15,12 @@ the request's two functions from the config and the board's directories (`Redact
   `app-web1` stay.
 
 An `addr` that equals a host or hypervisor id is never redacted: that id is on the page
-anyway. A label this module wrote (`<address of web1>`, `<state>`) is never rewritten again,
-so redacting twice is the same as once. The state file is always redacted; its directory
+anyway. `build` also takes the open proposals: the `addr` (and a connection's `url`) of a whole
+`hosts[<id>]` or `hypervisors[<id>]` value is redacted as `<address of <id>>` before the config
+knows that id (decision 0070 r2).
+
+A label this module wrote (`<address of web1>`, `<state>`) is never rewritten again, so
+redacting twice is the same as once. The state file is always redacted; its directory
 only when no configured tree path lies under it, as written or resolved (a tree
 `/srv/site` keeps `/srv`).
 """
@@ -49,6 +53,8 @@ _NO_KEY = re.compile(r"(no key for host \S+ in )(/\S+)")
 _FIXED = ("<config-dir>", "<secrets-dir>", "<state-dir>", "<state>", "<keys-dir>")
 # The SQLite files beside the state file: redacted wherever the state file is (N2).
 _SIBLINGS = ("-wal", "-shm", "-journal")
+# A whole host or connection proposal (0070 r2): `hosts[<id>]` or `hypervisors[<id>]`.
+_WHOLE = re.compile(r"(hosts|hypervisors)\[([^\[\]]+)\]")
 
 
 class Redactors(NamedTuple):
@@ -113,20 +119,44 @@ def _paths(ctx, trees: tuple[str, ...] = ()) -> dict[str, str]:
     return out
 
 
-def _addresses(cfg) -> dict[str, str]:
+def _connection(out: dict[str, str], cid: str, addr: object, url: object) -> None:
+    label = f"<address of {cid}>"
+    for v in (addr, url):
+        if isinstance(v, str) and v:
+            out[v] = label
+    try:
+        name = urlsplit(url).hostname if isinstance(url, str) and url else None
+    except ValueError:  # a malformed url in a proposal: the whole url is still taken
+        name = None
+    if name:
+        out[name] = label
+
+
+def _proposed(proposals) -> tuple[dict[str, str], set[str]]:
+    """The addresses in whole `hosts[<id>]` and `hypervisors[<id>]` proposal values, and
+    those ids (decision 0070 r2): redacted before the config knows the id."""
     out: dict[str, str] = {}
+    ids: set[str] = set()
+    for p in proposals:
+        m = _WHOLE.fullmatch(p.path) if isinstance(p.path, str) else None
+        if m is None or not isinstance(p.value, dict):
+            continue
+        ids.add(m[2])
+        url = p.value.get("url") if m[1] == "hypervisors" else None
+        _connection(out, m[2], p.value.get("addr"), url)
+    return out, ids
+
+
+def _addresses(cfg, proposals=()) -> dict[str, str]:
+    out, ids = _proposed(proposals)
     for h in cfg.hosts:
         out[h.addr] = f"<address of {h.id}>"
     hyps = tuple(getattr(cfg, "hypervisors", ()))
     for c in hyps:
-        label = f"<address of {c.id}>"
-        for v in (c.addr, c.url):
-            if v:
-                out[v] = label
-        if c.url and (name := urlsplit(c.url).hostname):
-            out[name] = label
-    ids = {str(x.id).lower() for x in (*cfg.hosts, *hyps)}
-    return {k: v for k, v in out.items() if k and k.lower() not in ids}
+        _connection(out, c.id, c.addr, c.url)
+    ids |= {str(x.id) for x in (*cfg.hosts, *hyps)}
+    low = {i.lower() for i in ids}
+    return {k: v for k, v in out.items() if k and k.lower() not in low}
 
 
 def _trees(cfg) -> tuple[str, ...]:
@@ -164,6 +194,7 @@ def paths_only(ctx) -> Redactors:
     return _make({}, _paths(ctx))
 
 
-def build(cfg, ctx) -> Redactors:
-    """The request's redactors: every host and hypervisor address, every board directory."""
-    return _make(_addresses(cfg), _paths(ctx, _trees(cfg)))
+def build(cfg, ctx, proposals: list | None = None) -> Redactors:
+    """The request's redactors: every host and hypervisor address, those in the open
+    proposals (0070 r2), every board directory."""
+    return _make(_addresses(cfg, proposals or ()), _paths(ctx, _trees(cfg)))

@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The proposals page, the host page's proposals and Home's count (decision 0070 r1, r2)."""
+
+from __future__ import annotations
+
+import html as std_html
+
+from autohotfix import approve
+from autohotfix._cli_proposals import _short
+from autohotfix.board import page_home, page_hosts, page_proposals
+from tests.board._pages_env import APP, app_client, make, render
+from tests.engine.test_run import _doc, _host
+from tests.test_cli_explain import _row, _summary
+
+WEB2 = {"id": "web2", "addr": "192.0.2.20", "ssh_user": "root", "os": "debian-12",
+        "windows": {"tz": "UTC"}}  # fmt: skip
+LAB2 = {"id": "lab2", "kind": "proxmox", "url": "https://pve9.example:8006",
+        "token_id": "autohotfix@pve!nets", "tls_fingerprint": "ab" * 32}  # fmt: skip
+
+
+def _one(tmp_path):
+    return make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP])]))
+
+
+def _add(env, *args) -> int:
+    s = env.store()
+    try:
+        return s.add_proposal(*args)
+    finally:
+        s.close()
+
+
+def test_proposals_page_lists_open(tmp_path):
+    """decision 0070 r1: id, source, host, path, the value (one line of JSON cut at 200 with
+    "…"), the version it was made against or `-`, and its state; oldest first; the live
+    version named."""
+    env = _one(tmp_path)
+    trees = [{"path": f"/srv/app{i}", "kind": "pip"} for i in range(9)]
+    a = _add(env, "inventory", "web1", "hosts[web1].os", "debian-13", {"base_version": 1})
+    b = _add(env, "import", "web1", "hosts[web1].trees", trees, {"by": "alex-example"})
+    status, body = render(env, page_proposals.render)
+    assert status == 200
+    for col in ("id", "source", "host", "path", "value", "made against", "state"):
+        assert f"<th>{col}</th>" in body
+    assert "config version 1" in body
+    assert body.index(f"<td>{a}</td>") < body.index(f"<td>{b}</td>")
+    short = _short(trees)
+    assert len(short) == 200 and short.endswith("…")
+    assert std_html.escape(short, quote=True) in body
+    assert "/srv/app8" not in body
+    row_b = body[body.index(f"<td>{b}</td>") :]
+    assert "<td>-</td><td>ready</td>" in row_b
+
+
+def test_stale_shown(tmp_path):
+    """decision 0070 r1, Review Focus 5: an inventory proposal made against an older config
+    version shows `stale: re-run inventory` (approve's own text); a current one is `ready`."""
+    env = _one(tmp_path)
+    moved = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 1})
+    old = _add(env, "inventory", "web1", "hosts[web1].os", "debian-13", {"base_version": 1})
+    s = env.store()
+    assert approve.approve(s, env.cfg, [moved], "op", 1) == 2
+    s.close()
+    fresh = _add(env, "observe", "web1", "hosts[web1].ssh_user", "root", {"base_version": 2})
+    status, body = render(env, page_proposals.render)
+    assert status == 200 and "config version 2" in body
+    row_old = body[body.index(f"<td>{old}</td>") : body.index(f"<td>{fresh}</td>")]
+    assert "<td>1</td><td>stale: re-run inventory</td>" in row_old
+    assert "<td>2</td><td>ready</td>" in body[body.index(f"<td>{fresh}</td>") :]
+
+
+def test_proposal_address_redacted_before_config_knows_it(tmp_path):
+    """decision 0070 r2, Review Focus 2: an imported web2's `hosts[web2]` proposal carries
+    192.0.2.20 while web2 is not in the config; `/proposals` and Home never show it, only
+    `<address of web2>` (the request's own redaction, through the app)."""
+    env = _one(tmp_path)
+    _add(env, "import", "web2", "hosts[web2]", WEB2, {"by": "alex-example"})
+    _add(env, "person", None, "hypervisors[lab2]", LAB2, {"base_version": 1})
+    c = app_client(env, tmp_path)
+    page = c.call("GET", "/proposals")
+    assert page["status"] == 200
+    assert "&lt;address of web2&gt;" in page["body"] and "&lt;address of lab2&gt;" in page["body"]
+    home = c.call("GET", "/")
+    assert home["status"] == 200
+    for body in (page["body"], home["body"]):
+        assert "192.0.2.20" not in body and "pve9.example" not in body
+
+
+def test_secret_named_key_shown_as_secret(tmp_path):
+    """decision 0070 r2 (0044, 0060 r3): a value key named like a secret, at any depth, shows
+    as "<secret>", never its value, even in a row written by raw `add_proposal`."""
+    env = _one(tmp_path)
+    _add(env, "inventory", "web1", "hosts[web1].x", {"x": {"Token": "zz"}}, {})
+    status, body = render(env, page_proposals.render)
+    assert status == 200
+    assert "zz" not in body
+    assert std_html.escape('{"x": {"Token": "<secret>"}}', quote=True) in body
+
+
+def test_host_page_lists_its_proposals(tmp_path):
+    """decision 0070 r1: `/hosts/<id>` lists that host's open proposals in the same table."""
+    env = make(tmp_path)
+    _add(env, "inventory", "web1", "hosts[web1].os", "debian-13", {"base_version": 1})
+    _add(env, "inventory", "web2", "hosts[web2].os", "debian-14", {"base_version": 1})
+    status, body = render(env, page_hosts.render_one, {"id": "web1"})
+    assert status == 200
+    assert "hosts[web1].os" in body and "hosts[web2].os" not in body
+    assert "<th>made against</th>" in body and "<td>ready</td>" in body
+
+
+def test_home_counts_open_proposals(tmp_path):
+    """decision 0070 r1: Home shows how many proposals are open, with a link."""
+    env = make(tmp_path)
+    _add(env, "inventory", "web1", "hosts[web1].os", "debian-13", {"base_version": 1})
+    _add(env, "inventory", "web2", "hosts[web2].os", "debian-14", {"base_version": 1})
+    status, body = render(env, page_home.render)
+    assert status == 200
+    assert '<a href="/proposals">2 open proposal(s)</a>' in body
+
+
+def test_render_helper_redacts(tmp_path):
+    """decision 0070 r2, 0068 r7 (plan 14 carry): the test helper `render` runs a page inside
+    the request's redacting context, so a why quoting web1's address renders redacted."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "did_not_run", "ssh: connect to host 192.0.2.10")])
+    status, body = render(env, page_home.render)
+    assert status == 200
+    assert "192.0.2.10" not in body and "&lt;address of web1&gt;" in body

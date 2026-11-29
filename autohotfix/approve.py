@@ -144,8 +144,9 @@ def _no_host(store: Store, doc: dict, path: str) -> str | None:
 
 
 def approve(
-    store: Store, cfg_dir: Path, proposal_ids: list[int], by: str, base_version: int
-) -> int:
+    store: Store, cfg_dir: Path, proposal_ids: list[int], by: str, base_version: int,
+    *, reason: str | None = None, via: str | None = None,
+) -> int:  # fmt: skip
     """Apply open proposals onto the current config as a new version; return its number.
 
     Raises VersionConflict(current) when `base_version` is not the highest loadable version,
@@ -202,7 +203,8 @@ def approve(
             claim.ledger(
                 "config_approved",
                 None,
-                {"version": number, "proposal_ids": [p.id for p in props], "diff": diff},
+                {"version": number, "proposal_ids": [p.id for p in props], "diff": diff}
+                | ({"via": via, "reason": reason} if via is not None else {}),  # 0070 r5
             )
             write_version(cfg_dir, _stamp(doc, number, by))
         return number

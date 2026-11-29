@@ -248,3 +248,29 @@ def test_resolve_runtimeerror_keeps_the_written_form(monkeypatch):
     r = build(_cfg(("web1", "192.0.2.10"), trees=["/srv/site"]), _ctx("/srv/state.db"))
     text = "/srv/site and /srv/state.db in /srv and /etc/autohotfix/x"
     assert r.free(text) == "/srv/site and <state> in /srv and <config-dir>/x"
+
+
+def test_build_takes_proposal_addresses():
+    """decision 0070 r2: a whole `hosts[<id>]` proposal's `addr` and a `hypervisors[<id>]`
+    proposal's `addr`, `url` and url host map to `<address of <id>>` before the config knows
+    the id; sub-paths, odd values and an addr equal to an id are not taken."""
+    P = SimpleNamespace
+    props = [
+        P(path="hosts[web2]", value={"id": "web2", "addr": "192.0.2.20"}),
+        P(
+            path="hypervisors[lab2]",
+            value={"id": "lab2", "url": "https://pve9.example:8006", "addr": "192.0.2.30"},
+        ),
+        P(path="hosts[web1].addr", value="192.0.2.40"),
+        P(path="hosts[web3]", value=["192.0.2.50"]),
+        P(path="hosts[web4]", value={"addr": "web1"}),
+        P(path="hosts[", value={"addr": "192.0.2.60"}),
+    ]
+    r = build(_cfg(("web1", "192.0.2.10")), _ctx(), props)
+    text = "192.0.2.20 192.0.2.30 https://pve9.example:8006 pve9.example 192.0.2.40 192.0.2.50"
+    assert r.free(text) == (
+        "<address of web2> <address of lab2> <address of lab2> <address of lab2> "
+        "192.0.2.40 192.0.2.50"
+    )
+    assert r.free("web1 192.0.2.60") == "web1 192.0.2.60"
+    assert build(_cfg(("web1", "192.0.2.10")), _ctx())("192.0.2.20") == "192.0.2.20"

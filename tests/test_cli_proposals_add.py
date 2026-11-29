@@ -324,3 +324,33 @@ def test_approve_refuses_person_proposal_with_secret_key(env, capsys):
     assert f"proposal {pid}" in cap.err and "token" in cap.err
     assert "s3cr3t-value" not in cap.err + cap.out
     _no_new_version(env, pid)
+
+
+def test_cli_add_bytes_unchanged(env, capsys):
+    """decision 0070 r7: `proposals add` prints exactly what it printed before the board shared
+    its code, and its evidence has no `via`."""
+    assert add(env, "hosts[web1].approved", True, "--reason", "checked") == 0
+    assert capsys.readouterr() == (
+        "proposal 1 added: approve with proposals approve --base-version 1 1\n",
+        "",
+    )
+    (p,) = rows(env)
+    assert p.evidence == {"base_version": 1, "reason": "checked", "by": "alice"}
+    assert add(env, "hosts[web1].nope", True) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and err.startswith("autohotfix: 'hosts[web1].nope' is not a path a person")
+
+
+def test_person_propose_adds_via(env):
+    """decision 0070 r7: the board's sign-off records evidence {base_version, reason, by, via}
+    through the code of `proposals add`, and changes no config."""
+    from autohotfix import actions
+
+    state, cfg = env
+    s = Store(state)
+    r = actions.person_propose(s, cfg, "hosts[web1].approved", True, "alex-example", "ok", "board")
+    s.close()
+    assert r == actions.Result(0, (1, 1))
+    (p,) = rows(env)
+    assert p.evidence == {"base_version": 1, "reason": "ok", "by": "alex-example", "via": "board"}
+    assert load_live(cfg)[0] == 1

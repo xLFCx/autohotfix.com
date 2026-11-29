@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The Hosts pages (decision 0068 r3): one row per host (id, never the address) and one
-host's rows."""
+host's rows and open proposals (0070 r1)."""
 
 from __future__ import annotations
 
 from autohotfix import _commands
-from autohotfix.board import html
+from autohotfix.board import html, page_proposals
 from autohotfix.board._guard import read
 from autohotfix.board._shape import check_last_run, check_rows
 from autohotfix.board.html import esc
@@ -99,4 +99,6 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     got, ledger = read(lambda: _load_list(cfg, store, ctx.clock()))
     this = next(h for h in got if h["id"] == host)
     body += _controls(host, this, host in ledger, params["csrf"], f"/hosts/{host}")
+    props = read(lambda: store.open_proposals(host))
+    body += f"<h2>Open proposals</h2>{page_proposals.table(props, cfg.version)}"  # 0070 r1
     return 200, html.page(f"Host {host}", body, params["csrf"], params.get("message"))

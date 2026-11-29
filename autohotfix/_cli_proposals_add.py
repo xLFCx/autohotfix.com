@@ -6,7 +6,8 @@
 Only the paths in `_person.ALLOWED` are accepted, a value with a secret-named key is refused
 without echoing it (0044), and the newest config version must load with the value applied
 (0042). The proposal's evidence is ``{base_version, reason, by}``; `proposals approve` refuses
-it once the config has moved on (0054 r7). Nothing is written to the config here.
+it once the config has moved on (0054 r7). Nothing is written to the config here. The checks
+and the write are `actions.person_propose`, shared with the board's sign-off (decision 0070 r7).
 
 Exit 0 when the proposal was added (stdout: ``proposal <id> added: approve with proposals
 approve --base-version N <id>``), 2 on any refusal (nothing recorded).
@@ -19,10 +20,8 @@ import json
 import sys
 from pathlib import Path
 
-from autohotfix import _person
-from autohotfix._text import safe
-from autohotfix.config.load import ConfigError, _no_dupes
-from autohotfix.config.write import load_live
+from autohotfix import actions
+from autohotfix.config.load import _no_dupes
 from autohotfix.state.store import Store
 
 
@@ -55,29 +54,15 @@ def _value(a: argparse.Namespace) -> object:
         raise ValueError(f"the value is not valid JSON: {type(e).__name__}: {e}") from None
 
 
-def _current(cfg_dir: Path) -> tuple[int, dict]:
-    """(N, raw document) of the live version; ConfigError when it does not load."""
-    n, _ = load_live(cfg_dir)
-    p = Path(cfg_dir) / f"v{n}.json"
-    return n, json.loads(p.read_text(encoding="utf-8"))
-
-
 def add(store: Store, a: argparse.Namespace, fail) -> int:
     try:
         value = _value(a)
     except ValueError as e:
         return fail(str(e))
-    try:
-        n, doc = _current(a.config_dir)
-    except (ConfigError, OSError, ValueError) as e:
-        return fail(f"cannot read the live config: {e}")
-    if bad := _person.check(doc, a.path, value):
-        return fail(safe(bad))
-    evidence = {"base_version": n, "reason": a.reason, "by": a.by}
-    try:
-        pid = store.add_proposal("person", _person.host_id(a.path), a.path, value, evidence)
-    except ValueError as e:
-        return fail(f"{type(e).__name__}: {safe(str(e))}")
+    r = actions.person_propose(store, a.config_dir, a.path, value, a.by, a.reason, None)
+    if r.code:
+        return fail(str(r.out))
+    pid, n = r.out  # type: ignore[misc]
     sys.stdout.write(
         f"proposal {pid} added: approve with proposals approve --base-version {n} {pid}\n"
     )

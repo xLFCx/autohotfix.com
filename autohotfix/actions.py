@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The seven control writes, one implementation for the CLI and the board (0069 r2, 0011).
+"""The control and proposal writes, one implementation for the CLI and the board (0069 r2, 0011).
 
 Each function reads the controls, refuses with the CLI's own text or appends ONE ledger row,
 and returns a Result: code 0 (done, `out` is the CLI's JSON dict) or 2 (refused, `out` is the
 refusal text). Reader errors (ControlUnreadable, sqlite3.Error, ValueError) are NOT caught:
 the caller says "cannot tell" and nothing was written (0021). `via=None` writes the CLI's
 payload byte for byte; `via="board"` adds only `"via": "board"` (0069). Decisions 0011, 0023,
-0025, 0033, 0034, 0048 rulings J and U.
+0025, 0033, 0034, 0048 rulings J and U. The proposal actions live in `_actions_proposals`
+(decision 0070 r3) and are re-exported here.
 """
 
 from __future__ import annotations
@@ -17,7 +18,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from autohotfix._actions_proposals import person_propose, proposals_approve, proposals_reject
 from autohotfix._cli_args import MAX_WHO_WHY, one_line
+from autohotfix._result import Result
 from autohotfix.config.model import Config
 from autohotfix.engine._run_net_block import backup_block
 from autohotfix.state import controls as c
@@ -25,6 +28,11 @@ from autohotfix.state import needs_human as nh
 from autohotfix.state.holds import RELEASE, open_holds
 from autohotfix.state.store import Store
 
+__all__ = [
+    "PAUSE_FOR", "Result", "Who", "breaker_resume", "check_who", "flag_json", "hold_release",
+    "kill", "needs_human_ack", "pause_release", "pause_set", "person_propose",
+    "proposals_approve", "proposals_reject", "unknown_host",
+]  # fmt: skip
 PAUSE_FOR: dict[str, timedelta] = {
     "1h": timedelta(hours=1),
     "4h": timedelta(hours=4),
@@ -52,12 +60,6 @@ class Who:
                 and len(v) <= MAX_WHO_WHY
             ):
                 raise ValueError(name)
-
-
-@dataclass(frozen=True)
-class Result:
-    code: int  # 0 done, 2 refused
-    out: dict | str
 
 
 def check_who(by: object, reason: object) -> str | None:

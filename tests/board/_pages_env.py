@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from autohotfix.board import _redact, auth, html
 from autohotfix.board import app as board_app
-from autohotfix.board import auth
 from autohotfix.config import load_live
 from tests.board.test_app import PW, Client
 from tests.engine.test_run import APP, Env, _doc, _host
@@ -35,12 +35,15 @@ def app_client(env, tmp_path):
 
 
 def render(env, fn, params=None):
-    """Call a page handler the way the app does: live config, read-only store."""
+    """Call a page handler the way the app does: live config, the store, and the request's
+    redacting context with the open proposals (decisions 0068 r7, 0070 r2)."""
     from autohotfix.board.app import BoardCtx
 
     store = env.store()
     try:
         ctx = BoardCtx(env.cfg, env.state, env.tmp, lambda: NOW, None)  # type: ignore[arg-type]
-        return fn(ctx, store, load_live(env.cfg)[1], {"csrf": "tok", **(params or {})})
+        cfg = load_live(env.cfg)[1]
+        with html.redacting(_redact.build(cfg, ctx, store.open_proposals())):
+            return fn(ctx, store, cfg, {"csrf": "tok", **(params or {})})
     finally:
         store.close()

@@ -13,7 +13,9 @@ is not the current config version (the message names the current one),
 4 when approve hit an OSError (the new version file may already exist), 5 when an
 ``inventory``, ``observe`` or ``person`` proposal was made against an older config version
 (make it again; nothing was approved). A `person` proposal that breaks decision 0060 r2/r3
-(a path or secret key a person may not add) is refused with exit 2 and stays open.
+(a path or secret key a person may not add) is refused with exit 2 and stays open. The
+bodies of approve and reject are `actions.proposals_approve` / `proposals_reject`, shared with
+the board (decision 0070); a reject also writes one `proposals_rejected` row.
 """
 
 from __future__ import annotations
@@ -23,10 +25,9 @@ import json
 import sys
 from pathlib import Path
 
-from autohotfix import _cli_proposals_add
+from autohotfix import _cli_proposals_add, actions
 from autohotfix._text import safe
-from autohotfix.approve import PersonRefused, StaleProposal, VersionConflict, approve
-from autohotfix.config.load import ConfigError
+from autohotfix.approve import approve  # passed to the action: a test replaces this name
 from autohotfix.importer import undo
 from autohotfix.state.check import check_state
 from autohotfix.state.store import Proposal, Store
@@ -90,29 +91,20 @@ def _list(store: Store, a: argparse.Namespace) -> int:
 
 
 def _approve(store: Store, a: argparse.Namespace) -> int:
-    try:
-        n = approve(store, a.config_dir, a.ids, a.by, a.base_version)
-    except VersionConflict as e:
-        return _fail(f"config is at version {e.current}", 3)
-    except StaleProposal as e:
-        return _fail(str(e), 5)
-    except PersonRefused as e:  # decision 0060 r6: names the id and the rule, never the value
-        return _fail(safe(str(e)))
-    except (LookupError, ValueError, ConfigError) as e:
-        return _fail(f"{type(e).__name__}: {e}")
-    except OSError as e:  # the version file may be linked while the DB commit failed
-        return _fail(f"{type(e).__name__} while approving: the new version may exist; check "
-                     "the config dir and `proposals list` before retrying", 4)  # fmt: skip
-    sys.stdout.write(f"approved {len(a.ids)} proposal(s): config is now version {n}\n")
+    r = actions.proposals_approve(
+        store, a.config_dir, a.ids, a.by, a.base_version, None, None, apply=approve
+    )
+    if r.code:
+        return _fail(str(r.out), r.code)
+    sys.stdout.write(f"{r.out}\n")
     return 0
 
 
 def _reject(store: Store, a: argparse.Namespace) -> int:
-    try:
-        store.set_proposal_status(a.ids, "rejected", a.by)
-    except (LookupError, ValueError) as e:
-        return _fail(f"{type(e).__name__}: {e}")
-    sys.stdout.write(f"rejected {len(a.ids)} proposal(s)\n")
+    r = actions.proposals_reject(store, a.ids, a.by, None, None)  # writes proposals_rejected
+    if r.code:
+        return _fail(str(r.out))
+    sys.stdout.write(f"{r.out}\n")
     for pid in a.ids:  # a rejected imported host keeps its key: say how to remove it (M7b)
         try:
             steps = undo.from_proposal(store.get_proposal(pid))

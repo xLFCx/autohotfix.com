@@ -170,3 +170,68 @@ def test_proposals_list_text_has_no_raw_bidi(env, capsys):
     assert cli.main(["proposals", "list", "--state", str(state), "--host", "web1"]) == 0
     out = capsys.readouterr().out
     assert chr(0x202E) not in out and chr(92) + "u202e" in out
+
+
+def _rows(state, kind):
+    s = Store(state)
+    try:
+        return [r.payload for r in s.ledger() if r.kind == kind]
+    finally:
+        s.close()
+
+
+def test_cli_approve_bytes_unchanged(env, capsys):
+    """decision 0070 r5: the CLI approve prints exactly what it printed before the board shared
+    its code, and its config_approved row has no `via` and no `reason`."""
+    state, cfg, pid, _ = env
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "0", "--by", "alice", str(pid)]  # fmt: skip
+    assert cli.main(argv) == 3
+    assert capsys.readouterr() == ("", "autohotfix: config is at version 1\n")
+    argv[argv.index("0")] = "1"
+    assert cli.main(argv) == 0
+    assert capsys.readouterr() == ("approved 1 proposal(s): config is now version 2\n", "")
+    (row,) = _rows(state, "config_approved")
+    assert sorted(row) == ["diff", "proposal_ids", "version"]
+
+
+def test_cli_reject_writes_rejected_row(env, capsys):
+    """decision 0070 r6: a CLI reject writes one proposals_rejected row `{"ids": [4]}`, with no
+    `via` and no `reason`, and prints what it printed before."""
+    state, _, _, _ = env
+    s = Store(state)
+    s.add_proposal("inventory", "web1", "hosts[web1].ssh_user", "root", {})
+    four = s.add_proposal("inventory", "web1", "hosts[web1].reboot", {"allowed": False}, {})
+    s.close()
+    assert four == 4
+    assert cli.main(["proposals", "reject", "--state", str(state), "--by", "alice", "4"]) == 0
+    assert capsys.readouterr() == ("rejected 1 proposal(s)\n", "")
+    assert _rows(state, "proposals_rejected") == [{"ids": [4]}]
+    assert cli.main(["proposals", "reject", "--state", str(state), "--by", "alice", "4"]) == 2
+    assert capsys.readouterr().err == (
+        "autohotfix: ValueError: proposal 4 is not open (status 'rejected')\n"
+    )
+    assert _rows(state, "proposals_rejected") == [{"ids": [4]}]
+
+
+def test_board_payload_adds_via_reason(env, tmp_path, capsys):
+    """decision 0070 r5: `proposals_approve(..., via="board", reason="checked")` writes the
+    CLI's config_approved payload plus exactly `via` and `reason`."""
+    from autohotfix import actions
+
+    state, cfg, pid, _ = env
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "1", "--by", "alice", str(pid)]  # fmt: skip
+    assert cli.main(argv) == 0
+    (cli_row,) = _rows(state, "config_approved")
+    state2, cfg2 = tmp_path / "b" / "state.db", tmp_path / "b" / "cfg"
+    state2.parent.mkdir()
+    s = Store(state2)
+    approve.bootstrap(cfg2, {"schema": 1, "hosts": [HOST]}, "op", s)
+    new = {**HOST, "id": "h_1a2b3c4d", "addr": "192.0.2.11"}
+    pid2 = s.add_proposal("import", "h_1a2b3c4d", "hosts[h_1a2b3c4d]", new, {"by": "alice"})
+    r = actions.proposals_approve(s, cfg2, [pid2], "alice", 1, "checked", "board")
+    s.close()
+    assert r == actions.Result(0, "approved 1 proposal(s): config is now version 2")
+    (board_row,) = _rows(state2, "config_approved")
+    assert board_row == cli_row | {"via": "board", "reason": "checked"}

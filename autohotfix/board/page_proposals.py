@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The proposals page (decision 0070 r1, r2): every open config proposal, oldest first.
+
+Each row shows the id, source, host, path, the value as one line of JSON cut at 200 characters
+with "…" (the `proposals list` form, `_cli_proposals._short`), the config version it was made
+against or `-`, and its state: `ready`, or `stale: <what to do>` (`approve`'s own text, 0054
+r7). A value key named like a secret (0044) shows as "<secret>" at any depth, and the value
+is free text to the redactor, so an address in it never reaches the page (0068 r7, 0070 r2).
+"""
+
+from __future__ import annotations
+
+from autohotfix import _person
+from autohotfix._cli_proposals import _short
+from autohotfix.approve import _REDO, BASED
+from autohotfix.board import html
+from autohotfix.board._guard import read
+from autohotfix.board.html import esc
+
+HEAD = ["id", "source", "host", "path", "value", "made against", "state"]
+SECRET = "<secret>"
+
+
+def _masked(value: object) -> object:
+    """`value` with the value of every secret-named key (any depth) replaced by "<secret>"."""
+    if isinstance(value, dict):
+        return {
+            k: SECRET if isinstance(k, str) and k.lower() in _person.SECRET_KEYS else _masked(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_masked(v) for v in value]
+    return value
+
+
+def _value(value: object) -> str:
+    try:
+        return _short(_masked(value))
+    except RecursionError:
+        return "<the value nests too deep to show>"
+
+
+def _base(p) -> object:
+    base = p.evidence.get("base_version") if isinstance(p.evidence, dict) else None
+    return base if isinstance(base, int) and not isinstance(base, bool) else None
+
+
+def _state(p, live_n: int) -> str:
+    """`approve`'s own stale check and text (0054 r7, 0060 r4): never a copy of either."""
+    if p.source in BASED and _base(p) != live_n:
+        return f"stale: {_REDO.get(p.source, 're-run inventory')}"
+    return "ready"
+
+
+def table(props: list, live_n: int) -> str:
+    """The open proposals as one table (also on `/hosts/<id>`), or "none"."""
+    if not props:
+        return "<p>none</p>"
+    rows = [
+        [p.id, p.source, p.host_id or "-", p.path, html.Free(_value(p.value)),
+         "-" if (b := _base(p)) is None else b, _state(p, live_n)]
+        for p in props
+    ]  # fmt: skip
+    return html.table(HEAD, rows)
+
+
+def render(ctx, store, cfg, params) -> tuple[int, str]:
+    props = read(store.open_proposals)
+    body = f"<p>The live config is config version {esc(cfg.version)}.</p>" + table(
+        props, cfg.version
+    )
+    return 200, html.page("Proposals", body, params["csrf"], params.get("message"))

@@ -21,9 +21,10 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from autohotfix._ids import HOST_ID_RE  # check_password (30): read by board._login at call time
+from autohotfix._ids import HOST_ID_RE
 from autohotfix._secret import SecretProblem
 from autohotfix.board import _redact, html
+from autohotfix.board._guard import _cookies, read
 from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login  # noqa: F401
 from autohotfix.board._origin import _host_ok, _origin_ok
 from autohotfix.board._reasons import _reason, _state_reason
@@ -78,6 +79,7 @@ ROUTES: dict[str, Callable] = {
     "/hosts/<id>": _lazy("page_hosts", "render_one"),
     "/runs": _lazy("page_runs", "render_list"),
     "/runs/<n>": _lazy("page_runs", "render_one"),
+    "/proposals": _lazy("page_proposals", "render"),
     "/about": _lazy("page_about", "render"),
 }
 
@@ -116,15 +118,6 @@ def _match(path: str) -> dict[str, str] | None:
             params["_pattern"] = pattern
             return params
     return None
-
-
-def _cookies(environ: dict) -> dict[str, str]:
-    out: dict[str, str] = {}
-    for part in environ.get("HTTP_COOKIE", "").split(";"):
-        k, sep, v = part.strip().partition("=")
-        if sep:
-            out.setdefault(k, v)
-    return out
 
 
 def _length(environ: dict) -> int | None:
@@ -170,7 +163,7 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
     _, cfg = load_live(ctx.config_dir)
     store, msg = open_read_only(ctx.state), ctx.sessions.take(session.token)  # 0069 r4 one-shot
     try:
-        with html.redacting(_redact.build(cfg, ctx)):
+        with html.redacting(_redact.build(cfg, ctx, read(store.open_proposals))):  # 0070 r2
             status, body = ROUTES[pattern](
                 ctx, store, cfg, {**params, "csrf": session.csrf, "message": msg}
             )
