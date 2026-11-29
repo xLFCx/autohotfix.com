@@ -106,19 +106,46 @@ def test_proposals_reject(env, capsys):
 def test_proposals_approve_oserror_exit_4(env, monkeypatch, capsys):
     """An OSError out of approve (link ok, commit failed) names the type, says the new version
     may exist, prints no traceback, and exits 4."""
-    from autohotfix import _cli_proposals
-
     state, cfg, pid, _ = env
 
     def boom(*a, **k):
         raise OSError(5, "io")
 
-    monkeypatch.setattr(_cli_proposals, "approve", boom)
+    monkeypatch.setattr("autohotfix._actions_proposals.approve", boom)
     argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
             "--base-version", "1", "--by", "alice", str(pid)]  # fmt: skip
     assert cli.main(argv) == 4
     err = capsys.readouterr().err
     assert "OSError" in err and "may exist" in err and "Traceback" not in err
+
+
+def test_cli_approve_commit_failure_exits_4(env, monkeypatch, capsys):
+    """A sqlite error after the version file was linked is exit 4 with the "may exist" text,
+    never a traceback (0070 r5, amended plan 16)."""
+    import sqlite3
+
+    state, cfg, pid, _ = env
+
+    def link_then_fail(store, cfg_dir, *a, **k):
+        (cfg_dir / "config.v2.json").write_text("{}")  # stands in for the linked new version
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr("autohotfix._actions_proposals.approve", link_then_fail)
+    argv = ["proposals", "approve", "--state", str(state), "--config-dir", str(cfg),
+            "--base-version", "1", "--by", "alice", str(pid)]  # fmt: skip
+    assert cli.main(argv) == 4
+    err = capsys.readouterr().err
+    assert "OperationalError while approving: the new version may exist" in err
+    assert "Traceback" not in err
+    assert (cfg / "config.v2.json").exists()
+
+
+def test_proposals_approve_has_no_apply_parameter():
+    import inspect
+
+    from autohotfix import actions
+
+    assert "apply" not in inspect.signature(actions.proposals_approve).parameters
 
 
 UNITS = [{"name": "app.service", "pickup": "restart"}]

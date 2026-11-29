@@ -13,7 +13,6 @@ byte; `via="board"` adds `via` (and `reason` where the CLI records none). Decisi
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 
 from autohotfix import _person
@@ -32,6 +31,14 @@ def _via(via: str | None) -> None:
         raise ValueError(f"via {via!r}")
 
 
+def may_exist_text(e: BaseException) -> str:
+    """The code-4 text: approve failed after the new version may have been linked."""
+    return (
+        f"{type(e).__name__} while approving: the new version may exist; "
+        "check the config dir and `proposals list` before retrying"
+    )
+
+
 def proposals_approve(
     store: Store,
     cfg_dir: Path,
@@ -40,15 +47,13 @@ def proposals_approve(
     base_version: int,
     reason: str | None,
     via: str | None,
-    *,
-    apply: Callable | None = None,
 ) -> Result:
     """`approve` the ids onto config version `base_version` (0070 r5). Codes: 0 done, 2 a
     refusal, 3 the config is at another version, 4 an OSError (the new version may exist),
-    5 a stale proposal. `apply` replaces `approve` (the CLI passes its own name for tests)."""
+    5 a stale proposal."""
     _via(via)
     try:
-        n = (apply or approve)(store, cfg_dir, ids, by, base_version, reason=reason, via=via)
+        n = approve(store, cfg_dir, ids, by, base_version, reason=reason, via=via)
     except VersionConflict as e:
         return Result(3, f"config is at version {e.current}")
     except StaleProposal as e:
@@ -58,8 +63,7 @@ def proposals_approve(
     except (LookupError, ValueError, ConfigError) as e:
         return Result(2, f"{type(e).__name__}: {e}")
     except OSError as e:  # the version file may be linked while the DB commit failed
-        return Result(4, f"{type(e).__name__} while approving: the new version may exist; "
-                         "check the config dir and `proposals list` before retrying")  # fmt: skip
+        return Result(4, may_exist_text(e))
     return Result(0, f"approved {len(ids)} proposal(s): config is now version {n}")
 
 

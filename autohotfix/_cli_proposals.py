@@ -10,8 +10,9 @@ at 200 characters with "…" (`--json` gives everything). `reject` of an importe
 
 Exit 0 on success, 2 on a refusal (unknown id, not open, bad state), 3 when ``--base-version``
 is not the current config version (the message names the current one),
-4 when approve hit an OSError (the new version file may already exist), 5 when an
-``inventory``, ``observe`` or ``person`` proposal was made against an older config version
+4 when approve hit an OSError or a state database error (the new version file may already
+exist), 5 when an ``inventory``, ``observe`` or ``person`` proposal was made against an
+older config version
 (make it again; nothing was approved). A `person` proposal that breaks decision 0060 r2/r3
 (a path or secret key a person may not add) is refused with exit 2 and stays open. The
 bodies of approve and reject are `actions.proposals_approve` / `proposals_reject`, shared with
@@ -22,12 +23,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
 from autohotfix import _cli_proposals_add, actions
+from autohotfix._actions_proposals import may_exist_text
 from autohotfix._text import safe
-from autohotfix.approve import approve  # passed to the action: a test replaces this name
 from autohotfix.importer import undo
 from autohotfix.state.check import check_state
 from autohotfix.state.store import Proposal, Store
@@ -100,9 +102,10 @@ def _list(store: Store, a: argparse.Namespace) -> int:
 
 
 def _approve(store: Store, a: argparse.Namespace) -> int:
-    r = actions.proposals_approve(
-        store, a.config_dir, a.ids, a.by, a.base_version, None, None, apply=approve
-    )
+    try:
+        r = actions.proposals_approve(store, a.config_dir, a.ids, a.by, a.base_version, None, None)
+    except sqlite3.Error as e:  # e.g. the COMMIT failed after the link: the board maps this itself
+        return _fail(may_exist_text(e), 4)
     if r.code:
         return _fail(str(r.out), r.code)
     sys.stdout.write(f"{r.out}\n")
