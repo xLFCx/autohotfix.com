@@ -15,9 +15,10 @@ def resolve_state(path: Path) -> Path:
     p = Path(path)
     try:
         out = p.resolve()
-        os.stat(out)
     except RuntimeError:
         raise OSError(errno.ELOOP, "symlink loop", str(path)) from None
+    try:
+        os.stat(out)
     except OSError as e:
         if e.errno == errno.ELOOP:
             raise OSError(errno.ELOOP, "symlink loop", str(path)) from None

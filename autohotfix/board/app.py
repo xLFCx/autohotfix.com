@@ -3,8 +3,9 @@
 """The board WSGI app: routing, login, CSRF, headers, cannot-tell pages (decisions 0067, 0068 r6).
 
 Route handlers (Tasks 7-8) register in ``ROUTES`` as ``handler(ctx, store, cfg, params) ->
-(status, full_html)``. ``params`` holds the validated path parameters plus ``"csrf"``, the
-session's token for ``html.page``. A handler that cannot read its source raises ``CannotTell``.
+(status, full_html)``. ``params`` holds the path parameters, ``"csrf"`` (the session token),
+``"message"`` and ``"proposals"`` (open ones, read once per request). A handler that cannot read
+its source raises ``CannotTell``.
 """
 
 from __future__ import annotations

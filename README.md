@@ -628,8 +628,8 @@ state locations and the keys directory become `<config-dir>`, `<secrets-dir>`, `
 `<state>` and `<keys-dir>`.
 
 The redaction compares each configured tree path as written and as resolved on the appliance. The
-trees live on remote hosts, so resolving them there finds nothing: in practice only the state
-directory stays visible through a symlink.
+trees live on remote hosts, so resolving them there finds nothing: in practice the resolved form
+only adds anything for the state directory.
 
 **Set the password.** It is at least 12 characters and is never taken from argv:
 
@@ -729,9 +729,14 @@ proposal), and nothing else is written to disk except the next config version an
   `autohotfix explain <row>` to see the real one.
 - **A locked database.** A click while the state database is locked waits at most 2 s per lock
   wait and then says "cannot tell: the state database is busy; try again"; nothing is written.
-- **An unreadable proposal.** One open proposal row that cannot be read makes every page and
-  every action answer "cannot tell" until it is fixed: without it the board cannot vouch that
-  its text is redacted.
+- **An unreadable proposal.** One open proposal row that cannot be read makes every page and the
+  three proposal actions (approve, reject, sign-off) answer "cannot tell" until it is fixed:
+  without it the board cannot vouch that its text is redacted. The seven control actions (kill
+  set/clear, pause set/release, hold release, needs-human ack, breaker resume) still run, and
+  their message adds " (the open proposals could not be read)". After the click the board
+  redirects to a page that is still 503, so that message shows only once the pages can read the
+  proposals again. Until then, confirm the action from the CLI (for example `autohotfix explain`
+  or the ledger) rather than clicking again.
 - **A close that fails.** If the database fails to close after an action, the outcome stays done
   or refused and " (the state database did not close cleanly)" is added.
 - **A reload does not repeat an action.** The POST answers 303, so the browser reloads a page
