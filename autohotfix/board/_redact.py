@@ -76,7 +76,7 @@ def _forms(p: Path) -> set[str]:
     out = {str(p)}
     try:
         out.add(str(p.resolve()))
-    except OSError:
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop on Python 3.12 (0068)
         pass
     return {s for s in out if s.startswith("/") and len(s) > 1}
 
@@ -87,7 +87,7 @@ def _tree_forms(trees: tuple[str, ...]) -> set[str]:
     for t in trees:
         try:
             out.add(str(Path(t).resolve()))
-        except OSError:
+        except (OSError, RuntimeError):  # a symlink loop raises RuntimeError on 3.12 (0068)
             pass
     return out
 

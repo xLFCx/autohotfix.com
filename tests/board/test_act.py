@@ -184,9 +184,40 @@ def test_action_while_db_locked_cannot_tell(board, monkeypatch, when):
     finally:
         blocker.execute("ROLLBACK")
         blocker.close()
-    assert msg is not None and msg.startswith("cannot tell: ")
+    assert msg == "cannot tell: the state database is busy; try again"
     assert "may have been recorded" not in msg
     assert _count(env) == n
+
+
+def test_real_lock_held_before_request_says_busy_writes_nothing(board, monkeypatch):
+    """0069 r5 (final fix wave): a second connection holds BEGIN IMMEDIATE before the request;
+    the writable check_state hits the lock and the board says busy, not "cannot be read". The
+    wait is the shortest the test can inject (0), so it never sleeps."""
+    env, c = board
+    fast = lambda p, **_: Store(p, busy_timeout=0)
+    monkeypatch.setattr(state_check, "Store", fast)
+    c.ctx.open_store = fast
+    blocker = sqlite3.connect(env.state, isolation_level=None)
+    n = _count(env)
+    blocker.execute("BEGIN IMMEDIATE")
+    try:
+        msg = _msg(c, _post(c, "kill_set"))
+    finally:
+        blocker.execute("ROLLBACK")
+        blocker.close()
+    assert msg == "cannot tell: the state database is busy; try again"
+    assert _count(env) == n
+
+
+def test_state_reason_maps_only_a_locked_or_busy_suffix():
+    """A reason that ENDS with the lock words is busy; the words inside a path are not."""
+    from autohotfix.board._reasons import _state_reason as sr
+
+    busy = "the state database is busy; try again"
+    assert sr("cannot read state DB x: OperationalError: database is locked") == busy
+    assert sr("cannot read state DB x: OperationalError: database is busy") == busy
+    mid = "cannot read state DB /srv/locked/database is locked/state.db: OSError: denied"
+    assert sr(mid) == "the state database cannot be read"
 
 
 def test_action_config_unreadable_cannot_tell(board, monkeypatch):

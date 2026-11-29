@@ -25,6 +25,8 @@ def _state_reason(bad: str) -> str:
     """check_state words name the state path: the board shows only a coarse class (0068 r7)."""
     if " not found" in bad:
         return "the state database was not found"
+    if bad.endswith(("database is locked", "database is busy")):  # the suffix, never a substring
+        return "the state database is busy; try again"  # the same text as _act._why
     if bad.startswith("cannot read"):
         return "the state database cannot be read"
     return "the state database is not usable (an autohotfix command on this host says why)"

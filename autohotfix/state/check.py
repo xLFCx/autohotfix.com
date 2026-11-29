@@ -43,7 +43,7 @@ def check_state(
 
     ``read_only`` (`notify status`, 0063 r8) stops after the probe and the pairing check: the
     Store open would migrate and switch the DB to WAL. ``busy_timeout`` is the writable Store
-    open's lock wait (the board passes 2 s, 0069 r5)."""
+    open's lock wait (the board passes board.app.BOARD_BUSY_TIMEOUT, 0069 r5)."""
     if not state.is_file():
         return f"state DB {state} not found (wrong --state? a new one: `autohotfix init`)"
     try:

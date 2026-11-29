@@ -232,3 +232,19 @@ def test_state_file_through_symlink_redacted(tmp_path):
     r = build(_cfg(("web1", "192.0.2.10")), _ctx(str(via)))
     text = f"{via} {real}-wal {via}-shm {base}/link {base}/real"
     assert r.default(text) == "<state> <state>-wal <state>-shm <state-dir> <state-dir>"
+
+
+def test_resolve_runtimeerror_keeps_the_written_form(monkeypatch):
+    """0068 r7: Path.resolve raises RuntimeError on a symlink loop (Python 3.12); the written
+    form stays and the page still builds, for a tree path and for a config path."""
+    real = Path.resolve
+
+    def loop(self, *a, **k):
+        if str(self) in ("/srv/site", "/etc/autohotfix"):
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", loop)
+    r = build(_cfg(("web1", "192.0.2.10"), trees=["/srv/site"]), _ctx("/srv/state.db"))
+    text = "/srv/site and /srv/state.db in /srv and /etc/autohotfix/x"
+    assert r.free(text) == "/srv/site and <state> in /srv and <config-dir>/x"

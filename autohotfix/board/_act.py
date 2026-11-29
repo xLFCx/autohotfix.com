@@ -11,9 +11,10 @@ get). Anything that cannot be read is "cannot tell" and writes nothing (0021). T
 names the action and the outcome only: never who, why, host or tag (0044, 0069 r6).
 
 Order (0069 r5): the read-only config load, then the host check (an unknown host is 400 before
-any writable open), then the writable state check. Every writable open waits at most
-BOARD_BUSY_TIMEOUT for the lock. A write that happened never reads as "cannot tell": a failed
-close after the action returned keeps its outcome and says the database did not close cleanly.
+any writable open), then the writable state check. Each lock wait of a writable open (the store
+takes one per migration) is bounded by BOARD_BUSY_TIMEOUT. A write that happened never reads as
+"cannot tell": a failed close after the action returned keeps its outcome and says the database
+did not close cleanly.
 """
 
 from __future__ import annotations

@@ -633,7 +633,8 @@ autohotfix board passwd --secrets-dir /etc/autohotfix/secrets          # asks tw
 printf '%s\n' "$PASSWORD" | autohotfix board passwd --secrets-dir /etc/autohotfix/secrets --stdin
 ```
 
-Until it is set, every path answers "set a password" (HTTP 503). The hash (scrypt) is stored in
+Until it is set, every path answers "set a password" (HTTP 503), except `/static/board.css`, which
+is served so that page is styled (0067 r1). The hash (scrypt) is stored in
 `board-admin.scrypt` in the secrets directory, mode 0600.
 
 **Serve it on loopback.** The board listens on `127.0.0.1` or `::1` only; any other address is
@@ -714,6 +715,12 @@ written to disk.
   `cannot tell: ...` when the state or a control could not be read.
   Nothing was written, unless the message says the action may have been recorded: then reload
   the page to see.
+- **A tag the redactor would change.** A needs-human row whose tag the redactor would change
+  shows only the CLI command, with no form.
+- **A locked database.** A click while the state database is locked waits at most 2 s per lock
+  wait and then says "cannot tell: the state database is busy; try again"; nothing is written.
+- **A close that fails.** If the database fails to close after an action, the outcome stays done
+  or refused and " (the state database did not close cleanly)" is added.
 - **A reload does not repeat an action.** The POST answers 303, so the browser reloads a page
   with a GET; the message is shown once. A repeated submit is judged again by the CLI's rules.
 - **`via` on rows.** A ledger row written by the board carries `"via": "board"` beside the
