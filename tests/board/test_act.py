@@ -231,8 +231,8 @@ def test_action_rejects_bad_fields_writes_nothing(board, capsys):
         assert r["status"] == status, (name, fields)
         if field is not None:
             assert f"bad request: {field}" in r["body"]
-        if value is not None:
-            assert value not in r["body"]
+        if value is not None:  # the page's logout form carries the random session token
+            assert value not in r["body"].replace(_csrf(c), "")
     no_by = {"csrf": _csrf(c), "reason": WHY}
     assert c.call("POST", "/act/kill_set", no_by)["status"] == 400
     foreign = {"HTTP_ORIGIN": "https://x.example"}
@@ -483,6 +483,35 @@ def test_close_failure_after_action_raised_keeps_cannot_tell(board, monkeypatch)
     msg = c.ctx.sessions.take(c.cookies["ahf_session"])
     assert msg == "cannot tell: KeyError: a stored row has an unexpected shape"
     assert _count(env) == n
+
+
+def test_raise_after_write_then_close_fails(board, monkeypatch, capsys):
+    """0069 r5 (amended 2026-11-29), 0021: the action writes its row and then raises, and then
+    the close fails too. The row is there, so it is 303 "cannot tell" with the maybe-recorded
+    suffix and NOT the close suffix, and the log line says cannot tell."""
+    env, c = board
+    c.ctx.open_store = _close_raises
+    real, seen = controls.kill_switch, []
+
+    def second_read_fails(store):
+        seen.append(1)
+        if len(seen) > 1:
+            raise KeyError("payload")
+        return real(store)
+
+    monkeypatch.setattr(controls, "kill_switch", second_read_fails)
+    n = _count(env, "kill_switch_set")
+    capsys.readouterr()
+    r = _post(c, "kill_set")
+    assert r["status"] == 303
+    msg = c.ctx.sessions.take(c.cookies["ahf_session"])
+    assert msg == (
+        "cannot tell: KeyError: a stored row has an unexpected shape"
+        " (the action may have been recorded; reload the page to see)"
+    )
+    assert _UNCLEAN not in msg
+    assert _count(env, "kill_switch_set") == n + 1
+    assert capsys.readouterr().err.splitlines() == ["board: action kill_set cannot tell"]
 
 
 def test_unknown_host_400_before_writable_open(board, monkeypatch):

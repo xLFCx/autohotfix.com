@@ -259,6 +259,17 @@ def test_message_not_shared_between_sessions(sessions):
     assert sessions.take(a) == "refused"
 
 
+def test_take_leaves_idle_time_alone(sessions, clock):
+    """decisions 0067 r4 and 0069 r4: reading the one-shot message does not refresh the
+    session's idle time, so a take at minute 29 leaves it to expire at minute 30 of silence."""
+    tok = sessions.login(True)
+    sessions.say(tok, "hello")
+    clock.adv(minutes=29)
+    assert sessions.take(tok) == "hello"
+    clock.adv(minutes=2)  # 31 minutes since the last get(): take() did not move it
+    assert sessions.get(tok) is None
+
+
 def test_say_never_creates_a_session_and_unknown_or_expired_is_none(sessions, clock):
     """decisions 0067 r2 and 0069 r4: say() on an unknown token creates nothing; take() on an
     unknown, None or expired token is None."""

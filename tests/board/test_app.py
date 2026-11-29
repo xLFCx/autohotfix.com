@@ -564,13 +564,17 @@ def test_css_styles_the_did_not_run_class(client):
 
 
 def test_login_behaviour_unchanged_after_move(client):
-    """decisions 0067 r2 r3 and 0069 r4: the login code lives in board._login and the
-    login page, wrong password and success paths behave as before."""
+    """decisions 0067 r2 r3 and 0069 r4: the login code lives in board._login; the login page
+    answers 200, a wrong password is refused with no session cookie and a logged failure, and
+    the right one is a 303 that opens a session. `_login` reads app.check_password at call
+    time, so a patch of the app's name reaches it."""
     from autohotfix.board import _login
 
     assert board_app._HASH_SLOTS is _login._HASH_SLOTS
     assert client.call("GET", "/login")["status"] == 200
-    assert client.login()["status"] == 303
+    bad = client.call("POST", "/login", {"csrf": client.cookies["ahf_login"], "password": "no"})
+    assert bad["status"] != 303 and "ahf_session" not in client.cookies
+    assert client.login()["status"] == 303 and "ahf_session" in client.cookies
 
 
 def test_message_kept_when_the_page_cannot_tell(authed, monkeypatch):

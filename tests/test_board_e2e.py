@@ -27,7 +27,8 @@ from autohotfix.board.app import LOGIN_COOKIE, SESSION_COOKIE
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.state import store as state_store
 from autohotfix.state.controls import KILL_CLEAR, KILL_SET, PAUSE
-from autohotfix.state.needs_human import open_needs_human
+from autohotfix.state.holds import HOLD, RELEASE, open_holds
+from autohotfix.state.needs_human import RESUME, open_needs_human
 from autohotfix.target.runner import TargetUnreachable
 from autohotfix.views.explain import SUMMARY
 from tests.engine.test_run import APP, NOW, OLD, Env, _body, _doc, _host
@@ -127,11 +128,8 @@ def _inject_clock(monkeypatch, clock: dict) -> None:
     clock["wall"] = wall
 
 
-@pytest.fixture
-def board(tmp_path, monkeypatch):
-    clock = {"now": NOW + timedelta(minutes=5)}
-    _inject_clock(monkeypatch, clock)
-    env, sdir = _env(tmp_path)
+def _serve(env, sdir, tmp_path, clock, monkeypatch):
+    """The board over a real socket on top of `env`; yields the env, joins every thread."""
     monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "\n"))
     argv = ["board", "passwd", "--secrets-dir", str(sdir), "--stdin"]
     assert cli.main(argv) == 0
@@ -151,6 +149,53 @@ def board(tmp_path, monkeypatch):
         for t in set(threading.enumerate()) - before:
             t.join(5)
             assert not t.is_alive()
+
+
+@pytest.fixture
+def board(tmp_path, monkeypatch):
+    clock = {"now": NOW + timedelta(minutes=5)}
+    _inject_clock(monkeypatch, clock)
+    env, sdir = _env(tmp_path)
+    yield from _serve(env, sdir, tmp_path, clock, monkeypatch)
+
+
+def _hold_env(tmp_path):
+    """Two host holds and a tripped breaker, all written by the engine itself (`run_once`
+    through the `Env` fixtures, default breaker of 2 needs-human results): on each of web1 and
+    web2 the change raises after its start, so the engine's `record_hold` writes the
+    `host_hold` row and the change row is a failed (needs-human) result; the second makes two,
+    and a second run records `breaker_tripped` itself (the tests/engine/test_run.py:290 shape)."""
+    doc = _doc([_host("web1", ADDR1, [APP]), _host("web2", ADDR2, [APP])])
+    d = tmp_path / "h"
+    d.mkdir()
+    env = Env(d, doc)
+    for h in ("web1", "web2"):
+        env.lane.inv[(h, APP)] = {"examplelib": "1.0.0"}
+    env.fetcher.bodies["examplelib"] = _body({"1.0.0": OLD, "1.1.0": OLD})
+
+    def raising(lane, runner, cfg, host, tree, row, fetcher, now, waivers, tag, **kw):
+        kw["on_write_start"]()
+        raise RuntimeError("boom")
+
+    rep = env.run(change=raising)
+    assert rep.outcome == "failed"
+    assert [r.kind for r in env.rows() if r.kind in (HOLD, "change_pip")] == [
+        HOLD,
+        "change_pip",
+    ] * 2
+    assert env.run().outcome == "did_not_run"
+    assert len(env.rows("breaker_tripped")) == 1
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    return env, sdir
+
+
+@pytest.fixture
+def hold_board(tmp_path, monkeypatch):
+    clock = {"now": NOW + timedelta(minutes=5)}
+    _inject_clock(monkeypatch, clock)
+    env, sdir = _hold_env(tmp_path)
+    yield from _serve(env, sdir, tmp_path, clock, monkeypatch)
 
 
 def _runs(env):
@@ -338,6 +383,43 @@ def test_board_end_to_end_with_actions(board, capsys):
     status, h, _ = b.go("POST", "/act/pause_set", stale, cookies=old)
     assert status == 303 and h["Location"] == "/login"
     assert len(_ids(board)) == n
+
+
+def test_board_end_to_end_hold_and_breaker(hold_board):
+    """decisions 0069 r1-r6, 0026, 0025: the engine wrote two host holds (changes that raised
+    after their start) and tripped the breaker (two needs-human results); Home offers both
+    release forms, each POST is a 303 and a `done:` message and exactly one row with
+    `via: board`, and afterwards Home offers neither. Every clock is injected."""
+    env = hold_board
+    b = Browser(env.port)
+    assert b.login()[0] == 303
+    home = b.go("GET", "/")[2]
+    assert _forms(home, "hold_release", host="web1") and _forms(home, "breaker_resume")
+    for host in ("web1", "web2"):
+        start = max(_ids(env))
+        assert _forms(home, "hold_release", host=host)
+        where, _ = _act(b, home, "hold_release", host=host)
+        assert where == "/"
+        home = b.go("GET", where)[2]
+        assert f"done: released the hold of {host}" in home
+        assert not _forms(home, "hold_release", host=host) and _forms(home, "breaker_resume")
+        (row,) = _new_rows(env, start)
+        assert (row.kind, row.host_id) == (RELEASE, host) and row.payload["via"] == "board"
+        assert (row.payload["by"], row.payload["reason"]) == (WHO, WHY)
+    mid = max(_ids(env))
+    where, _ = _act(b, home, "breaker_resume")
+    home = b.go("GET", where)[2]
+    assert "done: breaker resumed" in home
+    (row,) = _new_rows(env, mid)
+    assert row.kind == RESUME and row.payload["via"] == "board"
+    assert (row.payload["by"], row.payload["reason"]) == (WHO, WHY)
+    home = b.go("GET", "/")[2]
+    assert not _forms(home, "hold_release") and not _forms(home, "breaker_resume")
+    s = env.store()
+    try:
+        assert not open_holds(s)
+    finally:
+        s.close()
 
 
 def _sentinels(env) -> list[str]:

@@ -27,7 +27,7 @@ from autohotfix.board import _redact, html
 from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login  # noqa: F401
 from autohotfix.board._origin import _host_ok, _origin_ok
 from autohotfix.board._reasons import _reason, _state_reason
-from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash  # noqa: F401
+from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash  # noqa: F401  # read by board._login at call time
 from autohotfix.config.load import ConfigError
 from autohotfix.config.write import load_live
 from autohotfix.state.check import check_state
