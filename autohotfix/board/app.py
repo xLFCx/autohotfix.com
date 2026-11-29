@@ -185,6 +185,9 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     if not _host_ok(environ):
         return _Resp(421, html.page("Misdirected request", "<p>Unknown host name.</p>", None))
+    method, path = environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "")
+    if path == "/static/board.css" and method == "GET":  # before the password check: 0067
+        return _static()
     try:
         stored = read_password(ctx.secrets_dir)
     except SecretProblem as e:  # 0044 rejected file: cannot tell, never the set-password page
@@ -193,11 +196,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         return _Resp(503, html.set_password_page())
     if not valid_hash(stored):  # 0021: a corrupt hash is cannot-tell, not a login form
         return _Resp(503, html.cannot_tell("the board password file is malformed"))
-    method, path = environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "")
     if method == "POST" and not _origin_ok(environ):
         return _Resp(403, html.page("Forbidden", "<p>Foreign origin.</p>", None))
-    if path == "/static/board.css" and method == "GET":
-        return _static()
     if path == "/login" and method == "GET":
         return _login_page(ctx)
     if path == "/login" and method == "POST":

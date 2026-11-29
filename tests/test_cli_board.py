@@ -143,3 +143,21 @@ def test_cli_passwd_bad_dir_refused(tmp_path, capsys, monkeypatch):
         ["board", "passwd", "--secrets-dir", str(tmp_path / "nope"), "--stdin"], capsys
     )
     assert code == 2 and PW not in out + err and "Traceback" not in err
+
+
+def test_stdin_crlf_stripped_once(sdir, capsys, monkeypatch):
+    """decision 0067 r8, 0044: --stdin strips exactly one trailing CRLF; the password is the rest."""
+    monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "\r\n"))
+    code, out, err = run(["board", "passwd", "--secrets-dir", str(sdir), "--stdin"], capsys)
+    assert code == 0 and PW not in out + err
+    stored = (sdir / auth.PASSWORD_FILE).read_text().strip()
+    assert auth.check_password(PW, stored) and not auth.check_password(PW + "\r", stored)
+
+
+def test_inner_cr_refused(sdir, capsys, monkeypatch):
+    """decision 0067 r8, 0044: any other CR is refused, no file, and the message holds no password."""
+    for text in (PW + "\r\r\n", PW + "\rx\n", PW + "\r"):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+        code, out, err = run(["board", "passwd", "--secrets-dir", str(sdir), "--stdin"], capsys)
+        assert code == 2 and "the password must be one line" in err
+        assert PW not in out + err and not (sdir / auth.PASSWORD_FILE).exists()

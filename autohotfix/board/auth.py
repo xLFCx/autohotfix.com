@@ -100,11 +100,17 @@ def write_password(secrets_dir: Path, pw: str) -> None:
     tmp = d / f".{PASSWORD_FILE}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
+        os.fchmod(fd, 0o600)  # whatever the umask (0067 r8)
         with os.fdopen(fd, "w", encoding="ascii") as f:
             f.write(hash_password(pw) + "\n")
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, d / PASSWORD_FILE)
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
     except BaseException:
         try:
             os.unlink(tmp)

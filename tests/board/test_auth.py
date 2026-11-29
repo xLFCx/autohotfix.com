@@ -270,3 +270,24 @@ def test_say_never_creates_a_session_and_unknown_or_expired_is_none(sessions, cl
     sessions.say(tok, "late")
     clock.adv(minutes=31)
     assert sessions.take(tok) is None
+
+
+def test_password_file_0600_under_umask_0277(tmp_path, monkeypatch):
+    """decision 0067 r8, 0044: the file is exactly 0600 whatever the umask; the directory is fsynced."""
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    synced: list[bool] = []
+    real = os.fsync
+
+    def rec(fd):
+        synced.append(os.path.isdir(f"/proc/self/fd/{fd}"))
+        return real(fd)
+
+    monkeypatch.setattr(os, "fsync", rec)
+    old = os.umask(0o277)
+    try:
+        auth.write_password(sdir, PW)
+    finally:
+        os.umask(old)
+    assert (sdir / auth.PASSWORD_FILE).stat().st_mode & 0o777 == 0o600
+    assert synced[-1] is True and False in synced  # file first, then the directory

@@ -64,10 +64,17 @@ def _refuse(why: str) -> int:
     return 2
 
 
+class _OneLine(Exception):
+    """The stdin password held a stray CR or LF (0067); carries no text."""
+
+
 def _read(use_stdin: bool) -> str | None:
     if use_stdin:
         line = sys.stdin.readline()
-        return line.removesuffix("\n")
+        line = line.removesuffix("\n").removesuffix("\r") if line.endswith("\n") else line
+        if "\r" in line or "\n" in line:
+            raise _OneLine
+        return line
     if not sys.stdin.isatty():
         return None
     first = getpass.getpass("New board password: ")
@@ -110,6 +117,8 @@ def run(a) -> int:
             pw.encode("utf-8")  # surrogateescape bytes from a C locale fail here
     except UnicodeError:
         return _refuse("the password must be valid UTF-8")
+    except _OneLine:
+        return _refuse("the password must be one line")
     if pw is None:
         return _refuse("no terminal: use --stdin to read the password from stdin")
     if not pw:

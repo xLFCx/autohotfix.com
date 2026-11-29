@@ -69,4 +69,8 @@ def _check_login(ctx, environ: dict, stored: str, form: dict):
                 429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None)
             )
         return _login_page(ctx, "wrong password")
-    return app._redirect("/", f"{app.SESSION_COOKIE}={session}; {app.COOKIE_FLAGS}")
+    return app._redirect(
+        "/",
+        f"{app.SESSION_COOKIE}={session}; {app.COOKIE_FLAGS}",
+        f"{app.LOGIN_COOKIE}=; Max-Age=0; {app.COOKIE_FLAGS}",
+    )

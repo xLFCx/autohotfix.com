@@ -7,12 +7,13 @@ from __future__ import annotations
 import hmac
 import re
 
-_HOST_RE = re.compile(r"\A(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?\Z")
+_HOST_RE = re.compile(r"\A(127\.0\.0\.1|localhost|\[::1\])(?::([1-9][0-9]{0,4}))?\Z")
 
 
 def _host_ok(environ: dict) -> bool:
     """0067 r7: only loopback Host names, or a DNS-rebinding page passes the Origin check."""
-    return bool(_HOST_RE.match(environ.get("HTTP_HOST", "")))
+    m = _HOST_RE.match(environ.get("HTTP_HOST", ""))
+    return bool(m) and (m.group(2) is None or int(m.group(2)) <= 65535)
 
 
 def _origin_ok(environ: dict) -> bool:

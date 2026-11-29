@@ -160,8 +160,7 @@ def test_login_success_sets_cookie_flags(client):
     """decision 0067 r2: HttpOnly; Secure; SameSite=Strict; Path=/, then redirect to /."""
     r = client.login()
     assert r["status"] == 303 and hdr(r, "Location") == ["/"]
-    (cookie,) = hdr(r, "Set-Cookie")
-    assert cookie.startswith("ahf_session=")
+    (cookie,) = [v for v in hdr(r, "Set-Cookie") if v.startswith("ahf_session=")]  # T8: +1 expiry
     assert all(f in cookie for f in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/"))
     assert client.call("GET", "/")["status"] == 200
 
@@ -591,3 +590,31 @@ def test_message_kept_when_the_page_cannot_tell(authed, monkeypatch):
     first = authed.call("GET", "/")["body"]
     assert '<p class="message" role="status">done: kill switch set</p>' in first
     assert 'class="message"' not in authed.call("GET", "/")["body"]
+
+
+def test_login_clears_login_cookie(client):
+    """decision 0067 r2, 0044: a successful login expires ahf_login with the same flags."""
+    r = client.login()
+    assert r["status"] == 303
+    cleared = [v for v in hdr(r, "Set-Cookie") if v.startswith("ahf_login=")]
+    assert cleared == [f"ahf_login=; Max-Age=0; {board_app.COOKIE_FLAGS}"]
+    assert "ahf_login" not in client.cookies
+
+
+def test_css_served_without_password_file(tmp_path, clock):
+    """decision 0067 r1, 0044: board.css is served before the password check; pages still 503."""
+    sdir = tmp_path / "empty"
+    sdir.mkdir(mode=0o700)
+    c = Client(board_app.BoardCtx(tmp_path, tmp_path / "s.db", sdir, clock, auth.Sessions(clock)))
+    assert c.call("GET", "/static/board.css")["status"] == 200
+    assert c.call("GET", "/")["status"] == 503
+    bad = c.call("GET", "/static/board.css", headers={"HTTP_HOST": "evil.example"})
+    assert bad["status"] == 421
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "080", "99999", "100000", ""])
+def test_host_port_out_of_range_421(client, port):
+    """decision 0067 r7, 0044: ports outside 1-65535 and zero-padded forms get 421."""
+    r = client.call("GET", "/login", headers={"HTTP_HOST": f"localhost:{port}"})
+    assert r["status"] == 421
+    assert client.call("GET", "/login", headers={"HTTP_HOST": "localhost:65535"})["status"] == 200
