@@ -17,7 +17,13 @@ from autohotfix._text import safe
 from autohotfix.actions import PAUSE_FOR
 from autohotfix.board._redact import Redactors
 
-NAV = (("/", "Home"), ("/hosts", "Hosts"), ("/runs", "Runs"), ("/about", "About"))
+NAV = (
+    ("/", "Home"),
+    ("/hosts", "Hosts"),
+    ("/runs", "Runs"),
+    ("/proposals", "Proposals"),
+    ("/about", "About"),
+)
 
 
 _REDACT: ContextVar[Redactors | None] = ContextVar("board_redact", default=None)

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`POST /act/<name>`: the seven control actions through the board with the CLI's rules
-(decision 0069 r1-r6), behind the session, Origin and CSRF checks of decision 0067 r5."""
+"""`POST /act/<name>`: the seven control actions and the three proposal actions
+(`proposals_approve`, `proposals_reject`, `sign_off`) through the board with the CLI's rules
+(decisions 0069 r1-r6, 0070 r3-r7), behind the session, Origin and CSRF checks of decision
+0067 r5."""
 
 from __future__ import annotations
 
@@ -773,12 +775,12 @@ def test_stale_approve_refused(props, capsys):
 def _bad_sets() -> list:
     many = {f"p{i}": "1" for i in range(1, 52)}
     return [{"p0": "1"}, {"p-1": "1"}, {"px": "1"}, {"p1234567890123": "1"}, many, {},
-            {"p3": "on"}, {"p3": "1", "p03": "1"}]  # fmt: skip
+            {"p3": "on"}, {"p3": "1", "p03": "1"}]  # fmt: skip  # p03 fails the key regex
 
 
 @pytest.mark.parametrize("name", ["proposals_approve", "proposals_reject"])
 @pytest.mark.parametrize("boxes", _bad_sets(), ids=["p0", "p-1", "px", "p13", "51", "none",
-                                                    "on", "dup"])  # fmt: skip
+                                                    "on", "p3-and-p03"])  # fmt: skip
 def test_bad_id_sets_400(props, name, boxes):
     """decision 0070 r4, 0069 r4 (Review Focus 3): a garbled id field, 51 boxes, no box, a
     value that is not "1" or a duplicate through two spellings is HTTP 400 naming `ids`;
@@ -959,3 +961,28 @@ def test_approve_commit_failure_cannot_tell_may_exist(props, monkeypatch):
     assert msg.startswith(_act_proposals.MAY_EXIST), msg
     assert (env.cfg / "v3.json").exists()
     assert [p.id for p in _open(env)] == [pid]
+
+
+def test_approve_busy_lock_says_busy_when_no_version_written(props, monkeypatch):
+    """decision 0069 r5 (the README's locked-database promise), 0070 r5, 0021 (final review
+    M2): a lock wait that fails inside approve (BEGIN IMMEDIATE: "database is locked") before
+    any version file above base_version exists says "the state database is busy; try again";
+    the COMMIT-failure case (a version file linked) still says it may exist."""
+    env, c = props
+    pid = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 2})
+
+    def locked(self, ids, status, by):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Store, "claim_proposals", locked)
+    msg = _msg(c, _ppost(c, "proposals_approve", [pid]))
+    assert msg == "cannot tell: the state database is busy; try again"
+    assert not (env.cfg / "v3.json").exists() and [p.id for p in _open(env)] == [pid]
+
+    def linked_then_locked(self, ids, status, by):  # a version above the base now exists
+        (env.cfg / "v3.json").write_text("{}")
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(Store, "claim_proposals", linked_then_locked)
+    msg = _msg_raw(c, _ppost(c, "proposals_approve", [pid]))  # the page would read the v3
+    assert msg.startswith(_act_proposals.MAY_EXIST), msg

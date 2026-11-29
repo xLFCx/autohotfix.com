@@ -20,6 +20,9 @@ from autohotfix.board.html import esc
 
 HEAD = ["id", "source", "host", "path", "value", "made against", "state"]
 SECRET = "<secret>"
+# The form's first submit button, disabled: Enter in a text field (implicit submission) then
+# submits nothing, so it can neither approve nor reject (final review I1).
+_NO_ENTER = '<button type="submit" disabled hidden aria-hidden="true"></button>'
 _BUTTONS = (("proposals_approve", "Approve chosen"), ("proposals_reject", "Reject chosen"))
 
 
@@ -94,7 +97,7 @@ def form(props: list, live_n: int, csrf: str, back: str) -> str:
     note = "<p>Approve checks every rule again: a ready proposal can still be refused.</p>"
     return (
         f'{note}<form class="act" method="post" action="/act/proposals_approve">{hidden}'
-        f"{boxes}{html.WHO_INPUTS}{buttons}</form>"
+        f"{boxes}{html.WHO_INPUTS}{_NO_ENTER}{buttons}</form>"
     )
 
 

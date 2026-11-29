@@ -19,6 +19,8 @@ the form and turns the CLI's exit code into the board's outcome words (0069 r5):
 from __future__ import annotations
 
 import re
+import sqlite3
+from pathlib import Path
 
 from autohotfix import actions
 from autohotfix.importer import undo
@@ -46,9 +48,35 @@ def ids(form: dict[str, str]) -> list[int] | None:
         if _ID_KEY.fullmatch(k) is None or v != "1":
             return None
         got.append(int(k[1:]))
+    # The duplicate test is defensive: a parsed form dict cannot hold a key twice, and a second
+    # spelling such as `p03` already failed the key regex above.
     if not 1 <= len(got) <= MAX_IDS or len(set(got)) != len(got):
         return None
     return got
+
+
+_VERSION = re.compile(r"\Av([0-9]+)\.json\Z")
+
+
+def busy(e: BaseException) -> bool:
+    """A lock wait that ran out: sqlite's "database is locked" or "busy"."""
+    return isinstance(e, sqlite3.OperationalError) and any(
+        w in str(e).lower() for w in ("locked", "busy")
+    )
+
+
+def lock_wait_only(e: BaseException, ctx, f: dict[str, str]) -> bool:
+    """True only when an approve that raised `e` provably wrote nothing: a busy or locked
+    error, and no config version file above `base_version` exists (final review M2). Else the
+    version may exist (C1): False when unsure, e.g. the directory cannot be listed."""
+    if not busy(e):
+        return False
+    try:
+        names = [p.name for p in Path(ctx.config_dir).iterdir()]
+    except OSError:
+        return False
+    base = int(f["base_version"])
+    return not any((m := _VERSION.fullmatch(n)) and int(m[1]) > base for n in names)
 
 
 def _approval(host: str) -> str:

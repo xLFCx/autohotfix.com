@@ -30,6 +30,7 @@ class _Forms(HTMLParser):
             self.forms[-1].setdefault("options", []).append(a.get("value"))
         elif tag == "button" and self.forms:
             self.forms[-1].setdefault("buttons", []).append(a.get("formaction"))
+            self.forms[-1].setdefault("button_attrs", []).append(a)
 
 
 def _forms(body: str) -> list[dict]:
@@ -228,7 +229,7 @@ def test_proposal_forms_carry_token_and_version(tmp_path):
     _, body = render(env, page_proposals.render)
     (f,) = _forms(body)
     assert f["action"] == "/act/proposals_approve"
-    assert f["buttons"] == ["/act/proposals_approve", "/act/proposals_reject"]
+    assert f["buttons"] == [None, "/act/proposals_approve", "/act/proposals_reject"]
     want = {"base_version": "1", "csrf": "tok", "back": "/proposals", f"p{a}": "1", f"p{b}": "1"}
     assert want.items() <= f["fields"].items()
     boxes = [x for t, x in f["attrs"] if x.get("type") == "checkbox"]
@@ -263,3 +264,24 @@ def test_sign_off_form_rules(tmp_path):
     assert "sign_off" not in _names(one)
     _, lst = render(env, page_hosts.render_list)
     assert "sign_off" not in _names(lst)
+
+
+def test_enter_never_submits_a_proposals_form(tmp_path):
+    """decision 0070 r5 r6, 0069 r1 (final review I1): HTML implicit submission (Enter in by or
+    why) uses the form's FIRST submit button; in each proposals form (/proposals and
+    /hosts/<id>) that is a disabled, hidden button, so Enter neither approves nor rejects. The
+    real buttons follow it and stay enabled."""
+    env = make(tmp_path)
+    _add(env, "inventory", "web1", "hosts[web1].os", "debian13", {"base_version": 1})
+    _, page = render(env, page_proposals.render)
+    _, one = render(env, page_hosts.render_one, {"id": "web1"})
+    for body in (page, one):
+        (f,) = [x for x in _forms(body) if x["action"] == "/act/proposals_approve"]
+        first, *real = f["button_attrs"]
+        assert first.get("type") == "submit" and "disabled" in first and "hidden" in first
+        assert "formaction" not in first
+        assert [b["formaction"] for b in real] == [
+            "/act/proposals_approve",
+            "/act/proposals_reject",
+        ]
+        assert all("disabled" not in b for b in real)

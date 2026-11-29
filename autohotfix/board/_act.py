@@ -22,7 +22,6 @@ a proposal carries is redacted from the message even after the action closed it 
 from __future__ import annotations
 
 import re
-import sqlite3
 import sys
 import threading
 from collections.abc import Callable
@@ -147,9 +146,7 @@ def _why(e: BaseException) -> str:
         return str(e)
     if isinstance(e, ControlUnreadable):
         return f"ControlUnreadable: ledger row {e.row_id}"
-    if isinstance(e, sqlite3.OperationalError) and any(
-        w in str(e).lower() for w in ("locked", "busy")
-    ):
+    if _ap.busy(e):
         return "the state database is busy; try again"
     if isinstance(e, READ_ERRORS):
         return _reason(e)
@@ -197,8 +194,8 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
                 late = _after(store, before) if name in _ap.NAMES and r.code == 4 else ""
             except Exception as e:  # noqa: BLE001 - any failure: the type only, and did it write?
                 late = _after(store, before)
-                if called and name == "proposals_approve":  # e.g. a failed COMMIT after the link
-                    return "cannot tell", _ap.MAY_EXIST + late, cfg, props  # (0070 r5, C1)
+                if called and name == "proposals_approve" and not _ap.lock_wait_only(e, ctx, f):
+                    return "cannot tell", _ap.MAY_EXIST + late, cfg, props  # 0070 r5, C1, M2
                 return "cannot tell", f"cannot tell: {_why(e)}{late}", cfg, props
         finally:
             clean = _closed(store)

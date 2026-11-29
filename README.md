@@ -723,6 +723,9 @@ proposal), and nothing else is written to disk except the next config version an
   shows only the CLI command, with no form.
 - **A locked database.** A click while the state database is locked waits at most 2 s per lock
   wait and then says "cannot tell: the state database is busy; try again"; nothing is written.
+- **An unreadable proposal.** One open proposal row that cannot be read makes every page and
+  every action answer "cannot tell" until it is fixed: without it the board cannot vouch that
+  its text is redacted.
 - **A close that fails.** If the database fails to close after an action, the outcome stays done
   or refused and " (the state database did not close cleanly)" is added.
 - **A reload does not repeat an action.** The POST answers 303, so the browser reloads a page
