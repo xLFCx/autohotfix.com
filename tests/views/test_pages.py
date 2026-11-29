@@ -18,7 +18,7 @@ from autohotfix.views import pages
 from tests.engine.test_run import APP, NOW, Env, _doc, _host
 from tests.test_cli_explain import _row, _summary
 
-STATUSES = (*pages.NEEDS_YOU, *pages.AUTOMATIC)
+STATUSES = (*pages.NEEDS_YOU, *pages.DID_NOT_RUN, *pages.AUTOMATIC)
 
 
 def _env(tmp_path, doc=None):
@@ -45,7 +45,7 @@ def _all_status_rows():
     return [
         _row("web1" if i % 2 else "web2", f"pkg{i}", st, f"why {st}", None)
         | ({"vulns": ["GHSA-xxxx-0001"]} if st == "refused" else {})
-        for i, st in enumerate((*STATUSES, "did_not_run"))
+        for i, st in enumerate(STATUSES)
     ]
 
 
@@ -55,10 +55,11 @@ def test_home_sections_by_status(tmp_path):
     _summary(env, _all_status_rows())
     home = _with_store(env, lambda s: pages.home(_cfg(env), s, NOW))
     assert [r["status"] for r in home["needs_you"]] == list(pages.NEEDS_YOU)
+    assert [r["status"] for r in home["did_not_run"]] == list(pages.DID_NOT_RUN)
     assert [r["status"] for r in home["automatic"]] == list(pages.AUTOMATIC)
     assert next(r for r in home["needs_you"] if r["status"] == "refused")["vulns"]
     assert set(home) == {
-        "needs_you", "automatic", "applied", "held", "alerts", "needs_human", "last_run",
+        "needs_you", "did_not_run", "automatic", "applied", "held", "alerts", "needs_human", "last_run",
     }  # fmt: skip
     assert set(home["held"]) == {"kill_switch", "breaker", "holds", "pauses"}
     assert home["last_run"]["outcome"] == "passed"
@@ -278,3 +279,24 @@ def test_unreadable_summary_raises(tmp_path):
         _with_store(env, lambda s: pages.host_rows(cfg, s, NOW, "web1"))
     with pytest.raises(TypeError):
         _with_store(env, lambda s: pages.run(s, s.ledger()[-1].id))
+
+
+def test_section_exclusivity(tmp_path):
+    """decision 0068 test, plan 13 amendment (0021): every engine status lands in exactly the
+    one Home section it belongs to; a status in none of the three appears in none."""
+    from typing import get_args
+
+    from autohotfix.engine.schedule import Status
+
+    every = get_args(Status)
+    env = _env(tmp_path)
+    _summary(env, [_row("web1", f"pkg-{st}", st, f"why {st}", None) for st in every])
+    home = _with_store(env, lambda s: pages.home(_cfg(env), s, NOW))
+    sections = {"needs_you": pages.NEEDS_YOU, "did_not_run": pages.DID_NOT_RUN,
+                "automatic": pages.AUTOMATIC}  # fmt: skip
+    for key, members in sections.items():
+        assert sorted(r["status"] for r in home[key]) == sorted(members), key
+    placed = [r["name"] for k in sections for r in home[k]]
+    assert len(placed) == len(set(placed))  # no row in two sections
+    unplaced = set(every) - {st for m in sections.values() for st in m}
+    assert unplaced and not unplaced & {r["status"] for k in sections for r in home[k]}

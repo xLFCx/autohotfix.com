@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The Home page (decision 0068 r2): needs you, automatic, applied, held, open alerts."""
+"""The Home page (decision 0068 r2): needs you, did not run, automatic, applied, held, open alerts."""
 
 from __future__ import annotations
 
@@ -141,7 +141,7 @@ def _last_run(last: dict | None) -> str:
 
 def _load(cfg, store, now) -> dict:
     data = pages.home(cfg, store, now)
-    check_rows(data["needs_you"] + data["automatic"])
+    check_rows(data["needs_you"] + data["did_not_run"] + data["automatic"])
     last = data["last_run"]
     if last is not None:
         if not all(isinstance(last[k], str) for k in ("outcome", "reason")):
@@ -158,6 +158,8 @@ def render(ctx, store, cfg, params) -> tuple[int, str]:
         + "<h2>Needs you</h2>"
         + needs_you_table(data["needs_you"])
         + _needs_human(data["needs_human"], params["csrf"], known)
+        + "<h2>Did not run</h2>"
+        + rows_table(data["did_not_run"])
         + "<h2>Automatic</h2>"
         + rows_table(data["automatic"])
         + "<h2>Applied in the last 24 h</h2>"
