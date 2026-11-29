@@ -739,8 +739,9 @@ proposal), and nothing else is written to disk except the next config version an
   - Approve is refused, writing nothing and leaving the proposals open, when the config moved past
     the page's version ("config is at version <M>; review the proposals again": reload the page),
     when a proposal is stale, and for anything else the CLI refuses (an unknown id, one that is no
-    longer open). If the version file was written but the database did not commit, it says
-    "cannot tell: the new config version may exist; reload the proposals page before retrying".
+    longer open). If the version file was written but the database did not commit, or the
+    approve failed in any other way once it had started, it says "cannot tell: the new config
+    version may exist; reload the proposals page before retrying".
   - Reject writes one `proposals_rejected` row. Rejecting an imported host's `hosts[<id>]`
     proposal leaves its key installed on the host: remove it by hand with the steps above (or run
     `proposals reject` on the CLI, which prints them).

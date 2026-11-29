@@ -184,18 +184,22 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
             store = ctx.open_store(ctx.state)
         except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
             return "cannot tell", f"cannot tell: {_why(e)}", cfg, []
-        before = None
+        before, called = None, False
         try:
             try:  # a pre-read failure: no action, cannot tell, no suffix (before stays None)
                 props = store.open_proposals()  # the message's redactor (0070 r2)
                 before = store.ledger_last_id()
+                called = True
                 if name in _ap.NAMES:
                     r = _ap.call(name, f, chosen, store, ctx, cfg, who)
                 else:
                     r = _call(name, f, store, cfg, now, who)
                 late = _after(store, before) if name in _ap.NAMES and r.code == 4 else ""
             except Exception as e:  # noqa: BLE001 - any failure: the type only, and did it write?
-                return "cannot tell", f"cannot tell: {_why(e)}{_after(store, before)}", cfg, props
+                late = _after(store, before)
+                if called and name == "proposals_approve":  # e.g. a failed COMMIT after the link
+                    return "cannot tell", _ap.MAY_EXIST + late, cfg, props  # (0070 r5, C1)
+                return "cannot tell", f"cannot tell: {_why(e)}{late}", cfg, props
         finally:
             clean = _closed(store)
     tail = "" if clean else _UNCLEAN  # the action returned: its outcome stands (0021)

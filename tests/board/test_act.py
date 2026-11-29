@@ -941,3 +941,21 @@ def _msg_raw(c, r) -> str:
     the broken read)."""
     assert r["status"] == 303, r
     return c.ctx.sessions.take(c.cookies["ahf_session"]) or ""
+
+
+def test_approve_commit_failure_cannot_tell_may_exist(props, monkeypatch):
+    """decision 0070 r5, 0021, 0069 r5 (Review Focus 4, fix round 1 C1): the version file is
+    linked and then the COMMIT itself fails (an sqlite error from `Store._mark`, not an
+    OSError): the outcome is "cannot tell: the new config version may exist", never a plain
+    cannot tell that reads as nothing written."""
+    env, c = props
+    pid = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 2})
+
+    def fails(self, ids, status, by):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Store, "_mark", fails)
+    msg = _msg(c, _ppost(c, "proposals_approve", [pid]))
+    assert msg.startswith(_act_proposals.MAY_EXIST), msg
+    assert (env.cfg / "v3.json").exists()
+    assert [p.id for p in _open(env)] == [pid]
