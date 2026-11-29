@@ -627,6 +627,10 @@ page is built: a host or hypervisor address becomes `<address of web1>`, and the
 state locations and the keys directory become `<config-dir>`, `<secrets-dir>`, `<state-dir>`,
 `<state>` and `<keys-dir>`.
 
+The redaction compares each configured tree path as written and as resolved on the appliance. The
+trees live on remote hosts, so resolving them there finds nothing: in practice only the state
+directory stays visible through a symlink.
+
 **Set the password.** It is at least 12 characters and is never taken from argv:
 
 ```
@@ -721,6 +725,8 @@ proposal), and nothing else is written to disk except the next config version an
   the page to see.
 - **A tag the redactor would change.** A needs-human row whose tag the redactor would change
   shows only the CLI command, with no form.
+- **A skipped ack form.** The CLI command shown beside it may carry a redacted tag. Run
+  `autohotfix explain <row>` to see the real one.
 - **A locked database.** A click while the state database is locked waits at most 2 s per lock
   wait and then says "cannot tell: the state database is busy; try again"; nothing is written.
 - **An unreadable proposal.** One open proposal row that cannot be read makes every page and

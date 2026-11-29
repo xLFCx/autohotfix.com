@@ -14,7 +14,8 @@ import pytest
 
 from autohotfix.board import app as board_app
 from autohotfix.board import auth
-from autohotfix.state.readonly import StateTooOld
+from autohotfix.state.check import check_state
+from autohotfix.state.readonly import StateTooOld, open_read_only
 
 PW = "correct-horse-battery-example"
 T0 = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
@@ -638,3 +639,15 @@ def test_host_port_out_of_range_421(client, port):
         bad = client.call("GET", "/login", headers={"HTTP_HOST": f"{host}:{port}"})
         assert bad["status"] == 421
     assert client.call("GET", "/login", headers={"HTTP_HOST": "localhost:65535"})["status"] == 200
+
+
+def test_board_symlink_loop_state_is_cannot_tell(clock, ctx, tmp_path, monkeypatch):
+    """plan 16: a state path that loops on itself is 503 'cannot tell', not a 500."""
+    loop = tmp_path / "loop.db"
+    loop.symlink_to(loop)
+    monkeypatch.setattr(board_app, "check_state", check_state)
+    monkeypatch.setattr(board_app, "open_read_only", open_read_only)
+    c = Client(board_app.BoardCtx(ctx.config_dir, loop, ctx.secrets_dir, clock, ctx.sessions))
+    c.login()
+    r = c.call("GET", "/")
+    assert r["status"] == 503 and "cannot tell" in r["body"]

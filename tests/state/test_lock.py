@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import stat
@@ -81,3 +82,12 @@ def test_a_symlink_to_the_same_state_db_takes_the_same_lock(tmp_path):
         with host_lock(real, "web1"), pytest.raises(LockTimeout), host_lock(other, "web1", 0):
             pytest.fail("must not enter")
     assert not (tmp_path / "link.db.locks").exists()
+
+
+def test_lock_symlink_loop_is_oserror(tmp_path):
+    """plan 16 (0032): a state path that loops on itself is OSError(ELOOP), not a RuntimeError."""
+    loop = tmp_path / "loop.db"
+    loop.symlink_to(loop)
+    with pytest.raises(OSError, match="symlink loop") as ei, host_lock(loop, "web1"):
+        pytest.fail("must not enter")
+    assert ei.value.errno == errno.ELOOP

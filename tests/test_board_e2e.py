@@ -268,6 +268,8 @@ class _Forms(HTMLParser):
         super().__init__()
         self.forms: list[tuple[str, dict[str, str], list[str]]] = []
         self._cur = None
+        self.buttons: list[tuple[str, str, str]] = []  # (form name, formaction, label)
+        self._btn = None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -278,8 +280,17 @@ class _Forms(HTMLParser):
             self._cur[1][a["name"]] = a.get("value", "")
         elif self._cur is not None and tag == "option":
             self._cur[2].append(a["value"])
+        elif self._cur is not None and tag == "button" and "disabled" not in a:
+            self._btn = [self._cur[0], a.get("formaction", ""), ""]
+
+    def handle_data(self, data):
+        if self._btn is not None:
+            self._btn[2] += data
 
     def handle_endtag(self, tag):
+        if tag == "button" and self._btn is not None:
+            self.buttons.append((self._btn[0], self._btn[1], self._btn[2].strip()))
+            self._btn = None
         if tag == "form" and self._cur is not None:
             self.forms.append(self._cur)
             self._cur = None
@@ -289,6 +300,14 @@ def _forms(page: str, name: str, **want) -> list[tuple[dict[str, str], list[str]
     p = _Forms()
     p.feed(page)
     return [(f, o) for n, f, o in p.forms if n == name and want.items() <= f.items()]
+
+
+def _formaction(page: str, name: str, label: str) -> str:
+    """The `formaction` of the enabled submit button called `label` in the `name` form."""
+    p = _Forms()
+    p.feed(page)
+    (action,) = [fa for n, fa, text in p.buttons if n == name and text == label]
+    return action
 
 
 def _act(b, page, name, who=WHO, why=WHY, **pick):
@@ -653,8 +672,12 @@ def test_board_end_to_end_sign_off_and_approve(signoff_board):
     page = b.go("GET", "/proposals")[2]
     ((fields, _),) = _forms(page, "proposals_approve")
     assert fields["base_version"] == "1" and fields[f"p{p.id}"] == "1"
-    where, _ = _act(b, page, "proposals_approve")
-    assert where == "/proposals"
+    action = _formaction(page, "proposals_approve", "Approve chosen")
+    assert action == "/act/proposals_approve"  # the button's own formaction, not the form default
+    form = dict(fields) | {"by": WHO, "reason": WHY}
+    status, h, _ = b.go("POST", action, form)
+    where = h["Location"]
+    assert status == 303 and where == "/proposals"
     done = b.go("GET", where)[2]
     assert "done: approved 1 proposal(s): config is now version 2" in done
     n, cfg = load_live(env.cfg)

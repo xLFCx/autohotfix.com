@@ -83,6 +83,7 @@ def test_swapped_state_refused_before_open(tmp_path, monkeypatch):
     monkeypatch.setattr(_check, "Store", lambda p: opened.append(p))
     bad = check_state(s1, c2)
     assert bad == f"state DB {s1} is paired with another config dir (not {c2})"
+    assert "\n" not in bad
     assert snap() == before and opened == []  # no Store was opened on it
     monkeypatch.undo()
     assert check_state(s2, c1).startswith(f"state DB {s2} is paired with another config dir")

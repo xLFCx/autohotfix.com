@@ -28,6 +28,8 @@ from autohotfix.board._guard import _cookies, read
 from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login  # noqa: F401
 from autohotfix.board._origin import _host_ok, _origin_ok
 from autohotfix.board._reasons import _reason, _state_reason
+
+# read by board._login at call time (app.check_password), so tests can patch it here
 from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash  # noqa: F401
 from autohotfix.config.load import ConfigError
 from autohotfix.config.write import load_live

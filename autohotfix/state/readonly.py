@@ -10,10 +10,12 @@ raises `StateTooOld`, because reading it with this version's queries would be a 
 
 from __future__ import annotations
 
+import errno
 import sqlite3
 from pathlib import Path
 from urllib.parse import quote
 
+from autohotfix.state._resolve import resolve_state
 from autohotfix.state.store import Store
 
 
@@ -33,7 +35,13 @@ class StateTooOld(Exception):
 class _ReadOnlyStore(Store):
     def __init__(self, path: Path) -> None:  # deliberately not Store.__init__
         self._path = Path(path)
-        uri = f"file:{quote(str(self._path.resolve()))}?mode=ro"
+        try:
+            real = resolve_state(self._path)
+        except OSError as e:
+            if e.errno != errno.ELOOP:
+                raise
+            raise sqlite3.OperationalError(f"cannot resolve {path}: symlink loop") from None
+        uri = f"file:{quote(str(real))}?mode=ro"
         self._conn = sqlite3.connect(uri, uri=True, timeout=5.0)
 
     def applied(self) -> str:

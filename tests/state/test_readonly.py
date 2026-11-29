@@ -55,3 +55,11 @@ def test_state_newer_than_package_message(db):
     assert str(StateTooOld("0006", "0007")) == (
         "state DB is at migration 0006, this version needs 0007: run any writing command first"
     )
+
+
+def test_readonly_symlink_loop_is_sqlite_error(tmp_path):
+    """plan 16 (0021): a state path that loops on itself is a clean read error, not a crash."""
+    loop = tmp_path / "loop.db"
+    loop.symlink_to(loop)
+    with pytest.raises(sqlite3.OperationalError, match="symlink loop"):
+        open_read_only(loop)

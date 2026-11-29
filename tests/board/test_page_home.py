@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from autohotfix import _commands
@@ -139,10 +141,17 @@ def test_home_no_address(tmp_path):
     assert "192.0.2" not in _home(env)
 
 
+def _without_csrf(body):
+    """The body with every CSRF token value removed: a random token could contain "None"."""
+    for token in set(re.findall(r'name="csrf" value="([^"]*)"', body)) | {"tok"}:
+        body = body.replace(token, "")
+    return body
+
+
 def _cannot_tell(env, tmp_path, path):
     r = app_client(env, tmp_path).call("GET", path)
     assert r["status"] == 503 and "cannot tell" in r["body"] and "<table" not in r["body"]
-    assert "None" not in r["body"]
+    assert "None" not in _without_csrf(r["body"])
 
 
 @pytest.mark.parametrize("payload", [{"rows": []}, {"outcome": "passed", "rows": []}])
@@ -208,7 +217,7 @@ def test_home_applied_refusal_without_tag_shows_blank_tag(tmp_path):
     env = make(tmp_path)
     env.append("change_pip", "web1", {"outcome": "did_not_run", "all_checks_ran": False})
     body = _home(env)
-    assert "did_not_run" in body and "None" not in body
+    assert "did_not_run" in body and "None" not in _without_csrf(body)
 
 
 def test_home_non_dict_ledger_payload_is_503_not_500(tmp_path):
