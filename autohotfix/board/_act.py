@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import sys
+import threading
 from collections.abc import Callable
 from datetime import datetime
 
@@ -45,6 +46,10 @@ _FIELD_OK: dict[str, Callable[[str], bool]] = {
 }
 _BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?)?\Z")
 _UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError)
+# Board writers run one at a time (serve.py threads): every action reads its controls and then
+# appends, so two parallel clicks would both pass the check. Held from the store open to its
+# close. The CLI-versus-board race is unchanged (0069 review I1).
+_LOCK = threading.Lock()
 
 
 class _Bad(Exception):
@@ -143,18 +148,19 @@ def _act(ctx, name: str, f: dict[str, str], who, now: datetime) -> tuple[str, st
         return "cannot tell", f"cannot tell: {_why(e)}", None
     if "host" in f and all(h.id != f["host"] for h in cfg.hosts):
         raise _Bad("host")  # a host not in the config is a malformed request (0069 r4)
-    try:
-        store = ctx.open_store(ctx.state)
-    except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
-        return "cannot tell", f"cannot tell: {_why(e)}", cfg
-    before = None
-    try:
-        before = _rows(store)
-        r = _call(name, f, store, cfg, now, who)
-    except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
-        return "cannot tell", f"cannot tell: {_why(e)}{_after(store, before)}", cfg
-    finally:
-        store.close()
+    with _LOCK:
+        try:
+            store = ctx.open_store(ctx.state)
+        except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
+            return "cannot tell", f"cannot tell: {_why(e)}", cfg
+        before = None
+        try:
+            before = _rows(store)
+            r = _call(name, f, store, cfg, now, who)
+        except Exception as e:  # noqa: BLE001 - any failure: the type only, and did it write?
+            return "cannot tell", f"cannot tell: {_why(e)}{_after(store, before)}", cfg
+        finally:
+            store.close()
     if r.code == 0 and isinstance(r.out, dict):
         return "done", _done(name, f, r.out), cfg
     return "refused", f"refused: {r.out}", cfg

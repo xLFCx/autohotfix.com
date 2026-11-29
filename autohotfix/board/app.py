@@ -168,13 +168,15 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
         raise CannotTell(_state_reason(bad))
     pattern = params.pop("_pattern")
     _, cfg = load_live(ctx.config_dir)
-    store = open_read_only(ctx.state)
+    store, msg = open_read_only(ctx.state), ctx.sessions.take(session.token)  # 0069 r4 one-shot
     try:
         with html.redacting(_redact.build(cfg, ctx)):
-            msg = ctx.sessions.take(session.token)  # the one-shot action result (0069 r4)
             status, body = ROUTES[pattern](
                 ctx, store, cfg, {**params, "csrf": session.csrf, "message": msg}
             )
+    except BaseException:  # the page did not show it: kept for the next page
+        _ = msg and ctx.sessions.say(session.token, msg)
+        raise
     finally:
         store.close()
     return _Resp(status, body)

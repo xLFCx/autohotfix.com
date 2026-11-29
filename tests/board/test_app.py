@@ -572,3 +572,22 @@ def test_login_behaviour_unchanged_after_move(client):
     assert board_app._HASH_SLOTS is _login._HASH_SLOTS
     assert client.call("GET", "/login")["status"] == 200
     assert client.login()["status"] == 303
+
+
+def test_message_kept_when_the_page_cannot_tell(authed, monkeypatch):
+    """0069 r4 (review M3), 0068 r6: the one-shot action message is taken for a GET page; when
+    that page ends as cannot-tell it is put back, so the next good page still shows it once."""
+
+    def broken(ctx, store, cfg, p):
+        raise board_app.CannotTell("a source is missing")
+
+    def home(ctx, store, cfg, p):
+        return 200, board_app.html.page("Home", "<p>home</p>", p["csrf"], p["message"])
+
+    monkeypatch.setattr(board_app, "ROUTES", {"/": home, "/hosts/<id>": broken})
+    token = authed.cookies["ahf_session"]
+    authed.ctx.sessions.say(token, "done: kill switch set")
+    assert authed.call("GET", "/hosts/web1")["status"] == 503
+    first = authed.call("GET", "/")["body"]
+    assert '<p class="message" role="status">done: kill switch set</p>' in first
+    assert 'class="message"' not in authed.call("GET", "/")["body"]

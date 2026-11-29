@@ -8,12 +8,16 @@ from __future__ import annotations
 import functools
 import re
 import sqlite3
+import threading
 
 import pytest
 
 from autohotfix import cli
 from autohotfix.board import _act
 from autohotfix.state import check as state_check
+from autohotfix.state import controls
+from autohotfix.state import needs_human as nh
+from autohotfix.state.controls import ControlUnreadable
 from autohotfix.state.store import Store
 from tests.board._pages_env import APP, NOW, Client, app_client, make
 
@@ -334,3 +338,88 @@ def test_padded_who_is_stripped_like_the_cli(board):
     assert msg == "done: kill switch set"
     p = env.rows("kill_switch_set")[-1].payload
     assert (p["by"], p["reason"], p["via"]) == (BY, WHY, "board")
+
+
+class _ArrivingLock:
+    """The writer lock, announcing a caller the moment it asks for the lock."""
+
+    def __init__(self, arrived):
+        self._lock, self._arrived = threading.Lock(), arrived
+
+    def __enter__(self):
+        self._arrived.set()
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self._lock.__exit__(*exc)
+
+
+@pytest.mark.parametrize("name", ["needs_human_ack", "kill_set"])
+def test_parallel_submits_write_one_row(board, monkeypatch, capsys, name):
+    """0069 r5 (Review Focus 1, review I1): two parallel submits of the same form (the
+    server is threaded). The first caller's read waits until the second request has either
+    asked for the writer lock or reached the same read, so without the lock both would read
+    before either appends. With it: exactly one row, one "done" and one "refused"."""
+    env, c = board
+    second = threading.Event()
+    monkeypatch.setattr(_act, "_LOCK", _ArrivingLock(second))
+    target = (nh, "open_needs_human") if name == "needs_human_ack" else (controls, "kill_switch")
+    real, calls, guard, first_in = getattr(*target), [], threading.Lock(), threading.Event()
+
+    def reader(*a, **k):
+        with guard:
+            calls.append(threading.current_thread().name)
+            first = len(calls) == 1
+        if first:
+            first_in.set()
+            assert second.wait(timeout=30), "the second request never arrived"
+        else:
+            second.set()
+        return real(*a, **k)
+
+    monkeypatch.setattr(*target, reader)
+    fields = {"host": "web1", "tag": "t0"} if name == "needs_human_ack" else {}
+    kind = "needs_human_ack" if name == "needs_human_ack" else "kill_switch_set"
+    n = _count(env, kind)
+    capsys.readouterr()
+    out: list = []
+    one = threading.Thread(target=lambda: out.append(_post(c, name, **fields)), name="one")
+    one.start()
+    assert first_in.wait(timeout=30)  # the first request is inside its read: start the second
+    two = threading.Thread(target=lambda: out.append(_post(c, name, **fields)), name="two")
+    two.start()
+    one.join(30)
+    two.join(30)
+    assert [r["status"] for r in out] == [303, 303]
+    assert _count(env, kind) == n + 1
+    lines = sorted(capsys.readouterr().err.splitlines())
+    assert lines == [f"board: action {name} done", f"board: action {name} refused"]
+
+
+@pytest.mark.parametrize(
+    "exc", [KeyError("payload"), ControlUnreadable(1, "x")], ids=["KeyError", "ControlUnreadable"]
+)
+def test_failure_after_the_append_says_maybe_recorded(board, monkeypatch, capsys, exc):
+    """0069 r5 r6, 0021 (review M1): a read that fails AFTER the row was appended is a 303,
+    "cannot tell" with the may-have-been-recorded suffix (never "nothing written"), the
+    action's log line, and exactly the one row; any exception type, the type only shown."""
+    env, c = board
+    real, seen = controls.kill_switch, []
+
+    def second_read_fails(store):
+        seen.append(1)
+        if len(seen) > 1:
+            raise exc
+        return real(store)
+
+    monkeypatch.setattr(controls, "kill_switch", second_read_fails)
+    n = _count(env, "kill_switch_set")
+    capsys.readouterr()
+    r = _post(c, "kill_set")
+    assert r["status"] == 303
+    msg = c.ctx.sessions.take(c.cookies["ahf_session"])
+    assert msg.startswith(f"cannot tell: {type(exc).__name__}")
+    assert msg.endswith(" (the action may have been recorded; reload the page to see)")
+    assert "payload" not in msg
+    assert capsys.readouterr().err.splitlines() == ["board: action kill_set cannot tell"]
+    assert _count(env, "kill_switch_set") == n + 1
