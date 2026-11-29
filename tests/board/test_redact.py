@@ -93,8 +93,8 @@ def test_a_label_is_never_rewritten_again():
     """0068 r7: an addr that is a word of a label (`state`, `address`) leaves labels alone,
     so redacting twice (the _act message, then the page) is the same as once."""
     r = build(_cfg(("web1", "state"), ("web2", "address")), _ctx("/var/x/state.db"))
-    once = r.free("state at /var/x/state.db, address <address of web9>")
-    assert once == "<address of web1> at <state>, <address of web2> <address of web9>"
+    once = r.free("state at /var/x/state.db, address <address of web1>")
+    assert once == "<address of web1> at <state>, <address of web2> <address of web1>"
     assert r.free(once) == once
 
 
@@ -161,3 +161,41 @@ def test_action_message_uses_the_free_redactor(tmp_path, monkeypatch):
     form = {"csrf": csrf, "by": "alex-example", "reason": "x", "back": "/"}
     assert c.call("POST", "/act/kill_set", form)["status"] == 303
     assert "refused: user@&lt;address of web2&gt;: x" in _get(c, "/")
+
+
+def test_only_emitted_labels_are_protected():
+    """0068 r7 (fix round 1, I1): a recorded text shaped like a label keeps no address inside
+    it; a real label of a configured id is never rewritten, and twice is the same as once."""
+    pairs = (("web1", "192.0.2.10"), ("web2", "host.example.com"), ("web3", "2001:db8::5"))
+    r = build(_cfg(*pairs), _ctx())
+    for f in (r.default, r.free):
+        text = "<address of 192.0.2.10> <address of host.example.com> <address of 2001:db8::5>"
+        assert f(text) == (
+            "<address of <address of web1>> <address of <address of web2>> "
+            "<address of <address of web3>>"
+        )
+        assert f("<address of web2> at host.example.com") == (
+            "<address of web2> at <address of web2>"
+        )
+        assert f(f(text)) == f(text)
+
+
+def test_state_file_siblings_always_redacted():
+    """0068 r7 N2 (fix round 1, M2): the -wal, -shm and -journal files beside the state file
+    are redacted even when the state dir is kept for a tree under it."""
+    r = build(_cfg(("web1", "192.0.2.10"), trees=["/srv/site"]), _ctx("/srv/state.db"))
+    text = "/srv/state.db-wal /srv/state.db-shm /srv/state.db-journal /srv/site"
+    assert r.free(text) == r.default(text) == ("<state>-wal <state>-shm <state>-journal /srv/site")
+
+
+def test_outcome_word_kept_when_an_addr_equals_it(tmp_path):
+    """0068 r7, 0021 (fix round 1, M1): with addr `passed`, Home's last-run line keeps its
+    time and outcome (only the reason is free text) and /hosts keeps the hold's since."""
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "passed", [APP])]))
+    env.append(HOLD, "web2", {"reason": "web2 passed out"})
+    _summary(env, [_row("web1", "examplelib", "wait", "w")], reason="passed")
+    c = app_client(env, tmp_path)
+    w = "&lt;address of web2&gt;"
+    home, hosts = _get(c, "/"), _get(c, "/hosts")
+    assert f": passed: {w}</p>" in home
+    assert f"<td>web2 {w} out</td><td>20" in hosts  # the since cell is shown as written

@@ -136,9 +136,9 @@ def _applied(rows: list[dict]) -> str:
 def _last_run(last: dict | None) -> str:
     if last is None:
         return "<p>no run recorded yet</p>"
-    shown = f"{last['at']}: {last['outcome']}: {last['reason']}"
+    shown = f"{esc(last['at'])}: {esc(last['outcome'])}: {html.free(last['reason'])}"
     cls = ' class="did-not-run"' if last["outcome"] == "did_not_run" else ""
-    return f"<p{cls}>last run {html.free(shown)}</p>"
+    return f"<p{cls}>last run {shown}</p>"  # only the reason is free text (0021)
 
 
 def _load(cfg, store, now) -> dict:

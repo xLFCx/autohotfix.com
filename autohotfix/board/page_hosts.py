@@ -26,9 +26,10 @@ def _state(h: dict) -> str:
 def _row(h: dict) -> list[object]:
     w = h["windows"]
     hold = h["hold"]
-    held = "" if hold is None else html.Free(f"{hold['reason']} (since {hold['since']})")
+    held = "" if hold is None else html.Free(hold["reason"])  # free text; since is not
+    since = "" if hold is None else hold["since"]
     counts = ", ".join(f"{k} {v}" for k, v in sorted(h["counts"].items())) or "none"
-    return [h["id"], _state(h), h["paused_until"] or "", held,
+    return [h["id"], _state(h), h["paused_until"] or "", held, since,
             f"deploy {_wins(w['deploy'])}; reboot {_wins(w['reboot'])}; {w['tz']}",
             counts, html.Free("; ".join(h["did_not_run"]))]  # fmt: skip
 
@@ -63,7 +64,16 @@ def _load_list(cfg, store, now) -> tuple[list[dict], set[str]]:
 
 def render_list(ctx, store, cfg, params) -> tuple[int, str]:
     got, ledger = read(lambda: _load_list(cfg, store, ctx.clock()))
-    head = ["host", "state", "paused until", "hold", "windows", "newest run rows", "did not run"]
+    head = [
+        "host",
+        "state",
+        "paused until",
+        "hold",
+        "held since",
+        "windows",
+        "newest run rows",
+        "did not run",
+    ]
     cells = [_row(h) for h in got]
     links = "".join(f'<li><a href="/hosts/{esc(h["id"])}">{esc(h["id"])}</a></li>' for h in got)
     forms = "".join(_controls(h["id"], h, h["id"] in ledger, params["csrf"], "/hosts") for h in got)

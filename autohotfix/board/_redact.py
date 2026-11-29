@@ -42,8 +42,12 @@ _P_AFTER = r"(?![0-9A-Za-z_-])"
 # The keys directory is not in the config: its two quoted forms are matched by shape.
 _KEY_FILE = re.compile(r"(key file )(/\S*?/)?([^/\s]+?)(: )")
 _NO_KEY = re.compile(r"(no key for host \S+ in )(/\S+)")
-# What this module writes; split out before every step so a label is never rewritten.
-_LABEL = re.compile(r"(<(?:address of [^<>\s]+|config-dir|secrets-dir|state-dir|state|keys-dir)>)")
+# The fixed labels this module writes; with the address labels of the configured ids, they
+# are split out before every step so a label is never rewritten. Only labels it can emit:
+# a recorded `<address of 192.0.2.10>` is not one, and its address is still redacted.
+_FIXED = ("<config-dir>", "<secrets-dir>", "<state-dir>", "<state>", "<keys-dir>")
+# The SQLite files beside the state file: redacted wherever the state file is (N2).
+_SIBLINGS = ("-wal", "-shm", "-journal")
 
 
 class Redactors(NamedTuple):
@@ -91,7 +95,10 @@ def _paths(ctx, trees: tuple[str, ...] = ()) -> dict[str, str]:
         (state_dir, "<state-dir>"),
         (_forms(Path(ctx.state)), "<state>"),  # always, and longer than its directory
     ]
-    return {s: label for forms, label in named for s in forms}
+    out = {s: label for forms, label in named for s in forms}
+    for s in _forms(Path(ctx.state)):
+        out |= {s + x: "<state>" + x for x in _SIBLINGS}
+    return out
 
 
 def _addresses(cfg) -> dict[str, str]:
@@ -114,12 +121,12 @@ def _trees(cfg) -> tuple[str, ...]:
     return tuple(str(t.path) for h in cfg.hosts for t in getattr(h, "trees", ()))
 
 
-def _chain(*steps: Callable[[str], str] | None) -> Callable[[str], str]:
+def _chain(labels: re.Pattern, *steps: Callable[[str], str] | None) -> Callable[[str], str]:
     live = [s for s in steps if s is not None]
 
     def redact(text: str) -> str:
         for step in live:
-            parts = _LABEL.split(text)  # odd indexes are labels: kept as they are
+            parts = labels.split(text)  # odd indexes are labels: kept as they are
             text = "".join(p if i % 2 else step(p) for i, p in enumerate(parts))
         return text
 
@@ -134,7 +141,9 @@ def _make(addresses: dict[str, str], paths: dict[str, str]) -> Redactors:
         text = _NO_KEY.sub(r"\1<keys-dir>", text)
         return _KEY_FILE.sub(lambda m: f"{m[1]}<keys-dir>/{m[3]}{m[4]}", text)
 
-    common = (keys, _alt(paths, _P_BEFORE, _P_AFTER), _alt(wide, _A_BEFORE, _A_AFTER))
+    emitted = sorted({*_FIXED, *addresses.values()}, key=len, reverse=True)
+    labels = re.compile("(" + "|".join(re.escape(x) for x in emitted) + ")")
+    common = (labels, keys, _alt(paths, _P_BEFORE, _P_AFTER), _alt(wide, _A_BEFORE, _A_AFTER))
     return Redactors(_chain(*common), _chain(*common, _alt(single, _S_BEFORE, _S_AFTER)))
 
 
