@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The Hosts pages (decision 0068 r3): one row per host (id, never the address) and one
-host's rows and open proposals (0070 r1)."""
+host's rows, open proposals with their approve/reject form, and its sign-off (0070 r1, r3, r7)."""
 
 from __future__ import annotations
 
@@ -47,6 +47,13 @@ def _controls(host: str, h: dict, ledger: bool, csrf: str, back: str) -> str:
         out.append(_cmd(_commands.hold_release(host)))
         out.append(html.action_form("hold_release", {"host": host}, "Release hold", csrf, back))
     return f"<div><strong>{esc(host)}</strong> {''.join(out)}</div>"
+
+
+def _sign_off(host: str, csrf: str, back: str) -> str:
+    """Sign-off (0070 r7): adds the `person` proposal `hosts[<id>].approved = true`; it never
+    approves. The second click is Approve on the proposals page."""
+    form = html.action_form("sign_off", {"host": host}, "Sign off (adds a proposal)", csrf, back)
+    return f"<h2>Sign off</h2>{form}"
 
 
 def _ledger_hosts(cfg, store, now) -> set[str]:
@@ -101,4 +108,8 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     body += _controls(host, this, host in ledger, params["csrf"], f"/hosts/{host}")
     props = read(lambda: store.open_proposals(host))
     body += f"<h2>Open proposals</h2>{page_proposals.table(props, cfg.version)}"  # 0070 r1
+    back = f"/hosts/{host}"
+    body += page_proposals.form(props, cfg.version, params["csrf"], back)  # 0070 r3
+    if not this["approved"] and all(p.path != f"hosts[{host}].approved" for p in props):
+        body += _sign_off(host, params["csrf"], back)  # 0070 r7
     return 200, html.page(f"Host {host}", body, params["csrf"], params.get("message"))

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`POST /act/<name>`: the seven control actions with the CLI's own rules (decision 0069).
+"""`POST /act/<name>`: the control actions with the CLI's own rules (decision 0069), and the
+three proposal actions of decision 0070 (`_act_proposals`).
 
 The app has already checked the Host, the Origin, the session and the CSRF token (0067 r5).
 Here: the action's fields are checked before any read (a bad one is 400 and names the field,
@@ -14,7 +15,8 @@ Order (0069 r5): the read-only config load, then the host check (an unknown host
 any writable open), then the writable state check. Each lock wait of a writable open (the store
 takes one per migration) is bounded by BOARD_BUSY_TIMEOUT. A write that happened never reads as
 "cannot tell": a failed close after the action returned keeps its outcome and says the database
-did not close cleanly.
+did not close cleanly. The open proposals are read before the action, so an address that only
+a proposal carries is redacted from the message even after the action closed it (0070 r2).
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from datetime import datetime
 
 from autohotfix import actions
 from autohotfix._ids import HOST_ID_RE
+from autohotfix.board import _act_proposals as _ap
 from autohotfix.board import _redact, html
 from autohotfix.board._reasons import _reason, _state_reason
 from autohotfix.board.app import BOARD_BUSY_TIMEOUT, READ_ERRORS, CannotTell, _redirect, _Resp
@@ -44,14 +47,18 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "kill_set": (),
     "kill_clear": (),
     "breaker_resume": (),
+    "proposals_approve": ("base_version",),  # 0070 r3, with the ids (`_ids`)
+    "proposals_reject": (),
+    "sign_off": ("host",),
 }
 _FIELD_OK: dict[str, Callable[[str], bool]] = {
     "host": lambda v: HOST_ID_RE.fullmatch(v) is not None,
     "tag": lambda v: TAG_RE.fullmatch(v) is not None,
     "for": lambda v: v in actions.PAUSE_FOR,
+    "base_version": lambda v: _ap.BASE_RE.fullmatch(v) is not None,
 }
-_BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?)?\Z")
-_UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError)
+_BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals)?\Z")
+_UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError, KeyError)
 _SHAPE = (ValueError, TypeError, KeyError, AttributeError)
 _UNCLEAN = " (the state database did not close cleanly)"
 # Board writers run one at a time (serve.py threads): every action reads its controls and then
@@ -65,7 +72,7 @@ class _Bad(Exception):
 
 
 def _back(form: dict[str, str]) -> str:
-    """The form's own board page (`/`, `/hosts`, `/hosts/<id>`), else `/` (0069 r4)."""
+    """The form's own page (`/`, `/hosts`, `/hosts/<id>`, `/proposals`), else `/` (0069 r4)."""
     raw = form.get("back")
     m = _BACK.match(raw) if isinstance(raw, str) else None
     if m is None or (m["id"] is not None and HOST_ID_RE.fullmatch(m["id"]) is None):
@@ -73,8 +80,15 @@ def _back(form: dict[str, str]) -> str:
     return raw
 
 
-def _fields(name: str, form: dict[str, str]) -> tuple[dict[str, str], actions.Who]:
-    """The action's fields and who/why, checked with no read at all; else _Bad(<field>)."""
+def _ids(form: dict[str, str]) -> list[int]:
+    """The chosen proposal ids (0070 r4); a bad set is _Bad("ids"), before any read."""
+    if (got := _ap.ids(form)) is None:
+        raise _Bad("ids")
+    return got
+
+
+def _fields(name: str, form: dict[str, str]) -> tuple[dict[str, str], list[int], actions.Who]:
+    """The action's fields, its ids and who/why, checked with no read at all; else _Bad."""
     if name not in ACTIONS:
         raise _Bad("action")
     out: dict[str, str] = {}
@@ -83,11 +97,12 @@ def _fields(name: str, form: dict[str, str]) -> tuple[dict[str, str], actions.Wh
         if not isinstance(v, str) or not _FIELD_OK[f](v):
             raise _Bad(f)
         out[f] = v
+    chosen = _ids(form) if name in ("proposals_approve", "proposals_reject") else []
     by, reason = (v.strip() if isinstance(v := form.get(k), str) else v for k in ("by", "reason"))
     if (bad := actions.check_who(by, reason)) is not None:
         raise _Bad(bad)
     try:
-        return out, actions.Who(by, reason)  # type: ignore[arg-type]
+        return out, chosen, actions.Who(by, reason)  # type: ignore[arg-type]
     except ValueError as e:  # Who re-checks itself: the field name only
         raise _Bad(e.args[0] if e.args and e.args[0] in ("by", "reason") else "by") from None
 
@@ -152,34 +167,44 @@ def _closed(store) -> bool:
     return True
 
 
-def _act(ctx, name: str, f: dict[str, str], who, now: datetime) -> tuple[str, str, object]:
-    """(outcome, message, cfg or None). One store, one action call, the store always closed."""
+def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetime) -> tuple:
+    """(outcome, message, cfg or None, the proposals open before the action). One store, one
+    action call, the store always closed."""
     try:
         _, cfg = load_live(ctx.config_dir)  # read-only: first
     except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
-        return "cannot tell", f"cannot tell: {_why(e)}", None
+        return "cannot tell", f"cannot tell: {_why(e)}", None, []
     if "host" in f and all(h.id != f["host"] for h in cfg.hosts):
         raise _Bad("host")  # a host not in the config is a malformed request (0069 r4)
     if bad := check_state(ctx.state, ctx.config_dir, busy_timeout=BOARD_BUSY_TIMEOUT):
-        return "cannot tell", f"cannot tell: {_state_reason(bad)}", cfg
+        return "cannot tell", f"cannot tell: {_state_reason(bad)}", cfg, []
+    props: list = []
     with _LOCK:
         try:
             store = ctx.open_store(ctx.state)
         except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
-            return "cannot tell", f"cannot tell: {_why(e)}", cfg
+            return "cannot tell", f"cannot tell: {_why(e)}", cfg, []
         before = None
         try:
-            try:  # a pre-count failure: no action, cannot tell, no suffix (before stays None)
+            try:  # a pre-read failure: no action, cannot tell, no suffix (before stays None)
+                props = store.open_proposals()  # the message's redactor (0070 r2)
                 before = store.ledger_last_id()
-                r = _call(name, f, store, cfg, now, who)
+                if name in _ap.NAMES:
+                    r = _ap.call(name, f, chosen, store, ctx, cfg, who)
+                else:
+                    r = _call(name, f, store, cfg, now, who)
+                late = _after(store, before) if name in _ap.NAMES and r.code == 4 else ""
             except Exception as e:  # noqa: BLE001 - any failure: the type only, and did it write?
-                return "cannot tell", f"cannot tell: {_why(e)}{_after(store, before)}", cfg
+                return "cannot tell", f"cannot tell: {_why(e)}{_after(store, before)}", cfg, props
         finally:
             clean = _closed(store)
     tail = "" if clean else _UNCLEAN  # the action returned: its outcome stands (0021)
+    if name in _ap.NAMES:
+        outcome, msg = _ap.outcome(name, chosen, r, props)
+        return outcome, msg + late + tail, cfg, props
     if r.code == 0 and isinstance(r.out, dict):
-        return "done", _done(name, f, r.out) + tail, cfg
-    return "refused", f"refused: {r.out}{tail}", cfg
+        return "done", _done(name, f, r.out) + tail, cfg, props
+    return "refused", f"refused: {r.out}{tail}", cfg, props
 
 
 def _after(store, before: int | None) -> str:
@@ -204,13 +229,13 @@ def _log(name: str, outcome: str) -> None:
 def handle(ctx, session, name: str, form: dict[str, str], now: datetime) -> _Resp:
     """One `POST /act/<name>` after the app's Origin, session and CSRF checks."""
     try:
-        f, who = _fields(name, form)
-        outcome, msg, cfg = _act(ctx, name, f, who, now)
+        f, chosen, who = _fields(name, form)
+        outcome, msg, cfg, props = _act(ctx, name, f, chosen, who, now)
     except _Bad as e:
         _log(name, "bad request")
         body = f"<p>bad request: {html.esc(e.args[0])}</p>"
         return _Resp(400, html.page("Bad request", body, session.csrf))
-    redact = _redact.build(cfg, ctx) if cfg is not None else _redact.paths_only(ctx)
+    redact = _redact.build(cfg, ctx, props) if cfg is not None else _redact.paths_only(ctx)
     ctx.sessions.say(session.token, redact.free(msg))  # free text (0068 r7)
     _log(name, outcome)
     return _redirect(_back(form))

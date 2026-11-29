@@ -8,7 +8,7 @@ import re
 from html.parser import HTMLParser
 
 from autohotfix import actions
-from autohotfix.board import html, page_home, page_hosts
+from autohotfix.board import html, page_home, page_hosts, page_proposals
 from autohotfix.state.controls import KILL_SET, PAUSE
 from tests.board._pages_env import app_client, make, render
 from tests.engine.test_run import APP, _doc, _host
@@ -28,6 +28,8 @@ class _Forms(HTMLParser):
             self.forms[-1]["attrs"].append((tag, a))
         elif tag == "option" and self.forms:
             self.forms[-1].setdefault("options", []).append(a.get("value"))
+        elif tag == "button" and self.forms:
+            self.forms[-1].setdefault("buttons", []).append(a.get("formaction"))
 
 
 def _forms(body: str) -> list[dict]:
@@ -204,3 +206,60 @@ def test_ack_form_skipped_when_tag_would_be_redacted(tmp_path):
         [{"host": "web1", "tag": "t1", "outcome": "failed", "at": "t"}], "tok", {"web1"}
     )
     assert "<form" in out
+
+
+def _add(env, *args) -> int:
+    s = env.store()
+    try:
+        return s.add_proposal(*args)
+    finally:
+        s.close()
+
+
+def test_proposal_forms_carry_token_and_version(tmp_path):
+    """decision 0070 r3 r4, 0069 r1 r4: `/proposals` has ONE form: an unticked checkbox
+    `p<id>` (value "1") per open proposal, the live version as `base_version`, the csrf token,
+    back, required by/reason, and two buttons posting to their own action by `formaction`.
+    `/hosts/<id>` has the same form for that host's proposals only. No label promises that
+    approve will succeed (a ready proposal can still be refused)."""
+    env = make(tmp_path)
+    a = _add(env, "inventory", "web1", "hosts[web1].os", "debian13", {"base_version": 1})
+    b = _add(env, "inventory", "web2", "hosts[web2].os", "debian13", {"base_version": 1})
+    _, body = render(env, page_proposals.render)
+    (f,) = _forms(body)
+    assert f["action"] == "/act/proposals_approve"
+    assert f["buttons"] == ["/act/proposals_approve", "/act/proposals_reject"]
+    want = {"base_version": "1", "csrf": "tok", "back": "/proposals", f"p{a}": "1", f"p{b}": "1"}
+    assert want.items() <= f["fields"].items()
+    boxes = [x for t, x in f["attrs"] if x.get("type") == "checkbox"]
+    assert [x["name"] for x in boxes] == [f"p{a}", f"p{b}"]
+    assert all("checked" not in x for x in boxes)
+    attrs = {x["name"]: x for t, x in f["attrs"] if t == "input"}
+    for n in ("by", "reason"):
+        assert "required" in attrs[n] and "value" not in attrs[n]
+    assert "will approve" not in body.lower() and "<script" not in body.lower()
+    _, one = render(env, page_hosts.render_one, {"id": "web1"})
+    (pf,) = [x for x in _forms(one) if x["action"] == "/act/proposals_approve"]
+    assert pf["fields"]["back"] == "/hosts/web1" and f"p{a}" in pf["fields"]
+    assert f"p{b}" not in pf["fields"]
+    (tmp_path / "z").mkdir()
+    _, none = render(make(tmp_path / "z"), page_proposals.render)
+    assert _forms(none) == []
+
+
+def test_sign_off_form_rules(tmp_path):
+    """decision 0070 r7: the sign-off form shows only for a configured host whose `approved`
+    is false and that has no open proposal on `hosts[<id>].approved`."""
+    h2 = _host("web2", "192.0.2.11", [APP])
+    h2["approved"] = False
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP]), h2]))
+    _, one = render(env, page_hosts.render_one, {"id": "web2"})
+    (f,) = [x for x in _forms(one) if x["action"] == "/act/sign_off"]
+    assert f["fields"]["host"] == "web2" and f["fields"]["back"] == "/hosts/web2"
+    _, one = render(env, page_hosts.render_one, {"id": "web1"})
+    assert "sign_off" not in _names(one)
+    _add(env, "person", "web2", "hosts[web2].approved", True, {"base_version": 1})
+    _, one = render(env, page_hosts.render_one, {"id": "web2"})
+    assert "sign_off" not in _names(one)
+    _, lst = render(env, page_hosts.render_list)
+    assert "sign_off" not in _names(lst)

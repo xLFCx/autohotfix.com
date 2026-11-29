@@ -24,6 +24,7 @@ from autohotfix import _commands, cli
 from autohotfix.board import app as board_app
 from autohotfix.board import auth, serve
 from autohotfix.board.app import LOGIN_COOKIE, SESSION_COOKIE
+from autohotfix.config.write import load_live
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.state import store as state_store
 from autohotfix.state.controls import KILL_CLEAR, KILL_SET, PAUSE
@@ -606,3 +607,61 @@ def test_parser_errors_carry_headers_and_echo_nothing(board):
     assert long.startswith("HTTP/1.0 414") and "content-security-policy" in long.lower()
     ok = _raw(board.port, b"GET /login HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").decode()
     assert "Server: autohotfix\r\n" in ok and "CPython" not in ok and "WSGIServer" not in ok
+
+
+def _signoff_env(tmp_path):
+    """An import-style v1: web2 is configured but not approved yet (its `approved: false`)."""
+    h2 = _host("web2", ADDR2, [APP])
+    h2["approved"] = False
+    d = tmp_path / "s"
+    d.mkdir()
+    env = Env(d, _doc([_host("web1", ADDR1, [APP]), h2]))
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    return env, sdir
+
+
+@pytest.fixture
+def signoff_board(tmp_path, monkeypatch):
+    clock = {"now": NOW + timedelta(minutes=5)}
+    _inject_clock(monkeypatch, clock)
+    env, sdir = _signoff_env(tmp_path)
+    yield from _serve(env, sdir, tmp_path, clock, monkeypatch)
+
+
+def test_board_end_to_end_sign_off_and_approve(signoff_board):
+    """decisions 0070 r3 r5 r7, 0069 r2 r4, 0068 r7: over a real socket with every clock
+    injected, sign off web2 on its host page through the parsed form (one `person` proposal,
+    no config change), then approve it on /proposals through the parsed form: the live config
+    has web2 approved, the proposal and the `config_approved` row both carry `via` board,
+    and no page shows web2's address."""
+    env = signoff_board
+    b = Browser(env.port)
+    assert b.login()[0] == 303
+    page = b.go("GET", "/hosts/web2")[2]
+    where, _ = _act(b, page, "sign_off", host="web2")
+    assert where == "/hosts/web2"
+    after = b.go("GET", where)[2]
+    assert "done: proposal" in after and not _forms(after, "sign_off")
+    assert load_live(env.cfg)[0] == 1
+    s = env.store()
+    try:
+        (p,) = s.open_proposals()
+    finally:
+        s.close()
+    assert (p.path, p.value, p.evidence["via"]) == ("hosts[web2].approved", True, "board")
+    page = b.go("GET", "/proposals")[2]
+    ((fields, _),) = _forms(page, "proposals_approve")
+    assert fields["base_version"] == "1" and fields[f"p{p.id}"] == "1"
+    where, _ = _act(b, page, "proposals_approve")
+    assert where == "/proposals"
+    done = b.go("GET", where)[2]
+    assert "done: approved 1 proposal(s): config is now version 2" in done
+    n, cfg = load_live(env.cfg)
+    assert n == 2 and next(h for h in cfg.hosts if h.id == "web2").approved
+    (row,) = [r for r in env.rows() if r.kind == "config_approved"]
+    assert row.payload["via"] == "board" and row.payload["reason"] == WHY
+    for path in ("/", "/hosts", "/hosts/web2", "/proposals"):
+        assert b.go("GET", path)[0] == 200
+    for _, _, body in b.seen:
+        assert ADDR1 not in body and ADDR2 not in body

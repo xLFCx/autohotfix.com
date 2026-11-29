@@ -20,6 +20,7 @@ from autohotfix.board.html import esc
 
 HEAD = ["id", "source", "host", "path", "value", "made against", "state"]
 SECRET = "<secret>"
+_BUTTONS = (("proposals_approve", "Approve chosen"), ("proposals_reject", "Reject chosen"))
 
 
 def _masked(value: object) -> object:
@@ -69,9 +70,38 @@ def table(props: list, live_n: int) -> str:
     return html.table(HEAD, rows)
 
 
+def form(props: list, live_n: int, csrf: str, back: str) -> str:
+    """One form for `props` (decision 0070 r3, r4): a checkbox `p<id>` each (value "1", never
+    pre-checked), the page's config version as `base_version`, by and reason, and two buttons
+    that each post to their own action through `formaction`, so the CSRF token and Origin
+    rules of 0069 r4 are the same. "ready" is no promise: approve checks every rule again."""
+    if not props:
+        return ""
+    fields = {"base_version": live_n, "csrf": csrf, "back": back}
+    hidden = "".join(
+        f'<input type="hidden" name="{html.attr(k)}" value="{html.attr(v)}">'
+        for k, v in fields.items()
+    )
+    boxes = "".join(
+        f'<label><input type="checkbox" name="p{html.attr(p.id)}" value="1"> '
+        f"proposal {esc(p.id)}</label> "
+        for p in props
+    )
+    buttons = "".join(
+        f'<button type="submit" formaction="/act/{name}">{esc(label)}</button> '
+        for name, label in _BUTTONS
+    )
+    note = "<p>Approve checks every rule again: a ready proposal can still be refused.</p>"
+    return (
+        f'{note}<form class="act" method="post" action="/act/proposals_approve">{hidden}'
+        f"{boxes}{html.WHO_INPUTS}{buttons}</form>"
+    )
+
+
 def render(ctx, store, cfg, params) -> tuple[int, str]:
     props = read(store.open_proposals)
     body = f"<p>The live config is config version {esc(cfg.version)}.</p>" + table(
         props, cfg.version
     )
+    body += form(props, cfg.version, params["csrf"], "/proposals")  # 0070 r3
     return 200, html.page("Proposals", body, params["csrf"], params.get("message"))

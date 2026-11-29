@@ -5,14 +5,16 @@
 
 from __future__ import annotations
 
+import html as std_html
 import re
 import sqlite3
 import threading
 
 import pytest
 
-from autohotfix import cli
-from autohotfix.board import _act
+from autohotfix import actions, cli
+from autohotfix import approve as approve_mod
+from autohotfix.board import _act, _act_proposals
 from autohotfix.board import app as board_app
 from autohotfix.state import check as state_check
 from autohotfix.state import controls
@@ -20,6 +22,7 @@ from autohotfix.state import needs_human as nh
 from autohotfix.state.controls import ControlUnreadable
 from autohotfix.state.store import Store
 from tests.board._pages_env import APP, NOW, Client, app_client, make
+from tests.engine.test_run import _doc, _host
 
 BY, WHY = "alex-example", "maintenance window"
 LOG = re.compile(r"\Aboard: action [a-z_]+ (done|refused|cannot tell|bad request)\Z")
@@ -103,7 +106,7 @@ def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch
         ),
         (["breaker", "resume", *st, *cd, *who], "breaker_resume", {}, "done: breaker resumed"),
     ]  # fmt: skip
-    assert {name for _, name, _, _ in cases} == set(_act.ACTIONS)
+    assert {name for _, name, _, _ in cases} == set(_act.ACTIONS) - set(_act_proposals.NAMES)
     for argv, name, fields, done in cases:
         assert cli.main(argv) == 0, argv
         want = a.rows()[-1]
@@ -652,3 +655,289 @@ def test_pre_count_failure_runs_no_action(board):
     msg = c.ctx.sessions.take(c.cookies["ahf_session"])
     assert msg == "cannot tell: DatabaseError: cannot read the state database"
     assert _count(env) == n
+
+
+# -- the proposal actions (decision 0070 r3 to r7, through 0069 r2 to r6) -------------------
+
+WEB2 = {"id": "web2", "addr": "192.0.2.20", "ssh_user": "root", "os": "debian-12",
+        "windows": {"tz": "UTC"}}  # fmt: skip
+IMPORT_EV = {"addr": "192.0.2.21", "user": "root", "key_comment": "autohotfix-web2",
+             "key_sha256": "SHA256:example", "keys_dir": "/etc/autohotfix/keys",
+             "known_hosts": "/etc/autohotfix/known_hosts"}  # fmt: skip
+
+
+def _add(env, *args) -> int:
+    s = env.store()
+    try:
+        return s.add_proposal(*args)
+    finally:
+        s.close()
+
+
+def _open(env) -> list:
+    s = env.store()
+    try:
+        return s.open_proposals()
+    finally:
+        s.close()
+
+
+def _to_v2(env) -> None:
+    """Move the config to version 2 by a plain approve (the CLI's function)."""
+    pid = _add(env, "person", "web1", "hosts[web1].reboot_group", "g0", {"base_version": 1})
+    s = env.store()
+    try:
+        assert approve_mod.approve(s, env.cfg, [pid], "op", 1) == 2
+    finally:
+        s.close()
+
+
+def _versions(env) -> list[str]:
+    return sorted(p.name for p in env.cfg.iterdir())
+
+
+def _ppost(c, name, ids, base="2", **extra):
+    """POST a proposal action with the boxes `ids` ticked, back to /proposals."""
+    form = {"csrf": _csrf(c), "by": BY, "reason": WHY, "back": "/proposals", "base_version": base}
+    form |= {f"p{i}": "1" for i in ids} | extra
+    return c.call("POST", f"/act/{name}", form)
+
+
+def _cli_err(capsys, argv) -> str:
+    """The CLI's refusal text for `argv` (its stderr without the `autohotfix: ` prefix)."""
+    capsys.readouterr()
+    assert cli.main(argv) != 0
+    err = capsys.readouterr().err
+    assert err.startswith("autohotfix: ")
+    return err.removeprefix("autohotfix: ").rstrip("\n")
+
+
+@pytest.fixture
+def props(tmp_path):
+    env = make(tmp_path)
+    _to_v2(env)
+    return env, app_client(env, tmp_path)
+
+
+def test_board_approve_writes_version(props):
+    """decision 0070 r5, 0069 r2: approving two proposals from the board writes the CLI's
+    next version file and its `config_approved` row, plus `via` board and the reason."""
+    env, c = props
+    a = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 2})
+    b = _add(env, "person", "web2", "hosts[web2].reboot_group", "g2", {"base_version": 2})
+    r = _ppost(c, "proposals_approve", [a, b])
+    assert _loc(r) == "/proposals"
+    assert _msg(c, r) == "done: approved 2 proposal(s): config is now version 3"
+    assert (env.cfg / "v3.json").exists()
+    row = env.rows("config_approved")[-1]
+    assert row.payload["via"] == "board" and row.payload["reason"] == WHY
+    assert row.payload["version"] == 3 and sorted(row.payload["proposal_ids"]) == [a, b]
+    assert _open(env) == []
+
+
+def test_approve_from_old_page_refused(props, capsys):
+    """decision 0070 r5, 0069 r5 (Review Focus 1, two tabs): a page rendered at version 2,
+    then an approve through the CLI moves the config to 3; the board's approve with
+    base_version=2 is refused, writes no v4.json and leaves its proposal open."""
+    env, c = props
+    a = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 2})
+    b = _add(env, "person", "web2", "hosts[web2].reboot_group", "g2", {"base_version": 2})
+    page = c.call("GET", "/proposals")["body"]
+    assert 'name="base_version" value="2"' in page
+    argv = ["proposals", "approve", "--state", str(env.state), "--config-dir", str(env.cfg),
+            "--base-version", "2", "--by", BY, str(a)]  # fmt: skip
+    assert cli.main(argv) == 0
+    n = _count(env)
+    r = _ppost(c, "proposals_approve", [b], base="2")
+    assert _msg(c, r) == "refused: config is at version 3; review the proposals again"
+    assert not (env.cfg / "v4.json").exists() and _count(env) == n
+    assert [p.id for p in _open(env)] == [b]
+
+
+def test_stale_approve_refused(props, capsys):
+    """decision 0070 r5, 0054 r7 (Review Focus 5): an inventory proposal made against
+    version 1 while the config is at 2 is refused with the CLI's StaleProposal text; nothing
+    is written and it stays open."""
+    env, c = props
+    old = _add(env, "inventory", "web1", "hosts[web1].os", "debian13", {"base_version": 1})
+    argv = ["proposals", "approve", "--state", str(env.state), "--config-dir", str(env.cfg),
+            "--base-version", "2", "--by", BY, str(old)]  # fmt: skip
+    text = _cli_err(capsys, argv)
+    n, files = _count(env), _versions(env)
+    r = _ppost(c, "proposals_approve", [old])
+    assert _msg(c, r) == std_html.escape(f"refused: {text}", quote=True)
+    assert _count(env) == n and _versions(env) == files
+    assert [p.id for p in _open(env)] == [old]
+
+
+def _bad_sets() -> list:
+    many = {f"p{i}": "1" for i in range(1, 52)}
+    return [{"p0": "1"}, {"p-1": "1"}, {"px": "1"}, {"p1234567890123": "1"}, many, {},
+            {"p3": "on"}, {"p3": "1", "p03": "1"}]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["proposals_approve", "proposals_reject"])
+@pytest.mark.parametrize("boxes", _bad_sets(), ids=["p0", "p-1", "px", "p13", "51", "none",
+                                                    "on", "dup"])  # fmt: skip
+def test_bad_id_sets_400(props, name, boxes):
+    """decision 0070 r4, 0069 r4 (Review Focus 3): a garbled id field, 51 boxes, no box, a
+    value that is not "1" or a duplicate through two spellings is HTTP 400 naming `ids`;
+    the ledger, the proposals and the config dir are unchanged."""
+    env, c = props
+    for i in range(3):
+        _add(env, "person", "web1", f"hosts[web1].units[u{i}.service].health", None,
+             {"base_version": 2})  # fmt: skip
+    before = (_count(env), _versions(env), [p.id for p in _open(env)])
+    form = {"csrf": _csrf(c), "by": BY, "reason": WHY, "back": "/proposals", "base_version": "2"}
+    r = c.call("POST", f"/act/{name}", form | boxes)
+    assert r["status"] == 400 and "bad request: ids" in r["body"]
+    assert (_count(env), _versions(env), [p.id for p in _open(env)]) == before
+
+
+@pytest.mark.parametrize("base", ["0", "02", "x", "1234567890", ""])
+def test_bad_base_version_400(props, base):
+    """decision 0070 r4: `base_version` must be a positive integer of at most 9 digits."""
+    env, c = props
+    pid = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 2})
+    r = _ppost(c, "proposals_approve", [pid], base=base)
+    assert r["status"] == 400 and "bad request: base_version" in r["body"]
+    assert [p.id for p in _open(env)] == [pid]
+
+
+def test_unknown_or_closed_id_refused(props, capsys):
+    """decision 0070 r4 r5 r6, ruling P2: an unknown id or one that is not open needs a read,
+    so it is a refusal with the CLI's own text (not a 400), and nothing is written."""
+    env, c = props
+    closed = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 2})
+    s = env.store()
+    s.set_proposal_status([closed], "rejected", "op")
+    s.close()
+    st, cd = ["--state", str(env.state)], ["--config-dir", str(env.cfg)]
+    for pid in (999, closed):
+        for name, argv in [
+            ("proposals_approve",
+             ["proposals", "approve", *st, *cd, "--base-version", "2", "--by", BY, str(pid)]),
+            ("proposals_reject", ["proposals", "reject", *st, "--by", BY, str(pid)]),
+        ]:  # fmt: skip
+            text = _cli_err(capsys, argv)
+            n, files = _count(env), _versions(env)
+            r = _ppost(c, name, [pid])
+            assert r["status"] == 303
+            assert _msg(c, r) == std_html.escape(f"refused: {text}", quote=True)
+            assert _count(env) == n and _versions(env) == files
+
+
+def test_approve_oserror_cannot_tell(props, monkeypatch):
+    """decision 0070 r5, 0021 (Review Focus 4): the version file was linked but the commit
+    failed (the CLI's exit 4): "cannot tell: the new config version may exist", never done or
+    a bare refused."""
+    env, c = props
+    pid = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 2})
+    real = approve_mod.write_version
+
+    def linked_then_fails(*a, **k):
+        real(*a, **k)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(approve_mod, "write_version", linked_then_fails)
+    msg = _msg(c, _ppost(c, "proposals_approve", [pid]))
+    assert msg.startswith(
+        "cannot tell: the new config version may exist; reload the proposals page before retrying"
+    )
+    assert (env.cfg / "v3.json").exists()  # it may exist: here it does
+    assert [p.id for p in _open(env)] == [pid] and not env.rows("config_approved")[1:]
+
+
+def test_board_reject_row_and_message(tmp_path):
+    """decision 0070 r6, 0069 r2: a board reject writes one `proposals_rejected` row with
+    `ids`, `via` and `reason`; an imported host's `hosts[<id>]` proposal adds that its key
+    stays installed, a plain one does not."""
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP])]))
+    c = app_client(env, tmp_path)
+    imp = _add(env, "import", "web2", "hosts[web2]", WEB2, IMPORT_EV)
+    inv = _add(env, "inventory", "web1", "hosts[web1].os", "debian13", {"base_version": 1})
+    plain = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 1})
+    r = _ppost(c, "proposals_reject", [imp, inv], base="1")
+    assert _msg(c, r) == (
+        "done: rejected 2 proposal(s) (its key stays installed on the host: see the README)"
+    )
+    (row,) = env.rows("proposals_rejected")
+    assert row.payload == {"ids": [imp, inv], "via": "board", "reason": WHY}
+    assert _msg(c, _ppost(c, "proposals_reject", [plain], base="1")) == (
+        "done: rejected 1 proposal(s)"
+    )
+    assert _open(env) == []
+
+
+def test_reject_message_has_no_address(tmp_path, monkeypatch):
+    """decision 0070 r2 r6, 0068 r7 (Review Focus 2): the imported web2 is not in the config;
+    after its proposal is rejected (no longer open) the 303 message and the page still never
+    show its value addr or its evidence addr: the message is redacted with the proposals
+    read BEFORE the action."""
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP])]))
+    c = app_client(env, tmp_path)
+    imp = _add(env, "import", "web2", "hosts[web2]", WEB2, IMPORT_EV)
+    real = actions.proposals_reject
+
+    def quoting(store, ids, by, reason, via):  # a reject whose text quotes both addresses
+        r = real(store, ids, by, reason, via)
+        return actions.Result(r.code, f"{r.out} for 192.0.2.20 and 192.0.2.21")
+
+    monkeypatch.setattr(actions, "proposals_reject", quoting)
+    r = _ppost(c, "proposals_reject", [imp], base="1")
+    page = c.call("GET", _loc(r))["body"]
+    assert "192.0.2.20" not in page and "192.0.2.21" not in page
+    w = "&lt;address of web2&gt;"
+    assert f"rejected 1 proposal(s) for {w} and {w}" in page
+    assert _open(env) == []
+
+
+def _signoff_env(tmp_path):
+    h2 = _host("web2", "192.0.2.11", [APP])
+    h2["approved"] = False
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP]), h2]))
+    return env, app_client(env, tmp_path)
+
+
+def test_sign_off_adds_proposal_only(tmp_path):
+    """decision 0070 r7, 0060: sign-off adds one open `person` proposal
+    `hosts[web2].approved = true` with evidence {base_version, reason, by, via} and changes no
+    config; a second sign-off and one on an approved host are refused before any write."""
+    env, c = _signoff_env(tmp_path)
+    files = _versions(env)
+    r = _post(c, "sign_off", host="web2", back="/hosts/web2")
+    assert _loc(r) == "/hosts/web2"
+    (p,) = _open(env)
+    assert _msg(c, r) == f"done: proposal {p.id} added: approve it on the proposals page"
+    assert (p.source, p.host_id, p.path, p.value) == ("person", "web2", "hosts[web2].approved",
+                                                      True)  # fmt: skip
+    assert p.evidence == {"base_version": 1, "reason": WHY, "by": BY, "via": "board"}
+    assert _versions(env) == files
+    again = _post(c, "sign_off", host="web2", back="/hosts/web2")
+    assert _msg(c, again) == "refused: an approval proposal for web2 is already open"
+    assert _msg(c, _post(c, "sign_off", host="web1")) == "refused: host web1 is already approved"
+    assert [q.id for q in _open(env)] == [p.id] and _versions(env) == files
+    assert _post(c, "sign_off", host="web9")["status"] == 400  # not in the config (0069 r4)
+
+
+def test_proposal_read_failure_cannot_tell_writes_nothing(props, monkeypatch):
+    """decision 0070 r2, 0021: the open proposals are read before the action (for the
+    message's redactor); when that read fails the outcome is cannot tell and nothing runs."""
+    env, c = props
+    pid = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 2})
+
+    def broken(self, host_id=None):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(Store, "open_proposals", broken)
+    msg = _msg_raw(c, _ppost(c, "proposals_approve", [pid]))
+    monkeypatch.undo()
+    assert msg.startswith("cannot tell: ") and "may have been recorded" not in msg
+    assert [p.id for p in _open(env)] == [pid] and not (env.cfg / "v3.json").exists()
+
+
+def _msg_raw(c, r) -> str:
+    """The one-shot message, taken from the session directly (the page itself would need
+    the broken read)."""
+    assert r["status"] == 303, r
+    return c.ctx.sessions.take(c.cookies["ahf_session"]) or ""

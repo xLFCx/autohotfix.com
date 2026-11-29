@@ -17,7 +17,7 @@ the request's two functions from the config and the board's directories (`Redact
 An `addr` that equals a host or hypervisor id is never redacted: that id is on the page
 anyway. `build` also takes the open proposals: the `addr` (and a connection's `url`) of a whole
 `hosts[<id>]` or `hypervisors[<id>]` value is redacted as `<address of <id>>` before the config
-knows that id (decision 0070 r2).
+knows that id (decision 0070 r2), and so is a `hosts[<id>]` proposal's evidence `addr`.
 
 A label this module wrote (`<address of web1>`, `<state>`) is never rewritten again, so
 redacting twice is the same as once. The state file is always redacted; its directory
@@ -134,12 +134,20 @@ def _connection(out: dict[str, str], cid: str, addr: object, url: object) -> Non
 
 def _proposed(proposals) -> tuple[dict[str, str], set[str]]:
     """The addresses in whole `hosts[<id>]` and `hypervisors[<id>]` proposal values, and
-    those ids (decision 0070 r2): redacted before the config knows the id."""
+    those ids (decision 0070 r2): redacted before the config knows the id. A `hosts[<id>]`
+    proposal's evidence `addr` too: an import records it there, and the removal steps prefer
+    it to the value's (`undo.from_proposal`)."""
     out: dict[str, str] = {}
     ids: set[str] = set()
     for p in proposals:
         m = _WHOLE.fullmatch(p.path) if isinstance(p.path, str) else None
-        if m is None or not isinstance(p.value, dict):
+        if m is None:
+            continue
+        ev = getattr(p, "evidence", None)
+        if m[1] == "hosts" and isinstance(ev, dict):
+            ids.add(m[2])
+            _connection(out, m[2], ev.get("addr"), None)
+        if not isinstance(p.value, dict):
             continue
         ids.add(m[2])
         url = p.value.get("url") if m[1] == "hypervisors" else None

@@ -618,9 +618,10 @@ it is refused before anything runs.
 ## Board
 
 A loopback-only web board shows what autohotfix knows: Home (what needs you, what did not run, what
-is held, what will apply by itself), Hosts and one host, Runs and one run, and About (version,
-source link and the outbound destinations by host name). It shows no secret, no host address and no
-channel topic (decisions 0067, 0068), and it can run seven control actions (below). A why the engine
+is held, what will apply by itself, how many proposals are open), Hosts and one host, Runs and one
+run, Proposals, and About (version, source link and the outbound destinations by host name). It
+shows no secret, no host address and no channel topic (decisions 0067, 0068), and it can run seven
+control actions and three proposal actions (below). A why the engine
 recorded that quotes an address (an ssh error) or a directory (a missing key) is redacted when the
 page is built: a host or hypervisor address becomes `<address of web1>`, and the config, secrets and
 state locations and the keys directory become `<config-dir>`, `<secrets-dir>`, `<state-dir>`,
@@ -688,11 +689,11 @@ server {
 **Which user.** Run `board serve` as the owner of the state database, with write access to the
 state directory. SQLite makes `state.db-wal` and `state.db-shm` there on the first read, even
 though the board opens the database read-only; without that access every page answers 503. A
-page never writes the database file; only an action does (one ledger row), and nothing else is
-written to disk.
+page never writes the database file; only an action does (a ledger row, or a sign-off's
+proposal), and nothing else is written to disk except the next config version an approve writes.
 
-**Actions.** Each page shows, next to the CLI command, a form for the same change (decision
-0069). There are seven, and nothing else is a board action:
+**Actions.** Each page shows, next to the CLI command, a form for the same change (decisions
+0069, 0070). There are ten, and nothing else is a board action:
 
 | Action | Where | Fields |
 |---|---|---|
@@ -703,6 +704,9 @@ written to disk.
 | `kill_set` | Home | none |
 | `kill_clear` | Home (Held) | none |
 | `breaker_resume` | Home (Held) | none |
+| `proposals_approve` | Proposals, the host page | the ticked proposals, the page's config version |
+| `proposals_reject` | Proposals, the host page | the ticked proposals |
+| `sign_off` | the host page, for a host not approved yet | host |
 
 - **Who and why are required.** Every form has `by` and `reason`: one non-empty printable line
   of at most 200 characters each. A form without them is refused (HTTP 400, naming the field,
@@ -726,10 +730,31 @@ written to disk.
 - **`via` on rows.** A ledger row written by the board carries `"via": "board"` beside the
   CLI's own payload fields; a CLI row has no `via`. `autohotfix pause list` shows the pause
   itself, and the ledger tells you which way it was set.
-- **Still CLI-only:** `approve` and proposals, waivers (`--allow-new`, `--allow-major`,
-  `--waive-age`), `revert` (rollbacks are the engine's own), lane runs, config edits, and the
-  board password.
-  The board never starts a run or changes a config.
+- **Proposals.** The Proposals page lists every open proposal, oldest first: id, source, host,
+  path, the value as one line of JSON cut at 200 characters, the config version it was made
+  against, and `ready` or `stale: <what to do>`. A host page lists that host's. An address in an
+  imported host's proposal shows as `<address of <id>>`, and a secret-named key as `"<secret>"`.
+  Tick one to 50 proposals, fill in who and why, and press Approve or Reject. It is the CLI's
+  `proposals approve` and `reject`: `ready` is not a promise, and approve checks every rule again.
+  - Approve is refused, writing nothing and leaving the proposals open, when the config moved past
+    the page's version ("config is at version <M>; review the proposals again": reload the page),
+    when a proposal is stale, and for anything else the CLI refuses (an unknown id, one that is no
+    longer open). If the version file was written but the database did not commit, it says
+    "cannot tell: the new config version may exist; reload the proposals page before retrying".
+  - Reject writes one `proposals_rejected` row. Rejecting an imported host's `hosts[<id>]`
+    proposal leaves its key installed on the host: remove it by hand with the steps above (or run
+    `proposals reject` on the CLI, which prints them).
+  - A garbled choice (no box, more than 50, a field that is not `p<id>` with the value 1) is a bad
+    request (HTTP 400 naming `ids`) and writes nothing.
+- **Sign-off takes two clicks.** A configured host that is not approved, with no approval
+  proposal open, shows Sign off on its page. It adds the `person` proposal
+  `hosts[<id>].approved = true` (the rules of `proposals add`) and changes no config; approve it
+  on the Proposals page to make the host approved. It is refused when the host is already
+  approved or its approval proposal is already open.
+- **Still CLI-only:** `proposals add` (other than sign-off), editing a proposal's value, config
+  rollback, waivers (`--allow-new`, `--allow-major`, `--waive-age`), `revert` (rollbacks are the
+  engine's own), lane runs, config edits, and the board password.
+  The board never starts a run and changes a config only through an approve.
 
 Every other request is a read: the board opens the state database read-only for pages, and
 opens it for writing only inside an action.

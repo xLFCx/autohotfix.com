@@ -156,7 +156,7 @@ def test_action_message_uses_the_free_redactor(tmp_path, monkeypatch):
     """0068 r7 N1, 0069 r4: the one-shot action message is free text."""
     env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "app", [APP])]))
     c = app_client(env, tmp_path)
-    monkeypatch.setattr(_act, "_act", lambda ctx, *a: ("refused", "refused: user@app: x", None))
+    monkeypatch.setattr(_act, "_act", lambda ctx, *a: ("refused", "refused: user@app: x", None, []))
     csrf = c.ctx.sessions.get(c.cookies["ahf_session"]).csrf
     form = {"csrf": csrf, "by": "alex-example", "reason": "x", "back": "/"}
     assert c.call("POST", "/act/kill_set", form)["status"] == 303
@@ -283,3 +283,19 @@ def test_proposal_id_never_filters_a_config_address():
     props = [P(path="hypervisors[192.0.2.10]", value={"id": "192.0.2.10", "addr": "192.0.2.30"})]
     r = build(_cfg(("web1", "192.0.2.10")), _ctx(), props)
     assert r.free("192.0.2.10 192.0.2.30") == "<address of web1> <address of 192.0.2.10>"
+
+
+def test_import_evidence_addr_redacted():
+    """decision 0070 r2 r6 (plan 15 note 2): an import's `hosts[<id>]` proposal records the
+    address in its evidence too, and `undo.from_proposal` prefers that one; it is redacted as
+    `<address of <id>>` even when it differs from the value's addr. Other paths are not."""
+    P = SimpleNamespace
+    props = [
+        P(path="hosts[web2]", value={"addr": "192.0.2.20"}, evidence={"addr": "192.0.2.21"}),
+        P(path="hosts[web3]", value=None, evidence={"addr": "192.0.2.31"}),
+        P(path="hosts[web1].os", value="x", evidence={"addr": "192.0.2.40"}),
+    ]
+    r = build(_cfg(("web1", "192.0.2.10")), _ctx(), props)
+    assert r.free("192.0.2.20 192.0.2.21 192.0.2.31 192.0.2.40") == (
+        "<address of web2> <address of web2> <address of web3> 192.0.2.40"
+    )

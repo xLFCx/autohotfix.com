@@ -82,6 +82,13 @@ _PAUSE_TEXT = {"1h": "1 hour", "4h": "4 hours", "24h": "24 hours", "7d": "7 days
 _PAUSE_LABELS = tuple((k, _PAUSE_TEXT.get(k, k)) for k in PAUSE_FOR)
 
 
+_BOX = 'type="text" required maxlength="200" autocomplete="off"'
+# The required who and why of every action form (0069 r3), never prefilled.
+WHO_INPUTS = (
+    f'<label>by <input name="by" {_BOX}></label> <label>why <input name="reason" {_BOX}></label> '
+)
+
+
 def attr(value: object) -> str:
     """A machine field's attribute value: HTML-escaped only, never redacted. These are
     regex-validated ids, tags, action names and tokens; redaction would rewrite a host id
@@ -108,12 +115,9 @@ def action_form(
     if pause_choice:
         opts = "".join(f'<option value="{k}">{t}</option>' for k, t in _PAUSE_LABELS)
         length = f'<label>for <select name="for">{opts}</select></label> '
-    box = 'type="text" required maxlength="200" autocomplete="off"'
     return (
         f'<form class="act" method="post" action="/act/{attr(name)}">{hidden}{length}'
-        f'<label>by <input name="by" {box}></label> '
-        f'<label>why <input name="reason" {box}></label> '
-        f'<button type="submit">{esc(label)}</button></form>'
+        f'{WHO_INPUTS}<button type="submit">{esc(label)}</button></form>'
     )
 
 
