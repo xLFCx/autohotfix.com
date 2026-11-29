@@ -986,3 +986,81 @@ def test_approve_busy_lock_says_busy_when_no_version_written(props, monkeypatch)
     monkeypatch.setattr(Store, "claim_proposals", linked_then_locked)
     msg = _msg_raw(c, _ppost(c, "proposals_approve", [pid]))  # the page would read the v3
     assert msg.startswith(_act_proposals.MAY_EXIST), msg
+
+
+def _unreadable_env(tmp_path, doc=None):
+    """A board whose one open proposal row cannot be read: its `value` is not JSON, so
+    `Store.open_proposals()` raises (`Store._row` json-loads it)."""
+    env = make(tmp_path, doc)
+    _seed(env)
+    pid = _add(env, "person", "web1", "hosts[web1].reboot_group", "g1", {"base_version": 1})
+    conn = sqlite3.connect(env.state)
+    try:
+        with conn:
+            conn.execute("UPDATE proposals SET value = 'not json {' WHERE id = ?", (pid,))
+    finally:
+        conn.close()
+    s = env.store()
+    try:
+        with pytest.raises(ValueError):
+            s.open_proposals()
+    finally:
+        s.close()
+    return env, app_client(env, tmp_path), pid
+
+
+def test_kill_set_runs_when_proposals_unreadable(tmp_path, capsys):
+    """decision 0070 r2 (amended), 0021: a control action does not need the proposals, so an
+    unreadable proposal row does not stop it; the message says the proposals were not read."""
+    env, c, _ = _unreadable_env(tmp_path)
+    capsys.readouterr()
+    r = _post(c, "kill_set")
+    assert r["status"] == 303
+    msg = _msg_raw(c, r)
+    assert msg.startswith("done:") and msg.endswith(_act._NO_PROPS)
+    rows = env.rows(controls.KILL_SET)
+    assert len(rows) == 1 and rows[0].payload["via"] == "board"
+    assert "board: action kill_set done\n" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["pause_set", "hold_release"])
+def test_pause_and_hold_release_run_when_proposals_unreadable(tmp_path, name):
+    env, c, _ = _unreadable_env(tmp_path)
+    fields = {"host": "web1"} | ({"for_": "4h"} if name == "pause_set" else {})
+    before = _count(env)
+    msg = _msg_raw(c, _post(c, name, **fields))
+    assert msg.startswith("done:") and msg.endswith(_act._NO_PROPS)
+    assert _count(env) == before + 1
+
+
+def test_fallback_still_redacts_config_addresses(tmp_path):
+    doc = _doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.20", [APP])])
+    env, c, _ = _unreadable_env(tmp_path, doc)
+    r = _post(c, "kill_set", reason_="stop 192.0.2.20 now")
+    msg = _msg_raw(c, r)
+    assert msg.startswith("done:") and msg.endswith(_act._NO_PROPS)
+    assert "192.0.2.20" not in msg
+    assert env.rows(controls.KILL_SET)[0].payload["reason"] == "stop 192.0.2.20 now"
+
+
+def test_approve_still_cannot_tell_when_proposals_unreadable(tmp_path):
+    env, c, pid = _unreadable_env(tmp_path)
+    files, n = _versions(env), _count(env)
+    r = _ppost(c, "proposals_approve", [pid], base="1")
+    assert _msg_raw(c, r).startswith("cannot tell:")
+    assert _count(env) == n and _versions(env) == files
+
+
+def test_pages_still_503_when_proposals_unreadable(tmp_path):
+    _, c, _ = _unreadable_env(tmp_path)
+    for path in ("/", "/hosts", "/proposals"):
+        r = c.call("GET", path)
+        assert r["status"] == 503 and "cannot tell" in r["body"], path
+
+
+def test_suffix_order_unclean_close_then_no_props(tmp_path, monkeypatch):
+    """The suffixes are deterministic: outcome, then the unclean close, then _NO_PROPS."""
+    _, c, _ = _unreadable_env(tmp_path)
+    monkeypatch.setattr(_act, "_closed", lambda store: store.close() or False)
+    msg = _msg_raw(c, _post(c, "kill_set"))
+    assert msg == f"done: kill switch set{_act._UNCLEAN}{_act._NO_PROPS}"

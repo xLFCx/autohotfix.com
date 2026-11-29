@@ -16,7 +16,9 @@ any writable open), then the writable state check. Each lock wait of a writable 
 takes one per migration) is bounded by BOARD_BUSY_TIMEOUT. A write that happened never reads as
 "cannot tell": a failed close after the action returned keeps its outcome and says the database
 did not close cleanly. The open proposals are read before the action, so an address that only
-a proposal carries is redacted from the message even after the action closed it (0070 r2).
+a proposal carries is redacted from the message even after the action closed it (0070 r2). When
+that read fails a control action still runs (config-only redaction, `_NO_PROPS` suffix); a
+proposal action is "cannot tell".
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ _BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals)?\Z")
 _UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError, KeyError)
 _SHAPE = (ValueError, TypeError, KeyError, AttributeError)
 _UNCLEAN = " (the state database did not close cleanly)"
+_NO_PROPS = " (the open proposals could not be read)"
 # Board writers run one at a time (serve.py threads): every action reads its controls and then
 # appends, so two parallel clicks would both pass the check. Held from the store open to its
 # close. The CLI-versus-board race is unchanged (0069 review I1).
@@ -181,10 +184,15 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
             store = ctx.open_store(ctx.state)
         except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
             return "cannot tell", f"cannot tell: {_why(e)}", cfg, []
-        before, called = None, False
+        before, called, no_props = None, False, ""
         try:
             try:  # a pre-read failure: no action, cannot tell, no suffix (before stays None)
-                props = store.open_proposals()  # the message's redactor (0070 r2)
+                try:
+                    props = store.open_proposals()  # the message's redactor (0070 r2)
+                except Exception:  # a control action does not need them
+                    if name in _ap.NAMES:
+                        raise
+                    props, no_props = [], _NO_PROPS  # config-only redaction
                 before = store.ledger_last_id()
                 called = True
                 if name in _ap.NAMES:
@@ -199,7 +207,7 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
                 return "cannot tell", f"cannot tell: {_why(e)}{late}", cfg, props
         finally:
             clean = _closed(store)
-    tail = "" if clean else _UNCLEAN  # the action returned: its outcome stands (0021)
+    tail = ("" if clean else _UNCLEAN) + no_props  # the action returned: its outcome stands
     if name in _ap.NAMES:
         outcome, msg = _ap.outcome(name, chosen, r, props)
         return outcome, msg + late + tail, cfg, props
