@@ -71,8 +71,10 @@ class _OneLine(Exception):
 def _read(use_stdin: bool) -> str | None:
     if use_stdin:
         line = sys.stdin.readline()
-        line = line.removesuffix("\n").removesuffix("\r") if line.endswith("\n") else line
-        if "\r" in line or "\n" in line:
+        line.encode("utf-8")  # a bad byte is a UTF-8 refusal before anything else is read
+        rest = sys.stdin.read()  # all of stdin: a second line is refused, not ignored
+        line = line.removesuffix("\r\n") if line.endswith("\r\n") else line.removesuffix("\n")
+        if rest or "\r" in line or "\n" in line:
             raise _OneLine
         return line
     if not sys.stdin.isatty():
@@ -124,10 +126,15 @@ def run(a) -> int:
     if not pw:
         return _refuse("the two entries did not match, or nothing was entered")
     try:
-        auth.write_password(a.secrets_dir, pw)
+        synced = auth.write_password(a.secrets_dir, pw)
     except auth.PasswordTooShort as e:
         return _refuse(str(e))
     except (OSError, SecretProblem) as e:
         return _refuse(f"cannot write the password file: {type(e).__name__}")
+    if not synced:
+        sys.stderr.write(
+            "autohotfix: the password was written; the directory sync failed, "
+            "so it may not survive a power cut\n"
+        )
     sys.stdout.write("board password set\n")
     return 0

@@ -146,7 +146,7 @@ def test_cli_passwd_bad_dir_refused(tmp_path, capsys, monkeypatch):
 
 
 def test_stdin_crlf_stripped_once(sdir, capsys, monkeypatch):
-    """decision 0067 r8, 0044: --stdin strips exactly one trailing CRLF; the password is the rest."""
+    """decision 0067 r1, 0044: --stdin strips exactly one trailing CRLF; the password is the rest."""
     monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "\r\n"))
     code, out, err = run(["board", "passwd", "--secrets-dir", str(sdir), "--stdin"], capsys)
     assert code == 0 and PW not in out + err
@@ -155,9 +155,34 @@ def test_stdin_crlf_stripped_once(sdir, capsys, monkeypatch):
 
 
 def test_inner_cr_refused(sdir, capsys, monkeypatch):
-    """decision 0067 r8, 0044: any other CR is refused, no file, and the message holds no password."""
-    for text in (PW + "\r\r\n", PW + "\rx\n", PW + "\r"):
+    """decision 0067 r1, 0044: any other CR is refused, no file, and the message holds no password."""
+    for text in (PW + "\r\r\n", PW + "\rx\n", PW + "\r", PW + "\nsecond\n", PW + "\n\n"):
         monkeypatch.setattr(sys, "stdin", io.StringIO(text))
         code, out, err = run(["board", "passwd", "--secrets-dir", str(sdir), "--stdin"], capsys)
         assert code == 2 and "the password must be one line" in err
         assert PW not in out + err and not (sdir / auth.PASSWORD_FILE).exists()
+
+
+def test_passwd_dir_fsync_failure_still_exit_0(sdir, capsys, monkeypatch):
+    """decision 0021, 0067 r1, 0044: a failed directory fsync after the rename is a warning, exit 0."""
+    import errno
+    import os
+
+    real = os.fsync
+
+    def flaky(fd):
+        if os.path.isdir(f"/proc/self/fd/{fd}"):
+            raise OSError(errno.EIO, "io")
+        return real(fd)
+
+    monkeypatch.setattr(os, "fsync", flaky)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(PW + "\n"))
+    code, out, err = run(["board", "passwd", "--secrets-dir", str(sdir), "--stdin"], capsys)
+    f = sdir / auth.PASSWORD_FILE
+    assert code == 0 and "board password set" in out and PW not in out + err
+    assert err == (
+        "autohotfix: the password was written; the directory sync failed, "
+        "so it may not survive a power cut\n"
+    )
+    assert f.stat().st_mode & 0o777 == 0o600
+    assert auth.check_password(PW, f.read_text().strip())

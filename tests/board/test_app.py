@@ -596,6 +596,7 @@ def test_login_clears_login_cookie(client):
     """decision 0067 r2, 0044: a successful login expires ahf_login with the same flags."""
     r = client.login()
     assert r["status"] == 303
+    assert len(hdr(r, "Set-Cookie")) == 2
     cleared = [v for v in hdr(r, "Set-Cookie") if v.startswith("ahf_login=")]
     assert cleared == [f"ahf_login=; Max-Age=0; {board_app.COOKIE_FLAGS}"]
     assert "ahf_login" not in client.cookies
@@ -617,4 +618,7 @@ def test_host_port_out_of_range_421(client, port):
     """decision 0067 r7, 0044: ports outside 1-65535 and zero-padded forms get 421."""
     r = client.call("GET", "/login", headers={"HTTP_HOST": f"localhost:{port}"})
     assert r["status"] == 421
+    for host in ("127.0.0.1", "[::1]"):
+        bad = client.call("GET", "/login", headers={"HTTP_HOST": f"{host}:{port}"})
+        assert bad["status"] == 421
     assert client.call("GET", "/login", headers={"HTTP_HOST": "localhost:65535"})["status"] == 200

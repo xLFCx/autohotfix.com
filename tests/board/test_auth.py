@@ -273,7 +273,7 @@ def test_say_never_creates_a_session_and_unknown_or_expired_is_none(sessions, cl
 
 
 def test_password_file_0600_under_umask_0277(tmp_path, monkeypatch):
-    """decision 0067 r8, 0044: the file is exactly 0600 whatever the umask; the directory is fsynced."""
+    """decision 0067 r1, 0044: the file is exactly 0600 whatever the umask; the directory is fsynced."""
     sdir = tmp_path / "secrets"
     sdir.mkdir(mode=0o700)
     synced: list[bool] = []
@@ -291,3 +291,37 @@ def test_password_file_0600_under_umask_0277(tmp_path, monkeypatch):
         os.umask(old)
     assert (sdir / auth.PASSWORD_FILE).stat().st_mode & 0o777 == 0o600
     assert synced[-1] is True and False in synced  # file first, then the directory
+
+
+def test_fchmod_failure_closes_fd_and_unlinks_temp(tmp_path, monkeypatch):
+    """decision 0067 r1, 0044: a failing fchmod leaks no fd and leaves no temp file."""
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    closed: list[int] = []
+    real_close = os.close
+    monkeypatch.setattr(os, "close", lambda fd: (closed.append(fd), real_close(fd))[1])
+
+    def boom(fd, mode):
+        raise OSError("no")
+
+    monkeypatch.setattr(os, "fchmod", boom)
+    with pytest.raises(OSError):
+        auth.write_password(sdir, PW)
+    assert closed and list(sdir.iterdir()) == []
+
+
+def test_write_password_returns_false_when_dir_sync_fails(tmp_path, monkeypatch):
+    """decision 0021, 0044: the file is live and True/False reports only the directory sync."""
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    assert auth.write_password(sdir, PW) is True
+    real = os.fsync
+
+    def flaky(fd):
+        if os.path.isdir(f"/proc/self/fd/{fd}"):
+            raise OSError(5, "io")
+        return real(fd)
+
+    monkeypatch.setattr(os, "fsync", flaky)
+    assert auth.write_password(sdir, PW) is False
+    assert auth.check_password(PW, (sdir / auth.PASSWORD_FILE).read_text().strip())
