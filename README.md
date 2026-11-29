@@ -695,9 +695,9 @@ written to disk.
 
 | Action | Where | Fields |
 |---|---|---|
-| `pause_set` | Hosts | host, length: 1 h, 4 h, 24 h or 7 d |
-| `pause_release` | Hosts, Home (Held) | host |
-| `hold_release` | Hosts, Home (Held) | host |
+| `pause_set` | Hosts and the host page | host, length: 1 h, 4 h, 24 h or 7 d |
+| `pause_release` | Hosts, the host page, Home (Held) | host |
+| `hold_release` | Hosts, the host page, Home (Held) | host |
 | `needs_human_ack` | Home | host, change tag |
 | `kill_set` | Home | none |
 | `kill_clear` | Home (Held) | none |
@@ -708,17 +708,20 @@ written to disk.
   never echoing it) and writes nothing. They are recorded in the ledger row and shown in the
   Held table; they are never written to a log line.
 - **Same rules as the CLI.** An action is the CLI's own function: it refuses what the CLI
-  refuses (an unknown host, shortening a pause, a kill switch already set) and writes the same
-  row. The answer is a redirect back to the page you were on with a one-shot message:
-  `done: ...`, `refused: ...`, or `cannot tell: ...` when the state or a control could not be
-  read, in which case nothing was written.
+  refuses (shortening a pause, a kill switch already set) and writes the same row. A host that
+  is not in the config is a bad request (HTTP 400), not a message. The answer is a redirect
+  back to the page you were on with a one-shot message: `done: ...`, `refused: ...`, or
+  `cannot tell: ...` when the state or a control could not be read.
+  Nothing was written, unless the message says the action may have been recorded: then reload
+  the page to see.
 - **A reload does not repeat an action.** The POST answers 303, so the browser reloads a page
   with a GET; the message is shown once. A repeated submit is judged again by the CLI's rules.
 - **`via` on rows.** A ledger row written by the board carries `"via": "board"` beside the
   CLI's own payload fields; a CLI row has no `via`. `autohotfix pause list` shows the pause
   itself, and the ledger tells you which way it was set.
 - **Still CLI-only:** `approve` and proposals, waivers (`--allow-new`, `--allow-major`,
-  `--waive-age`), `rollback` and `revert`, lane runs, config edits, and the board password.
+  `--waive-age`), `revert` (rollbacks are the engine's own), lane runs, config edits, and the
+  board password.
   The board never starts a run or changes a config.
 
 Every other request is a read: the board opens the state database read-only for pages, and

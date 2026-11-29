@@ -324,9 +324,10 @@ def test_board_end_to_end_with_actions(board, capsys):
     assert all(r.payload.get("via") == "board" for r in rows)
     # a reload of a result page does not repeat the action
     n = len(_ids(board))
-    b.go("GET", "/")
+    again = b.go("GET", "/")[2]
     b.go("GET", "/hosts")
     assert len(_ids(board)) == n
+    assert "done: kill switch cleared" not in again and "done:" not in again  # shown once
     # log out; the old cookie cannot act any more
     old = dict(b.jar)
     page = b.go("GET", "/about")[2]
@@ -348,7 +349,7 @@ def test_no_secret_or_address_in_any_page(board, capsys):
     """decisions 0067 r8, 0068 r5 r7, 0069 r6 (Review Focus 3): the password, a channel topic,
     path and secret file content, a host address and the three directories appear in no page
     body, no response header, no action message and not in the server's log: for every page, a
-    404, the login page and a 503 cannot-tell page, before and after seven kinds of action
+    404, the login page and a 503 cannot-tell page, before and after five kinds of action
     typed with a sentinel who and why. Those two appear only where the board shows them on
     purpose (a Held row, 0068 r2); never in the log, never on a page that has no Held table."""
     b = Browser(board.port)

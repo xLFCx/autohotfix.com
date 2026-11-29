@@ -2,7 +2,8 @@
 # Copyright (C) 2026 GIGDATA LLC
 """`board passwd` and `board serve` (decisions 0067 r1, 0044).
 
-`board serve` runs the read-only board on a loopback address (see `board/serve.py`).
+`board serve` runs the board (pages, and the seven actions of 0069) on a loopback address
+(see `board/serve.py`).
 
 `board passwd` sets the board admin password. The password is read from the terminal twice, or
 once from stdin with `--stdin`; there is no option that takes it on argv. Exit 0 written, 2
@@ -48,7 +49,7 @@ def add_parsers(sub, parser_class) -> None:
         action="store_true",
         help="read the password from stdin until end of input, not a terminal",
     )
-    sv = bsub.add_parser("serve", help="serve the board on loopback (read-only)")
+    sv = bsub.add_parser("serve", help="serve the board on loopback (pages and actions)")
     sv.add_argument("--config-dir", required=True, type=Path)
     sv.add_argument("--state", required=True, type=Path)
     sv.add_argument("--secrets-dir", required=True, type=Path)
