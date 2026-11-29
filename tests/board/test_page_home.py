@@ -13,6 +13,7 @@ from autohotfix.notify.alerts import breaker, hold, kill, needs_human
 from autohotfix.state.controls import KILL_SET, PAUSE
 from autohotfix.state.holds import HOLD
 from tests.board._pages_env import app_client, make, render
+from tests.engine.test_run import _doc, _host
 from tests.test_cli_explain import _row, _summary
 
 CHANGE = {"tag": "t1", "outcome": "failed", "all_checks_ran": True, "tree": "/srv/app"}
@@ -256,3 +257,62 @@ def test_did_not_run_section_between_needs_you_and_automatic(tmp_path):
     a, b, c = (body.index(f"{h}</h2>") for h in ("Needs you", "Did not run", "Automatic"))
     assert a < b < c
     assert "<p>none</p>" in body[b:c]
+
+
+def test_rows_show_tree(tmp_path):
+    """0068 r7, 0069: two did-not-run rows for one host and package on trees `apt` and
+    `/srv/site` are both visible and distinct, on Home and on /hosts/web1."""
+    env = make(tmp_path)
+    one = _row("web1", "examplelib", "did_not_run", "why-apt") | {"tree": "apt"}
+    two = _row("web1", "examplelib", "did_not_run", "why-site") | {"tree": "/srv/site"}
+    _summary(env, [one, two], "did_not_run", "no-conn")
+    c = app_client(env, tmp_path)  # through the app: the request's redaction is on
+    sect = c.call("GET", "/")["body"]
+    sect = sect[sect.index("Did not run</h2>") : sect.index("Automatic</h2>")]
+    r = c.call("GET", "/hosts/web1")
+    assert r["status"] == 200
+    host = r["body"]
+    for body in (sect, host):
+        assert "<th>tree</th>" in body
+        assert "<td>apt</td>" in body and "<td>/srv/site</td>" in body
+        assert body.index("<th>host</th>") < body.index("<th>tree</th>") < body.index("<th>package")
+
+
+def test_did_not_run_why_redacted(tmp_path):
+    """0068 r7, 0021: an address planted in a did-not-run why is absent from the page."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "did_not_run", "ssh to 192.0.2.10 failed")])
+    body = app_client(env, tmp_path).call("GET", "/")["body"]
+    assert "192.0.2.10" not in body and "ssh to" in body and "address of web1" in body
+
+
+@pytest.mark.parametrize("bad", [{"why": ""}, {"tree": None}, {"status": "did_not_runs"}])
+def test_malformed_did_not_run_row_503(tmp_path, bad):
+    """0068 r6, 0021: a did-not-run row not shaped as the engine writes it is 503."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "did_not_run", "w") | bad])
+    _cannot_tell(env, tmp_path, "/")
+
+
+def test_did_not_run_rows_absent_from_automatic(tmp_path):
+    """0068 r2, 0021: a did_not_run and a lock_busy row are listed once, in Did not run, and
+    never in Automatic."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "did_not_run", "why-dnr"),
+                   _row("web2", "examplelib", "lock_busy", "why-busy"),
+                   _row("web2", "examplecore", "wait", "why-wait")])  # fmt: skip
+    body = _home(env)
+    auto = body[body.index("Automatic</h2>") : body.index("Applied in")]
+    assert "why-wait" in auto and "why-dnr" not in auto and "why-busy" not in auto
+    assert body.count("why-dnr") == 1 and body.count("why-busy") == 1
+
+
+def test_configured_tree_under_state_dir_not_rewritten(tmp_path):
+    """0068 r7 N2: a tree the operator configured under the state dir shows as it is in the
+    tree column (the default redactor keeps the directory), on Home and /hosts/web1."""
+    tree = str(tmp_path / "e" / "site")  # make() puts the state file in tmp_path / "e"
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [tree])]))
+    _summary(env, [_row("web1", "examplelib", "wait", "w") | {"tree": tree}])
+    c = app_client(env, tmp_path)
+    for path in ("/", "/hosts/web1"):
+        assert f"<td>{tree}</td>" in c.call("GET", path)["body"], path

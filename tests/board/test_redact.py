@@ -143,7 +143,7 @@ def test_single_label_addr_on_pages(tmp_path):
     c = app_client(env, tmp_path)
     w = "&lt;address of web2&gt;"
     home = _get(c, "/")
-    assert "<td>web2</td><td>app</td><td>needs_you</td>" in home
+    assert "<td>web2</td><td>/srv/exampleapp</td><td>app</td><td>needs_you</td>" in home
     assert (
         f"<td>ssh: connect to host {w} port 22: refused user@{w}: &quot;{w}&quot; ({w}) {w},x "
         "/srv/app app-web1 apps myapp</td>"

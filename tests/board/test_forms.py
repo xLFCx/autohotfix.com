@@ -189,3 +189,18 @@ def test_ack_form_needs_a_valid_tag(tmp_path):
         [{"host": "web1", "tag": "bad tag!", "outcome": "failed", "at": "t"}], "tok", {"web1"}
     )
     assert "<form" not in out and "needs-human ack" in out
+
+
+def test_ack_form_skipped_when_tag_would_be_redacted(tmp_path):
+    """0068 r7, 0069 r1: a tag equal to web2's address gets no form (redaction would change
+    it, so the form would post another tag); the CLI text still shows."""
+    tag = "192.0.2.20"
+    doc = _doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.20", [APP])])
+    env = make(tmp_path, doc)
+    env.append("change_pip", "web1", {"outcome": "failed", "all_checks_ran": True, "tag": tag})
+    body = app_client(env, tmp_path).call("GET", "/")["body"]  # redaction on, as served
+    assert "needs-human ack" in body and "needs_human_ack" not in _names(body)
+    out = page_home._needs_human(
+        [{"host": "web1", "tag": "t1", "outcome": "failed", "at": "t"}], "tok", {"web1"}
+    )
+    assert "<form" in out

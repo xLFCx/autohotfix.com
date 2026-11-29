@@ -13,12 +13,20 @@ from autohotfix.board.html import esc
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.views import pages
 
-ROW_HEAD = ["host", "package", "status", "why", "when", "vulnerabilities"]
+ROW_HEAD = ["host", "tree", "package", "status", "why", "when", "vulnerabilities"]
 
 
 def row_cells(r: dict) -> list[object]:
     vulns = ", ".join(r["vulns"]) if r.get("vulns") else ""
-    return [r["host"], r["name"], r["status"], html.Free(r["why"]), r.get("when") or "", vulns]
+    return [
+        r["host"],
+        r["tree"],
+        r["name"],
+        r["status"],
+        html.Free(r["why"]),
+        r.get("when") or "",
+        vulns,
+    ]
 
 
 def rows_table(rows: list[dict]) -> str:
@@ -46,6 +54,11 @@ def _cell(text: str, form: str) -> str:
     return f"<td>{_cmd(text)}{form}</td>"
 
 
+def _plain(tag: object) -> bool:
+    """Redaction leaves the tag as it is (0068 r7): else the form would post another tag."""
+    return esc(tag) == html.attr(tag)
+
+
 def _needs_human(items: list[dict], csrf: str, known: set[str]) -> str:
     if not items:
         return ""
@@ -57,7 +70,7 @@ def _needs_human(items: list[dict], csrf: str, known: set[str]) -> str:
             html.action_form(
                 "needs_human_ack", {"host": n["host"], "tag": n["tag"]}, "Ack", csrf, "/"
             )
-            if n["host"] in known and TAG_RE.fullmatch(str(n["tag"]))
+            if n["host"] in known and TAG_RE.fullmatch(str(n["tag"])) and _plain(n["tag"])
             else "",
         )
         + "</tr>"
