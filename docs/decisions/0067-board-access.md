@@ -14,6 +14,7 @@ every board page needs a logged-in admin session. A session ends after 30 minute
    - It must be at least 12 characters.
    - It is stored as `scrypt$16384$8$1$<salt b64>$<hash b64>` (16-byte salt, 32-byte hash) in `<secrets_dir>/board-admin.scrypt`, under the 0044 file rules (0600, owned by the service user).
    - No default password ships. Until the file exists, the board answers every path with the "set a password" page (HTTP 503).
+   - (amended 2026-11-29 (plan 14): /static/board.css, public static content, is served even when no password file exists, so the set-password page is styled; every other path still gets the set-password page.)
 2. **Login.**
    - `POST /login` with `password` and the login token.
    - It is checked with `hmac.compare_digest` against a fresh scrypt of the input.

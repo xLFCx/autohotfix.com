@@ -32,6 +32,7 @@ the board can run seven control actions with the CLI's own rules. Each one recor
    - `cannot tell: <reason>`: the writable state check (0059), the config or a control row could not be read, and nothing was written.
 
    The message passes through the page text rules (0068 r7).
+   - (amended 2026-11-29 (plan 14): "cannot tell" means nothing was written, unless the message adds "the action may have been recorded; reload the page to see": a failure after the write (the ledger grew, or could not be re-read) is never reported as nothing written (0021).)
 6. **Log.** Each action logs one line, `board: action <name> <done|refused|cannot tell|bad request>`. There is no who, why, address or token in it.
 
 ## Tests

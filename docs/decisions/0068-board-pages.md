@@ -43,7 +43,7 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
    - Every value passes through `_text.safe` and then HTML escaping.
    - Host ids and package names appear; addresses do not (Hosts shows the id, not `addr`).
    - Nothing about request content or clients is stored or shown.
-   - (amended 2026-11-28 (plan 13), redaction: a configured host or hypervisor address is shown as "<address of <id>>". An addr equal to a host or hypervisor id is never redacted. A single-label addr (no dot, not an IP literal) is redacted only in free text (whys, reasons, by, messages), bounded by start or end, whitespace, @, :, quotes, brackets or a comma; /, ., -, ;, !, ?, = and | are not boundaries. The state file and its -wal, -shm and -journal paths are always redacted; the state directory only when no configured tree path starts with it.)
+   - (amended 2026-11-28 (plan 13), redaction: a configured host or hypervisor address is shown as "<address of <id>>". An addr equal to a host or hypervisor id is never redacted. A single-label addr (no dot, not an IP literal) is redacted only in free text (whys, reasons, by, messages, alert titles and the needs-human outcome), bounded by start or end, whitespace, @, :, quotes, brackets or a comma; /, ., -, ;, !, ?, = and | are not boundaries. The state file and its -wal, -shm and -journal paths are always redacted; the state directory only when no configured tree path lies under it (the same directory or a whole-segment child, compared as written and resolved).)
 
 ## Tests
 
