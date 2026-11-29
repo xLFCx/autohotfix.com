@@ -7,7 +7,7 @@ from __future__ import annotations
 from autohotfix import _commands
 from autohotfix.board import html
 from autohotfix.board._guard import read
-from autohotfix.board._shape import check_outcome, check_rows
+from autohotfix.board._shape import check_last_run, check_rows
 from autohotfix.board.html import esc
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.views import pages
@@ -17,7 +17,7 @@ ROW_HEAD = ["host", "package", "status", "why", "when", "vulnerabilities"]
 
 def row_cells(r: dict) -> list[object]:
     vulns = ", ".join(r["vulns"]) if r.get("vulns") else ""
-    return [r["host"], r["name"], r["status"], r["why"], r.get("when") or "", vulns]
+    return [r["host"], r["name"], r["status"], html.Free(r["why"]), r.get("when") or "", vulns]
 
 
 def rows_table(rows: list[dict]) -> str:
@@ -49,7 +49,7 @@ def _needs_human(items: list[dict], csrf: str, known: set[str]) -> str:
     if not items:
         return ""
     rows = "".join(
-        f"<tr><td>{esc(n['host'])}</td><td>{esc(n['tag'])}</td><td>{esc(n['outcome'])}</td>"
+        f"<tr><td>{esc(n['host'])}</td><td>{esc(n['tag'])}</td><td>{html.free(n['outcome'])}</td>"
         f"<td>{esc(n['at'])}</td>"
         + _cell(
             _commands.needs_human_ack(n["host"], n["tag"]),
@@ -67,7 +67,8 @@ def _needs_human(items: list[dict], csrf: str, known: set[str]) -> str:
 
 
 def _held_row(what: str, host: str, since: str, who: str, until: str, close: str) -> str:
-    cells = "".join(f"<td>{esc(c)}</td>" for c in (what, host, since, who, until))
+    """One Held row; `who` (by and reason) is free text (0068 r7)."""
+    cells = "".join(f"<td>{esc(c)}</td>" for c in (what, host, since, html.Free(who), until))
     return f"<tr>{cells}{close}</tr>"
 
 
@@ -114,7 +115,8 @@ def _alerts(alerts: list[dict]) -> str:
     if not alerts:
         return "<p>none</p>"
     return html.table(
-        ["alert", "since", "priority"], [[a["title"], a["since"], a["priority"]] for a in alerts]
+        ["alert", "since", "priority"],
+        [[html.Free(a["title"]), a["since"], a["priority"]] for a in alerts],
     )
 
 
@@ -136,17 +138,13 @@ def _last_run(last: dict | None) -> str:
         return "<p>no run recorded yet</p>"
     shown = f"{last['at']}: {last['outcome']}: {last['reason']}"
     cls = ' class="did-not-run"' if last["outcome"] == "did_not_run" else ""
-    return f"<p{cls}>last run {esc(shown)}</p>"
+    return f"<p{cls}>last run {html.free(shown)}</p>"
 
 
 def _load(cfg, store, now) -> dict:
     data = pages.home(cfg, store, now)
     check_rows(data["needs_you"] + data["did_not_run"] + data["automatic"])
-    last = data["last_run"]
-    if last is not None:
-        if not all(isinstance(last[k], str) for k in ("outcome", "reason")):
-            raise TypeError("the last run summary has no outcome or reason")
-        check_outcome(last["outcome"])
+    check_last_run(data["last_run"])
     return data
 
 

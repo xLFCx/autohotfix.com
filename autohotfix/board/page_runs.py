@@ -37,7 +37,7 @@ def render_list(ctx, store, cfg, params) -> tuple[int, str]:
     head = "".join(f"<th>{h}</th>" for h in ("run", "at", "outcome", "reason"))
     body = "".join(
         f'<tr><td><a href="/runs/{r["id"]:d}">{r["id"]:d}</a></td><td>{esc(r["at"])}</td>'
-        f"{outcome_cell(r['outcome'])}<td>{esc(r['reason'])}</td></tr>"
+        f"{outcome_cell(r['outcome'])}<td>{html.free(r['reason'])}</td></tr>"
         for r in runs
     )
     table = f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
@@ -88,7 +88,8 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     head = "".join(f"<th>{h}</th>" for h in ("run", "at", "outcome", "reason"))
     meta = (
         f"<table><thead><tr>{head}</tr></thead><tbody><tr><td>{run['id']:d}</td>"
-        f"<td>{esc(run['at'])}</td>{outcome_cell(run['outcome'])}<td>{esc(run['reason'])}</td>"
+        f"<td>{esc(run['at'])}</td>{outcome_cell(run['outcome'])}"
+        f"<td>{html.free(run['reason'])}</td>"
         "</tr></tbody></table>"
     )
     body = meta + "<h2>Rows</h2>" + rows_table(run["rows"])

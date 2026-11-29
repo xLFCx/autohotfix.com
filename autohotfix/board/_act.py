@@ -195,6 +195,6 @@ def handle(ctx, session, name: str, form: dict[str, str], now: datetime) -> _Res
         body = f"<p>bad request: {html.esc(e.args[0])}</p>"
         return _Resp(400, html.page("Bad request", body, session.csrf))
     redact = _redact.build(cfg, ctx) if cfg is not None else _redact.paths_only(ctx)
-    ctx.sessions.say(session.token, redact(msg))
+    ctx.sessions.say(session.token, redact.free(msg))  # free text (0068 r7)
     _log(name, outcome)
     return _redirect(_back(form))

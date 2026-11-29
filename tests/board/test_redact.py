@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Hostname addresses never rewrite ids, links or commands; single-label names are redacted in
+free text only; the state dir is kept when a tree lives under it (decision 0068 r7, N1 and N2).
+A redaction can never make a page read as something it is not (decision 0021)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from autohotfix.board import _act
+from autohotfix.board import html as board_html
+from autohotfix.board._redact import build, paths_only
+from autohotfix.state.holds import HOLD
+from tests.board._pages_env import APP, app_client, make
+from tests.engine.test_run import _doc, _host
+from tests.test_cli_explain import _row, _summary
+
+SSH = "ssh: connect to host app port 22: refused"
+ODD = 'user@app: "app" (app) app,x /srv/app app-web1 apps myapp'
+
+
+def _cfg(*pairs, hyp=(), trees=()):
+    hosts = tuple(
+        SimpleNamespace(id=i, addr=a, trees=tuple(SimpleNamespace(path=t) for t in trees))
+        for i, a in pairs
+    )
+    return SimpleNamespace(hosts=hosts, hypervisors=tuple(hyp))
+
+
+def _ctx(state="/var/lib/autohotfix/state.db"):
+    return SimpleNamespace(
+        config_dir="/etc/autohotfix", secrets_dir="/etc/autohotfix/secrets", state=Path(state)
+    )
+
+
+def test_single_label_addr_only_in_free_text():
+    """0068 r7 N1: with addr `app` (web2), free text loses `app` at @ : quote bracket comma
+    and space edges; `/srv/app`, `app-web1`, `apps`, `myapp` stay. The default redactor (ids,
+    packages, links, commands) never touches a single-label name, so `app` as an id stays."""
+    r = build(_cfg(("web1", "192.0.2.10"), ("web2", "app")), _ctx())
+    w = "<address of web2>"
+    assert r.free(SSH) == f"ssh: connect to host {w} port 22: refused"
+    assert r.free(ODD) == f'user@{w}: "{w}" ({w}) {w},x /srv/app app-web1 apps myapp'
+    assert r.free("app") == w and r.free("APP") == w  # start and end are edges
+    for keep in (SSH, ODD, "app", "--host app", "/hosts/app"):
+        assert r.default(keep) == keep
+    assert r(SSH) == SSH  # calling it is the default one
+
+
+def test_addr_equal_to_id_never_redacted():
+    """0068 r7 N1 (op rule): an addr equal to a host or hypervisor id is never redacted, in
+    either redactor, dotted or not: that id is on the page anyway."""
+    hyp = SimpleNamespace(id="pve1", addr="pve1", url=None)
+    pairs = (("app", "app"), ("app.example.com", "app.example.com"), ("web2", "192.0.2.11"))
+    r = build(_cfg(*pairs, hyp=[hyp]), _ctx())
+    text = "host app, app.example.com and pve1 at 192.0.2.11"
+    assert (
+        r.default(text)
+        == r.free(text)
+        == ("host app, app.example.com and pve1 at <address of web2>")
+    )
+
+
+def test_ip_literals_keep_their_edges_in_both_redactors():
+    """0068 r7: 192.0.2.1 never inside 192.0.2.10 (plan 12), IPv6 at word edges, both modes."""
+    r = build(_cfg(("web1", "192.0.2.10"), ("web2", "192.0.2.1"), ("web3", "2001:db8::5"),
+                   ("web4", "2001:db8::50")), _ctx())  # fmt: skip
+    for f in (r.default, r.free):
+        assert f("192.0.2.10,192.0.2.1. 192.0.2.100") == (
+            "<address of web1>,<address of web2>. 192.0.2.100"
+        )
+        assert f("[2001:db8::5]:22 2001:db8::50 2001:db8::5a") == (
+            "[<address of web3>]:22 <address of web4> 2001:db8::5a"
+        )
+
+
+def test_state_dir_kept_when_a_tree_lives_under_it():
+    """0068 r7 N2: state /srv/state.db and a tree /srv/site: /srv/site stays, the state file
+    goes. Without that tree, or before the config is read, the directory goes too."""
+    text = "/srv/site and /srv/state.db in /srv"
+    kept = build(_cfg(("web1", "192.0.2.10"), trees=["/srv/site"]), _ctx("/srv/state.db"))
+    assert kept.free(text) == kept.default(text) == "/srv/site and <state> in /srv"
+    gone = build(_cfg(("web1", "192.0.2.10"), trees=["/srvx/site"]), _ctx("/srv/state.db"))
+    assert gone(text) == "<state-dir>/site and <state> in <state-dir>"
+    assert paths_only(_ctx("/srv/state.db"))(text) == "<state-dir>/site and <state> in <state-dir>"
+
+
+def test_a_label_is_never_rewritten_again():
+    """0068 r7: an addr that is a word of a label (`state`, `address`) leaves labels alone,
+    so redacting twice (the _act message, then the page) is the same as once."""
+    r = build(_cfg(("web1", "state"), ("web2", "address")), _ctx("/var/x/state.db"))
+    once = r.free("state at /var/x/state.db, address <address of web9>")
+    assert once == "<address of web1> at <state>, <address of web2> <address of web9>"
+    assert r.free(once) == once
+
+
+def test_free_marker_escapes_once_and_cannot_skip_escaping():
+    """0068 r7: a Free cell is redacted with the free redactor and escaped exactly once; it
+    has no str(), so it cannot reach HTML unescaped."""
+    r = build(_cfg(("web2", "app")), _ctx())
+    with board_html.redacting(r):
+        out = board_html.table(["why", "package"], [[board_html.Free("<b> app"), "app"]])
+        assert "<td>&lt;b&gt; &lt;address of web2&gt;</td><td>app</td>" in out
+        assert board_html.esc(board_html.Free("app")) == board_html.free("app")
+    with pytest.raises(TypeError):
+        f"{board_html.Free('app')}"
+    with pytest.raises(TypeError):
+        "".join([board_html.Free("app")])  # type: ignore[list-item]
+
+
+def _get(c, path):
+    r = c.call("GET", path)
+    assert r["status"] == 200, (path, r["body"])
+    return r["body"]
+
+
+def test_id_equal_to_addr_pages_keep_ids_links_and_commands(tmp_path):
+    """0068 r7 N1, 0021: with id == addr == `app`, Home, Hosts and /hosts/app show `app` in id
+    cells, links and commands, and the why is shown as recorded (the id is on the page)."""
+    env = make(tmp_path, _doc([_host("app", "app", [APP]), _host("web2", "192.0.2.11", [APP])]))
+    _summary(env, [_row("app", "examplelib", "needs_you", SSH),
+                   _row("app", "examplecore", "did_not_run", SSH)])  # fmt: skip
+    c = app_client(env, tmp_path)
+    home, hosts, one = _get(c, "/"), _get(c, "/hosts"), _get(c, "/hosts/app")
+    for body in (home, hosts, one):
+        assert "address of app" not in body and "192.0.2.11" not in body
+    assert "<td>app</td>" in home and "--host app" in home and SSH in home
+    assert "<td>app</td>" in hosts and 'href="/hosts/app"' in hosts and SSH in hosts
+    assert "--host app" in hosts and "<h1>Host app</h1>" in one and "--host app" in one
+    assert SSH in one
+
+
+def test_single_label_addr_on_pages(tmp_path):
+    """0068 r7 N1: addr `app` of web2 is redacted in whys, hold and run reasons and the action
+    message, never in the package column or the host id."""
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "app", [APP])]))
+    env.append(HOLD, "web2", {"reason": "unreachable app"})
+    _summary(env, [_row("web2", "app", "needs_you", f"{SSH} {ODD}")], reason="web2 at app: down")
+    c = app_client(env, tmp_path)
+    w = "&lt;address of web2&gt;"
+    home = _get(c, "/")
+    assert "<td>web2</td><td>app</td><td>needs_you</td>" in home
+    assert (
+        f"<td>ssh: connect to host {w} port 22: refused user@{w}: &quot;{w}&quot; ({w}) {w},x "
+        "/srv/app app-web1 apps myapp</td>"
+    ) in home
+    assert f"unreachable {w}" in home and f"web2 at {w}: down" in home
+    assert f"web2 at {w}: down" in _get(c, "/runs") and f"unreachable {w}" in _get(c, "/hosts")
+
+
+def test_action_message_uses_the_free_redactor(tmp_path, monkeypatch):
+    """0068 r7 N1, 0069 r4: the one-shot action message is free text."""
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "app", [APP])]))
+    c = app_client(env, tmp_path)
+    monkeypatch.setattr(_act, "_act", lambda ctx, *a: ("refused", "refused: user@app: x", None))
+    csrf = c.ctx.sessions.get(c.cookies["ahf_session"]).csrf
+    form = {"csrf": csrf, "by": "alex-example", "reason": "x", "back": "/"}
+    assert c.call("POST", "/act/kill_set", form)["status"] == 303
+    assert "refused: user@&lt;address of web2&gt;: x" in _get(c, "/")

@@ -58,7 +58,7 @@ def _opening(row: LedgerRow, p: dict) -> Hold | None:
     return Hold(
         str(row.host_id),
         row.at,
-        reason if isinstance(reason, str) and reason else "rollback failed",
+        reason if isinstance(reason, str) and reason else "reason missing",
         _tag(p),
         row.id,
     )

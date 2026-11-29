@@ -8,10 +8,11 @@ from __future__ import annotations
 from autohotfix import _commands
 from autohotfix.board import html
 from autohotfix.board._guard import read
-from autohotfix.board._shape import check_rows
+from autohotfix.board._shape import check_last_run, check_rows
 from autohotfix.board.html import esc
 from autohotfix.board.page_home import _cmd, rows_table
 from autohotfix.views import explain, pages
+from autohotfix.views.explain import last_run
 
 
 def _wins(spans: list[list[str]]) -> str:
@@ -25,11 +26,11 @@ def _state(h: dict) -> str:
 def _row(h: dict) -> list[object]:
     w = h["windows"]
     hold = h["hold"]
-    held = "" if hold is None else f"{hold['reason']} (since {hold['since']})"
+    held = "" if hold is None else html.Free(f"{hold['reason']} (since {hold['since']})")
     counts = ", ".join(f"{k} {v}" for k, v in sorted(h["counts"].items())) or "none"
     return [h["id"], _state(h), h["paused_until"] or "", held,
             f"deploy {_wins(w['deploy'])}; reboot {_wins(w['reboot'])}; {w['tz']}",
-            counts, "; ".join(h["did_not_run"])]  # fmt: skip
+            counts, html.Free("; ".join(h["did_not_run"]))]  # fmt: skip
 
 
 def _controls(host: str, h: dict, ledger: bool, csrf: str, back: str) -> str:
@@ -52,6 +53,11 @@ def _ledger_hosts(cfg, store, now) -> set[str]:
 
 
 def _load_list(cfg, store, now) -> tuple[list[dict], set[str]]:
+    """The host rows, after the same shape checks as Home (0068 r6): the newest summary's
+    rows (status, vulns, when) and its outcome and reason."""
+    check_rows(pages.last_rows(store))
+    run = last_run(store)
+    check_last_run(None if run is None else {k: run.get(k) for k in ("outcome", "reason")})
     return pages.hosts(cfg, store, now), _ledger_hosts(cfg, store, now)
 
 
