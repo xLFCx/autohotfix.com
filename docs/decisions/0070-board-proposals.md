@@ -31,6 +31,10 @@ the stale-version checks, the validated loader and the ledger stay exactly as th
      `url`) is redacted as `<address of <id>>` on every page and message, even before that id
      is in the config.
    - A value key named like a secret (0044) is shown as `"<secret>"` at any depth.
+   - (amended 2026-11-29 (plan 16): when the open proposals cannot be read, every page stays
+     HTTP 503 "cannot tell" and the three proposal actions are "cannot tell"; the 0069 control
+     actions still run, their message redacted with the config's addresses only and adding "
+     (the open proposals could not be read)", so one bad row never blocks a kill switch.)
 3. **The actions.**
    - `proposals_approve` (the chosen ids and the page's config version);
    - `proposals_reject` (the chosen ids);
@@ -51,6 +55,9 @@ the stale-version checks, the validated loader and the ledger stay exactly as th
      is "cannot tell: the new config version may exist; reload the proposals page before
      retrying".
    - The `config_approved` row gets `"via": "board"` and `"reason"`.
+   - (amended 2026-11-29 (plan 16): the CLI's `proposals approve` also exits 4 with the "may
+     exist" text when a state database error escapes approve (a failed COMMIT after the link);
+     it never ends in a traceback.)
 6. **Reject.**
    - It decides the proposals as `rejected`, with `by`.
    - Both paths now write one `proposals_rejected` row, `{"ids": [...]}`. The board adds
@@ -63,6 +70,10 @@ the stale-version checks, the validated loader and the ledger stay exactly as th
    - Its evidence is `{base_version, reason, by, via: "board"}`.
    - It never approves. The form shows only for a configured host whose `approved` is false
      and that has no open proposal on that path.
+   - (amended 2026-11-29 (plan 16): before any write, sign-off refuses "host <id> is already
+     approved" and "an approval proposal for <id> is already open". This is stricter than
+     `proposals add`, which supersedes an open proposal on the same path: a deliberate
+     departure from 0069 r2's "same refusals".)
 8. **Nothing else.** The board does not add any other `person` path, edit a value, or roll the
    config back. Those stay CLI-only in v1.
 

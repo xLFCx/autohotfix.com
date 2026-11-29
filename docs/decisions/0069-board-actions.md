@@ -27,6 +27,7 @@ the board can run seven control actions with the CLI's own rules. Each one recor
    - `host` is checked against `HOST_ID_RE` and the config's hosts; `tag` against `TAG_RE`.
    - An unknown action or a bad field is HTTP 400. A forged request is 403, as in 0067.
    - A request that is accepted answers 303 to its `back` page (`/`, `/hosts` or `/hosts/<id>`, else `/`) with a one-shot message.
+   - (amended 2026-11-29 (plan 16): `back` may also be `/proposals` (0070).)
 5. **Outcomes.**
    - `done: <what changed>`.
    - `refused: <the CLI's refusal text>`.
