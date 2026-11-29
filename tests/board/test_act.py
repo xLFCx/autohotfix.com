@@ -1034,13 +1034,18 @@ def test_pause_and_hold_release_run_when_proposals_unreadable(tmp_path, name):
 
 
 def test_fallback_still_redacts_config_addresses(tmp_path):
+    """0044, 0068 r7: with the proposals unread the message is still redacted from the config:
+    a refusal quoting web2's address shows `<address of web2>`, plus the `_NO_PROPS` suffix."""
     doc = _doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.20", [APP])])
     env, c, _ = _unreadable_env(tmp_path, doc)
-    r = _post(c, "kill_set", reason_="stop 192.0.2.20 now")
-    msg = _msg_raw(c, r)
-    assert msg.startswith("done:") and msg.endswith(_act._NO_PROPS)
-    assert "192.0.2.20" not in msg
-    assert env.rows(controls.KILL_SET)[0].payload["reason"] == "stop 192.0.2.20 now"
+    env.append(
+        "host_pause", "web2",
+        {"by": "ops via 192.0.2.20", "reason": "r", "until": "2026-12-30T00:00:00+00:00"},
+    )  # fmt: skip
+    msg = _msg_raw(c, _post(c, "pause_set", host="web2", for_="1h"))
+    assert msg.startswith("refused: host already paused until")
+    assert msg.endswith(_act._NO_PROPS)
+    assert "192.0.2.20" not in msg and "<address of web2>" in msg
 
 
 def test_approve_still_cannot_tell_when_proposals_unreadable(tmp_path):

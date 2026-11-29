@@ -189,7 +189,7 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
             try:  # a pre-read failure: no action, cannot tell, no suffix (before stays None)
                 try:
                     props = store.open_proposals()  # the message's redactor (0070 r2)
-                except Exception:  # a control action does not need them
+                except Exception:  # any failure (0070 r2); control needs no props
                     if name in _ap.NAMES:
                         raise
                     props, no_props = [], _NO_PROPS  # config-only redaction
