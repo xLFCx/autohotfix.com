@@ -199,3 +199,36 @@ def test_outcome_word_kept_when_an_addr_equals_it(tmp_path):
     home, hosts = _get(c, "/"), _get(c, "/hosts")
     assert f": passed: {w}</p>" in home
     assert f"<td>web2 {w} out</td><td>20" in hosts  # the since cell is shown as written
+
+
+def _linked(tmp_path):
+    base = tmp_path.resolve()
+    (base / "real").mkdir()
+    (base / "link").symlink_to(base / "real")
+    return base
+
+
+def test_state_dir_kept_when_tree_under_it_through_a_symlink(tmp_path):
+    """0068 r7 N2: state at real/state.db and a tree at link/site, link -> real: the tree
+    lies under the state dir once resolved, so its resolved path stays and the state file
+    is still redacted, written and resolved."""
+    base = _linked(tmp_path)
+    state = base / "real" / "state.db"
+    r = build(_cfg(("web1", "192.0.2.10"), trees=[str(base / "link" / "site")]), _ctx(str(state)))
+    text = f"{base}/real/site and {state} and {base}/link/site"
+    assert r.free(text) == r.default(text) == f"{base}/real/site and <state> and {base}/link/site"
+    # the same, with the state file written through the link
+    via = base / "link" / "state.db"
+    r = build(_cfg(("web1", "192.0.2.10"), trees=[str(base / "real" / "site")]), _ctx(str(via)))
+    text = f"{via} {state} {base}/real/site"
+    assert r.default(text) == f"<state> <state> {base}/real/site"
+
+
+def test_state_file_through_symlink_redacted(tmp_path):
+    """0068 r7 N2: a state file written through a symlink is redacted in both forms, with its
+    siblings; with no tree under it the state dir goes in both forms too."""
+    base = _linked(tmp_path)
+    via, real = base / "link" / "state.db", base / "real" / "state.db"
+    r = build(_cfg(("web1", "192.0.2.10")), _ctx(str(via)))
+    text = f"{via} {real}-wal {via}-shm {base}/link {base}/real"
+    assert r.default(text) == "<state> <state>-wal <state>-shm <state-dir> <state-dir>"

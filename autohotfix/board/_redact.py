@@ -17,7 +17,8 @@ the request's two functions from the config and the board's directories (`Redact
 An `addr` that equals a host or hypervisor id is never redacted: that id is on the page
 anyway. A label this module wrote (`<address of web1>`, `<state>`) is never rewritten again,
 so redacting twice is the same as once. The state file is always redacted; its directory
-only when no configured tree path lies under it (a tree `/srv/site` keeps `/srv`).
+only when no configured tree path lies under it, as written or resolved (a tree
+`/srv/site` keeps `/srv`).
 """
 
 from __future__ import annotations
@@ -80,6 +81,17 @@ def _forms(p: Path) -> set[str]:
     return {s for s in out if s.startswith("/") and len(s) > 1}
 
 
+def _tree_forms(trees: tuple[str, ...]) -> set[str]:
+    """Each tree path as written and resolved (a failed resolve leaves the written form)."""
+    out = set(trees)
+    for t in trees:
+        try:
+            out.add(str(Path(t).resolve()))
+        except OSError:
+            pass
+    return out
+
+
 def _under(tree: str, d: str) -> bool:
     d = d.rstrip("/")
     return tree == d or tree.startswith(d + "/")
@@ -87,7 +99,7 @@ def _under(tree: str, d: str) -> bool:
 
 def _paths(ctx, trees: tuple[str, ...] = ()) -> dict[str, str]:
     state_dir = _forms(Path(ctx.state.parent))
-    if any(_under(t, d) for t in trees for d in state_dir):
+    if any(_under(t, d) for t in _tree_forms(trees) for d in state_dir):
         state_dir = set()  # a tree lives under it: its paths stay readable (N2)
     named = [
         (_forms(Path(ctx.config_dir)), "<config-dir>"),
