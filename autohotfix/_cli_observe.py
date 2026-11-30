@@ -26,7 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 from autohotfix._cli_args import add_key_args, one_line
@@ -39,9 +39,9 @@ from autohotfix.state import observe
 from autohotfix.state.check import check_state
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Runner, SshRunner
+from autohotfix.views.observation import PROPOSE_KIND, host_status
 
-PROPOSE_KIND = "observe_propose"  # written by `observe propose` (decision 0057)
-SLOT = timedelta(minutes=5)
+__all__ = ["PROPOSE_KIND", "add_parsers", "host_status", "run"]  # PROPOSE_KIND: tests
 
 
 def add_parsers(sub, parser_class) -> None:
@@ -99,43 +99,6 @@ def _start(store: Store, cfg: Config, a: argparse.Namespace) -> int:
     observe.start(store, a.host, a.hours, _now(), a.by)
     sys.stdout.write(f"{a.host} observation started for {a.hours} h\n")
     return 0
-
-
-def _iso(t: datetime | None) -> str | None:
-    return None if t is None else t.astimezone(UTC).isoformat(timespec="seconds")
-
-
-def _refusal(store: Store, host_id: str) -> str | None:
-    for row in reversed(store.ledger(host_id)):
-        p = row.payload if isinstance(row.payload, dict) else {}
-        if row.kind == PROPOSE_KIND and p.get("outcome") == "refused":
-            why = p.get("why")
-            return why if isinstance(why, str) else ""
-    return None
-
-
-def host_status(store: Store, host_id: str, now: datetime) -> dict:
-    st = observe.host_state(store, host_id)
-    start = st.period_start if st else None
-    hours = st.period_hours if st else observe.DEFAULT_HOURS
-    end = start + timedelta(hours=hours) if start else None
-    got = expected = 0
-    if start is not None and end is not None:
-        upto = min(now, end)
-        expected = max(0, min(int((upto - start) / SLOT), hours * 12))
-        got = sum(d.get("samples", 0) for h, d in observe.hours(store, host_id, start) if h < end)
-    return {
-        "host": host_id,
-        "period_start": _iso(start),
-        "period_end": _iso(end),
-        "got": got,
-        "expected": expected,
-        "coverage": round(100 * got / expected) if expected else None,
-        "last_sample": _iso(st.last_at) if st else None,
-        "last_error": st.last_error if st else None,
-        "complete": end is not None and now >= end,
-        "last_propose_refusal": _refusal(store, host_id),
-    }
 
 
 def _text(r: dict) -> str:
