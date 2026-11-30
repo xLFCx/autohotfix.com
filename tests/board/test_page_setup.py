@@ -276,3 +276,47 @@ def test_unknown_address_count_shows_dash(tmp_path):
     )
     _, body = render(env, page_setup.render)
     assert "<td>0</td>" not in body and "<td>-</td><td>-</td>" in body
+
+
+def _embedded_env(tmp_path):
+    from tests.engine.test_run import APP, _doc, _host
+
+    hv = HV | {"cluster": "pve-192.0.2.5", "backup_storage": "192.0.2.7"}
+    web = _host("web7", "192.0.2.20", [APP]) | {"hypervisor": hv}
+    odd = _host("h-192.0.2.10", "192.0.2.10", [APP]) | {"hypervisor": hv}
+    doc = _doc([odd, web])
+    doc["hypervisors"] = [CONN | {"id": "pve-192.0.2.5"}]
+    env = make(tmp_path, doc)
+
+    def seed(s):
+        discovered(s, "192.0.2.10")
+        discovered(s, "192.0.2.77")
+        s.ledger_append(
+            "host_imported",
+            None,
+            {
+                "host": "h-192.0.2.10",
+                "addr": "192.0.2.10",
+                "user": "u",
+                "os": "d",
+                "key_sha256": "k",
+            },
+        )
+
+    _seed(env, seed)
+    return app_client(env, tmp_path)
+
+
+def test_mask_ids_that_embed_an_address(tmp_path):
+    c = _embedded_env(tmp_path)
+    r = _get(c, "/setup?mask=1")
+    body = r["body"]
+    assert r["status"] == 200 and not IPV4.search(body), IPV4.search(body)
+    assert "h-addr-" in body and "pve-addr-" in body
+    assert 'href="/hosts/h-' not in body and 'href="/hosts/web7"' in body
+
+
+def test_unmasked_ids_that_embed_an_address_show_raw(tmp_path):
+    body = _get(_embedded_env(tmp_path), "/setup")["body"]
+    assert 'href="/hosts/h-192.0.2.10"' in body and "pve-192.0.2.5" in body
+    assert "192.0.2.7" in body

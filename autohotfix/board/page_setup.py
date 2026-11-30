@@ -24,6 +24,7 @@ IMPORT_CMD = (  # the real flags of `autohotfix import`; the address is a placeh
     "--password-stdin &lt;addr&gt;"
 )
 _IPV4 = re.compile(r"(?<![0-9A-Za-z_])\d{1,3}(?:\.\d{1,3}){3}(?![0-9A-Za-z_])")
+_EMBEDDED = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")  # an id may hold an address anywhere
 _MAC = re.compile(r"\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b")
 
 
@@ -51,7 +52,7 @@ def _ids(d: dict) -> list[str]:
     out = [h["imported_as"] for h in d["hosts"]] + [i["host"] for i in d["imports"]]
     out += [h["id"] for h in d["hypervisors"]]
     out += [n["host"] for n in d["safety_nets"]] + [n["hypervisor"] for n in d["safety_nets"]]
-    out += [n["host"] for n in d["next"]]
+    out += [n["host"] for n in d["next"]] + [n["backup_storage"] for n in d["safety_nets"]]
     return [i for i in out if isinstance(i, str)]
 
 
@@ -62,7 +63,8 @@ def _labels(d: dict) -> dict[str, str]:
     found |= {_net(c)[0] for r in d["runs"] for c in r["cidrs"]}
     for t in _free_texts(d):
         found |= set(_IPV4.findall(t))
-    found |= {i for i in _ids(d) if _IPV4.fullmatch(i)}  # an id may be address-shaped
+    for i in _ids(d):
+        found |= set(_EMBEDDED.findall(i))  # an id may be, or contain, an address
     return {a: f"addr-{n}" for n, a in enumerate(sorted(found, key=_order), 1)}
 
 
@@ -73,10 +75,13 @@ class _View:
         self.names = _labels(d) if mask else None
 
     def ident(self, i: str | None) -> str:
-        """A host id or connection id: its addr-N label when masked and address-shaped."""
-        if i is None or self.names is None or not _IPV4.fullmatch(i):
+        """A host id, connection id or storage name; masked, each address in it is its addr-N
+        label (`h-addr-1`), so neither the text nor a link built from it holds an address."""
+        if not i:
             return "-" if i is None else i
-        return self.names.get(i, "masked")
+        if self.names is None:
+            return i
+        return _EMBEDDED.sub(lambda m: self.names.get(m.group(), "masked"), i)
 
     def addr(self, a: str | None) -> object:
         if a is None:
@@ -151,7 +156,12 @@ def _hypervisors(d: dict, v: _View) -> str:
     rows = [[v.ident(h["id"]), h["kind"], v.addr(h["addr"])] for h in d["hypervisors"]]
     out += html.table(["connection", "kind", "address"], rows)
     rows = [
-        [v.ident(n["host"]), v.ident(n["hypervisor"]), n["pre_risky"], n["backup_storage"] or "-"]
+        [
+            v.ident(n["host"]),
+            v.ident(n["hypervisor"]),
+            n["pre_risky"],
+            v.ident(n["backup_storage"] or None),
+        ]
         for n in d["safety_nets"]
     ]
     return out + html.table(["host", "connection", "before risky work", "backup storage"], rows)
