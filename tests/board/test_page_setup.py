@@ -384,3 +384,19 @@ def test_message_banner_masked(tmp_path):
     assert "192.0.2.99" not in masked and ("masked" in masked or "addr-" in masked)
     plain = render(env, page_setup.render, {"message": msg})[1]
     assert "imported 192.0.2.99 as web9" in plain  # unchanged; html.free alone redacts
+
+
+def test_mask_hides_non_ipv4_own_addresses_in_ids(tmp_path):
+    from tests.engine.test_run import APP, _doc, _host
+
+    doc = _doc([_host("h-web9.example", "web9.example", [APP]), _host("web2", "192.0.2.11", [APP])])
+    doc["hypervisors"] = [CONN | {"id": "pve-Node9.Example", "url": "https://node9.example:8006"}]
+    c = app_client(make(tmp_path, doc), tmp_path)
+    plain = _get(c, "/setup")["body"]
+    assert "h-web9.example: this name contains an address" in plain  # positive control
+    r = _get(c, "/setup?mask=1")
+    low = r["body"].lower()
+    assert r["status"] == 200
+    assert "web9.example" not in low and "node9.example" not in low
+    assert re.search(r"h-addr-\d+: this name contains an address", r["body"])
+    assert re.search(r"pve-addr-\d+: this name contains an address", r["body"])

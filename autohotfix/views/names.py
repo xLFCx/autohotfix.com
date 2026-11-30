@@ -49,3 +49,10 @@ def address_named(cfg) -> list[str]:
     """Sorted, de-duplicated ids of hosts and hypervisors whose id contains an address."""
     items = [*(getattr(cfg, "hosts", None) or ()), *(getattr(cfg, "hypervisors", None) or ())]
     return sorted({i.id for i in items if _named(i)})
+
+
+def own_addresses(cfg, ids) -> list[str]:
+    """The own addresses (host addr, hypervisor addr and url host) of the items named `ids`."""
+    want = set(ids)
+    items = [*(getattr(cfg, "hosts", None) or ()), *(getattr(cfg, "hypervisors", None) or ())]
+    return sorted({a for i in items if getattr(i, "id", None) in want for a in _own(i)})

@@ -14,7 +14,7 @@ from urllib.parse import parse_qs
 from autohotfix.board import html
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
-from autohotfix.views.names import EMBEDDED, address_named
+from autohotfix.views.names import EMBEDDED, MIN_OWN, address_named, own_addresses
 from autohotfix.views.setup import setup
 
 DISCOVER_CMD = "autohotfix discover --state &lt;state&gt; --cidr &lt;cidr&gt;"
@@ -56,7 +56,7 @@ def _ids(d: dict) -> list[str]:
     return [i for i in out if isinstance(i, str)]
 
 
-def _labels(d: dict, named: list[str] = ()) -> dict[str, str]:
+def _labels(d: dict, named: list[str] = (), own: list[str] = ()) -> dict[str, str]:
     """addr-N for every distinct address on the page, numbered in sorted order. `named` are the
     Names section's ids, which may appear nowhere else (a hypervisor no host uses)."""
     found = {h["addr"] for h in d["hosts"]} | {i["addr"] for i in d["imports"]}
@@ -64,6 +64,7 @@ def _labels(d: dict, named: list[str] = ()) -> dict[str, str]:
     found |= {_net(c)[0] for r in d["runs"] for c in r["cidrs"]}
     for t in _free_texts(d):
         found |= set(_EMBEDDED.findall(t))
+    found |= set(own)  # a named id may hold its own hostname or IPv6 address
     for i in [*_ids(d), *named]:
         found |= set(_EMBEDDED.findall(i))  # an id may be, or contain, an address
     return {a: f"addr-{n}" for n, a in enumerate(sorted(found, key=_order), 1)}
@@ -72,8 +73,14 @@ def _labels(d: dict, named: list[str] = ()) -> dict[str, str]:
 class _View:
     """How one request shows an address, CIDR, MAC or free text: as it is, or masked."""
 
-    def __init__(self, d: dict, mask: bool, named: list[str] = ()) -> None:
-        self.names = _labels(d, named) if mask else None
+    def __init__(self, d: dict, mask: bool, named: list[str] = (), own: list[str] = ()) -> None:
+        self.names = _labels(d, named, own) if mask else None
+        keys = sorted(
+            (k for k in own if len(k) >= MIN_OWN and not _EMBEDDED.fullmatch(k)), key=len,
+            reverse=True,
+        )  # fmt: skip
+        self._keys = {k.lower(): self.names.get(k, "masked") for k in keys} if mask else {}
+        self._key_re = re.compile("|".join(map(re.escape, keys)), re.IGNORECASE) if keys else None
 
     def ident(self, i: str | None) -> str:
         """A host id, connection id or storage name; masked, each address in it is its addr-N
@@ -82,7 +89,10 @@ class _View:
             return "-" if i is None else i
         if self.names is None:
             return i
-        return _EMBEDDED.sub(lambda m: self.names.get(m.group(), "masked"), i)
+        if self._key_re:  # a hostname or IPv6 address inside the id, longest first
+            i = self._key_re.sub(lambda m: self._keys[m.group().lower()], i)
+        i = _EMBEDDED.sub(lambda m: self.names.get(m.group(), "masked"), i)
+        return "masked" if any(k in i.lower() for k in self._keys) else i
 
     def addr(self, a: str | None) -> object:
         if a is None:
@@ -202,7 +212,7 @@ def _next(d: dict, v: _View) -> str:
 def _body(cfg, store, now, mask: bool) -> tuple[str, _View]:
     d = setup(cfg, store, now)
     named = address_named(cfg)
-    v = _View(d, mask, named)
+    v = _View(d, mask, named, own_addresses(cfg, named))
     link = (
         '<a href="/setup">Show addresses</a>'
         if mask
