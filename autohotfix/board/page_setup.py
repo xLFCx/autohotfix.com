@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Sequence
 from urllib.parse import parse_qs
 
 from autohotfix.board import html
@@ -56,7 +57,7 @@ def _ids(d: dict) -> list[str]:
     return [i for i in out if isinstance(i, str)]
 
 
-def _labels(d: dict, named: list[str] = (), own: list[str] = ()) -> dict[str, str]:
+def _labels(d: dict, named: Sequence[str] = (), own: Sequence[str] = ()) -> dict[str, str]:
     """addr-N for every distinct address on the page, numbered in sorted order. `named` are the
     Names section's ids, which may appear nowhere else (a hypervisor no host uses)."""
     found = {h["addr"] for h in d["hosts"]} | {i["addr"] for i in d["imports"]}
@@ -64,7 +65,7 @@ def _labels(d: dict, named: list[str] = (), own: list[str] = ()) -> dict[str, st
     found |= {_net(c)[0] for r in d["runs"] for c in r["cidrs"]}
     for t in _free_texts(d):
         found |= set(_EMBEDDED.findall(t))
-    found |= set(own)  # a named id may hold its own hostname or IPv6 address
+    found |= {k for k in own if not _EMBEDDED.fullmatch(k)}  # a hostname or IPv6 inside an id
     for i in [*_ids(d), *named]:
         found |= set(_EMBEDDED.findall(i))  # an id may be, or contain, an address
     return {a: f"addr-{n}" for n, a in enumerate(sorted(found, key=_order), 1)}
@@ -73,7 +74,9 @@ def _labels(d: dict, named: list[str] = (), own: list[str] = ()) -> dict[str, st
 class _View:
     """How one request shows an address, CIDR, MAC or free text: as it is, or masked."""
 
-    def __init__(self, d: dict, mask: bool, named: list[str] = (), own: list[str] = ()) -> None:
+    def __init__(
+        self, d: dict, mask: bool, named: Sequence[str] = (), own: Sequence[str] = ()
+    ) -> None:
         self.names = _labels(d, named, own) if mask else None
         keys = sorted(
             (k for k in own if len(k) >= MIN_OWN and not _EMBEDDED.fullmatch(k)), key=len,
@@ -212,7 +215,7 @@ def _next(d: dict, v: _View) -> str:
 def _body(cfg, store, now, mask: bool) -> tuple[str, _View]:
     d = setup(cfg, store, now)
     named = address_named(cfg)
-    v = _View(d, mask, named, own_addresses(cfg, named))
+    v = _View(d, mask, named, own_addresses(cfg, None))  # every non-IPv4 addr is a mask key
     link = (
         '<a href="/setup">Show addresses</a>'
         if mask

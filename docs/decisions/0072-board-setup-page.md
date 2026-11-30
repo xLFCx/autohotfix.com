@@ -41,6 +41,12 @@ when choosing hosts to import.
    warns and still serves: on 2026-11-30 the op chose "warn" over "refuse to start" and over
    "mask ids everywhere". Masked, the Names section shows each id with its `addr-N` label, and
    the one-shot message banner at the top of the page follows the mask too.
+   An id contains an address when it holds an IPv4 dotted quad anywhere, or its own configured
+   addr (or hypervisor url host) case-insensitively when that addr is 3 or more characters; an
+   id exactly equal to its own addr is not flagged. The mask (r4) is wider than the warning: it
+   covers every configured non-IPv4 address (host addr, hypervisor addr, url host) inside any
+   id, so another host's hostname in an id is hidden too, and an id equal to its own hostname
+   shows as `addr-N` when masked.
 
 ## Tests
 

@@ -405,6 +405,27 @@ def test_mask_hides_non_ipv4_own_addresses_in_ids(tmp_path):
     assert re.search(r"pve-addr-\d+: this name contains an address", r["body"])
 
 
+def test_mask_hides_another_hosts_hostname_inside_an_id(tmp_path):
+    from tests.engine.test_run import APP, _doc, _host
+
+    doc = _doc([_host("a1", "srv9.example", [APP]), _host("b-srv9.example", "192.0.2.11", [APP])])
+    c = app_client(make(tmp_path, doc), tmp_path)
+    assert "b-srv9.example" in _get(c, "/setup")["body"]  # unmasked unchanged
+    r = _get(c, "/setup?mask=1")
+    assert r["status"] == 200 and "srv9.example" not in r["body"].lower()
+    assert re.search(r"b-addr-\d+", r["body"])
+
+
+def test_mask_id_equal_to_its_own_hostname_shows_label(tmp_path):
+    from tests.engine.test_run import APP, _doc, _host
+
+    doc = _doc([_host("web9", "web9", [APP]), _host("web2", "192.0.2.11", [APP])])
+    c = app_client(make(tmp_path, doc), tmp_path)
+    assert "web9" in _get(c, "/setup")["body"]
+    r = _get(c, "/setup?mask=1")
+    assert r["status"] == 200 and "web9" not in r["body"].lower()
+
+
 def test_imported_without_host_renders_dash(tmp_path):
     env = make(tmp_path)
     _seed(

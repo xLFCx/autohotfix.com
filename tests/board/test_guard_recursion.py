@@ -60,3 +60,18 @@ def test_deep_proposal_payload_is_503(tmp_path):
     )
     r = app_client(env, tmp_path).call("GET", "/proposals")
     assert r["status"] == 503 and "cannot tell" in r["body"]
+
+
+def test_deep_observe_hour_doc_is_503(tmp_path):
+    from tests.views._observe_data import seed
+
+    env = make(tmp_path)
+    st = env.store()
+    try:
+        seed(st, "web1", hours=3)  # an active watch period with stored hours
+    finally:
+        st.close()
+    _insert(env, "UPDATE observe_hours SET doc = ? WHERE host_id = 'web1'", (DEEP,))
+    r = app_client(env, tmp_path).call("GET", "/observation")
+    assert r["status"] == 503 and "cannot tell" in r["body"]
+    assert "Traceback" not in r["body"]

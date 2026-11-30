@@ -48,6 +48,11 @@ def test_hypervisors():
     assert address_named(cfg) == ["pve-192.0.2.5", "pve-node.example"]
 
 
+def test_hypervisor_own_addr_in_id():
+    cfg = NS(hosts=[], hypervisors=[NS(id="hv-host9.example", addr="host9.example", url=None)])
+    assert address_named(cfg) == ["hv-host9.example"]
+
+
 def test_malformed_url_no_exception_no_flag():
     assert address_named(_cfg(hvs=[("pve1", "http://[::1")])) == []
 

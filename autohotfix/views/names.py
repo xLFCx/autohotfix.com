@@ -52,7 +52,10 @@ def address_named(cfg) -> list[str]:
 
 
 def own_addresses(cfg, ids) -> list[str]:
-    """The own addresses (host addr, hypervisor addr and url host) of the items named `ids`."""
-    want = set(ids)
+    """The own addresses (host addr, hypervisor addr and url host) of the items named `ids`;
+    every item's when `ids` is None."""
+    want = None if ids is None else set(ids)
     items = [*(getattr(cfg, "hosts", None) or ()), *(getattr(cfg, "hypervisors", None) or ())]
-    return sorted({a for i in items if getattr(i, "id", None) in want for a in _own(i)})
+    return sorted(
+        {a for i in items if want is None or getattr(i, "id", None) in want for a in _own(i)}
+    )
