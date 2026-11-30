@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0072 Board setup page
+
+Status: accepted (op 2026-11-29) · Area: I. Onboarding
+
+## Decision
+
+The board shows where onboarding stands: what this appliance discovered, what it imported, the
+configured hypervisors and what each host still needs. Slice 1 is read-only.
+
+## Why
+
+Onboarding needed a shell. The op approved showing the customer's own addresses in the
+customer's own dashboard, with a one-click mask, because the address is what a person acts on
+when choosing hosts to import.
+
+## Rules
+
+1. **The page.** `GET /setup`, read-only (0068 r1). It has four sections, Discover, Import,
+   Hypervisors and Next steps, and each shows the exact CLI command to run next.
+2. **Only this environment's addresses.** Every address shown comes from this appliance's own
+   state DB (its own `discover` scans and `import` runs, 0052, 0053) or from its live config.
+   Nothing ships preloaded. No address of the developer's or vendor's own networks is in any
+   shipped file (the source tree's commit gate rejects them). When remote support is built, its
+   vendor endpoints never appear on the board.
+3. **Addresses shown.** On `/setup` only, discovered, imported and failed-import addresses,
+   scanned CIDRs, MACs and hypervisor addresses are shown as they are, escaped and never
+   address-redacted. Free text on `/setup` is still redacted (0068 r7), and every other page is
+   unchanged.
+4. **Mask.** One link switches to `/setup?mask=1`, and another switches back. Masked, each
+   distinct address becomes `addr-N`, each CIDR `net-N/<prefix>` and each MAC `masked`, numbered
+   in sorted address order. No address, CIDR or MAC remains in the page.
+5. **Cannot tell.** A ledger payload or stored row not shaped as the engine writes it gives
+   HTTP 503 (0068 r6).
+6. **No live calls.** The page never connects to a host or a hypervisor.
+
+## Tests
+
+- Masked, no address appears.
+- Unmasked, a configured host's address shows with its id on `/setup` and stays redacted
+  elsewhere.
+- A malformed ledger payload gives 503.
+- A fresh install shows the discover command.
+- The DB file is unchanged after the page is served.
