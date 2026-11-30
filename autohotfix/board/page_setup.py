@@ -23,9 +23,8 @@ IMPORT_CMD = (  # the real flags of `autohotfix import`; the address is a placeh
     "--user &lt;user&gt; --host-key &lt;addr&gt;=SHA256:&lt;fingerprint&gt; "
     "--password-stdin &lt;addr&gt;"
 )
-_IPV4 = re.compile(r"(?<![0-9A-Za-z_])\d{1,3}(?:\.\d{1,3}){3}(?![0-9A-Za-z_])")
 _EMBEDDED = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")  # an id may hold an address anywhere
-_MAC = re.compile(r"\b[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}\b")
+_MAC = re.compile(r"[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")  # no boundary: z_aa:bb:..
 
 
 def _order(a: str) -> tuple:
@@ -62,7 +61,7 @@ def _labels(d: dict) -> dict[str, str]:
     found |= {h["addr"] for h in d["hypervisors"] if h["addr"]}
     found |= {_net(c)[0] for r in d["runs"] for c in r["cidrs"]}
     for t in _free_texts(d):
-        found |= set(_IPV4.findall(t))
+        found |= set(_EMBEDDED.findall(t))
     for i in _ids(d):
         found |= set(_EMBEDDED.findall(i))  # an id may be, or contain, an address
     return {a: f"addr-{n}" for n, a in enumerate(sorted(found, key=_order), 1)}
@@ -104,7 +103,7 @@ class _View:
         if not t:
             return "-"
         if self.names is not None:
-            t = _MAC.sub("masked", _IPV4.sub(lambda m: self.names.get(m.group(), "masked"), t))
+            t = _MAC.sub("masked", _EMBEDDED.sub(lambda m: self.names.get(m.group(), "masked"), t))
         return Free(t)
 
 

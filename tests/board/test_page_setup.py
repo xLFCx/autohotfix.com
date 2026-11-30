@@ -14,8 +14,8 @@ from autohotfix.board import html, page_setup
 from tests.board._pages_env import app_client, make, render
 from tests.views._setup_data import CONN, HV, discovered, run_row
 
-IPV4 = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
-MAC = re.compile(r"\b[0-9a-f]{2}(:[0-9a-f]{2}){5}\b", re.IGNORECASE)
+IPV4 = re.compile(r"\d{1,3}(\.\d{1,3}){3}")  # unbounded: sees h-192.0.2.1 and 192.0.2.1x
+MAC = re.compile(r"[0-9a-f]{2}([:-][0-9a-f]{2}){5}", re.IGNORECASE)
 
 
 def _get(client, target):
@@ -320,3 +320,34 @@ def test_unmasked_ids_that_embed_an_address_show_raw(tmp_path):
     body = _get(_embedded_env(tmp_path), "/setup")["body"]
     assert 'href="/hosts/h-192.0.2.10"' in body and "pve-192.0.2.5" in body
     assert "192.0.2.7" in body
+
+
+def test_mask_free_text_embedded_addresses_and_dash_macs(tmp_path):
+    env = make(tmp_path)
+
+    def seed(s):
+        run_row(s, reason="too big 192.0.2.55x")
+        s.ledger_append(
+            "host_import_failed",
+            None,
+            {
+                "addr": "192.0.2.5",
+                "step": "login",
+                "why": "connect to h_192.0.2.88 failed; also 192.0.2.89x and "
+                "aa-bb-cc-dd-ee-ff and z_aa:bb:cc:dd:ee:01",
+            },
+        )
+        s.ledger_append(
+            "host_imported",
+            None,
+            {"host": "web9", "addr": "192.0.2.6", "user": "u", "os": "Debian 192.0.2.66x",
+             "key_sha256": "k"},
+        )  # fmt: skip
+
+    _seed(env, seed)
+    c = app_client(env, tmp_path)
+    assert "192.0.2.88" in _get(c, "/setup")["body"]  # positive control
+    r = _get(c, "/setup?mask=1")
+    assert r["status"] == 200
+    assert not IPV4.search(r["body"]), IPV4.search(r["body"])
+    assert not MAC.search(r["body"]), MAC.search(r["body"])
