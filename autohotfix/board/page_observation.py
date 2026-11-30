@@ -16,20 +16,38 @@ START_CMD = (
 
 
 def _spans(spans) -> str:
-    return ", ".join(f"{a}-{b}" for a, b in spans) or "none"
+    """Escaped `a-b, c-d`; ValueError/TypeError unless a list of 2-item lists of str (a stored value)."""
+    if not isinstance(spans, (list, tuple)):
+        raise TypeError("windows value is not a list")
+    for sp in spans:
+        if not (isinstance(sp, (list, tuple)) and len(sp) == 2):
+            raise ValueError("window span is not a pair")
+        if not all(isinstance(x, str) for x in sp):
+            raise ValueError("window time is not a string")
+    return ", ".join(f"{esc(a)}-{esc(b)}" for a, b in spans) or "none"
+
+
+def _prop_text(prop) -> str | None:
+    if prop is None:
+        return None
+    v = prop.value
+    if not isinstance(v, dict):
+        raise TypeError("windows proposal value is not a map")
+    return f"Open proposal {esc(prop.id)}: deploy {_spans(v.get('deploy', []))}, " \
+        f"reboot {_spans(v.get('reboot', []))}"  # fmt: skip
 
 
 def _load(ctx, store, cfg, props) -> list[tuple]:
     out = []
     for h in sorted(cfg.hosts, key=lambda x: x.id):
         w = h.windows
-        cur = f"deploy {_spans(w.deploy)}; reboot {_spans(w.reboot)}"
+        cur = f"deploy {_spans(w.deploy)}; reboot {_spans(w.reboot)}"  # escaped
         prop = next(
             (p for p in props
              if p.source == "observe" and p.path == f"hosts[{h.id}].windows"), None
         )  # fmt: skip
         st = observation.host_status(store, h.id, ctx.clock())
-        out.append((h, cur, prop, st, observation.strip(store, h)))
+        out.append((h, cur, _prop_text(prop), st, observation.strip(store, h)))
     return out
 
 
@@ -57,15 +75,12 @@ def _preview(s: dict) -> str:
     p = s["preview"]
     if p is None:
         return f"<p>From the data so far: {esc(Free(s['refusal']))}</p>"
-    d, r = _spans([p["deploy"]]), _spans([p["reboot"]])
+    d, r = esc("-".join(p["deploy"])), esc("-".join(p["reboot"]))
     return f"<p>From the data so far (preview, not a proposal): deploy {d}, reboot {r}</p>"
 
 
-def _proposal(host_id: str, prop) -> str:
-    v = prop.value if isinstance(prop.value, dict) else {}
-    d, r = _spans(v.get("deploy") or []), _spans(v.get("reboot") or [])
-    link = f'<a href="/hosts/{esc(host_id)}">{esc(host_id)}</a>'
-    return f"<p>Open proposal {esc(prop.id)}: deploy {d}, reboot {r} ({link})</p>"
+def _proposal(host_id: str, text: str) -> str:
+    return f'<p>{text} (<a href="/hosts/{esc(host_id)}">{esc(host_id)}</a>)</p>'
 
 
 def _status(st: dict) -> str:
@@ -75,8 +90,8 @@ def _status(st: dict) -> str:
     return html.table(["field", "value"], rows)
 
 
-def _section(h, cur: str, prop, st: dict, s: dict | None) -> str:
-    out = f"<h2>{esc(h.id)}</h2><p>Current windows: {esc(cur)}</p>"
+def _section(h, cur: str, prop: str | None, st: dict, s: dict | None) -> str:
+    out = f"<h2>{esc(h.id)}</h2><p>Current windows: {cur}</p>"
     if s is None:
         return out + f"<p>not observed; start with <code>{START_CMD.format(esc(h.id))}</code></p>"
     out += _status(st) + _strip(s) + _preview(s)

@@ -7,6 +7,8 @@ from __future__ import annotations
 import os
 import re
 
+import pytest
+
 from autohotfix.board import page_observation
 from autohotfix.config import load_live
 from autohotfix.observe.propose import propose_host
@@ -33,7 +35,7 @@ def _page(env):
 
 def test_page_lists_hosts_sorted(tmp_path):
     body = _page(make(tmp_path))
-    assert "<title>Observation" in body or "Observation" in body
+    assert "<title>Observation - autohotfix</title>" in body
     assert body.index("<h2>web1</h2>") < body.index("<h2>web2</h2>")
 
 
@@ -129,3 +131,37 @@ def test_db_unchanged(tmp_path):
 def test_nav_has_observation(tmp_path):
     body = _page(make(tmp_path))
     assert 'href="/observation"' in body
+
+
+def _add(env, source, value):
+    s = env.store()
+    try:
+        s.add_proposal(source, "web1", "hosts[web1].windows", value, {})
+    finally:
+        s.close()
+
+
+def test_hostile_proposal_value_is_escaped(tmp_path):
+    env = _seeded(tmp_path)
+    _add(env, "observe", {"deploy": [["<script>x", "02:00"]], "reboot": [["03:00", "04:00"]]})
+    body = _page(env)
+    assert "<script>" not in body and "&lt;script&gt;x-02:00" in body
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"deploy": [1], "reboot": []}, {"deploy": 5}, {"deploy": [["a", "b", "c"]]},
+     {"deploy": "ab"}, "str"],
+)  # fmt: skip
+def test_malformed_proposal_value_is_503(tmp_path, bad):
+    env = _seeded(tmp_path)
+    _add(env, "observe", bad)
+    r = app_client(env, tmp_path).call("GET", "/observation")
+    assert r["status"] == 503 and "cannot tell: " in r["body"]
+    assert "TypeError" in r["body"] or "ValueError" in r["body"]
+
+
+def test_person_proposal_at_windows_path_not_shown(tmp_path):
+    env = _seeded(tmp_path)
+    _add(env, "person", {"deploy": [["01:00", "02:00"]], "reboot": []})
+    assert "Open proposal" not in _page(env)
