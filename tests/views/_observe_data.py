@@ -20,17 +20,24 @@ from tests.observe.test_windows import doc
 START = datetime(2026, 11, 20, tzinfo=UTC)
 END = START + timedelta(hours=48)
 QUIET = {h: 0.0 for h in range(2, 7)}
+# Hour 10 is the busiest on three dimensions; hour 11 is half of it on those three and equal on
+# load, so its score is 1.0 + 3 * 0.5 = 2.5 (the 0..5 scale of 0057 r2).
+BUSY = {10: {"conns_sum": 120, "sessions_sum": 120, "requests_total": 120},
+        11: {"conns_sum": 60, "sessions_sum": 60, "requests_total": 60}}  # fmt: skip
 
 
-def seed(store, hid="web1", level=None, hours=48, start=START, samples=None):
-    """Start a 48 h period and insert `hours` hourly rows; `samples` maps UTC hour -> count."""
+def seed(store, hid="web1", level=None, hours=48, start=START, samples=None, extra=None):
+    """Start a 48 h period and insert `hours` hourly rows; `samples` maps UTC hour -> count;
+    `extra` maps UTC hour -> doc field overrides."""
     level = QUIET if level is None else level
     observe.start(store, hid, 48, start, "op")
     with store.transaction() as c:
         for i in range(hours):
             at = (start + timedelta(hours=i)).isoformat(timespec="seconds")
             h = (start + timedelta(hours=i)).hour
-            d = json.dumps(doc(level.get(h, 1.0), (samples or {}).get(h, 12)))
+            d = json.dumps(
+                doc(level.get(h, 1.0), (samples or {}).get(h, 12), **(extra or {}).get(h, {}))
+            )
             c.execute("INSERT INTO observe_hours (host_id, hour, doc) VALUES (?, ?, ?)",
                       (hid, at, d))  # fmt: skip
 

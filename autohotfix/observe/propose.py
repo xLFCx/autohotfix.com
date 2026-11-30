@@ -18,7 +18,7 @@ from autohotfix.state import observe
 from autohotfix.state.store import Store
 
 SOURCE = "observe"
-LEDGER_KIND = "observe_propose"  # read by `observe status` (_cli_observe.PROPOSE_KIND)
+LEDGER_KIND = "observe_propose"  # read by `observe status` (views.observation.PROPOSE_KIND)
 
 
 @dataclass(frozen=True)

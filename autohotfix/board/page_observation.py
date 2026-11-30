@@ -16,7 +16,7 @@ START_CMD = (
 
 
 def _spans(spans) -> str:
-    """Escaped `a-b, c-d`; ValueError/TypeError unless a list of 2-item lists of str (a stored value)."""
+    """Escaped `a-b, c-d`; ValueError/TypeError unless a list of 2-item lists of str."""
     if not isinstance(spans, (list, tuple)):
         raise TypeError("windows value is not a list")
     for sp in spans:
@@ -33,8 +33,10 @@ def _prop_text(prop) -> str | None:
     v = prop.value
     if not isinstance(v, dict):
         raise TypeError("windows proposal value is not a map")
-    return f"Open proposal {esc(prop.id)}: deploy {_spans(v.get('deploy', []))}, " \
-        f"reboot {_spans(v.get('reboot', []))}"  # fmt: skip
+    if "deploy" not in v or "reboot" not in v:
+        raise TypeError("windows proposal lacks deploy or reboot")
+    return f"Open proposal {esc(prop.id)}: deploy {_spans(v['deploy'])}, " \
+        f"reboot {_spans(v['reboot'])}"  # fmt: skip
 
 
 def _load(ctx, store, cfg, props) -> list[tuple]:
@@ -54,7 +56,7 @@ def _load(ctx, store, cfg, props) -> list[tuple]:
 def _cell(c: dict) -> str:
     if c["score"] is None:
         return '<td class="uncovered">–</td>'
-    shade = min(5, int(c["score"] * 5))
+    shade = min(5, int(c["score"]))
     cls = f"s{shade} block" if c["in_block"] else f"s{shade}"
     text = f"{c['score']:.1f}" + (" ▪" if c["in_block"] else "") + (" R" if c["reboot"] else "")
     return f'<td class="{cls}">{esc(text)}</td>'
@@ -83,18 +85,27 @@ def _proposal(host_id: str, text: str) -> str:
     return f'<p>{text} (<a href="/hosts/{esc(host_id)}">{esc(host_id)}</a>)</p>'
 
 
+def _value(key: str, v: object) -> object:
+    if v is None:
+        return "-"
+    if key == "complete":
+        return "yes" if v else "no"
+    return Free(f"{v}%" if key == "coverage" else v)
+
+
 def _status(st: dict) -> str:
     keys = ("period_start", "period_end", "got", "expected", "coverage", "last_sample",
             "last_error", "complete", "last_propose_refusal")  # fmt: skip
-    rows = [[k.replace("_", " "), Free("" if st[k] is None else st[k])] for k in keys]
+    rows = [[k.replace("_", " "), _value(k, st[k])] for k in keys]
     return html.table(["field", "value"], rows)
 
 
 def _section(h, cur: str, prop: str | None, st: dict, s: dict | None) -> str:
     out = f"<h2>{esc(h.id)}</h2><p>Current windows: {cur}</p>"
+    out += _status(st)
     if s is None:
         return out + f"<p>not observed; start with <code>{START_CMD.format(esc(h.id))}</code></p>"
-    out += _status(st) + _strip(s) + _preview(s)
+    out += _strip(s) + _preview(s)
     return out + (_proposal(h.id, prop) if prop is not None else "")
 
 

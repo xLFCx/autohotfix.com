@@ -102,3 +102,13 @@ def test_bad_hour_doc_is_cannot_tell(store, tmp_path, bad):
                   ("web1", "2026-11-20T00:00:00+00:00", json.dumps(bad)))  # fmt: skip
     with pytest.raises((TypeError, ValueError)):
         observation.strip(store, host)
+
+
+def test_quiet_block_wrapping_midnight(store, tmp_path):
+    host = world(store, tmp_path / "cfg")
+    seed(store, level={h: 0.0 for h in (22, 23, 0, 1, 2)})
+    cells = observation.strip(store, host)["cells"]
+    block = [c["hour"] for c in cells if c["in_block"]]
+    assert sorted(block) == [0, 1, 2, 22, 23]
+    (r,) = [c["hour"] for c in cells if c["reboot"]]
+    assert r in block

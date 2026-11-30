@@ -10,6 +10,7 @@ Every failure raises (a bad stored row: "cannot tell"); nothing here writes.
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, datetime, timedelta
 
 from autohotfix.config.model import Host
@@ -21,6 +22,8 @@ from autohotfix.state.store import Store
 PROPOSE_KIND = LEDGER_KIND  # the ledger kind `observe propose` writes
 SLOT = timedelta(minutes=5)
 _FLOATS = ("load_per_core_sum", "job_seconds")  # fold keeps these as float sums
+MAX_INT = 2**53  # a stored count or integer sum above this is not a real reading
+HOURS = range(1, 721)  # a period's length, as `observe.start` takes it
 
 
 def _iso(t: datetime | None) -> str | None:
@@ -36,8 +39,18 @@ def _refusal(store: Store, host_id: str) -> str | None:
     return None
 
 
+def check_period_hours(hours: object) -> None:
+    """ValueError/TypeError unless `hours` is an int of 1-720 (safe to build a timedelta from)."""
+    if isinstance(hours, bool) or not isinstance(hours, int):
+        raise TypeError(f"observe period_hours is {type(hours).__name__}")
+    if hours not in HOURS:
+        raise ValueError("observe period_hours is not 1-720")
+
+
 def host_status(store: Store, host_id: str, now: datetime) -> dict:
     st = observe.host_state(store, host_id)
+    if st is not None:
+        check_period_hours(st.period_hours)
     start = st.period_start if st else None
     hours = st.period_hours if st else observe.DEFAULT_HOURS
     end = start + timedelta(hours=hours) if start else None
@@ -66,6 +79,10 @@ def _num(v: object, name: str, *, whole: bool) -> None:
         raise TypeError(f"observe hour doc: {name} is {type(v).__name__}")
     if not v >= 0:  # also rejects NaN
         raise ValueError(f"observe hour doc: {name} is negative")
+    if whole and v > MAX_INT:
+        raise ValueError(f"observe hour doc: {name} is above 2**53")
+    if not whole and not math.isfinite(v):
+        raise ValueError(f"observe hour doc: {name} is not finite")
 
 
 def check_hour_doc(doc: object) -> None:
@@ -94,12 +111,15 @@ def strip(store: Store, host: Host) -> dict | None:
     st = observe.host_state(store, host.id)
     if st is None or st.period_start is None:
         return None
+    check_period_hours(st.period_hours)
     tz = host.windows.tz
     rows = observe.hours(store, host.id, st.period_start)
     for _, doc in rows:
         check_hour_doc(doc)
     bks = windows.buckets(rows, tz)
     sc = windows.scores(bks)
+    if not all(v is None or math.isfinite(v) for v in sc):
+        raise ValueError("observe score is not finite")
     why = windows.uncovered(bks)
     ch = windows.choose(sc, why)
     refused = isinstance(ch, windows.Refusal)
