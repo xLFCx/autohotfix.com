@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""What the board's setup page shows (decision 0072 r1, r2, r5).
+
+Reads this appliance's own state (discover scans, imports, inventory, observation) and its live
+config. A ledger payload not shaped as the engine writes it raises TypeError/ValueError (never
+KeyError): the board turns that into "cannot tell". Nothing here writes or connects anywhere.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+from urllib.parse import urlsplit
+
+from autohotfix.config.addr import canonical
+from autohotfix.config.model import Config, HypervisorConn
+from autohotfix.state import discovered, inventory
+from autohotfix.state.store import LedgerRow, Store
+from autohotfix.views.observation import host_status
+
+RUNS = 10
+IMPORTS = 20
+
+
+def _payload(row: LedgerRow) -> dict:
+    if not isinstance(row.payload, dict):
+        raise TypeError(
+            f"ledger row {row.id} ({row.kind}): payload is {type(row.payload).__name__}"
+        )
+    return row.payload
+
+
+def _str(p: dict, key: str, row: LedgerRow, *, optional: bool = True) -> str | None:
+    v = p.get(key)
+    if v is None and optional:
+        return None
+    if not isinstance(v, str):
+        raise TypeError(f"ledger row {row.id} ({row.kind}): {key} is {type(v).__name__}")
+    return v
+
+
+def _int(p: dict, key: str, row: LedgerRow) -> int | None:
+    v = p.get(key)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise TypeError(f"ledger row {row.id} ({row.kind}): {key} is {type(v).__name__}")
+    if v < 0:
+        raise ValueError(f"ledger row {row.id} ({row.kind}): {key} is negative")
+    return v
+
+
+def _cidrs(p: dict, row: LedgerRow) -> list[str]:
+    v = p.get("cidrs", [])
+    if not isinstance(v, list) or not all(isinstance(c, str) for c in v):
+        raise TypeError(f"ledger row {row.id} ({row.kind}): cidrs is not a list of text")
+    return list(v)
+
+
+def _run(row: LedgerRow) -> dict:
+    p = _payload(row)
+    outcome = _str(p, "outcome", row, optional=False)
+    if outcome not in ("ok", "did_not_run"):
+        raise ValueError(f"ledger row {row.id}: outcome is {outcome!r}")
+    return {
+        "at": row.at,
+        "outcome": outcome,
+        "reason": _str(p, "reason", row),
+        "addresses": _int(p, "addresses", row) or 0,  # None when planning failed
+        "ssh_hosts": _int(p, "ssh_hosts", row),
+        "cidrs": _cidrs(p, row),
+    }
+
+
+def _import(row: LedgerRow) -> dict:
+    p = _payload(row)
+    ok = row.kind == "host_imported"
+    return {
+        "at": row.at,
+        "ok": ok,
+        "host": _str(p, "host", row) if ok else None,
+        "addr": _str(p, "addr", row, optional=False),
+        "user": _str(p, "user", row) if ok else None,
+        "os": _str(p, "os", row) if ok else None,
+        "key_sha256": _str(p, "key_sha256", row) if ok else None,
+        "step": None if ok else _str(p, "step", row),
+        "why": None if ok else _str(p, "why", row),
+    }
+
+
+def _newest(rows: list[LedgerRow], kinds: tuple[str, ...], n: int) -> list[LedgerRow]:
+    return [r for r in reversed(rows) if r.kind in kinds][:n]
+
+
+def _hv_addr(c: HypervisorConn) -> str | None:
+    if c.kind == "hyperv":
+        return c.addr
+    return urlsplit(c.url).hostname if c.url else None  # hostname strips IPv6 brackets
+
+
+def _steps(cfg_host: Any, store: Store, now: datetime) -> list[str]:
+    steps = []
+    if inventory.latest(store, cfg_host.id) is None:
+        steps.append("inventory")
+    st = host_status(store, cfg_host.id, now)
+    if st["period_start"] is None or not st["complete"]:
+        steps.append("watch")
+    if not cfg_host.approved:
+        steps.append("sign off")
+    return steps
+
+
+def setup(cfg: Config, store: Store, now: datetime) -> dict:
+    ledger = store.ledger()
+    mine = {canonical(h.addr): h.id for h in cfg.hosts}
+    hosts = [
+        {
+            "addr": d.addr,
+            "os_guess": d.os_guess,
+            "supported": d.supported,
+            "keys": [{"type": k.type, "sha256": k.sha256} for k in d.host_keys],
+            "mac": d.mac,
+            "seen_at": d.seen_at,
+            "imported_as": mine.get(canonical(d.addr)),
+        }
+        for d in discovered.all(store)
+        if d.ssh
+    ]
+    return {
+        "runs": [_run(r) for r in _newest(ledger, ("discover_run",), RUNS)],
+        "hosts": hosts,
+        "imports": [
+            _import(r) for r in _newest(ledger, ("host_imported", "host_import_failed"), IMPORTS)
+        ],
+        "hypervisors": [{"id": c.id, "kind": c.kind, "addr": _hv_addr(c)} for c in cfg.hypervisors],
+        "safety_nets": [
+            {
+                "host": h.id,
+                "hypervisor": h.hypervisor.cluster,
+                "pre_risky": h.hypervisor.pre_risky,
+                "backup_storage": h.hypervisor.backup_storage,
+            }
+            for h in cfg.hosts
+            if h.hypervisor is not None
+        ],
+        "next": [
+            {"host": h.id, "steps": _steps(h, store, now)}
+            for h in sorted(cfg.hosts, key=lambda h: h.id)
+        ],
+    }
