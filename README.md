@@ -618,10 +618,10 @@ it is refused before anything runs.
 ## Board
 
 A loopback-only web board shows what autohotfix knows: Home (what needs you, what did not run, what
-is held, what will apply by itself, how many proposals are open), Hosts and one host, Observation (each host's observation status, a 24-hour
+is held, what will apply by itself, how many proposals are open), Setup (what discover found, what import did, the hypervisors and what each host still needs; the one page that shows this environment's own addresses, with a one-click mask, `/setup?mask=1`; decision 0072), Hosts and one host, Observation (each host's observation status, a 24-hour
 busyness strip and the window preview from the data so far; read-only), Runs and one
 run, Proposals, and About (version, source link and the outbound destinations by host name). It
-shows no secret, no host address and no channel topic (decisions 0067, 0068), and it can run seven
+shows no secret, no host address (Setup excepted) and no channel topic (decisions 0067, 0068), and it can run seven
 control actions and three proposal actions (below). A why the engine
 recorded that quotes an address (an ssh error) or a directory (a missing key) is redacted when the
 page is built: a host or hypervisor address becomes `<address of web1>`, and the config, secrets and

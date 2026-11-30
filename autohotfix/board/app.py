@@ -85,6 +85,7 @@ ROUTES: dict[str, Callable] = {
     "/proposals": _lazy("page_proposals", "render"),
     "/about": _lazy("page_about", "render"),
     "/observation": _lazy("page_observation", "render"),
+    "/setup": _lazy("page_setup", "render"),
 }
 
 
@@ -223,6 +224,7 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     params = _match(path) if method == "GET" else None
     if params is None:
         return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    params["query"] = environ.get("QUERY_STRING", "")
     return _read_and_route(ctx, params, session)
 
 

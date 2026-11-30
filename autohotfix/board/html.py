@@ -19,6 +19,7 @@ from autohotfix.board._redact import Redactors
 
 NAV = (
     ("/", "Home"),
+    ("/setup", "Setup"),
     ("/hosts", "Hosts"),
     ("/observation", "Observation"),
     ("/runs", "Runs"),
@@ -60,6 +61,19 @@ class Free:
         raise TypeError("a Free value is rendered with html.esc or html.free only")
 
 
+class Shown:
+    """A value the board shows as it is (decision 0072 r3): HTML-escaped and made visible, never
+    address-redacted. Only `board/page_setup.py` makes one. No `str()`, like `Free`."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: object) -> None:
+        self.value = value
+
+    def __str__(self) -> str:
+        raise TypeError("a Shown value is rendered with html.esc only")
+
+
 def _render(text: str, pick: Callable[[Redactors], Callable[[str], str]]) -> str:
     if (r := _REDACT.get()) is not None:
         text = pick(r)(text)
@@ -73,6 +87,8 @@ def esc(value: object) -> str:
     free-text redaction instead (see `free`)."""
     if isinstance(value, Free):
         return free(value.value)
+    if isinstance(value, Shown):
+        return _html.escape(safe(str(value.value)), quote=True)
     return _render(str(value), lambda r: r.default)
 
 
