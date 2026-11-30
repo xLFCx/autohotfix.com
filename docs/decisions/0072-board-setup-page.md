@@ -24,12 +24,13 @@ when choosing hosts to import.
    shipped file (the source tree's commit gate rejects them). When remote support is built, its
    vendor endpoints never appear on the board.
 3. **Addresses shown.** On `/setup` only, discovered, imported and failed-import addresses,
-   scanned CIDRs, MACs and hypervisor addresses are shown as they are, escaped and never
-   address-redacted. Free text on `/setup` is still redacted (0068 r7), and every other page is
-   unchanged.
+   scanned CIDRs, MACs, host-key fingerprints and hypervisor addresses are shown as they are,
+   escaped and never address-redacted. Free text on `/setup` is still redacted (0068 r7), and
+   every other page is unchanged.
 4. **Mask.** One link switches to `/setup?mask=1`, and another switches back. Masked, each
    distinct address becomes `addr-N`, each CIDR `net-N/<prefix>` and each MAC `masked`, numbered
-   in sorted address order. No address, CIDR or MAC remains in the page.
+   in sorted address order. No address, CIDR or MAC remains in the page. The mask applies to
+   the page it is on; a new visit to /setup starts unmasked.
 5. **Cannot tell.** A ledger payload or stored row not shaped as the engine writes it gives
    HTTP 503 (0068 r6).
 6. **No live calls.** The page never connects to a host or a hypervisor.

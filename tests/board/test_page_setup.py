@@ -12,7 +12,7 @@ import pytest
 import autohotfix
 from autohotfix.board import html, page_setup
 from tests.board._pages_env import app_client, make, render
-from tests.views._setup_data import CONN, discovered, run_row
+from tests.views._setup_data import CONN, HV, discovered, run_row
 
 IPV4 = re.compile(r"\b\d{1,3}(\.\d{1,3}){3}\b")
 MAC = re.compile(r"\b[0-9a-f]{2}(:[0-9a-f]{2}){5}\b", re.IGNORECASE)
@@ -215,3 +215,64 @@ def test_shown_only_in_page_setup():
     root = Path(autohotfix.__file__).parent
     hits = {p.relative_to(root).as_posix() for p in root.rglob("*.py") if "Shown(" in p.read_text()}
     assert hits == {"board/page_setup.py"}  # html.py defines it, as `class Shown:`
+
+
+def test_mask_address_shaped_ids(tmp_path):
+    from tests.engine.test_run import APP, _doc, _host
+
+    host = _host("192.0.2.10", "192.0.2.10", [APP]) | {"hypervisor": HV | {"cluster": "192.0.2.5"}}
+    doc = _doc([host])
+    doc["hypervisors"] = [CONN | {"id": "192.0.2.5"}]
+    env = make(tmp_path, doc)
+    _seed(env, lambda s: (discovered(s, "192.0.2.10"), _imported(s)))
+    c = app_client(env, tmp_path)
+    plain = _get(c, "/setup")["body"]
+    assert 'href="/hosts/192.0.2.10"' in plain  # positive control
+    r = _get(c, "/setup?mask=1")
+    assert r["status"] == 200 and not IPV4.search(r["body"]), IPV4.search(r["body"])
+    assert "imported as addr-" in r["body"] and 'href="/hosts"' in r["body"]
+
+
+def _imported(s):
+    s.ledger_append(
+        "host_imported",
+        None,
+        {"host": "192.0.2.10", "addr": "192.0.2.10", "user": "u", "os": "d", "key_sha256": "k"},
+    )
+
+
+def test_bad_cidr_is_503_both_modes(tmp_path):
+    env = make(tmp_path)
+    _seed(env, lambda s: run_row(s, cidrs=["not-a-cidr"]))
+    c = app_client(env, tmp_path)
+    for target in ("/setup", "/setup?mask=1"):
+        assert _get(c, target)["status"] == 503, target
+
+
+def test_deeply_nested_host_keys_is_503(tmp_path):
+    env = make(tmp_path)
+
+    def seed(s):
+        with s.transaction() as c:
+            c.execute(
+                "INSERT INTO discovered VALUES (?,?,?,?,?,?,?,?,?)",
+                ("192.0.2.9", "2026-11-29T10:00:00+00:00", 1, "x", "d", 1,
+                 "[" * 100000 + "]" * 100000, None, ""),
+            )  # fmt: skip
+
+    _seed(env, seed)
+    assert _get(app_client(env, tmp_path), "/setup")["status"] == 503
+
+
+def test_unknown_address_count_shows_dash(tmp_path):
+    env = make(tmp_path)
+    _seed(
+        env,
+        lambda s: s.ledger_append(
+            "discover_run",
+            None,
+            {"cidrs": ["198.51.100.0/24"], "outcome": "did_not_run", "reason": "too large"},
+        ),
+    )
+    _, body = render(env, page_setup.render)
+    assert "<td>0</td>" not in body and "<td>-</td><td>-</td>" in body

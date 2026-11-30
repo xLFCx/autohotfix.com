@@ -46,6 +46,15 @@ def _free_texts(d: dict) -> list[str]:
     return [t for t in out if t]
 
 
+def _ids(d: dict) -> list[str]:
+    """Every host id and hypervisor id/cluster the page renders (text or link)."""
+    out = [h["imported_as"] for h in d["hosts"]] + [i["host"] for i in d["imports"]]
+    out += [h["id"] for h in d["hypervisors"]]
+    out += [n["host"] for n in d["safety_nets"]] + [n["hypervisor"] for n in d["safety_nets"]]
+    out += [n["host"] for n in d["next"]]
+    return [i for i in out if isinstance(i, str)]
+
+
 def _labels(d: dict) -> dict[str, str]:
     """addr-N for every distinct address on the page, numbered in sorted order."""
     found = {h["addr"] for h in d["hosts"]} | {i["addr"] for i in d["imports"]}
@@ -53,6 +62,7 @@ def _labels(d: dict) -> dict[str, str]:
     found |= {_net(c)[0] for r in d["runs"] for c in r["cidrs"]}
     for t in _free_texts(d):
         found |= set(_IPV4.findall(t))
+    found |= {i for i in _ids(d) if _IPV4.fullmatch(i)}  # an id may be address-shaped
     return {a: f"addr-{n}" for n, a in enumerate(sorted(found, key=_order), 1)}
 
 
@@ -61,6 +71,12 @@ class _View:
 
     def __init__(self, d: dict, mask: bool) -> None:
         self.names = _labels(d) if mask else None
+
+    def ident(self, i: str | None) -> str:
+        """A host id or connection id: its addr-N label when masked and address-shaped."""
+        if i is None or self.names is None or not _IPV4.fullmatch(i):
+            return "-" if i is None else i
+        return self.names.get(i, "masked")
 
     def addr(self, a: str | None) -> object:
         if a is None:
@@ -94,7 +110,8 @@ def _discover(d: dict, v: _View) -> str:
     else:
         rows = [
             [r["at"], "ok" if r["outcome"] == "ok" else "did not run", v.cidrs(r["cidrs"]),
-             r["addresses"], "-" if r["ssh_hosts"] is None else r["ssh_hosts"],
+             "-" if r["addresses"] is None else r["addresses"],
+             "-" if r["ssh_hosts"] is None else r["ssh_hosts"],
              v.text(r["reason"])]
             for r in d["runs"]
         ]  # fmt: skip
@@ -105,7 +122,7 @@ def _discover(d: dict, v: _View) -> str:
         [v.addr(h["addr"]), v.text(h["os_guess"]), "yes" if h["supported"] else "no",
          Shown(", ".join(f"{k['type']} {k['sha256']}" for k in h["keys"]) or "-"),
          v.mac(h["mac"]), h["seen_at"],
-         f"imported as {h['imported_as']}" if h["imported_as"] else "-"]
+         f"imported as {v.ident(h['imported_as'])}" if h["imported_as"] else "-"]
         for h in d["hosts"]
     ]  # fmt: skip
     heads = ["address", "OS guess", "supported", "host keys", "MAC", "seen", "state"]
@@ -119,7 +136,7 @@ def _import(d: dict, v: _View) -> str:
     rows = []
     for i in d["imports"]:
         if i["ok"]:
-            what = f"imported as {i['host']}"
+            what = f"imported as {v.ident(i['host'])}"
             more = v.text(f"{i['user'] or '-'}, {i['os'] or '-'}")
         else:
             what, more = f"failed at {i['step'] or '-'}", v.text(i["why"])
@@ -131,23 +148,27 @@ def _hypervisors(d: dict, v: _View) -> str:
     out = "<h2>Hypervisors</h2>"
     if not d["hypervisors"]:
         return out + "<p>none configured</p>"
-    rows = [[h["id"], h["kind"], v.addr(h["addr"])] for h in d["hypervisors"]]
+    rows = [[v.ident(h["id"]), h["kind"], v.addr(h["addr"])] for h in d["hypervisors"]]
     out += html.table(["connection", "kind", "address"], rows)
-    rows = [[n["host"], n["hypervisor"], n["pre_risky"], n["backup_storage"] or "-"]
-            for n in d["safety_nets"]]  # fmt: skip
+    rows = [
+        [v.ident(n["host"]), v.ident(n["hypervisor"]), n["pre_risky"], n["backup_storage"] or "-"]
+        for n in d["safety_nets"]
+    ]
     return out + html.table(["host", "connection", "before risky work", "backup storage"], rows)
 
 
 _LINKS = {"inventory": "/hosts/{}", "sign off": "/hosts/{}", "watch": "/observation"}
 
 
-def _next(d: dict) -> str:
+def _next(d: dict, v: _View) -> str:
     items = ""
     for n in d["next"]:
+        hid = v.ident(n["host"])
+        link = "/hosts" if hid != n["host"] else "/hosts/" + html.attr(hid)  # masked id: no id
         steps = ", ".join(
-            f'<a href="{_LINKS[s].format(html.attr(n["host"]))}">{esc(s)}</a>' for s in n["steps"]
+            f'<a href="{_LINKS[s].replace("/hosts/{}", link)}">{esc(s)}</a>' for s in n["steps"]
         )
-        items += f"<li>{esc(n['host'])}: {steps or 'ready'}</li>"
+        items += f"<li>{esc(hid)}: {steps or 'ready'}</li>"
     return "<h2>Next steps</h2>" + (f"<ul>{items}</ul>" if items else "<p>No hosts.</p>")
 
 
@@ -159,7 +180,7 @@ def _body(cfg, store, now, mask: bool) -> str:
         if mask
         else '<a href="/setup?mask=1">Mask addresses</a>'
     )
-    return f"<p>{link}</p>" + _discover(d, v) + _import(d, v) + _hypervisors(d, v) + _next(d)
+    return f"<p>{link}</p>" + _discover(d, v) + _import(d, v) + _hypervisors(d, v) + _next(d, v)
 
 
 def _masked(query: str) -> bool:

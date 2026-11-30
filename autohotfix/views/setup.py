@@ -9,6 +9,7 @@ KeyError): the board turns that into "cannot tell". Nothing here writes or conne
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from datetime import datetime
 from typing import Any
@@ -56,6 +57,8 @@ def _cidrs(p: dict, row: LedgerRow) -> list[str]:
     v = p.get("cidrs", [])
     if not isinstance(v, list) or not all(isinstance(c, str) for c in v):
         raise TypeError(f"ledger row {row.id} ({row.kind}): cidrs is not a list of text")
+    for c in v:
+        ipaddress.ip_network(c, strict=False)  # ValueError: cannot tell, masked or not
     return list(v)
 
 
@@ -64,11 +67,14 @@ def _run(row: LedgerRow) -> dict:
     outcome = _str(p, "outcome", row, optional=False)
     if outcome not in ("ok", "did_not_run"):
         raise ValueError(f"ledger row {row.id}: outcome is {outcome!r}")
+    addresses = _int(p, "addresses", row)
+    if outcome == "ok" and addresses is None:
+        raise TypeError(f"ledger row {row.id} ({row.kind}): addresses is missing")
     return {
         "at": row.at,
         "outcome": outcome,
         "reason": _str(p, "reason", row),
-        "addresses": _int(p, "addresses", row) or 0,  # None when planning failed
+        "addresses": addresses,  # None when planning failed
         "ssh_hosts": _int(p, "ssh_hosts", row),
         "cidrs": _cidrs(p, row),
     }
@@ -120,7 +126,7 @@ def _discovered(store: Store) -> list[discovered.Discovered]:
         if not all(isinstance(json.loads(b), list) for b in blobs):
             raise TypeError("host_keys is not a list")
         rows = discovered.all(store)
-    except (KeyError, IndexError, TypeError, AttributeError) as e:
+    except (KeyError, IndexError, TypeError, AttributeError, RecursionError) as e:
         raise ValueError("a discovered row has an unexpected shape") from e
     for d in rows:
         keys_ok = all(isinstance(k.type, str) and isinstance(k.sha256, str) for k in d.host_keys)

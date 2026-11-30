@@ -36,7 +36,7 @@ def test_runs_newest_first_and_capped(store, tmp_path):
     runs = setup.setup(cfg, store, NOW)["runs"]
     assert len(runs) == 10
     assert runs[0]["outcome"] == "did_not_run" and runs[0]["reason"] == "too large"
-    assert runs[0]["ssh_hosts"] is None and runs[0]["addresses"] == 0
+    assert runs[0]["ssh_hosts"] is None and runs[0]["addresses"] is None
     assert runs[1] == {"at": runs[1]["at"], "outcome": "ok", "reason": None, "addresses": 254,
                        "ssh_hosts": 2, "cidrs": ["198.51.100.11/24"]}  # fmt: skip
 
@@ -121,3 +121,10 @@ def test_malformed_discovered_keys_is_cannot_tell(store, tmp_path, blob):
     with pytest.raises((TypeError, ValueError)) as ei:
         setup.setup(cfg, store, NOW)
     assert not isinstance(ei.value, KeyError)
+
+
+def test_ok_run_without_address_count_is_value_error_or_type_error(store, tmp_path):
+    cfg = world(store, tmp_path / "cfg")
+    store.ledger_append("discover_run", None, {"cidrs": [], "outcome": "ok"})
+    with pytest.raises((TypeError, ValueError)):
+        setup.setup(cfg, store, NOW)
