@@ -34,6 +34,13 @@ when choosing hosts to import.
 5. **Cannot tell.** A ledger payload or stored row not shaped as the engine writes it gives
    HTTP 503 (0068 r6).
 6. **No live calls.** The page never connects to a host or a hypervisor.
+7. **Address-named ids (r7).** A host or hypervisor id that contains an address (`h-192.0.2.10`)
+   is shown as written on every other page, so the `/setup` mask cannot hide it there. `/setup`
+   therefore has a Names section listing each such id with a warning to rename it in the
+   config, and `autohotfix board serve` prints the same warning on stderr at start. The board
+   warns and still serves: on 2026-11-30 the op chose "warn" over "refuse to start" and over
+   "mask ids everywhere". Masked, the Names section shows each id with its `addr-N` label, and
+   the one-shot message banner at the top of the page follows the mask too.
 
 ## Tests
 
@@ -43,3 +50,5 @@ when choosing hosts to import.
 - A malformed ledger payload gives 503.
 - A fresh install shows the discover command.
 - The DB file is unchanged after the page is served.
+- The Names section lists address-named ids, is absent for clean names, and is masked.
+- The message banner follows `?mask=1`.

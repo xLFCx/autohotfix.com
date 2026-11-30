@@ -351,3 +351,36 @@ def test_mask_free_text_embedded_addresses_and_dash_macs(tmp_path):
     assert r["status"] == 200
     assert not IPV4.search(r["body"]), IPV4.search(r["body"])
     assert not MAC.search(r["body"]), MAC.search(r["body"])
+
+
+def _named_env(tmp_path):
+    from tests.engine.test_run import APP, _doc, _host
+
+    doc = _doc([_host("h-192.0.2.10", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])])
+    doc["hypervisors"] = [CONN | {"id": "pve-192.0.2.5"}]
+    return make(tmp_path, doc)
+
+
+def test_names_section_lists_address_named_ids(tmp_path):
+    c = app_client(_named_env(tmp_path), tmp_path)
+    plain = _get(c, "/setup")["body"]
+    assert "<h2>Names</h2>" in plain and "contains an address" in plain
+    assert "h-192.0.2.10: this name contains an address" in plain
+    r = _get(c, "/setup?mask=1")
+    body = r["body"]
+    assert r["status"] == 200 and not IPV4.search(body), IPV4.search(body)
+    assert "<h2>Names</h2>" in body and "h-addr-" in body and "pve-addr-" in body
+
+
+def test_names_section_absent_when_clean(tmp_path):
+    body = render(make(tmp_path), page_setup.render)[1]
+    assert "Names" not in body
+
+
+def test_message_banner_masked(tmp_path):
+    env = make(tmp_path)
+    msg = "imported 192.0.2.99 as web9"
+    masked = render(env, page_setup.render, {"message": msg, "query": "mask=1"})[1]
+    assert "192.0.2.99" not in masked and ("masked" in masked or "addr-" in masked)
+    plain = render(env, page_setup.render, {"message": msg})[1]
+    assert "imported 192.0.2.99 as web9" in plain  # unchanged; html.free alone redacts

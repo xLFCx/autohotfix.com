@@ -14,7 +14,7 @@ from urllib.parse import parse_qs
 from autohotfix.board import html
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
-from autohotfix.views.names import EMBEDDED
+from autohotfix.views.names import EMBEDDED, address_named
 from autohotfix.views.setup import setup
 
 DISCOVER_CMD = "autohotfix discover --state &lt;state&gt; --cidr &lt;cidr&gt;"
@@ -56,14 +56,15 @@ def _ids(d: dict) -> list[str]:
     return [i for i in out if isinstance(i, str)]
 
 
-def _labels(d: dict) -> dict[str, str]:
-    """addr-N for every distinct address on the page, numbered in sorted order."""
+def _labels(d: dict, named: list[str] = ()) -> dict[str, str]:
+    """addr-N for every distinct address on the page, numbered in sorted order. `named` are the
+    Names section's ids, which may appear nowhere else (a hypervisor no host uses)."""
     found = {h["addr"] for h in d["hosts"]} | {i["addr"] for i in d["imports"]}
     found |= {h["addr"] for h in d["hypervisors"] if h["addr"]}
     found |= {_net(c)[0] for r in d["runs"] for c in r["cidrs"]}
     for t in _free_texts(d):
         found |= set(_EMBEDDED.findall(t))
-    for i in _ids(d):
+    for i in [*_ids(d), *named]:
         found |= set(_EMBEDDED.findall(i))  # an id may be, or contain, an address
     return {a: f"addr-{n}" for n, a in enumerate(sorted(found, key=_order), 1)}
 
@@ -71,8 +72,8 @@ def _labels(d: dict) -> dict[str, str]:
 class _View:
     """How one request shows an address, CIDR, MAC or free text: as it is, or masked."""
 
-    def __init__(self, d: dict, mask: bool) -> None:
-        self.names = _labels(d) if mask else None
+    def __init__(self, d: dict, mask: bool, named: list[str] = ()) -> None:
+        self.names = _labels(d, named) if mask else None
 
     def ident(self, i: str | None) -> str:
         """A host id, connection id or storage name; masked, each address in it is its addr-N
@@ -103,9 +104,13 @@ class _View:
     def text(self, t: str | None) -> object:
         if not t:
             return "-"
-        if self.names is not None:
-            t = _MAC.sub("masked", _EMBEDDED.sub(lambda m: self.names.get(m.group(), "masked"), t))
-        return Free(t)
+        return Free(self.mask_text(t))
+
+    def mask_text(self, t: str) -> str:
+        """Free text as shown: unchanged, or with each address its label and each MAC masked."""
+        if self.names is None:
+            return t
+        return _MAC.sub("masked", _EMBEDDED.sub(lambda m: self.names.get(m.group(), "masked"), t))
 
 
 def _discover(d: dict, v: _View) -> str:
@@ -167,6 +172,18 @@ def _hypervisors(d: dict, v: _View) -> str:
     return out + html.table(["host", "connection", "before risky work", "backup storage"], rows)
 
 
+def _names(named: list[str], v: _View) -> str:
+    """Ids that embed an address; /setup shows them as written, like every address here."""
+    if not named:
+        return ""
+    items = "".join(
+        f"<li>{esc(Shown(v.ident(i)))}: this name contains an address. The mask cannot hide it on "
+        "other pages; rename it in the config.</li>"
+        for i in named
+    )
+    return f"<h2>Names</h2><ul>{items}</ul>"
+
+
 _LINKS = {"inventory": "/hosts/{}", "sign off": "/hosts/{}", "watch": "/observation"}
 
 
@@ -182,15 +199,17 @@ def _next(d: dict, v: _View) -> str:
     return "<h2>Next steps</h2>" + (f"<ul>{items}</ul>" if items else "<p>No hosts.</p>")
 
 
-def _body(cfg, store, now, mask: bool) -> str:
+def _body(cfg, store, now, mask: bool) -> tuple[str, _View]:
     d = setup(cfg, store, now)
-    v = _View(d, mask)
+    named = address_named(cfg)
+    v = _View(d, mask, named)
     link = (
         '<a href="/setup">Show addresses</a>'
         if mask
         else '<a href="/setup?mask=1">Mask addresses</a>'
     )
-    return f"<p>{link}</p>" + _discover(d, v) + _import(d, v) + _hypervisors(d, v) + _next(d, v)
+    page = f"<p>{link}</p>" + _discover(d, v) + _import(d, v) + _hypervisors(d, v)
+    return page + _names(named, v) + _next(d, v), v
 
 
 def _masked(query: str) -> bool:
@@ -204,5 +223,6 @@ def _masked(query: str) -> bool:
 
 def render(ctx, store, cfg, params) -> tuple[int, str]:
     mask = _masked(params.get("query", ""))
-    body = read(lambda: _body(cfg, store, ctx.clock(), mask))
-    return 200, html.page("Setup", body, params["csrf"], params.get("message"))
+    body, v = read(lambda: _body(cfg, store, ctx.clock(), mask))
+    msg = params.get("message")
+    return 200, html.page("Setup", body, params["csrf"], msg and v.mask_text(msg))
