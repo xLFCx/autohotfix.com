@@ -38,7 +38,7 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
 6. **Cannot tell.**
    - A source that cannot be read (config, state pairing 0059, a DB at another migration, an unreadable control row) gives HTTP 503.
    - The page says `cannot tell: <reason>` with the exception type and any row id, never an empty table.
-   - No traceback is ever shown.
+   - No traceback is ever shown. (amended 2026-11-30 (plan 19): a stored value nested too deep to decode (RecursionError) is also cannot tell.)
 7. **Text.**
    - Every value passes through `_text.safe` and then HTML escaping.
    - Host ids and package names appear; addresses do not (Hosts shows the id, not `addr`).

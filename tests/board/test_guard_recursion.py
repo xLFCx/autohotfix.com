@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""A stored value nested too deep to decode is "cannot tell", never a 500 (decision 0068 r6)."""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from autohotfix.board import _guard
+from autohotfix.board.app import CannotTell
+from tests.board._pages_env import app_client, make
+
+DEEP = "[" * 200_000 + "]" * 200_000
+
+
+def test_read_maps_recursion_error_to_cannot_tell():
+    def boom():
+        raise RecursionError("maximum recursion depth exceeded")
+
+    with pytest.raises(CannotTell) as e:
+        _guard.read(boom)
+    assert str(e.value) == "RecursionError: a stored row has an unexpected shape"
+
+
+def _insert(env, sql, args):
+    c = sqlite3.connect(env.state)
+    try:
+        c.execute(sql, args)
+        c.commit()
+    finally:
+        c.close()
+
+
+def test_deep_ledger_payload_is_503_on_every_page(tmp_path):
+    env = make(tmp_path)
+    _insert(
+        env,
+        "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, ?, ?)",
+        ("2026-11-28T11:00:00.000000+00:00", "discover_run", None, DEEP),
+    )
+    c = app_client(env, tmp_path)
+    # Measured: all four pages read the ledger, so all four are cannot tell.
+    expected = {"/": 503, "/runs": 503, "/setup": 503, "/hosts": 503}
+    got = {p: c.call("GET", p) for p in expected}
+    assert {p: r["status"] for p, r in got.items()} == expected
+    for p in expected:
+        assert "cannot tell" in got[p]["body"], p
+        assert "Traceback" not in got[p]["body"], p
+
+
+def test_deep_proposal_payload_is_503(tmp_path):
+    env = make(tmp_path)
+    _insert(
+        env,
+        "INSERT INTO proposals (created_at, source, host_id, path, value, evidence, status)"
+        " VALUES (?, ?, ?, ?, ?, ?, 'open')",
+        ("2026-11-28T11:00:00.000000+00:00", "test", "web1", "hosts.web1.x", DEEP, "{}"),
+    )
+    r = app_client(env, tmp_path).call("GET", "/proposals")
+    assert r["status"] == 503 and "cannot tell" in r["body"]
