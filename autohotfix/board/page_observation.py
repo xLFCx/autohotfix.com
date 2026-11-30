@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The Observation page (decision 0071): per host the `observe status` fields, the 24-hour
+busyness strip and the window preview, read-only. Free text goes through `html.Free` (0068 r7)."""
+
+from __future__ import annotations
+
+from autohotfix.board import html
+from autohotfix.board._guard import read
+from autohotfix.board.html import Free, esc
+from autohotfix.views import observation
+
+START_CMD = (
+    "autohotfix observe start --state S --config-dir C --host {} --hours 48 --by &lt;you&gt;"
+)
+
+
+def _spans(spans) -> str:
+    return ", ".join(f"{a}-{b}" for a, b in spans) or "none"
+
+
+def _load(ctx, store, cfg, props) -> list[tuple]:
+    out = []
+    for h in sorted(cfg.hosts, key=lambda x: x.id):
+        w = h.windows
+        cur = f"deploy {_spans(w.deploy)}; reboot {_spans(w.reboot)}"
+        prop = next(
+            (p for p in props
+             if p.source == "observe" and p.path == f"hosts[{h.id}].windows"), None
+        )  # fmt: skip
+        st = observation.host_status(store, h.id, ctx.clock())
+        out.append((h, cur, prop, st, observation.strip(store, h)))
+    return out
+
+
+def _cell(c: dict) -> str:
+    if c["score"] is None:
+        return '<td class="uncovered">–</td>'
+    shade = min(5, int(c["score"] * 5))
+    cls = f"s{shade} block" if c["in_block"] else f"s{shade}"
+    text = f"{c['score']:.1f}" + (" ▪" if c["in_block"] else "") + (" R" if c["reboot"] else "")
+    return f'<td class="{cls}">{esc(text)}</td>'
+
+
+def _strip(s: dict) -> str:
+    head = "".join(f"<th>{c['hour']:02d}</th>" for c in s["cells"])
+    row = "".join(_cell(c) for c in s["cells"])
+    out = f'<table class="strip"><tr>{head}</tr><tr>{row}</tr></table>'
+    out += f"<p>Hours are local time in {esc(s['tz'])}.</p>"
+    why = "".join(
+        f"<li>{c['hour']:02d}: {esc(Free(c['why']))}</li>" for c in s["cells"] if c["why"]
+    )
+    return out + (f'<ul class="uncovered-why">{why}</ul>' if why else "")
+
+
+def _preview(s: dict) -> str:
+    p = s["preview"]
+    if p is None:
+        return f"<p>From the data so far: {esc(Free(s['refusal']))}</p>"
+    d, r = _spans([p["deploy"]]), _spans([p["reboot"]])
+    return f"<p>From the data so far (preview, not a proposal): deploy {d}, reboot {r}</p>"
+
+
+def _proposal(host_id: str, prop) -> str:
+    v = prop.value if isinstance(prop.value, dict) else {}
+    d, r = _spans(v.get("deploy") or []), _spans(v.get("reboot") or [])
+    link = f'<a href="/hosts/{esc(host_id)}">{esc(host_id)}</a>'
+    return f"<p>Open proposal {esc(prop.id)}: deploy {d}, reboot {r} ({link})</p>"
+
+
+def _status(st: dict) -> str:
+    keys = ("period_start", "period_end", "got", "expected", "coverage", "last_sample",
+            "last_error", "complete", "last_propose_refusal")  # fmt: skip
+    rows = [[k.replace("_", " "), Free("" if st[k] is None else st[k])] for k in keys]
+    return html.table(["field", "value"], rows)
+
+
+def _section(h, cur: str, prop, st: dict, s: dict | None) -> str:
+    out = f"<h2>{esc(h.id)}</h2><p>Current windows: {esc(cur)}</p>"
+    if s is None:
+        return out + f"<p>not observed; start with <code>{START_CMD.format(esc(h.id))}</code></p>"
+    out += _status(st) + _strip(s) + _preview(s)
+    return out + (_proposal(h.id, prop) if prop is not None else "")
+
+
+def render(ctx, store, cfg, params) -> tuple[int, str]:
+    got = read(lambda: _load(ctx, store, cfg, params["proposals"]))
+    body = "".join(_section(*g) for g in got) or "<p>No hosts.</p>"
+    return 200, html.page("Observation", body, params["csrf"], params.get("message"))

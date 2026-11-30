@@ -20,6 +20,7 @@ from autohotfix.board._redact import Redactors
 NAV = (
     ("/", "Home"),
     ("/hosts", "Hosts"),
+    ("/observation", "Observation"),
     ("/runs", "Runs"),
     ("/proposals", "Proposals"),
     ("/about", "About"),

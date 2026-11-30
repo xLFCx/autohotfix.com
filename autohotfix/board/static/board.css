@@ -14,3 +14,13 @@ footer { color: #555; font-size: 0.85em; }
 form.act { display: block; margin: 0.25rem 0; }
 form.act label { margin-right: 0.5rem; }
 form.act input[type="text"] { width: 10rem; }
+table.strip { width: auto; }
+table.strip td, table.strip th { text-align: center; padding: 0.15rem 0.3rem; }
+.strip .s0 { background: #f4f9ff; }
+.strip .s1 { background: #dbeafe; }
+.strip .s2 { background: #b6d4fb; }
+.strip .s3 { background: #8dbaf5; }
+.strip .s4 { background: #5f9aea; }
+.strip .s5 { background: #2f6fd0; color: #fff; }
+.strip .uncovered { background: #eee; color: #555; }
+.strip .block { outline: 2px solid #1b5e20; outline-offset: -2px; font-weight: bold; }

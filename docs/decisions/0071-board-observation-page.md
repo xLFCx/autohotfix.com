@@ -17,7 +17,7 @@ A person approves a window proposal (0057 r6). They should see the data behind i
 2. **Status.** Per host, the `observe status` fields: period start and end, samples got and expected, coverage, last sample, last error, complete yes/no, and the last propose refusal. A host never observed shows "not observed" and the `autohotfix observe start` command.
 3. **Strip.** 24 cells, hour 00–23 in the host's `windows.tz`, from the same rows and functions as 0057 r1–r2. A covered cell shows its score to one decimal and a shade from 0 to 5. An uncovered cell shows "–", and its reason is listed as text under the strip.
 4. **Windows.** The config's current windows; the windows the data gives so far (0057 r3–r4), labelled a preview, or the refusal text (0057 r5); the chosen block's cells and the reboot hour marked in text. An open `observe` proposal at `hosts[<id>].windows` shows its value and links to `/hosts/<id>`.
-5. **Cannot tell.** A stored hour whose sums are not non-negative integers, or whose `missing` is not a map of section to a non-negative integer, gives HTTP 503 (0068 r6).
+5. **Cannot tell.** A stored hour gives HTTP 503 (0068 r6) when the sums `load_per_core_sum` and `job_seconds` are not non-negative finite numbers, when the other sums, `jobs_samples` or a `missing` count are not non-negative integers, or when `missing` is not a map of section to count.
 6. **Text.** 0068 r7 applies. Only aggregates are shown, never request content, clients or addresses (0056).
 
 (This supersedes the parent spec §8 "hour-of-week" for v1: the windows are chosen by hour of day.)

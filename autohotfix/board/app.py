@@ -84,6 +84,7 @@ ROUTES: dict[str, Callable] = {
     "/runs/<n>": _lazy("page_runs", "render_one"),
     "/proposals": _lazy("page_proposals", "render"),
     "/about": _lazy("page_about", "render"),
+    "/observation": _lazy("page_observation", "render"),
 }
 
 

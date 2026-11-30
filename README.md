@@ -618,7 +618,8 @@ it is refused before anything runs.
 ## Board
 
 A loopback-only web board shows what autohotfix knows: Home (what needs you, what did not run, what
-is held, what will apply by itself, how many proposals are open), Hosts and one host, Runs and one
+is held, what will apply by itself, how many proposals are open), Hosts and one host, Observation (each host's observation status, a 24-hour
+busyness strip and the window preview from the data so far; read-only), Runs and one
 run, Proposals, and About (version, source link and the outbound destinations by host name). It
 shows no secret, no host address and no channel topic (decisions 0067, 0068), and it can run seven
 control actions and three proposal actions (below). A why the engine
