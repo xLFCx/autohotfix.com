@@ -109,3 +109,15 @@ def test_bad_payload_is_cannot_tell(store, tmp_path, kind, payload):
     store.ledger_append(kind, None, payload)
     with pytest.raises((TypeError, ValueError)):
         setup.setup(cfg, store, NOW)
+
+
+@pytest.mark.parametrize("blob", ['[{"type": "ed25519"}]', "[1]", "{}", '[{"sha256": "x"}]',
+                                  '[{"type": 1, "sha256": "x"}]', "not json"])  # fmt: skip
+def test_malformed_discovered_keys_is_cannot_tell(store, tmp_path, blob):
+    cfg = world(store, tmp_path / "cfg")
+    discovered(store, "192.0.2.10")
+    with store.transaction() as c:
+        c.execute("UPDATE discovered SET host_keys = ?", (blob,))
+    with pytest.raises((TypeError, ValueError)) as ei:
+        setup.setup(cfg, store, NOW)
+    assert not isinstance(ei.value, KeyError)

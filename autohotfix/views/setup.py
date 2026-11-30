@@ -9,6 +9,7 @@ KeyError): the board turns that into "cannot tell". Nothing here writes or conne
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -111,6 +112,26 @@ def _steps(cfg_host: Any, store: Store, now: datetime) -> list[str]:
     return steps
 
 
+def _discovered(store: Store) -> list[discovered.Discovered]:
+    """`discovered.all`, with a malformed stored row reported as ValueError (no stored value)."""
+    try:
+        with store.transaction() as c:  # `_make` would accept a {} blob as no keys
+            blobs = [r[0] for r in c.execute("SELECT host_keys FROM discovered")]
+        if not all(isinstance(json.loads(b), list) for b in blobs):
+            raise TypeError("host_keys is not a list")
+        rows = discovered.all(store)
+    except (KeyError, IndexError, TypeError, AttributeError) as e:
+        raise ValueError("a discovered row has an unexpected shape") from e
+    for d in rows:
+        keys_ok = all(isinstance(k.type, str) and isinstance(k.sha256, str) for k in d.host_keys)
+        texts = (d.addr, d.os_guess, d.seen_at)
+        if not (keys_ok and all(isinstance(t, str) for t in texts)) or not (
+            d.mac is None or isinstance(d.mac, str)
+        ):
+            raise ValueError("a discovered row has an unexpected shape")
+    return rows
+
+
 def setup(cfg: Config, store: Store, now: datetime) -> dict:
     ledger = store.ledger()
     mine = {canonical(h.addr): h.id for h in cfg.hosts}
@@ -124,7 +145,7 @@ def setup(cfg: Config, store: Store, now: datetime) -> dict:
             "seen_at": d.seen_at,
             "imported_as": mine.get(canonical(d.addr)),
         }
-        for d in discovered.all(store)
+        for d in _discovered(store)
         if d.ssh
     ]
     return {
