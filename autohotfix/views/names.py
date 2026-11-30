@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from autohotfix.config.addr import canonical
 
-_QUAD = re.compile(r"(?<!\d)\d{1,3}(?:\.\d{1,3}){3}(?!\d)")
+EMBEDDED = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")  # an id may hold an address anywhere
 MIN_OWN = 3  # a shorter own address ("ab") would match too many ids to mean anything
 
 
@@ -40,7 +40,7 @@ def _named(item) -> bool:
     if not isinstance(ident, str) or not ident:
         return False
     low = ident.lower()
-    if _QUAD.search(low):
+    if EMBEDDED.search(low):
         return True
     return any(len(a) >= MIN_OWN and a != low and a in low for a in _own(item))
 

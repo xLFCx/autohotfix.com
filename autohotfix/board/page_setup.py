@@ -14,6 +14,7 @@ from urllib.parse import parse_qs
 from autohotfix.board import html
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
+from autohotfix.views.names import EMBEDDED
 from autohotfix.views.setup import setup
 
 DISCOVER_CMD = "autohotfix discover --state &lt;state&gt; --cidr &lt;cidr&gt;"
@@ -23,7 +24,7 @@ IMPORT_CMD = (  # the real flags of `autohotfix import`; the address is a placeh
     "--user &lt;user&gt; --host-key &lt;addr&gt;=SHA256:&lt;fingerprint&gt; "
     "--password-stdin &lt;addr&gt;"
 )
-_EMBEDDED = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")  # an id may hold an address anywhere
+_EMBEDDED = EMBEDDED  # shared with the start warning, so the two cannot drift
 _MAC = re.compile(r"[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")  # no boundary: z_aa:bb:..
 
 

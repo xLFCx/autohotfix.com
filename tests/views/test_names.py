@@ -55,3 +55,9 @@ def test_malformed_url_no_exception_no_flag():
 def test_sorted_and_deduplicated():
     cfg = _cfg(hosts=[("z-192.0.2.1", "x"), ("a-192.0.2.2", "x")], hvs=[("z-192.0.2.1", None)])
     assert address_named(cfg) == ["a-192.0.2.2", "z-192.0.2.1"]
+
+
+def test_unbounded_quad_like_the_mask():
+    assert _flagged("a1234.5.6.7", "x") == ["a1234.5.6.7"]
+    assert _flagged("x1.2.3.4567", "x") == ["x1.2.3.4567"]
+    assert _flagged("h192.0.2.10x1", "x") == ["h192.0.2.10x1"]
