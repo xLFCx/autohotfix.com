@@ -75,3 +75,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0068](0068-board-pages.md) | Board pages | G. Alerts and visibility |
 | [0069](0069-board-actions.md) | Board actions | H. Self-protection |
 | [0070](0070-board-proposals.md) | Board proposals | I. Onboarding |
+| [0071](0071-board-observation-page.md) | Board observation page | I. Onboarding |
