@@ -42,6 +42,7 @@ def _net(cidr: str) -> tuple[str, int]:
 def _free_texts(d: dict) -> list[str]:
     out = [r["reason"] for r in d["runs"]] + [i["why"] for i in d["imports"]]
     out += [i["os"] for i in d["imports"]] + [h["os_guess"] for h in d["hosts"]]
+    out += [i["user"] for i in d["imports"]]
     return [t for t in out if t]
 
 
@@ -64,12 +65,15 @@ class _View:
     def addr(self, a: str | None) -> object:
         if a is None:
             return "-"
-        return Shown(a if self.names is None else self.names[a])
+        return Shown(a if self.names is None else self.names.get(a, "masked"))
 
     def cidrs(self, cs: list[str]) -> object:
         if self.names is None:
             return Shown(", ".join(cs) or "-")
-        parts = [f"{self.names[_net(c)[0]].replace('addr', 'net')}/{_net(c)[1]}" for c in cs]
+        parts = [
+            f"{self.names.get(_net(c)[0], 'addr-x').replace('addr', 'net')}/{_net(c)[1]}"
+            for c in cs
+        ]
         return Shown(", ".join(parts) or "-")
 
     def mac(self, m: str | None) -> object:
@@ -79,7 +83,7 @@ class _View:
         if not t:
             return "-"
         if self.names is not None:
-            t = _MAC.sub("masked", _IPV4.sub(lambda m: self.names[m.group()], t))
+            t = _MAC.sub("masked", _IPV4.sub(lambda m: self.names.get(m.group(), "masked"), t))
         return Free(t)
 
 
@@ -158,7 +162,16 @@ def _body(cfg, store, now, mask: bool) -> str:
     return f"<p>{link}</p>" + _discover(d, v) + _import(d, v) + _hypervisors(d, v) + _next(d)
 
 
+def _masked(query: str) -> bool:
+    """Masked when any `mask=1` is present; a query that cannot be parsed is masked too, so
+    the mask never silently turns off (0072 r4)."""
+    try:
+        return "1" in parse_qs(query, max_num_fields=20).get("mask", [])
+    except ValueError:
+        return True
+
+
 def render(ctx, store, cfg, params) -> tuple[int, str]:
-    mask = parse_qs(params.get("query", "")).get("mask") == ["1"]
+    mask = _masked(params.get("query", ""))
     body = read(lambda: _body(cfg, store, ctx.clock(), mask))
     return 200, html.page("Setup", body, params["csrf"], params.get("message"))

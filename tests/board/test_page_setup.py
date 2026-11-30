@@ -74,13 +74,54 @@ def test_setup_shows_configured_addr(tmp_path):
 
 
 def test_other_pages_still_redact(tmp_path):
+    from autohotfix.state import observe
+    from tests.board._pages_env import NOW
+
     env = make(tmp_path)
-    _seed(env, lambda s: discovered(s, "192.0.2.10"))
+
+    def seed(s):
+        discovered(s, "192.0.2.10")
+        observe.record_error(s, "web1", NOW, "ssh to 192.0.2.10 failed")
+
+    _seed(env, seed)
     c = app_client(env, tmp_path)
     assert "192.0.2.10" in _get(c, "/setup")["body"]
-    for path in ("/", "/hosts", "/observation"):
+    obs = _get(c, "/observation")["body"]  # positive control: the address is in a stored text
+    assert "&lt;address of web1&gt;" in obs and "192.0.2.10" not in obs
+    for path in ("/", "/hosts"):
         r = _get(c, path)
         assert r["status"] == 200 and "192.0.2.10" not in r["body"], path
+
+
+def test_mask_cannot_be_switched_off_by_query_shape(tmp_path):
+    env = make(tmp_path)
+    _seed(env, _full)
+    c = app_client(env, tmp_path)
+    for q in ("mask=1&mask=1", "mask=1&x=2", "mask=0&mask=1", "&".join(["x=1"] * 30)):
+        r = _get(c, "/setup?" + q)
+        assert r["status"] == 200 and not IPV4.search(r["body"]), q
+        assert '<a href="/setup">Show addresses</a>' in r["body"], q
+
+
+def test_mask_user_with_address_never_500(tmp_path):
+    env = make(tmp_path)
+    _seed(
+        env,
+        lambda s: s.ledger_append(
+            "host_imported",
+            None,
+            {
+                "host": "web9",
+                "addr": "192.0.2.44",
+                "user": "alex-example@192.0.2.44",
+                "os": "debian-12",
+                "key_sha256": "SHA256:" + "a" * 43,
+            },
+        ),
+    )
+    r = _get(app_client(env, tmp_path), "/setup?mask=1")
+    assert r["status"] == 200 and not IPV4.search(r["body"])
+    assert "alex-example@addr-1" in r["body"]
 
 
 def test_free_text_still_redacted_on_setup(tmp_path):
