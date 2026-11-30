@@ -12,11 +12,10 @@ from __future__ import annotations
 import ipaddress
 import json
 from datetime import datetime
-from typing import Any
 from urllib.parse import urlsplit
 
 from autohotfix.config.addr import canonical
-from autohotfix.config.model import Config, HypervisorConn
+from autohotfix.config.model import Config, Host, HypervisorConn
 from autohotfix.state import discovered, inventory
 from autohotfix.state.store import LedgerRow, Store
 from autohotfix.views.observation import host_status
@@ -106,7 +105,7 @@ def _hv_addr(c: HypervisorConn) -> str | None:
     return urlsplit(c.url).hostname if c.url else None  # hostname strips IPv6 brackets
 
 
-def _steps(cfg_host: Any, store: Store, now: datetime) -> list[str]:
+def _steps(cfg_host: Host, store: Store, now: datetime) -> list[str]:
     steps = []
     if inventory.latest(store, cfg_host.id) is None:
         steps.append("inventory")
@@ -119,12 +118,18 @@ def _steps(cfg_host: Any, store: Store, now: datetime) -> list[str]:
 
 
 def _discovered(store: Store) -> list[discovered.Discovered]:
-    """`discovered.all`, with a malformed stored row reported as ValueError (no stored value)."""
+    """`discovered.all`, with a malformed stored row reported as ValueError (no stored value).
+
+    A real TypeError inside `discovered.all` is reported as "cannot tell" on purpose (0068 r6: a
+    page never shows a 500 for stored data)."""
     try:
         with store.transaction() as c:  # `_make` would accept a {} blob as no keys
-            blobs = [r[0] for r in c.execute("SELECT host_keys FROM discovered")]
-        if not all(isinstance(json.loads(b), list) for b in blobs):
+            raw = list(c.execute("SELECT host_keys, ssh, supported FROM discovered"))
+        if not all(isinstance(json.loads(b), list) for b, _, _ in raw):
             raise TypeError("host_keys is not a list")
+        # `discovered.all` turns any value into a bool, so a text flag is checked here
+        if not all(f in (0, 1) and type(f) is int for _, s, u in raw for f in (s, u)):
+            raise TypeError("ssh or supported is not a flag")
         rows = discovered.all(store)
     except (KeyError, IndexError, TypeError, AttributeError, RecursionError) as e:
         raise ValueError("a discovered row has an unexpected shape") from e

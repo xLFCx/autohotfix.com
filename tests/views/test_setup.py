@@ -128,3 +128,34 @@ def test_ok_run_without_address_count_is_value_error_or_type_error(store, tmp_pa
     store.ledger_append("discover_run", None, {"cidrs": [], "outcome": "ok"})
     with pytest.raises((TypeError, ValueError)):
         setup.setup(cfg, store, NOW)
+
+
+def test_unknown_run_outcome_cannot_tell(store, tmp_path):
+    cfg = world(store, tmp_path / "cfg")
+    store.ledger_append("discover_run", None, {"cidrs": [], "addresses": 3, "outcome": "maybe"})
+    with pytest.raises(ValueError):
+        setup.setup(cfg, store, NOW)
+
+
+def test_bad_import_user_type_cannot_tell(store, tmp_path):
+    cfg = world(store, tmp_path / "cfg")
+    store.ledger_append("host_imported", "web1", {"host": "web1", "addr": "192.0.2.10", "user": 5})
+    with pytest.raises(TypeError):
+        setup.setup(cfg, store, NOW)
+
+
+def test_imported_without_host_has_no_host(store, tmp_path):
+    cfg = world(store, tmp_path / "cfg")
+    store.ledger_append("host_imported", None, {"addr": "192.0.2.10", "user": "alex-example"})
+    rows = setup.setup(cfg, store, NOW)["imports"]
+    assert rows[0]["ok"] is True and rows[0]["host"] is None
+
+
+@pytest.mark.parametrize("col", ["supported", "ssh"])
+def test_discovered_supported_and_ssh_must_be_bool(store, tmp_path, col):
+    cfg = world(store, tmp_path / "cfg")
+    discovered(store, "192.0.2.10")
+    with store.transaction() as c:
+        c.execute(f"UPDATE discovered SET {col} = 'yes'")
+    with pytest.raises(ValueError):
+        setup.setup(cfg, store, NOW)

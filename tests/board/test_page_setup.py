@@ -91,6 +91,9 @@ def test_other_pages_still_redact(tmp_path):
     for path in ("/", "/hosts"):
         r = _get(c, path)
         assert r["status"] == 200 and "192.0.2.10" not in r["body"], path
+    # positive control: /hosts really lists web1 (it renders no addresses, so there is no
+    # `<address of web1>` label to assert there; the label is asserted on /observation above)
+    assert "web1" in _get(c, "/hosts")["body"]
 
 
 def test_mask_cannot_be_switched_off_by_query_shape(tmp_path):
@@ -400,3 +403,28 @@ def test_mask_hides_non_ipv4_own_addresses_in_ids(tmp_path):
     assert "web9.example" not in low and "node9.example" not in low
     assert re.search(r"h-addr-\d+: this name contains an address", r["body"])
     assert re.search(r"pve-addr-\d+: this name contains an address", r["body"])
+
+
+def test_imported_without_host_renders_dash(tmp_path):
+    env = make(tmp_path)
+    _seed(
+        env,
+        lambda s: s.ledger_append("host_imported", None, {"addr": "192.0.2.10", "user": "alex"}),
+    )
+    r = _get(app_client(env, tmp_path), "/setup")
+    assert r["status"] == 200 and "<td>imported as -</td>" in r["body"]
+
+
+def test_unknown_run_outcome_is_503(tmp_path):
+    env = make(tmp_path)
+    _seed(env, lambda s: s.ledger_append("discover_run", None, {"outcome": "maybe", "cidrs": []}))
+    assert _get(app_client(env, tmp_path), "/setup")["status"] == 503
+
+
+def test_bad_import_user_type_is_503(tmp_path):
+    env = make(tmp_path)
+    _seed(
+        env,
+        lambda s: s.ledger_append("host_imported", None, {"host": "web1", "addr": "x", "user": 5}),
+    )
+    assert _get(app_client(env, tmp_path), "/setup")["status"] == 503
