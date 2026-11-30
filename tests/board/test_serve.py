@@ -87,3 +87,49 @@ def test_short_body_does_not_pin_a_thread(capsys):
         sock.close()
     assert b"Traceback" not in data
     assert "Traceback" not in capsys.readouterr().err
+
+
+class _Fake:
+    server_port = 1
+
+    def serve_forever(self):
+        raise KeyboardInterrupt
+
+    def server_close(self):
+        pass
+
+
+def _serve_with(monkeypatch, cfg_dir, tmp_path):
+    monkeypatch.setattr(serve, "make_server", lambda *a, **k: _Fake())
+    d = str(tmp_path)
+    return cli.main(
+        ["board", "serve", "--config-dir", str(cfg_dir), "--state", d, "--secrets-dir", d]
+    )
+
+
+def test_serve_warns_address_named_ids(monkeypatch, capsys, tmp_path):
+    """decision 0072 r7: an id that contains an address is named once at start."""
+    from tests.board._pages_env import APP, _doc, _host, make
+
+    env = make(tmp_path, _doc([_host("h-192.0.2.10", "192.0.2.10", [APP])]))
+    assert _serve_with(monkeypatch, env.cfg, tmp_path) == 0
+    lines = capsys.readouterr().err.splitlines()
+    warn = [x for x in lines if "contains an address" in x]
+    want = (
+        "board: host or hypervisor id h-192.0.2.10 contains an address; the /setup mask "
+        "cannot hide it on other pages; rename it in the config"
+    )
+    assert warn == [want]
+
+
+def test_serve_starts_when_config_unloadable(monkeypatch, capsys, tmp_path):
+    """An empty or invalid config dir gives no warning; the board still starts."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    (bad / "v1.json").write_text("{not json")
+    for d in (empty, bad):
+        assert _serve_with(monkeypatch, d, tmp_path) == 0
+        err = capsys.readouterr().err
+        assert "serving on" in err and "contains an address" not in err

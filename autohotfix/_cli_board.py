@@ -89,6 +89,23 @@ def _read(use_stdin: bool) -> str | None:
     return first if first == getpass.getpass("Repeat it: ") else ""
 
 
+def _warn_address_named(config_dir) -> None:
+    """One stderr line per host or hypervisor id that contains an address (decision 0072 r7).
+    An unloadable config is not this check's business: the pages say "cannot tell"."""
+    from autohotfix.config import ConfigError, load_live
+    from autohotfix.views.names import address_named
+
+    try:
+        names = address_named(load_live(config_dir)[1])
+    except (ConfigError, OSError, ValueError):
+        return
+    for n in names:
+        sys.stderr.write(
+            f"board: host or hypervisor id {n} contains an address; the /setup mask cannot "
+            "hide it on other pages; rename it in the config\n"
+        )
+
+
 def _serve(a) -> int:
     from datetime import UTC, datetime
 
@@ -100,6 +117,7 @@ def _serve(a) -> int:
         return _refuse(str(e))
     if not 0 <= a.port <= 65535:
         return _refuse("the port must be 0-65535")
+    _warn_address_named(a.config_dir)
     clock = lambda: datetime.now(UTC)
     ctx = app.BoardCtx(a.config_dir, a.state, a.secrets_dir, clock, auth.Sessions(clock))
     try:
