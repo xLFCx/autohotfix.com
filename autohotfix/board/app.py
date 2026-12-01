@@ -230,25 +230,36 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
 
 
 def _post_import(ctx: BoardCtx, environ: dict, session) -> _Resp:
-    """`POST /act/import`: 404 without the serve flags (body unread), else its own body reader
-    (secrets in bytearrays), the CSRF check, the handler. The form is wiped on every exit."""
+    """`POST /act/import`: 404 without the serve flags (body unread); the import lock taken
+    without blocking (busy: 303 "an import is already running", body unread, 0073 r6); its own
+    body reader (secrets in bytearrays), the CSRF check, the handler. The import runs inside
+    the handler; the form is wiped on every exit, then the lock is released."""
     if ctx.importer is None:
         return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
-    form = _import_body.read(environ)
-    if isinstance(form, int):
-        if form == 413:
-            body = "<p>The request body is too large.</p>"
-            return _Resp(413, html.page("Request too large", body, None))
-        return _Resp(form, html.page("Bad request", "<p>bad request</p>", None))
+    if not ctx.import_busy.acquire(blocking=False):
+        mod = importlib.import_module("autohotfix.board._act_import")
+        ctx.sessions.say(session.token, mod.BUSY)
+        sys.stderr.write("board: import busy\n")
+        return _redirect(mod.BACK)
     try:
-        csrf = form.fields.get("csrf", [])
-        if len(csrf) != 1 or not _same(csrf[0], session.csrf):
-            return _Resp(403, html.page("Forbidden", "<p>Bad or missing CSRF token.</p>", None))
-        return importlib.import_module("autohotfix.board._act_import").handle(
-            ctx, session, form, ctx.clock()
-        )
+        form = _import_body.read(environ)
+        if isinstance(form, int):
+            if form == 413:
+                body = "<p>The request body is too large.</p>"
+                return _Resp(413, html.page("Request too large", body, None))
+            return _Resp(form, html.page("Bad request", "<p>bad request</p>", None))
+        try:
+            csrf = form.fields.get("csrf", [])
+            if len(csrf) != 1 or not _same(csrf[0], session.csrf):
+                body = "<p>Bad or missing CSRF token.</p>"
+                return _Resp(403, html.page("Forbidden", body, None))
+            return importlib.import_module("autohotfix.board._act_import").handle(
+                ctx, session, form, ctx.clock()
+            )
+        finally:
+            form.wipe()
     finally:
-        form.wipe()
+        ctx.import_busy.release()
 
 
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:

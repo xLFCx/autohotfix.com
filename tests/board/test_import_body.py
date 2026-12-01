@@ -316,11 +316,45 @@ def test_import_good_csrf_reaches_handler_then_wiped(tmp_path, clock, monkeypatc
     assert forms[-1].password == bytearray(3)  # wiped once the handler returned
 
 
-def test_import_stub_handler_is_404(tmp_path, clock):
-    """Until Task 6 the handler module answers what the flags-off path answers."""
-    c = _authed(_ctx(tmp_path, clock, _icfg(tmp_path)))
-    r = c.call("POST", "/act/import", {"csrf": _csrf(c)})
-    assert r["status"] == 404 and "No such page" in r["body"]
+def test_import_busy_is_303_body_unread(tmp_path, clock, monkeypatch):
+    """decision 0073 r6: while an import runs, a second submit is 303 "an import is already
+    running" with nothing read (not even the CSRF field); the held lock is not released."""
+    from autohotfix.board import _act_import
+
+    monkeypatch.setattr(_act_import, "handle", lambda *a: pytest.fail("handler called"))
+    ctx = _ctx(tmp_path, clock, _icfg(tmp_path))
+    c = _authed(ctx)
+    monkeypatch.setattr(_import_body, "read", lambda e: pytest.fail("body read"))
+    assert ctx.import_busy.acquire(blocking=False)
+    try:
+        r = c.call("POST", "/act/import", {"csrf": "wrong", "password": "sentinel-pw"})
+        assert r["status"] == 303 and ("Location", "/setup") in r["headers"]
+        assert ctx.import_busy.locked()  # still the holder's
+    finally:
+        ctx.import_busy.release()
+    page_msg = ctx.sessions.take(c.cookies["ahf_session"])
+    assert page_msg == "an import is already running"
+
+
+@pytest.mark.parametrize("outcome", ["handled", "csrf", "413", "raises"])
+def test_import_lock_released_on_every_exit(tmp_path, clock, monkeypatch, outcome):
+    """decision 0073 r6: the lock is held while the handler runs and released after."""
+    ctx = _ctx(tmp_path, clock, _icfg(tmp_path))
+    held = []
+
+    def handler(ctx_, session, form, now):
+        held.append(ctx_.import_busy.locked())
+        if outcome == "raises":
+            raise RuntimeError("x")
+        return board_app._Resp(200, "<p>ok</p>")
+
+    monkeypatch.setattr("autohotfix.board._act_import.handle", handler)
+    c = _authed(ctx)
+    csrf = "wrong" if outcome == "csrf" else _csrf(c)
+    form = {"csrf": csrf, "a": "b" * (40000 if outcome == "413" else 1)}
+    c.call("POST", "/act/import", form)
+    assert held == ([True] if outcome in ("handled", "raises") else [])
+    assert not ctx.import_busy.locked()
 
 
 def test_other_actions_still_use_shared_parser(tmp_path, clock, monkeypatch):
