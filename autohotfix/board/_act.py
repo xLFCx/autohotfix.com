@@ -34,8 +34,15 @@ from autohotfix._ids import HOST_ID_RE
 from autohotfix.board import _act_proposals as _ap
 from autohotfix.board import _redact, html
 from autohotfix.board._reasons import _reason, _state_reason
-from autohotfix.board.app import BOARD_BUSY_TIMEOUT, READ_ERRORS, CannotTell, _redirect, _Resp
-from autohotfix.config.write import load_live
+from autohotfix.board.app import (
+    BOARD_BUSY_TIMEOUT,
+    NOT_SET_UP_ACTION,
+    READ_ERRORS,
+    CannotTell,
+    _redirect,
+    _Resp,
+)
+from autohotfix.config.write import has_version, load_live
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.state.check import check_state
 from autohotfix.state.controls import ControlUnreadable
@@ -237,6 +244,15 @@ def _log(name: str, outcome: str) -> None:
 
 def handle(ctx, session, name: str, form: dict[str, str], now: datetime) -> _Resp:
     """One `POST /act/<name>` after the app's Origin, session and CSRF checks."""
+    if name != "import":  # no config version: refused before any field check (0073 r11)
+        try:
+            missing = not has_version(ctx.config_dir)
+        except OSError:  # cannot tell: the normal path reports it
+            missing = False
+        if missing:
+            ctx.sessions.say(session.token, NOT_SET_UP_ACTION)
+            _log(name, "refused")
+            return _redirect(_back(form))
     try:
         f, chosen, who = _fields(name, form)
         outcome, msg, cfg, props = _act(ctx, name, f, chosen, who, now)

@@ -143,9 +143,13 @@ def _discovered(store: Store) -> list[discovered.Discovered]:
     return rows
 
 
-def setup(cfg: Config, store: Store, now: datetime) -> dict:
+def setup(cfg: Config | None, store: Store, now: datetime) -> dict:
+    """With no config version (cfg None, decision 0073 r11): no host is in the config, and
+    hypervisors, safety nets and next steps are empty."""
     ledger = store.ledger()
-    mine = {canonical(h.addr): h.id for h in cfg.hosts}
+    hosts_cfg = cfg.hosts if cfg is not None else []
+    hvs = cfg.hypervisors if cfg is not None else []
+    mine = {canonical(h.addr): h.id for h in hosts_cfg}
     hosts = [
         {
             "addr": d.addr,
@@ -165,7 +169,7 @@ def setup(cfg: Config, store: Store, now: datetime) -> dict:
         "imports": [
             _import(r) for r in _newest(ledger, ("host_imported", "host_import_failed"), IMPORTS)
         ],
-        "hypervisors": [{"id": c.id, "kind": c.kind, "addr": _hv_addr(c)} for c in cfg.hypervisors],
+        "hypervisors": [{"id": c.id, "kind": c.kind, "addr": _hv_addr(c)} for c in hvs],
         "safety_nets": [
             {
                 "host": h.id,
@@ -173,11 +177,11 @@ def setup(cfg: Config, store: Store, now: datetime) -> dict:
                 "pre_risky": h.hypervisor.pre_risky,
                 "backup_storage": h.hypervisor.backup_storage,
             }
-            for h in cfg.hosts
+            for h in hosts_cfg
             if h.hypervisor is not None
         ],
         "next": [
             {"host": h.id, "steps": _steps(h, store, now)}
-            for h in sorted(cfg.hosts, key=lambda h: h.id)
+            for h in sorted(hosts_cfg, key=lambda h: h.id)
         ],
     }

@@ -31,6 +31,12 @@ def config_dir_versions(d: Path) -> list[int]:
     return sorted(out)
 
 
+def has_version(cfg_dir: Path) -> bool:
+    """True when any `v<N>.json` exists (loadable or not). An OSError propagates: the caller
+    cannot tell (decision 0073 r11)."""
+    return bool(config_dir_versions(cfg_dir))
+
+
 def load_version(p: Path, n: int) -> Config:
     """load_config, plus: the document's version must equal the N in its file name."""
     cfg = load_config(p)

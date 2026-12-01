@@ -180,11 +180,14 @@ def _origin(url: str) -> str:
     )
 
 
-def about(cfg: Config) -> dict:
+def about(cfg: Config | None) -> dict:
     """Version, source link and the outbound destinations in use (decision 0068 rule 5): the
     two registries, OSV while CVE is enabled, and each notify channel's HOST NAME only (never
-    its path, topic, user or secret)."""
+    its path, topic, user or secret). With no config version (None, decision 0073 r11): the
+    two registries only."""
     dests = [PYPI_BASE, NPM_BASE]
+    if cfg is None:
+        return {"version": __version__, "source_url": SOURCE_URL, "destinations": dests}
     if cfg.global_.cve.enabled:
         dests.append(_origin(cfg.global_.cve.osv_url))
     for ch in cfg.global_.notify:

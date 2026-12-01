@@ -33,7 +33,7 @@ from autohotfix.board._reasons import _reason, _state_reason
 # read by board._login at call time (app.check_password), so tests can patch it here
 from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash  # noqa: F401
 from autohotfix.config.load import ConfigError
-from autohotfix.config.write import load_live
+from autohotfix.config.write import has_version, load_live
 from autohotfix.state.check import check_state
 from autohotfix.state.readonly import StateTooOld, open_read_only
 from autohotfix.state.store import Store
@@ -63,6 +63,8 @@ _REASONS = {
 }
 _REASONS |= {413: "Payload Too Large", 429: "Too Many Requests", 500: "Internal Server Error"}
 _REASONS |= {421: "Misdirected Request", 503: "Service Unavailable"}
+NOT_SET_UP_ACTION = "not set up yet: import a host first"  # 0073 r11
+_NO_CONFIG_PAGES = ("/setup", "/about")  # the pages that render with cfg=None (0073 r11)
 READ_ERRORS = (ConfigError, StateTooOld, sqlite3.Error, OSError, SecretProblem)
 
 
@@ -161,15 +163,36 @@ def _static() -> _Resp:
     return _Resp(200, css, "text/css; charset=utf-8")
 
 
+def _live_or_none(cfg_dir: Path):
+    """The live config, or None when no config version exists (0073 r11: not "cannot tell").
+    A corrupt or unreadable config still raises load_live's own error (cannot tell): has_version
+    is asked only after load_live failed, and a directory it cannot list is that error too."""
+    try:
+        return load_live(cfg_dir)[1]
+    except ConfigError:
+        try:
+            missing = not has_version(cfg_dir)
+        except OSError:
+            missing = False
+        if not missing:
+            raise
+        return None
+
+
 def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
     if bad := check_state(ctx.state, ctx.config_dir, read_only=True):
         raise CannotTell(_state_reason(bad))
     pattern = params.pop("_pattern")
-    _, cfg = load_live(ctx.config_dir)
+    cfg = _live_or_none(ctx.config_dir)
+    if cfg is None and pattern not in _NO_CONFIG_PAGES:  # a fresh appliance (0073 r11)
+        msg = ctx.sessions.take(session.token)
+        body = '<p>Not set up yet: start at <a href="/setup">Setup</a>.</p>'
+        return _Resp(200, html.page("Not set up yet", body, session.csrf, msg))
     store, msg = open_read_only(ctx.state), ctx.sessions.take(session.token)  # 0069 r4 one-shot
     try:
-        props = read(store.open_proposals)  # once per request (0070 r2)
-        with html.redacting(_redact.build(cfg, ctx, props)):
+        props = read(store.open_proposals) if cfg is not None else []  # once (0070 r2)
+        redact = _redact.build(cfg, ctx, props) if cfg is not None else _redact.paths_only(ctx)
+        with html.redacting(redact):
             status, body = ROUTES[pattern](
                 ctx,
                 store,
