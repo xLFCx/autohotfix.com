@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import threading
 
+import pytest
+
 from autohotfix import _cli_import, approve
 from autohotfix.config.load import load_config
 from autohotfix.config.write import config_dir_versions
@@ -166,8 +168,65 @@ def test_batch_v1_race_second_writer_gets_removal_steps(world):  # noqa: F811
     def ms(lr, addr, user, cred, kh):
         return OtherWriterOnExit(world.tmp / f"t-{addr}", addr)
 
-    out, _sink, _rows, _p = _run(world, A, make_session=ms)
+    out, _sink, rows, _p = _run(world, A, make_session=ms)
     (o,) = out
     assert o.kind == "failed" and "To remove it" in o.why and o.host_id != "h_0000beef"
+    (row,) = [r for r in rows if r.kind == "host_import_failed"]
+    assert row.payload["addr"] == A and row.payload["step"] == "write"
+    assert "already imported as h_0000beef" in row.payload["why"]
     assert _versions(world.cfg) == [1]
     assert [h.id for h in load_config(world.cfg / "v1.json").hosts] == ["h_0000beef"]
+
+
+class _StopsOnExit(Session):
+    stop: threading.Event
+
+    def __exit__(self, *exc):
+        self.stop.set()
+
+
+def _stopping(w, stop):
+    def ms(lr, addr, user, cred, kh):
+        sess = _StopsOnExit(w.tmp / f"t-{addr}", addr)
+        sess.stop = stop
+        return sess
+
+    return ms
+
+
+def test_batch_stop_during_only_host_writes_no_v1(world):  # noqa: F811
+    """decision 0073 r10: a stop during the last host still writes no v1; the host gets the
+    removal steps and its host_import_failed row."""
+    stop = threading.Event()
+    out, _sink, rows, _p = _run(world, A, make_session=_stopping(world, stop), stop=stop)
+    (o,) = out
+    assert o.kind == "failed" and "To remove it" in o.why and o.host_id
+    assert _versions(world.cfg) == []
+    (row,) = [r for r in rows if r.kind == "host_import_failed"]
+    assert row.payload["addr"] == A and "is still installed" in row.payload["why"]
+
+
+def test_batch_stop_in_config_mode_keeps_the_written_proposal(world):  # noqa: F811
+    """decision 0073 r10: with a config, host 1's proposal is written at once; a stop then
+    leaves host 2 not started and adds no failed row."""
+    _seed_config(world)
+    stop = threading.Event()
+    out, _sink, rows, props = _run(world, A, B, make_session=_stopping(world, stop), stop=stop)
+    (p,) = props
+    assert out == [HostOutcome(A, "imported", host_id=p.host_id), HostOutcome(B, "not_started")]
+    assert [r for r in rows if r.kind == "host_import_failed"] == []
+
+
+@pytest.mark.parametrize(
+    ("extra", "named"),
+    [({"addr": "x"}, "'addr'"), ({"keys_dir": "x"}, "'keys_dir'"), ({"by": 1}, "'by'")],
+)
+def test_batch_args_extra_only_by_reason_via(tmp_path, extra, named):
+    """decision 0073 r9: extra cannot override a base key; the error names the key, not the
+    value."""
+    with pytest.raises(ValueError, match=named) as e:
+        BatchArgs(tmp_path, tmp_path, tmp_path, "UTC", USER, "alice", extra)
+    assert "'x'" not in str(e.value)
+    BatchArgs(
+        tmp_path, tmp_path, tmp_path, "UTC", USER, "a", {"by": "a", "reason": "r", "via": "board"}
+    )

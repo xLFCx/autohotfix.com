@@ -11,7 +11,8 @@ were.
 ``stop`` and ``expired`` are checked before each host, ``stop`` first (decision 0073 r7, r10).
 A host not started gets no ledger row. On ``stop`` the hosts verified but not yet written (no
 config version) get ``host_import_failed`` with the removal steps, as on a Ctrl-C, and nothing
-is written. On ``expired`` the verified hosts are still written as v1. A ``KeyboardInterrupt``
+is written. ``stop`` is also checked once after the loop, before the v1 write, so a stop
+during the last host writes no v1 either. On ``expired`` the verified hosts are still written as v1. A ``KeyboardInterrupt``
 reports the installed-but-unwritten hosts and propagates.
 """
 
@@ -36,6 +37,7 @@ Kind = Literal["imported", "refused", "did_not_run", "failed", "not_started"]
 
 CTRL_C = "interrupted (Ctrl-C)"
 STOPPED = "stopped before the config was written"
+EXTRA_KEYS = frozenset({"by", "reason", "via"})
 
 
 @dataclass(frozen=True)
@@ -47,6 +49,17 @@ class BatchArgs:
     user: str
     by: str
     extra: dict[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        """``extra`` is merged last into rows and evidence: only these keys, so it can never
+        override a base key (``undo.from_proposal`` reads addr/user/keys_dir from evidence)."""
+        if self.extra is None:
+            return
+        for k, v in self.extra.items():
+            if k not in EXTRA_KEYS:
+                raise ValueError(f"extra key not allowed: {k!r}")
+            if not isinstance(v, str):
+                raise ValueError(f"extra value for {k!r} is not a string")  # noqa: TRY004 - one error type for callers
 
 
 @dataclass(frozen=True)
