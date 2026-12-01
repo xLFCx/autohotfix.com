@@ -32,6 +32,7 @@ follow the rules of 0044, and a man in the middle must not be able to receive it
 5. **TLS (proxmox, vmware).** The peer certificate's SHA-256 must equal the pin before any request
    byte is sent. No CA trust, no hostname check, no fallback. A mismatch is did_not_run "<kind>
    certificate does not match the pinned fingerprint". Hyper-V uses strict SSH host-key checking.
+   - (amended 2026-12-01, op: the board may read a certificate unpinned for display only, to show its fingerprint for the person to confirm (0074 r2). Nothing is sent on that connection.)
 6. **Least-privilege roles** are documented in the README. Proxmox: `VM.Audit`, `VM.Snapshot`,
    `VM.Snapshot.Rollback`, `VM.Backup`, `VM.PowerMgmt`, `Datastore.Audit`,
    `Datastore.AllocateSpace`, `Sys.Audit`. VMware: the create, remove and revert snapshot

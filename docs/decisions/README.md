@@ -78,3 +78,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0071](0071-board-observation-page.md) | Board observation page | I. Onboarding |
 | [0072](0072-board-setup-page.md) | Board setup page | I. Onboarding |
 | [0073](0073-board-import.md) | Board import | I. Onboarding |
+| [0074](0074-board-hypervisor-connection.md) | Board hypervisor connection | I. Onboarding |

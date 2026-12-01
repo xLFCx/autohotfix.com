@@ -20,6 +20,7 @@ first import (the one that writes config v1).
 1. **Enabling.** `board serve` takes `--keys-dir`, `--known-hosts` and `--import-without-tls`.
    The import form and `POST /act/import` exist only when all three are given. Otherwise `/setup`
    is byte-identical to slice 1 and `POST /act/import` is 404.
+   - (amended 2026-12-01, op: the same three flags also enable the hypervisor connection form and the actions `hv_cert` and `hv_add` of 0074.)
 2. **Transport.**
    - Only the SSH-tunnel path works today: the board binds loopback only (0067 r7), and Host and
      Origin checks accept only loopback names over http.
@@ -62,6 +63,7 @@ first import (the one that writes config v1).
 6. **One import at a time.** A board-wide import lock is taken without blocking. A second submit
    gets 303 and "an import is already running", and nothing is read. The import does not hold the
    action lock throughout, so pause and kill stay usable.
+   - (amended 2026-12-01, op: this lock is shared with `hv_add` (0074 r8). A busy lock gives "an import or connection check is already running" in both cases.)
 7. **Time bound.**
    - At most 4 hosts per submit, and a 10-minute deadline checked before each host.
    - Hosts not started are reported "not started: the 10-minute limit was reached; submit them
