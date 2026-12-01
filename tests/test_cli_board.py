@@ -7,6 +7,8 @@ from __future__ import annotations
 import getpass
 import io
 import sys
+import threading
+import time
 
 import pytest
 
@@ -271,3 +273,110 @@ def test_serve_removes_leftover_key_dirs(tmp_path, monkeypatch, capsys):
     code, err, _ctx, _made = _serve(tmp_path, monkeypatch, capsys, [])
     assert code == 0 and not left.exists() and other.is_dir()
     assert "sentinel" not in err
+
+
+# --- `board serve` shutdown: SIGTERM like Ctrl-C, a running import stops (decision 0073 r10) ---
+
+
+def _serve_during(tmp_path, monkeypatch, capsys, during):
+    """`board serve` whose server runs `during(ctx)` and then raises KeyboardInterrupt."""
+    from autohotfix.board import app as board_app
+    from autohotfix.board import serve
+
+    seen = []
+    real = board_app.BoardCtx
+    monkeypatch.setattr(
+        board_app, "BoardCtx", lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]
+    )
+
+    class Server(_FakeServer):
+        def serve_forever(self):
+            during(seen[-1])
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(serve, "make_server", lambda host, port, wsgi: Server())
+    d = str(tmp_path)
+    argv = ["board", "serve", "--config-dir", d, "--state", d, "--secrets-dir", d]
+    code, _out, err = run(argv, capsys)
+    return code, err, seen[-1]
+
+
+@pytest.fixture
+def keep_sigterm():
+    import signal
+
+    before = signal.getsignal(signal.SIGTERM)
+    yield before
+    signal.signal(signal.SIGTERM, before)
+
+
+def _hold_import(ctx, release_after):
+    """A helper thread holds the import lock, as a running import does; returns when held."""
+    held, done = threading.Event(), {}
+
+    def hold():
+        with ctx.import_busy:
+            held.set()
+            if release_after is None:
+                ctx.never.wait(10)
+            else:
+                time.sleep(release_after)
+            done["at"] = time.monotonic()
+
+    ctx.never = threading.Event()
+    t = threading.Thread(target=hold, daemon=True)
+    t.start()
+    assert held.wait(10)
+    return t, done
+
+
+def test_sigterm_sets_stop_and_waits_for_import(tmp_path, monkeypatch, capsys, keep_sigterm):
+    """decision 0073 r10: on shutdown the import is told to stop and `board serve` waits for it
+    (up to STOP_WAIT_S); past that it exits 0 with one stderr line."""
+    from autohotfix import _cli_board
+
+    assert _cli_board.STOP_WAIT_S == 120
+    box = {}
+
+    def during(ctx):
+        box["t"], box["done"] = _hold_import(ctx, 0.2)
+
+    code, err, ctx = _serve_during(tmp_path, monkeypatch, capsys, during)
+    returned = time.monotonic()
+    assert code == 0 and ctx.import_stop.is_set()
+    assert "at" in box["done"] and returned >= box["done"]["at"]
+    assert "stopped while an import was running" not in err
+    box["t"].join(5)
+
+    monkeypatch.setattr(_cli_board, "STOP_WAIT_S", 0.1)
+
+    def stuck(ctx):
+        box["ctx"] = ctx
+        box["t"], box["done"] = _hold_import(ctx, None)
+
+    try:
+        code, err, ctx = _serve_during(tmp_path, monkeypatch, capsys, stuck)
+        assert code == 0 and ctx.import_stop.is_set() and box["done"] == {}
+        assert err.endswith("board: stopped while an import was running\n")
+    finally:
+        box["ctx"].never.set()
+        box["t"].join(5)
+
+
+def test_sigterm_handler_installed(tmp_path, monkeypatch, capsys, keep_sigterm):
+    """decision 0073 r10: while serving, SIGTERM raises KeyboardInterrupt (the Ctrl-C path);
+    the previous handler is back once `board serve` returns."""
+    import signal
+
+    box = {}
+
+    def during(ctx):
+        h = signal.getsignal(signal.SIGTERM)
+        box["callable"] = callable(h)
+        with pytest.raises(KeyboardInterrupt):
+            h(signal.SIGTERM, None)
+        box["raised"] = True
+
+    code, _err, _ctx = _serve_during(tmp_path, monkeypatch, capsys, during)
+    assert code == 0 and box == {"callable": True, "raised": True}
+    assert signal.getsignal(signal.SIGTERM) is keep_sigterm

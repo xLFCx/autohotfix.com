@@ -33,6 +33,8 @@ from autohotfix.state.needs_human import RESUME, open_needs_human
 from autohotfix.target.runner import TargetUnreachable
 from autohotfix.views.explain import SUMMARY
 from tests.engine.test_run import APP, NOW, OLD, Env, _body, _doc, _host
+from tests.importer.test_install import USER
+from tests.test_cli_import import HOSTS, SECRET, world  # noqa: F401
 
 PW = "correct-horse-battery-example"
 WHO, WHY = "alex-example", "sentinel-reason-q7 board check"
@@ -688,3 +690,78 @@ def test_board_end_to_end_sign_off_and_approve(signoff_board):
         assert b.go("GET", path)[0] == 200
     for _, _, body in b.seen:
         assert ADDR1 not in body and ADDR2 not in body
+
+
+# --- the import on a fresh appliance, through `board serve` and its three flags ---
+
+
+def test_board_import_e2e_fresh_appliance(world, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """decision 0073 r1 r3 r8 r11: after `autohotfix init` and a discovery (the CLI import's
+    world fixture), `board serve` with --keys-dir, --known-hosts and --import-without-tls
+    answers on a real socket; Home says "not set up yet"; /setup shows the import form with
+    the approve_v1 tick; posting the form the page rendered writes v1 with both hosts,
+    approved by the person; Home then renders as normal, /hosts lists both hosts without an
+    address, and the password shows on no page."""
+    import re
+    import tempfile
+
+    from autohotfix.config.load import load_config
+
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    for a in HOSTS:
+        (tmp_path / f"t-{a}").mkdir(exist_ok=True)
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    auth.write_password(sdir, PW)
+    made, real = [], serve.make_server
+    monkeypatch.setattr(serve, "make_server", lambda *a: made.append(real(*a)) or made[-1])
+    argv = [
+        "board", "serve", "--config-dir", str(world.cfg), "--state", str(world.state),
+        "--secrets-dir", str(sdir), "--port", "0", "--keys-dir", str(world.keys),
+        "--known-hosts", str(world.kh), "--import-without-tls",
+    ]  # fmt: skip
+    codes: list[int] = []
+    t = threading.Thread(target=lambda: codes.append(cli.main(argv)))
+    t.start()
+    try:
+        for _ in range(500):
+            if made:
+                break
+            threading.Event().wait(0.01)
+        b = Browser(made[0].server_port)
+        assert b.login()[0] == 303
+        status, _, home = b.go("GET", "/")
+        assert status == 200 and "Not set up yet" in home
+        page = b.go("GET", "/setup")[2]
+        ((fields, zones),) = _forms(page, "import")
+        assert fields["approve_v1"] == "yes" and "UTC" in zones
+        hosts = re.findall(r'name="host" value="([^"]+)"', page)
+        assert sorted(hosts) == sorted(HOSTS)
+        form = [("csrf", fields["csrf"]), ("back", fields["back"])]
+        for a in hosts:
+            form += [("host", a), (f"fp-{a}", fields[f"fp-{a}"])]
+        form += [("user", USER), ("password", SECRET), ("key", ""), ("tz", "UTC")]
+        form += [("approve_v1", "yes"), ("by", WHO), ("reason", WHY)]
+        status, h, _ = b.go("POST", "/act/import", form)
+        assert status == 303 and h["Location"] == "/setup"
+        done = b.go("GET", "/setup")[2]
+        assert "import: 2 imported" in done and f"configuration v1 approved by {WHO}" in done
+        cfg = load_config(world.cfg / "v1.json")
+        assert sorted(x.addr for x in cfg.hosts) == sorted(HOSTS)
+        assert cfg.version == 1 and cfg.approved_by == WHO
+        status, _, home = b.go("GET", "/")
+        assert status == 200 and "Not set up yet" not in home
+        assert "<h1>Home</h1>" in home and "<h2>Needs you</h2>" in home
+        status, _, hosts_page = b.go("GET", "/hosts")
+        assert status == 200 and all(x.id in hosts_page for x in cfg.hosts)
+    finally:
+        if made:
+            made[0].shutdown()
+        t.join(10)
+    assert not t.is_alive() and codes == [0]
+    for _, _, body in b.seen:
+        assert SECRET not in body
+    for body in (home, hosts_page):  # only the unmasked /setup shows addresses
+        assert not any(a in body for a in HOSTS)
+    assert SECRET not in capsys.readouterr().err

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import signal
 import sys
+import threading
 from pathlib import Path
 
 from autohotfix._secret import SecretProblem
@@ -140,6 +142,36 @@ def _remove_key_leftovers() -> None:
         sys.stderr.write(f"board: removed {n} leftover import key dir(s)\n")
 
 
+STOP_WAIT_S = 120  # seconds `board serve` waits for a running import to stop (0073 r10)
+
+
+def _interrupt(signum, frame):
+    raise KeyboardInterrupt
+
+
+def _sigterm_as_interrupt():
+    """SIGTERM takes the Ctrl-C path (decision 0073 r10). Returns the previous handler to
+    restore, or None off the main thread, where a handler cannot be installed."""
+    if threading.current_thread() is not threading.main_thread():
+        return None
+    return signal.signal(signal.SIGTERM, _interrupt)
+
+
+def _restore(previous) -> None:
+    if previous is not None:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _stop_import(ctx) -> None:
+    """Tell a running import to stop before its next host, and wait for it (0073 r10): the
+    request threads are daemons, so returning early would cut it mid-host."""
+    ctx.import_stop.set()
+    if ctx.import_busy.acquire(timeout=STOP_WAIT_S):
+        ctx.import_busy.release()
+    else:
+        sys.stderr.write("board: stopped while an import was running\n")
+
+
 def _serve(a) -> int:
     from datetime import UTC, datetime
 
@@ -163,12 +195,15 @@ def _serve(a) -> int:
     except OSError as e:
         return _refuse(f"cannot listen: {e.strerror or type(e).__name__}")
     sys.stderr.write(f"board: serving on {a.listen}:{server.server_port}\n")
+    previous = _sigterm_as_interrupt()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        _restore(previous)  # a second SIGTERM during the wait ends the process at once
+        _stop_import(ctx)
     finally:
         server.server_close()
+        _restore(previous)
     return 0
 
 

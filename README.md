@@ -775,6 +775,68 @@ proposal), and nothing else is written to disk except the next config version an
 Every other request is a read: the board opens the state database read-only for pages, and
 opens it for writing only inside an action.
 
+### Importing hosts from the board
+
+The board can import discovered hosts from Setup, including the first import on a fresh appliance
+(decision 0073). It does what `autohotfix import` does, with the same rules and the same writes.
+
+**Only over an SSH tunnel.** The person types a password or pastes a private key into the form,
+and the board itself serves plain HTTP. So the import is off unless `board serve` gets all three
+of these flags; one or two of them is refused (exit 2):
+
+```
+autohotfix board serve --config-dir /etc/autohotfix --state /var/lib/autohotfix/state.db \
+    --secrets-dir /etc/autohotfix/secrets --listen 127.0.0.1 --port 8080 \
+    --keys-dir /var/lib/autohotfix/keys --known-hosts /var/lib/autohotfix/known_hosts \
+    --import-without-tls
+```
+
+`--keys-dir` and `--known-hosts` are the same ones `autohotfix import` uses.
+`--import-without-tls` means: the path to the board is already encrypted. Reach the board through
+an SSH tunnel to the loopback port, and browse to `http://127.0.0.1:8080`:
+
+```
+ssh -L 8080:127.0.0.1:8080 <appliance>
+```
+
+Do not use the import through a TLS proxy on another name; that path is not supported yet.
+Without the flags, Setup has no import form and `POST /act/import` answers 404.
+
+**The form.** It is on Setup, in the unmasked view only (`/setup?mask=1` shows none). Tick 1 to 4
+discovered hosts that are not in the config yet. For each, pick the host-key fingerprint that
+discovery recorded; none is picked for you. Then give one login for all of them: a user, and a
+password or a pasted private key (not both). A key with a passphrase is refused: use the CLI for
+it. Pick the time zone, and fill in who and why.
+
+- The board checks every field before it connects to anything. A bad field is a bad request
+  (HTTP 400, naming the field, never its value) and nothing runs.
+- The password and the key are never written to a log, a page, the ledger or a message. A
+  pasted key lives in a private temp file for that one request, and is removed after it.
+- One import runs at a time. A second submit while one runs gets "an import is already running".
+  Pause and the kill switch still work during an import.
+- The import runs inside the request, and the page waits for it. A submit has a 10-minute limit:
+  a host not started by then is reported "not started"; submit it again.
+
+**A fresh appliance.** After `autohotfix init` and a `discover`, there is no config version yet.
+Setup and About work; every other page says "Not set up yet" and points to Setup, and every other
+action is refused. The import form then has one more box to tick: "I approve the first
+configuration (v1) with the hosts that import successfully". The hosts that import become config
+v1, approved by the form's `by`. Once a config exists, each imported host is a `hosts[<id>]`
+proposal instead: approve it on the Proposals page.
+
+**Where the outcome shows.** After the import the board goes back to Setup with one message, for
+example `import: 2 imported (h_1a2b3c4d, h_5e6f7a8b), 0 refused, 0 did not run, 0 failed, 0 not
+started; details in the Import table on Setup`. The message holds host ids, never an address.
+The Import table on Setup shows each host's row. A board row carries `by`, `reason` and
+`"via": "board"`. stderr gets one line of counts, with no address, name or secret.
+
+**Stopping the board.** `board serve` treats SIGTERM like Ctrl-C. A running import finishes the
+host in progress and starts no new one; the board waits up to 120 seconds for it. On a fresh
+appliance, hosts that were verified but not yet written get a `host_import_failed` row with the
+steps to remove their key, and no v1 is written, as with Ctrl-C on the CLI. If the import is still
+running after 120 seconds, the board exits and prints
+`board: stopped while an import was running`.
+
 ## License
 
 Copyright (C) 2026 GIGDATA LLC (d/b/a Lake Forest Computer)
