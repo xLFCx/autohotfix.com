@@ -333,7 +333,7 @@ def test_import_busy_is_303_body_unread(tmp_path, clock, monkeypatch):
     finally:
         ctx.import_busy.release()
     page_msg = ctx.sessions.take(c.cookies["ahf_session"])
-    assert page_msg == "an import is already running"
+    assert page_msg == _act_import.BUSY
 
 
 @pytest.mark.parametrize("outcome", ["handled", "csrf", "413", "raises"])

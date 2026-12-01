@@ -138,6 +138,7 @@ class Session:
     created: datetime
     last: datetime
     message: str | None = field(default=None, repr=False)
+    pending_cert: tuple[str, bytes] | None = field(default=None, repr=False)  # 0074 r2
 
 
 class Sessions:
@@ -238,6 +239,31 @@ class Sessions:
                 return None
             text, s.message = s.message, None
             return text
+
+    def set_pending_cert(self, token: str | None, url: str, fp: bytes) -> None:
+        """Remember the certificate this session read (0074 r2); never creates a session."""
+        if not isinstance(token, str):
+            return
+        with self._lock:
+            s = self._live(token)
+            if s is not None:
+                s.pending_cert = (url, fp)
+
+    def clear_pending_cert(self, token: str | None) -> None:
+        if not isinstance(token, str):
+            return
+        with self._lock:
+            s = self._live(token)
+            if s is not None:
+                s.pending_cert = None
+
+    def pending_cert(self, token: str | None) -> tuple[str, bytes] | None:
+        """The session's pending certificate; read only, not consumed."""
+        if not isinstance(token, str):
+            return None
+        with self._lock:
+            s = self._live(token)
+            return None if s is None else s.pending_cert
 
     def logout(self, token: str | None) -> None:
         with self._lock:

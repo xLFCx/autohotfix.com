@@ -345,7 +345,7 @@ def test_second_submit_while_running_is_refused(bw, monkeypatch):
         release.set()
         t.join(10)
     assert r["status"] == 303 and _loc(r) == "/setup"
-    assert bw.said == ["an import is already running"]
+    assert bw.said == [_act_import.BUSY]
     assert bw.lr.calls == [] and bw.ledger("host_imported") == []
     assert bw.ctx.import_busy.acquire(blocking=False)  # the busy path released nothing it lacked
     bw.ctx.import_busy.release()

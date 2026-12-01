@@ -125,6 +125,8 @@ class BoardCtx:
     importer: ImportCfg | None = None  # None: no import form, POST /act/import is 404 (0073 r1)
     import_stop: threading.Event = field(default_factory=threading.Event)  # set on shutdown
     import_busy: threading.Lock = field(default_factory=threading.Lock)  # one import (0073 r6)
+    cert_busy: threading.Lock = field(default_factory=threading.Lock)  # one cert read (0074 r8)
+    hv_connect: Callable | None = None  # tests inject a fake; None means the real TLS (0074 r2)
     make_localrunner: Callable = _make_localrunner
     make_session: Callable = _make_session
 
@@ -262,6 +264,40 @@ def _post_import(ctx: BoardCtx, environ: dict, session) -> _Resp:
         ctx.import_busy.release()
 
 
+def _post_hv(ctx: BoardCtx, environ: dict, session, path: str) -> _Resp:
+    """`POST /act/hv_cert` and `/act/hv_add` (decision 0074 r2, r8). In this order: 404 without
+    the serve flags; no config version (or one that cannot be read): 303 /setup with a message;
+    both before the body is read. Then `hv_cert`: the shared parser, CSRF, the non-blocking
+    cert lock, the handler. `hv_add` is wired by the next task and is 404 until then."""
+    nf = _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    if ctx.importer is None:
+        return nf
+    mod = importlib.import_module("autohotfix.board._act_hv")
+    try:
+        cfg = _live_or_none(ctx.config_dir)
+    except Exception as e:  # noqa: BLE001  # value-free reason only (0068 r7)
+        why = importlib.import_module("autohotfix.board._act")._why(e)
+        ctx.sessions.say(session.token, mod.free(ctx, f"cannot tell: {why}"))
+        return _redirect(mod.BACK)
+    if cfg is None:
+        ctx.sessions.say(session.token, NOT_SET_UP_ACTION)
+        return _redirect(mod.BACK)
+    if path != "/act/hv_cert":
+        return nf
+    form = _form(environ)
+    if form is None:
+        return _Resp(*_bad_form(environ))
+    if not _same(form.get("csrf"), session.csrf):
+        return _Resp(403, html.page("Forbidden", "<p>Bad or missing CSRF token.</p>", None))
+    if not ctx.cert_busy.acquire(blocking=False):
+        ctx.sessions.say(session.token, mod.CERT_BUSY)
+        return _redirect(mod.BACK)
+    try:
+        return mod.handle_cert(ctx, session, form)
+    finally:
+        ctx.cert_busy.release()
+
+
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     if not _host_ok(environ):
         return _Resp(421, html.page("Misdirected request", "<p>Unknown host name.</p>", None))
@@ -285,6 +321,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     session = ctx.sessions.get(_cookies(environ).get(SESSION_COOKIE))
     if session is None:
         return _redirect("/login")
+    if method == "POST" and path in ("/act/hv_cert", "/act/hv_add"):  # before the shared parser
+        return _post_hv(ctx, environ, session, path)
     if method == "POST" and path == "/act/import":  # before the shared parser (0073 r5)
         return _post_import(ctx, environ, session)
     if method == "POST":
