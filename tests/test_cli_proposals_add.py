@@ -354,3 +354,49 @@ def test_person_propose_adds_via(env):
     (p,) = rows(env)
     assert p.evidence == {"base_version": 1, "reason": "ok", "by": "alex-example", "via": "board"}
     assert load_live(cfg)[0] == 1
+
+
+@pytest.mark.parametrize("via", [None, "board"])
+def test_person_propose_without_extra_evidence_unchanged(env, via):
+    from autohotfix import actions
+
+    state, cfg = env
+    s = Store(state)
+    actions.person_propose(s, cfg, "hosts[web1].approved", True, "alex-example", "ok", via)
+    s.close()
+    (p,) = rows(env)
+    want = {"base_version": 1, "reason": "ok", "by": "alex-example"}
+    assert p.evidence == (want if via is None else {**want, "via": via})
+
+
+def test_person_propose_extra_evidence_merged(env):
+    from autohotfix import actions
+
+    state, cfg = env
+    s = Store(state)
+    r = actions.person_propose(
+        s, cfg, "hosts[web1].approved", True, "alex-example", "ok", "board",
+        extra_evidence={"fingerprint": "AB:CD"},
+    )  # fmt: skip
+    s.close()
+    assert r == actions.Result(0, (1, 1))
+    (p,) = rows(env)
+    assert p.evidence == {
+        "base_version": 1, "reason": "ok", "by": "alex-example", "via": "board",
+        "fingerprint": "AB:CD",
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("key", ["base_version", "reason", "by", "via"])
+def test_person_propose_extra_evidence_key_collision_raises(env, key):
+    from autohotfix import actions
+
+    state, cfg = env
+    s = Store(state)
+    with pytest.raises(ValueError):
+        actions.person_propose(
+            s, cfg, "hosts[web1].approved", True, "alex-example", "ok", "board",
+            extra_evidence={key: "x"},
+        )  # fmt: skip
+    s.close()
+    assert rows(env) == []

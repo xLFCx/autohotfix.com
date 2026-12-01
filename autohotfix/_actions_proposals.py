@@ -99,10 +99,17 @@ def person_propose(
     by: str,
     reason: str | None,
     via: str | None,
+    extra_evidence: dict | None = None,
 ) -> Result:
     """Record a `person` proposal through the rules of `proposals add` (0060): code 0 with
-    out `(id, N)`, else 2 with the refusal. Evidence `{base_version, reason, by}` (+ `via`)."""
+    out `(id, N)`, else 2 with the refusal. Evidence `{base_version, reason, by}` (+ `via`),
+    then `extra_evidence` merged after them; a key that collides with a fixed one is a
+    programming error (ValueError)."""
     _via(via)
+    if extra_evidence and (
+        clash := {"base_version", "reason", "by", "via"} & extra_evidence.keys()
+    ):
+        raise ValueError(f"extra_evidence reuses fixed key(s): {sorted(clash)}")
     try:
         n, doc = _current(cfg_dir)
     except (ConfigError, OSError, ValueError) as e:
@@ -112,6 +119,8 @@ def person_propose(
     evidence: dict = {"base_version": n, "reason": reason, "by": by}
     if via is not None:
         evidence["via"] = via
+    if extra_evidence:
+        evidence.update(extra_evidence)
     try:
         pid = store.add_proposal("person", _person.host_id(path), path, value, evidence)
     except ValueError as e:
