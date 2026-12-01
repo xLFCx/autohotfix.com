@@ -202,6 +202,16 @@ class Sessions:
             return None
         return s
 
+    def touch(self, token: str | None) -> None:
+        """Refresh a live session's idle time (0067 r4, 0073 r7); no-op for an unknown or
+        expired token (an expired one is deleted, as get() does)."""
+        if not isinstance(token, str):
+            return
+        with self._lock:
+            s = self._live(token)
+            if s is not None:
+                s.last = self._clock()
+
     def say(self, token: str | None, text: str) -> None:
         """Leave one message for the next page of a live session; never creates a session."""
         self._put(token, text, replace=True)

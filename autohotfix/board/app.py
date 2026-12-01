@@ -15,8 +15,9 @@ import importlib
 import re
 import sqlite3
 import sys
+import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import resources
 from pathlib import Path
@@ -24,7 +25,7 @@ from urllib.parse import parse_qs
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix._secret import SecretProblem
-from autohotfix.board import _redact, html
+from autohotfix.board import _import_body, _redact, html
 from autohotfix.board._guard import _cookies, read
 from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login  # noqa: F401
 from autohotfix.board._origin import _host_ok, _origin_ok
@@ -96,6 +97,23 @@ class CannotTell(Exception):
     """A source a page needs cannot be read: HTTP 503 'cannot tell', never an empty page."""
 
 
+@dataclass(frozen=True)
+class ImportCfg:
+    """Where the import writes (decision 0073 r1): set only when all three serve flags are given."""
+
+    keys_dir: Path
+    known_hosts: Path
+
+
+def _make_localrunner():
+    """The CLI import's factory, looked up at call time (tests patch it on _cli_import)."""
+    return importlib.import_module("autohotfix._cli_import")._make_localrunner()
+
+
+def _make_session(lr, addr, user, cred, kh):
+    return importlib.import_module("autohotfix._cli_import")._make_session(lr, addr, user, cred, kh)
+
+
 @dataclass
 class BoardCtx:
     config_dir: Path
@@ -104,6 +122,11 @@ class BoardCtx:
     clock: Callable[[], datetime]
     sessions: Sessions
     open_store: Callable[[Path], Store] = lambda p: Store(p, busy_timeout=BOARD_BUSY_TIMEOUT)
+    importer: ImportCfg | None = None  # None: no import form, POST /act/import is 404 (0073 r1)
+    import_stop: threading.Event = field(default_factory=threading.Event)  # set on shutdown
+    import_busy: threading.Lock = field(default_factory=threading.Lock)  # one import (0073 r6)
+    make_localrunner: Callable = _make_localrunner
+    make_session: Callable = _make_session
 
 
 def _match(path: str) -> dict[str, str] | None:
@@ -209,6 +232,28 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
     return _Resp(status, body)
 
 
+def _post_import(ctx: BoardCtx, environ: dict, session) -> _Resp:
+    """`POST /act/import`: 404 without the serve flags (body unread), else its own body reader
+    (secrets in bytearrays), the CSRF check, the handler. The form is wiped on every exit."""
+    if ctx.importer is None:
+        return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    form = _import_body.read(environ)
+    if isinstance(form, int):
+        if form == 413:
+            body = "<p>The request body is too large.</p>"
+            return _Resp(413, html.page("Request too large", body, None))
+        return _Resp(form, html.page("Bad request", "<p>bad request</p>", None))
+    try:
+        csrf = form.fields.get("csrf", [])
+        if len(csrf) != 1 or not _same(csrf[0], session.csrf):
+            return _Resp(403, html.page("Forbidden", "<p>Bad or missing CSRF token.</p>", None))
+        return importlib.import_module("autohotfix.board._act_import").handle(
+            ctx, session, form, ctx.clock()
+        )
+    finally:
+        form.wipe()
+
+
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     if not _host_ok(environ):
         return _Resp(421, html.page("Misdirected request", "<p>Unknown host name.</p>", None))
@@ -232,6 +277,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     session = ctx.sessions.get(_cookies(environ).get(SESSION_COOKIE))
     if session is None:
         return _redirect("/login")
+    if method == "POST" and path == "/act/import":  # before the shared parser (0073 r5)
+        return _post_import(ctx, environ, session)
     if method == "POST":
         form = _form(environ)
         if form is None:

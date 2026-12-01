@@ -55,6 +55,14 @@ def add_parsers(sub, parser_class) -> None:
     sv.add_argument("--secrets-dir", required=True, type=Path)
     sv.add_argument("--listen", default="127.0.0.1")
     sv.add_argument("--port", type=int, default=8080)
+    sv.add_argument("--keys-dir", type=Path, help="enables the import, with the next two")
+    sv.add_argument("--known-hosts", type=Path, help="enables the import, with the other two")
+    sv.add_argument(
+        "--import-without-tls",
+        action="store_true",
+        help="enable the import; only when the path to the board is already encrypted "
+        "(an SSH tunnel to the loopback port) (decision 0073)",
+    )
 
 
 def _board_parse(self, args=None, namespace=None):
@@ -106,6 +114,32 @@ def _warn_address_named(config_dir) -> None:
         )
 
 
+_IMPORT_FLAGS = "the import needs --keys-dir, --known-hosts and --import-without-tls together"
+
+
+def _importer(a):
+    """The import config when all three flags are given, None when none is, else ValueError."""
+    from autohotfix.board import app
+
+    given = (a.keys_dir is not None, a.known_hosts is not None, a.import_without_tls)
+    if not any(given):
+        return None
+    if not all(given):
+        raise ValueError(_IMPORT_FLAGS)
+    return app.ImportCfg(a.keys_dir, a.known_hosts)
+
+
+def _remove_key_leftovers() -> None:
+    """A pasted key's temp dir left by a killed board goes at start (decision 0073 r5)."""
+    import tempfile
+
+    from autohotfix.board import _import_body
+
+    n = _import_body.remove_leftovers(Path(tempfile.gettempdir()))
+    if n:
+        sys.stderr.write(f"board: removed {n} leftover import key dir(s)\n")
+
+
 def _serve(a) -> int:
     from datetime import UTC, datetime
 
@@ -113,13 +147,17 @@ def _serve(a) -> int:
 
     try:
         serve.check_listen(a.listen)
+        importer = _importer(a)
     except ValueError as e:
         return _refuse(str(e))
     if not 0 <= a.port <= 65535:
         return _refuse("the port must be 0-65535")
+    _remove_key_leftovers()
     _warn_address_named(a.config_dir)
     clock = lambda: datetime.now(UTC)
-    ctx = app.BoardCtx(a.config_dir, a.state, a.secrets_dir, clock, auth.Sessions(clock))
+    ctx = app.BoardCtx(
+        a.config_dir, a.state, a.secrets_dir, clock, auth.Sessions(clock), importer=importer
+    )
     try:
         server = serve.make_server(a.listen, a.port, app.make_app(ctx))
     except OSError as e:

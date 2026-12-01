@@ -186,3 +186,88 @@ def test_passwd_dir_fsync_failure_still_exit_0(sdir, capsys, monkeypatch):
     )
     assert f.stat().st_mode & 0o777 == 0o600
     assert auth.check_password(PW, f.read_text().strip())
+
+
+# --- `board serve` import flags (decision 0073 r1, r5) ---
+
+
+class _FakeServer:
+    server_port = 1
+
+    def serve_forever(self):
+        raise KeyboardInterrupt
+
+    def server_close(self):
+        pass
+
+
+def _serve(tmp_path, monkeypatch, capsys, extra):
+    from autohotfix.board import app as board_app
+    from autohotfix.board import serve
+
+    made = []
+
+    def fake(host, port, wsgi):
+        made.append(wsgi)
+        return _FakeServer()
+
+    seen = []
+    real = board_app.BoardCtx
+    monkeypatch.setattr(
+        board_app, "BoardCtx", lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]
+    )
+    monkeypatch.setattr(serve, "make_server", fake)
+    d = str(tmp_path)
+    argv = ["board", "serve", "--config-dir", d, "--state", d, "--secrets-dir", d, *extra]
+    code, _out, err = run(argv, capsys)
+    return code, err, (seen[-1] if seen else None), made
+
+
+_FLAGS = ("--keys-dir", "--known-hosts", "--import-without-tls")
+
+
+@pytest.mark.parametrize(
+    "given", [(0,), (1,), (2,), (0, 1), (0, 2), (1, 2)], ids=lambda g: "+".join(map(str, g))
+)
+def test_serve_import_flags_all_or_none(tmp_path, monkeypatch, capsys, given):
+    """decision 0073 r1: one or two of the three import flags is refused before listening."""
+    extra = []
+    for i in given:
+        extra += [_FLAGS[i]] if i == 2 else [_FLAGS[i], str(tmp_path / f"f{i}")]
+    code, err, _ctx, made = _serve(tmp_path, monkeypatch, capsys, extra)
+    assert code == 2 and not made
+    assert err == (
+        "autohotfix: the import needs --keys-dir, --known-hosts and --import-without-tls together\n"
+    )
+
+
+def test_serve_import_flags_none_leaves_import_off(tmp_path, monkeypatch, capsys):
+    code, _err, ctx, made = _serve(tmp_path, monkeypatch, capsys, [])
+    assert code == 0 and made and ctx.importer is None
+
+
+def test_serve_import_flags_all_sets_importer(tmp_path, monkeypatch, capsys):
+    k, kh = tmp_path / "keys", tmp_path / "kh"
+    extra = ["--keys-dir", str(k), "--known-hosts", str(kh), "--import-without-tls"]
+    code, _err, ctx, made = _serve(tmp_path, monkeypatch, capsys, extra)
+    assert code == 0 and made
+    assert ctx.importer.keys_dir == k and ctx.importer.known_hosts == kh
+
+
+def test_serve_removes_leftover_key_dirs(tmp_path, monkeypatch, capsys):
+    """decision 0073 r5: leftover autohotfix-board-key-* dirs in the temp dir go at start."""
+    import tempfile
+
+    from autohotfix.board import _import_body
+
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    left = tmp / f"{_import_body.KEY_DIR_PREFIX}abc123"
+    left.mkdir(mode=0o700)
+    (left / "key").write_bytes(b"sentinel-key-body")
+    other = tmp / "unrelated"
+    other.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp))
+    code, err, _ctx, _made = _serve(tmp_path, monkeypatch, capsys, [])
+    assert code == 0 and not left.exists() and other.is_dir()
+    assert "sentinel" not in err
