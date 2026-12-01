@@ -397,3 +397,35 @@ def test_touch_unknown_or_expired_is_noop():
     clock.t += timedelta(minutes=31)
     s.touch(token)
     assert token not in s._sessions and s.get(token) is None
+
+
+def test_import_body_named_secret_fields():
+    """decision 0074 r4: the reader takes the set of secret fields; `secret` becomes a
+    bytearray and `password` is then a plain field."""
+    form = _import_body.read(env(b"csrf=t&secret=S%21x&password=plain"), ("secret",))
+    assert isinstance(form.secrets["secret"], bytearray)
+    assert form.secrets["secret"] == bytearray(b"S!x")
+    assert form.fields["password"] == ["plain"] and "secret" not in form.fields
+    assert form.password is None and form.key is None
+    sec = form.secrets["secret"]
+    form.wipe()
+    assert sec == bytearray(3) and form.secrets["secret"] is sec
+    assert "S!x" not in repr(form)
+
+
+def test_named_secret_fields_body_limit():
+    """decision 0074 r4: the body limit is the caller's (HV_MAX_BODY for hv_add)."""
+    e = {"CONTENT_LENGTH": "4097", "wsgi.input": NoRead()}
+    assert _import_body.read(e, ("secret",), 4096) == 413
+    body = b"a=" + b"b" * 4094
+    assert _import_body.read(env(body), ("secret",), 4096).fields["a"] == ["b" * 4094]
+
+
+def test_named_secret_repeated_is_400():
+    assert _import_body.read(env(b"secret=a&secret=b"), ("secret",)) == 400
+
+
+def test_import_form_default_fields_unchanged():
+    form = _import_body.read(env(b"password=pw&key=k&secret=s"))
+    assert form.password == bytearray(b"pw") and form.key == bytearray(b"k")
+    assert form.fields["secret"] == ["s"]

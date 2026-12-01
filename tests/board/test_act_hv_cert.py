@@ -216,8 +216,3 @@ def test_import_busy_is_separate_from_cert_busy(w, conn):
         assert post(c, csrf, url=URL)["status"] == 303
     assert ctx.sessions.pending_cert(tok) == (URL, FP)
     assert "connection check" in _act_import.BUSY
-
-
-def test_hv_add_404_until_task5(w):
-    _ctx, c, _tok, csrf = w
-    assert post(c, csrf, "/act/hv_add", url=URL)["status"] == 404

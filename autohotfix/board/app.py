@@ -16,6 +16,7 @@ import re
 import sqlite3
 import sys
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -127,6 +128,7 @@ class BoardCtx:
     import_busy: threading.Lock = field(default_factory=threading.Lock)  # one import (0073 r6)
     cert_busy: threading.Lock = field(default_factory=threading.Lock)  # one cert read (0074 r8)
     hv_connect: Callable | None = None  # tests inject a fake; None means the real TLS (0074 r2)
+    monotonic: Callable[[], float] = time.monotonic  # the hv_add probe's 90 s clock (0074 r4)
     make_localrunner: Callable = _make_localrunner
     make_session: Callable = _make_session
 
@@ -238,13 +240,27 @@ def _post_import(ctx: BoardCtx, environ: dict, session) -> _Resp:
     the handler; the form is wiped on every exit, then the lock is released."""
     if ctx.importer is None:
         return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    return _with_setup_lock(
+        ctx, environ, session, "import",
+        lambda e: _import_body.read(e),  # the import's fields and limit (0073 r4, r5)
+        lambda c, s, f, now: importlib.import_module("autohotfix.board._act_import").handle(
+            c, s, f, now
+        ),
+    )  # fmt: skip
+
+
+def _with_setup_lock(ctx: BoardCtx, environ: dict, session, what: str,
+                     read_body: Callable, handle: Callable) -> _Resp:  # fmt: skip
+    """The setup lock taken without blocking (busy: 303 "an import or connection check is
+    already running", body unread, 0073 r6, 0074 r8); the secret-form body reader; the CSRF
+    check; the handler. The form is wiped on every exit, then the lock is released."""
     if not ctx.import_busy.acquire(blocking=False):
         mod = importlib.import_module("autohotfix.board._act_import")
         ctx.sessions.say(session.token, mod.BUSY)
-        sys.stderr.write("board: import busy\n")
+        sys.stderr.write(f"board: {what} busy\n")
         return _redirect(mod.BACK)
     try:
-        form = _import_body.read(environ)
+        form = read_body(environ)
         if isinstance(form, int):
             if form == 413:
                 body = "<p>The request body is too large.</p>"
@@ -255,9 +271,7 @@ def _post_import(ctx: BoardCtx, environ: dict, session) -> _Resp:
             if len(csrf) != 1 or not _same(csrf[0], session.csrf):
                 body = "<p>Bad or missing CSRF token.</p>"
                 return _Resp(403, html.page("Forbidden", body, None))
-            return importlib.import_module("autohotfix.board._act_import").handle(
-                ctx, session, form, ctx.clock()
-            )
+            return handle(ctx, session, form, ctx.clock())
         finally:
             form.wipe()
     finally:
@@ -268,7 +282,9 @@ def _post_hv(ctx: BoardCtx, environ: dict, session, path: str) -> _Resp:
     """`POST /act/hv_cert` and `/act/hv_add` (decision 0074 r2, r8). In this order: 404 without
     the serve flags; no config version (or one that cannot be read): 303 /setup with a message;
     both before the body is read. Then `hv_cert`: the shared parser, CSRF, the non-blocking
-    cert lock, the handler. `hv_add` is wired by the next task and is 404 until then."""
+    cert lock, the handler. `hv_add` (0074 r4, r8): the setup lock shared with the import
+    (busy: body unread), the secret-form reader with `secret` in a bytearray and the
+    `HV_MAX_BODY` limit, CSRF, the handler, the form wiped, the lock released."""
     nf = _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
     if ctx.importer is None:
         return nf
@@ -282,6 +298,12 @@ def _post_hv(ctx: BoardCtx, environ: dict, session, path: str) -> _Resp:
     if cfg is None:
         ctx.sessions.say(session.token, NOT_SET_UP_ACTION)
         return _redirect(mod.BACK)
+    if path == "/act/hv_add":
+        return _with_setup_lock(
+            ctx, environ, session, "hv_add",
+            lambda e: _import_body.read(e, ("secret",), mod.HV_MAX_BODY),
+            lambda c, s, f, now: mod.handle_add(c, s, f, now),
+        )  # fmt: skip
     if path != "/act/hv_cert":
         return nf
     form = _form(environ)

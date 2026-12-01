@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The `POST /act/import` body reader and the key temp-dir cleanup (decision 0073 r4, r5).
+"""The secret-form body reader and the key temp-dir cleanup (decisions 0073 r4, r5, 0074 r4).
 
-The body is read into a ``bytearray``. The ``password`` and ``key`` fields are percent-decoded
-straight into bytearrays and never become ``str``; the other fields are parsed to text,
-multi-valued (the repeated ``host=`` checkboxes). The raw body is zeroed before ``read`` returns.
-Copies that WSGI itself hands over are the documented 0053 limit. Nothing here puts a field
-value in a log line or an exception.
+The body is read into a ``bytearray``. The caller names the secret fields (``password`` and
+``key`` for `POST /act/import`, ``secret`` for `POST /act/hv_add`) and its body limit. Those
+fields are percent-decoded straight into bytearrays and never become ``str``; the other fields
+are parsed to text, multi-valued (the repeated ``host=`` checkboxes). The raw body is zeroed
+before ``read`` returns. Copies that WSGI itself hands over are the documented 0053 limit.
+Nothing here puts a field value in a log line or an exception.
 """
 
 from __future__ import annotations
@@ -28,14 +29,20 @@ _HEX = {c: int(chr(c), 16) for c in b"0123456789abcdefABCDEF"}
 @dataclass
 class ImportForm:
     fields: dict[str, list[str]]
-    password: bytearray | None = field(default=None, repr=False)
-    key: bytearray | None = field(default=None, repr=False)
+    secrets: dict[str, bytearray] = field(default_factory=dict, repr=False)
+
+    @property
+    def password(self) -> bytearray | None:
+        return self.secrets.get("password")
+
+    @property
+    def key(self) -> bytearray | None:
+        return self.secrets.get("key")
 
     def wipe(self) -> None:
-        """Zero both secrets in place (their length is kept)."""
-        for b in (self.password, self.key):
-            if b is not None:
-                _zero(b)
+        """Zero every secret in place (its length is kept)."""
+        for b in self.secrets.values():
+            _zero(b)
 
 
 def _zero(b: bytearray) -> None:
@@ -112,7 +119,7 @@ def _read_raw(environ: dict, n: int) -> bytearray | None:
     return buf
 
 
-def _parse(body: bytearray) -> ImportForm | int:
+def _parse(body: bytearray, secret_fields: tuple[str, ...]) -> ImportForm | int:
     secrets: dict[str, bytearray] = {}
     plain: list[bytes] = []
     form = ImportForm({})
@@ -128,7 +135,7 @@ def _parse(body: bytearray) -> ImportForm | int:
                     name = unquote_plus(
                         bytes(body[start:name_end]).decode("ascii"), errors="strict"
                     )
-                    if name in SECRET_FIELDS:
+                    if name in secret_fields:
                         if name in secrets:
                             return 400  # a repeated secret field
                         with mv[name_end + 1 : end] if eq >= 0 else mv[0:0] as val:
@@ -143,22 +150,27 @@ def _parse(body: bytearray) -> ImportForm | int:
                 start = end + 1
         qs = b"&".join(plain).decode("ascii")
         form.fields = parse_qs(qs, keep_blank_values=True, encoding="utf-8", errors="strict")
-        form.password, form.key = secrets.get("password"), secrets.get("key")
+        form.secrets = secrets
         return form
     except UnicodeDecodeError:
         return 400  # a non-secret field that is not UTF-8 (the exception text is not shown)
     finally:
-        if form.password is None and form.key is None:
+        if form.secrets is not secrets:
             for b in secrets.values():  # refused: nothing of the secrets is kept
                 _zero(b)
 
 
-def read(environ: dict) -> ImportForm | int:
-    """The import form, or the HTTP status to answer: 413 over the limit or a bad length (the
-    body is not read), 400 for a body that is not ASCII application/x-www-form-urlencoded, a
-    short body, a repeated or badly escaped secret field, or a field that is not UTF-8."""
+def read(
+    environ: dict,
+    secret_fields: tuple[str, ...] = SECRET_FIELDS,
+    max_body: int = IMPORT_MAX_BODY,
+) -> ImportForm | int:
+    """The form with ``secret_fields`` in bytearrays, or the HTTP status to answer: 413 over
+    ``max_body`` or a bad length (the body is not read), 400 for a body that is not ASCII
+    application/x-www-form-urlencoded, a short body, a repeated or badly escaped secret field,
+    or a field that is not UTF-8."""
     n = _length(environ)
-    if n is None or n > IMPORT_MAX_BODY:
+    if n is None or n > max_body:
         return 413
     ctype = (environ.get("CONTENT_TYPE") or "").split(";")[0].strip().lower()
     if ctype and ctype != _FORM_TYPE:
@@ -169,7 +181,7 @@ def read(environ: dict) -> ImportForm | int:
     try:
         if not body.isascii():
             return 400
-        return _parse(body)
+        return _parse(body, secret_fields)
     finally:
         _zero(body)
 
