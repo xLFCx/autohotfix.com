@@ -32,9 +32,10 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
    - It stores `{url, fingerprint}` as the session's pending certificate. This is held on the
      server, replaced by the next read, and dropped on logout or when the session expires. The
      reply is 303 to `/setup`.
-   - Every failure (bad URL, refused, timeout, TLS error) gives the same message, "could not
-     read a certificate from that URL". It has no address and no exception type name, so the
-     step cannot be used to learn which ports are open.
+   - A URL that fails the check above is HTTP 400 naming `url`, and no connection is made.
+   - Every connection failure (refused, timeout, TLS error, no certificate) gives the same 303
+     message, "could not read a certificate from that URL". It has no address and no exception
+     type name, so the step cannot be used to learn which ports are open.
    - A `hv_cert` POST with an empty `url` clears the pending certificate.
    - One read runs at a time. A second one gets 303 and "a certificate read is already
      running". `hv_cert` has its own lock and does not take the setup lock of r8.
@@ -71,9 +72,16 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      through the existing `PveApi`: `GET /version` (proves the certificate and the token), then
      `GET /nodes`, then `GET /nodes/<n>/storage` per node, giving name, type, content and
      active.
-   - **Failures.** A pin mismatch is 303 and "the certificate changed since it was read; read
-     it again", and the pending certificate is dropped. A 401 or 403 is "the token was refused".
-     Any other API failure gives its exception type name. Nothing is written.
+   - **Failures.** Nothing is written in any of them. Each is 303 to `/setup` with a message
+     prefixed `hypervisor <id>: `, and each writes a `hypervisor_add_failed` row (r9).
+     - pin: "the certificate changed since it was read; read it again". The pending
+       certificate is dropped.
+     - token (a 401 or 403): "the token was refused".
+     - api (any other API failure): "cannot reach the API: <fixed text>".
+     - deadline: "stopped: the 90-second limit was reached or the board is stopping; nothing
+       written".
+     - write: "cannot write the token file: <fixed text>".
+     - proposal: "proposal refused: <text>; the token file was removed".
    - **Zero storages.** The connection is still added, and the message says "the token sees no
      storages: check Datastore.Audit".
    - **Time bound.** At most 16 nodes are listed (`MAX_NODES`); with more, the message says
@@ -107,12 +115,16 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      acknowledgement that the path to the board is encrypted, for any credential form.
      Otherwise `/setup` is byte-identical to slice 1 and both POSTs are 404, body unread.
    - With no config version, both actions are 303 and "not set up yet: import a host first",
-     with nothing read and nothing written.
+     with nothing read and nothing written. A config that cannot be read is 303 and "cannot
+     tell: <why>", with nothing written.
    - `hv_add` takes the same non-blocking lock as `import` (0073 r6). A busy lock gives 303
      and "an import or connection check is already running", body unread.
 9. **Ledger.** One row per `hv_add` outcome after validation, a pin mismatch included.
-   - `hypervisor_added`: id, proposal id, storage count, by, reason, via.
-   - `hypervisor_add_failed`: id, step, why (an exception type name or a fixed text).
+   - `hypervisor_added`: `{id, proposal, storages, by, reason, via: "board"}`, where
+     `proposal` is the proposal id and `storages` is the count.
+   - `hypervisor_add_failed`: `{id, step, why, by, reason, via: "board"}`. `step` is one of
+     `pin`, `token`, `api`, `deadline`, `write`, `proposal`. `why` is the fixed `ProbeFailed`
+     or `SecretsDirProblem` text, or an exception type name.
    - No URL and no secret in either. CLI payloads are unchanged.
 10. **Setup rows.** The Hypervisors table also lists open `hypervisors[...]` proposals as
     "proposed (#<p>), approve on Proposals". Their URL follows `/setup`'s own address rules
