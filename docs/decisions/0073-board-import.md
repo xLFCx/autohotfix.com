@@ -94,6 +94,12 @@ first import (the one that writes config v1).
     details in the Import table on Setup`, plus `; configuration v1 approved by <by>` for v1.
     Ids are safe on every page. The per-host detail is the Import table, under `/setup`'s address
     rules (0072 r3). The message still passes the free-text redaction (0069 r5).
+    - Note (2026-11-30, plan 20 Task 6): two tails go beyond the fixed template. When the
+      10-minute deadline left hosts not started, `; not started: the 10-minute limit was reached;
+      submit them again` is appended (a stop on shutdown keeps the plain count). When the pasted
+      key is refused by its check, no host was contacted and no row is written, so the key's fixed
+      refusal text ("the key has a passphrase or is not a private key; use the CLI", or "the key
+      check (ssh-keygen -y) did not run") replaces "details in the Import table on Setup".
 13. **Log line.** `board: import <n> hosts: <a> imported, <r> refused, <d> did not run, <f> failed,
     <x> not started`. It carries no address, who, why or secret.
 

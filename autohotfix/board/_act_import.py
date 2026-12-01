@@ -22,6 +22,7 @@ set after `Sessions.touch` (r7), and one log line of counts (r13).
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import re
 import sys
@@ -46,6 +47,7 @@ DEADLINE_S = 600  # the board's 10-minute bound, checked before each host (0073 
 BUSY = "an import is already running"  # 0073 r6
 BACK = "/setup"
 DETAILS = "details in the Import table on Setup"
+DEADLINE_HIT = "not started: the 10-minute limit was reached; submit them again"  # 0073 r7
 _FP_RE = re.compile(r"\ASHA256:[A-Za-z0-9+/]{43}\Z")
 _BLANK = b" \t\r\n"
 _KINDS = ("imported", "refused", "did_not_run", "failed", "not_started")
@@ -180,8 +182,13 @@ def _run(ctx, form: ImportForm, pairs, user, tz, by, reason, now: datetime) -> s
                 extra={"by": by, "reason": reason, "via": "board"},
             )  # fmt: skip
 
+            hit: list[bool] = []  # the deadline stopped the batch (not the stop event)
+
             def expired() -> bool:
-                return (ctx.clock() - now).total_seconds() >= DEADLINE_S
+                if (ctx.clock() - now).total_seconds() >= DEADLINE_S:
+                    hit.append(True)
+                    return True
+                return False
 
             def batch(cred) -> list[HostOutcome]:
                 return run_batch(
@@ -192,14 +199,19 @@ def _run(ctx, form: ImportForm, pairs, user, tz, by, reason, now: datetime) -> s
             if _given(form.password):
                 outs, tail = batch(Password(form.password)), DETAILS  # wiped by the router
             else:
-                try:
-                    with _login_key.written(form.key, lr) as path:
+                with contextlib.ExitStack() as keyfile:
+                    try:  # only the key check: a refusal from the batch is not the key's
+                        path = keyfile.enter_context(_login_key.written(form.key, lr))
+                    except ImportRefused as r:  # the key itself: no host was contacted
+                        path, kind = None, "did_not_run" if r.did_not_run else "refused"
+                        outs = [HostOutcome(x, kind, step=r.step) for x, _ in pairs]
+                        tail = r.why
+                    if path is not None:
                         outs, tail = batch(LoginKey(path)), DETAILS
-                except ImportRefused as r:  # the key itself: no host was contacted
-                    kind = "did_not_run" if r.did_not_run else "refused"
-                    outs, tail = [HostOutcome(x, kind, step=r.step) for x, _ in pairs], r.why
             text, n = _summary(outs)
             msg = f"{text}; {tail}"
+            if hit and n["not_started"]:
+                msg += f"; {DEADLINE_HIT}"
             if "v1" in sink.wheres:
                 msg += f"; configuration v1 approved by {by}"
             _log(_counts(len(pairs), n))

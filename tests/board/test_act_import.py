@@ -194,11 +194,11 @@ def test_fresh_appliance_without_approve_v1_is_400(fresh):
 
 
 def _bad_cases():
-    six = ["192.0.2.5", "192.0.2.6", "192.0.2.7", "192.0.2.8", "192.0.2.9"]
+    five = ["192.0.2.5", "192.0.2.6", "192.0.2.7", "192.0.2.8", "192.0.2.9"]
     fp = fingerprint(HOSTS[A])
     return [
         ("no hosts", {"addrs": ()}, "hosts"),
-        ("five hosts", {"addrs": (), "more": [x for a in six for x in (("host", a), (f"fp-{a}", fp))]}, "hosts"),
+        ("five hosts", {"addrs": (), "more": [x for a in five for x in (("host", a), (f"fp-{a}", fp))]}, "hosts"),
         ("twice", {"addrs": (A,), "more": [("host", A)]}, "hosts"),
         ("not ipv4", {"addrs": (), "more": [("host", "web1"), ("fp-web1", fp)]}, "host"),
         ("undiscovered", {"addrs": (), "more": [("host", "192.0.2.77"), ("fp-192.0.2.77", fp)]}, "host"),
@@ -393,7 +393,38 @@ def test_deadline_marks_rest_not_started(bw):
     assert not any(B in " ".join(c.argv) for c in bw.lr.calls)
     m = SUMMARY.match(bw.said[-1])
     assert m and (m.group(1), m.group(6)) == ("1", "1"), bw.said
-    assert ", 1 not started;" in bw.said[-1]
+    assert bw.said[-1] == (
+        f"import: 1 imported ({bw.ledger('host_imported')[0].payload['host']}), 0 refused, "
+        "0 did not run, 0 failed, 1 not started; details in the Import table on Setup; "
+        "not started: the 10-minute limit was reached; submit them again"
+    )
+
+
+def test_stop_not_started_has_no_deadline_text(bw):
+    """A stop (shutdown), not the deadline: the plain count, no deadline sentence."""
+    inner = _cli_import._make_session
+
+    def make_session(lr, addr, user, cred, kh):
+        bw.ctx.import_stop.set()
+        return inner(lr, addr, user, cred, kh)
+
+    bw.ctx.make_session = make_session
+    bw.post(bw.form(A, B))
+    assert ", 1 not started; details in the Import table on Setup" in bw.said[-1]
+    assert "10-minute" not in bw.said[-1]
+
+
+def test_batch_refusal_is_not_reported_as_the_key(bw, monkeypatch):
+    """Only the key check's refusal reads as a key refusal; one out of the batch is cannot tell."""
+
+    def refuse(*a, **k):
+        raise ImportRefused("login", "x")
+
+    monkeypatch.setattr(_act_import, "run_batch", refuse)
+    r = bw.post(bw.form(A, password="", key=KEY))
+    assert r["status"] == 303 and bw.key_dirs() == []
+    assert bw.said[-1].startswith("import: cannot tell: ImportRefused")
+    assert "passphrase" not in bw.said[-1]
 
 
 def test_fingerprint_gone_since_page_load_refuses_that_host_only(bw):
