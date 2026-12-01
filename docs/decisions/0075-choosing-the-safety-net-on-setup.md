@@ -29,7 +29,9 @@ each backup).
      `backup_capacity` rule). No extra API request is made.
    - VMware and Hyper-V leave it empty. Nothing else reads it.
    - Filling it never raises. A storage with an unreadable field (`avail`, `active`, `enabled`)
-     becomes an unusable target with the why `storage <name> reports an unreadable field`, so
+     becomes an unusable target with the why `storage <name> reports an unreadable field`. An
+     inactive storage, or one that does not hold backups, is unusable with the why `backup storage
+     <name> is not active or does not hold backups`. So
      `guest()`, which the engine calls before every risky change, fails in no case where it does
      not fail today.
 2. **Inventory stores the choice.** In `_hv_match.propose`, on the "no snapshot possible" path
@@ -60,18 +62,23 @@ each backup).
 4. **Action `safety_net`.** Fields `host`, `choice`, `by`, `reason`. `_BACK` admits `/setup`.
    - HTTP 400 naming the field: a bad field shape, a host not in the config, or bad `by`/`reason`
      (0069 r3).
-   - 303 refusal with a message naming the reason, nothing written: the host already has a
-     `hypervisor` block; an open `hosts[<id>].hypervisor` proposal exists; the latest inventory
-     document has no `choice`; or `choice` is not `none` and not a stored target with `usable`
-     true.
+   - 303 refusal with a message naming the reason, nothing written:
+     - the host already has a `hypervisor` block: `host <h> already has a safety net`;
+     - an open `hosts[<id>].hypervisor` proposal exists: `a safety-net proposal for <h> is already
+       open`;
+     - the latest inventory document has no `choice`: `no safety-net choice for <h>: run
+       inventory`;
+     - `choice` is not `none` and not a stored target with `usable` true: `storage <s> is not a
+       usable backup storage for <h>`.
    - Value: the stored guest fields plus `{"pre_risky": "backup", "backup_storage": <choice>}`,
      or `{"pre_risky": "none"}`, which has no `backup_storage` key. It is validated through
      `_hv.guest`, then `person_propose(path="hosts[<id>].hypervisor", via="board")`.
    - Message: `safety net for <host>: proposal #<p> (backup to <storage>|none); approve it on
      Proposals`. Host ids and storage names only, through `redact.free`; no address.
    - No ledger row: as for `sign_off`, the proposal is the record.
-5. **README.** The Setup section gains "Choosing a safety net", and the inventory note text points
-   to Setup.
+5. **README.** The README's Setup section gains "Choosing a safety net". The inventory note text
+   stays byte-identical (r2); the README, not the note, points to Setup.
+   - Spec §6's "inventory note text points to Setup" is superseded by r2.
 6. **Scope.** Proxmox only. Not in scope: VMware and Hyper-V (their only alternative is "none",
    left to the CLI); changing the net of a host that already has a `hypervisor` block, including
    switching a snapshot-capable guest to backup; a live Proxmox call from the board for this;

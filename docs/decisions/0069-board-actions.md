@@ -10,6 +10,7 @@ the board can run seven control actions with the CLI's own rules. Each one recor
 ## Rules
 
 1. **The actions.**
+   - (amended 2026-12-01, op: the action `safety_net` is defined in 0075 r4.)
    - `pause_set` (host, for 1 h, 4 h, 24 h or 7 d);
    - `pause_release` (host);
    - `hold_release` (host);
