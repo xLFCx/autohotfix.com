@@ -55,13 +55,19 @@ def _storages(evidence: object) -> str:
 def _value(value: object, evidence: object = None) -> str:
     """Secrets masked, then the WHOLE line address-redacted, then cut (fix round 1 I1): a cut
     first could leave part of an address that the redactor no longer matches. A storage summary
-    from the evidence (0074 r10) joins the line before the redaction and the cut."""
+    from the evidence (0074 r10) follows, redacted and cut on its own."""
     try:
-        text = line(_masked(value)) + _storages(evidence)
+        text = line(_masked(value))
     except RecursionError:
         return "<the value nests too deep to show>"
     redact = html.current_redactor()
-    return cut(redact.free(text) if redact is not None else text)
+
+    def one(t: str) -> str:
+        return cut(redact.free(t) if redact is not None else t)
+
+    # the storage summary has its own 200-character budget: a real hv_add value alone is
+    # longer than 200, so one cut over both would hide it (spec section 5)
+    return one(text) + (one(extra) if (extra := _storages(evidence)) else "")
 
 
 def _base(p) -> object:

@@ -161,3 +161,16 @@ def test_proposed_connection_row_and_mask(tmp_path):
     env2 = _env(tmp_path / "y")
     _, c2 = _client(env2, tmp_path / "y")
     assert "<th>state</th>" not in _get(c2) and "proposed (#" not in _get(c2)
+
+
+def test_other_session_never_sees_pending_certificate(tmp_path):
+    env = _env(tmp_path)
+    ctx, a = _client(env, tmp_path)
+    ctx.sessions.set_pending_cert(a.cookies["ahf_session"], URL, FP)
+    b = Client(ctx)
+    assert b.login()["status"] == 303
+    assert b.cookies["ahf_session"] != a.cookies["ahf_session"]
+    body = _get(b)
+    assert "198.51.100.9" not in body and cert.colon_hex(FP) not in body
+    assert 'action="/act/hv_add"' not in body and "Read certificate" in body
+    assert cert.colon_hex(FP) in _get(a)  # positive control

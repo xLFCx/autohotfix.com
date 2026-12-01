@@ -255,7 +255,7 @@ def test_proposals_storage_summary_and_other_rows_unchanged(tmp_path):
     # the plain row has no summary and the same text as before
     plain = page_proposals._value("debian-13")
     assert plain == '"debian-13"' and f"{plain} · storages" not in body
-    # whole cell cut at 200 and redacted: no address from a storage name reaches the page
+    # the summary is cut at 200 and redacted: no address from a storage name reaches the page
     ev2 = {"base_version": 1, "storages": [_storage("n1", "s-192.0.2.10", "dir", "no", False)]}
     _add(env, "person", None, "hypervisors[lab3]", {"id": "lab3"}, ev2)
     _, body2 = render(env, page_proposals.render)
@@ -265,4 +265,24 @@ def test_proposals_storage_summary_and_other_rows_unchanged(tmp_path):
         "storages": [_storage("n1", f"s{i}", "dir", "no", False) for i in range(40)],
     }
     cell = page_proposals._value({"id": "lab"}, big)
-    assert len(cell) <= 201
+    head, _, summary = cell.partition(" · storages: ")  # each part has its own 200 budget
+    assert len(head) <= 201 and 0 < len(summary) <= 201
+
+
+def test_storage_summary_visible_on_real_hv_add_value_shape(tmp_path):
+    """A real hv_add value is over 200 characters (95-character colon-hex fingerprint), yet the
+    storage summary shows, redacted on its own; a known address in a name is still hidden."""
+    env = _one(tmp_path)
+    fp = ":".join(["AB"] * 32)
+    val = {"id": "lab2", "kind": "proxmox", "url": "https://198.51.100.9:8006",
+           "token_id": "autohotfix@pve!nets", "tls_fingerprint": fp}  # fmt: skip
+    assert len(json.dumps(val)) > 200 and len(fp) == 95
+    ev = {"base_version": 1, "storages": [
+        _storage("pve1", "local-zfs", "zfspool", "yes", False),
+        _storage("pve1", "bk-192.0.2.10", "dir", "no", True),
+    ]}  # fmt: skip
+    _add(env, "person", None, "hypervisors[lab2]", val, ev)
+    _, body = render(env, page_proposals.render)
+    assert "pve1/local-zfs: zfspool, snapshot" in body
+    assert "dir, backup" in body
+    assert "192.0.2.10" not in body
