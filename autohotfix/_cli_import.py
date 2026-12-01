@@ -26,7 +26,6 @@ from pathlib import Path
 
 from autohotfix import _cli_import_flow as flow
 from autohotfix.config.addr import canonical
-from autohotfix.config.write import config_dir_versions
 from autohotfix.importer import Credential, LoginKey, Password, write  # noqa: F401 - tests patch it
 from autohotfix.importer.session import LoginSession
 from autohotfix.localrun import LocalRunner, SubprocessRunner
@@ -131,14 +130,7 @@ def _credential(a: argparse.Namespace) -> Credential:
 def _run_hosts(a, store, cred, pairs) -> int:
     lr = _make_localrunner()
     a.keys_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cfg_exists = a.config_dir.is_dir() and bool(config_dir_versions(a.config_dir))
-    done: list[tuple[dict, object, str]] = []  # key installed, config write pending
-    cur: dict = {}  # the host in progress (Ctrl-C)
-    try:
-        return flow.loop(a, lr, store, cred, pairs, cfg_exists, done, cur, _make_session)
-    except KeyboardInterrupt:
-        flow.interrupted(a, store, done, cur)
-        raise
+    return flow.loop(a, lr, store, cred, pairs, _make_session)  # Ctrl-C: reported, re-raised
 
 
 def run(a: argparse.Namespace) -> int:

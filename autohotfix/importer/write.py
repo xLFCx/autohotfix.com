@@ -130,12 +130,18 @@ def precheck(store: Store, cfg_dir: Path, docs: list[dict], by: str) -> None:
 
 
 def commit(
-    store: Store, cfg_dir: Path, docs: list[dict], by: str, undo: dict[str, dict] | None = None
+    store: Store,
+    cfg_dir: Path,
+    docs: list[dict],
+    by: str,
+    undo: dict[str, dict] | None = None,
+    extra: dict[str, str] | None = None,
 ) -> list[int] | int:
     """Write ``docs``: v1 (returns 1) when no config version exists, else one proposal per
     host (returns their ids). Raises ImportRefused before anything is written. ``undo`` (host
     id -> ``importer.undo.evidence``) goes into each proposal's evidence, so rejecting it can
-    print how to remove the installed key."""
+    print how to remove the installed key. ``extra`` (the board's by/reason/via, decision 0073
+    r9) is merged into the evidence last."""
     if not docs:
         raise ValueError("no hosts to write")
     for d in docs:
@@ -151,12 +157,27 @@ def commit(
                 raise
             _check(store, cfg_dir, docs, by)  # a version appeared meanwhile: proposals
     evidence = {"by": by, "imported_at": utc_now_iso()}
-    return [store.add_proposal("import", d["id"], f"hosts[{d['id']}]", d,
-                               evidence | (undo or {}).get(d["id"], {})) for d in docs]  # fmt: skip
+    return [
+        store.add_proposal(
+            "import",
+            d["id"],
+            f"hosts[{d['id']}]",
+            d,
+            evidence | (undo or {}).get(d["id"], {}) | (extra or {}),
+        )
+        for d in docs
+    ]
 
 
-def ledger_imported(store: Store, doc: dict, facts: ImportFacts, key_sha256: str) -> None:
-    """``host_imported`` (decision 0053 r8): facts and the key's fingerprint, no secret."""
+def ledger_imported(
+    store: Store,
+    doc: dict,
+    facts: ImportFacts,
+    key_sha256: str,
+    extra: dict[str, str] | None = None,
+) -> None:
+    """``host_imported`` (decision 0053 r8): facts and the key's fingerprint, no secret.
+    ``extra`` (decision 0073 r9) is merged last; None leaves the payload as it was."""
     payload = {
         "host": doc["id"],
         "addr": doc["addr"],
@@ -166,10 +187,13 @@ def ledger_imported(store: Store, doc: dict, facts: ImportFacts, key_sha256: str
         "key_sha256": key_sha256,
         "from_addr": facts.from_addr,
     }
-    store.ledger_append("host_imported", doc["id"], payload)
+    store.ledger_append("host_imported", doc["id"], payload | (extra or {}))
 
 
-def ledger_failed(store: Store, addr: str, refused: ImportRefused) -> None:
-    """``host_import_failed`` {addr, step, why} (decision 0053 r8); ``why`` is a fixed text."""
+def ledger_failed(
+    store: Store, addr: str, refused: ImportRefused, extra: dict[str, str] | None = None
+) -> None:
+    """``host_import_failed`` {addr, step, why} (decision 0053 r8); ``why`` is a fixed text.
+    ``extra`` (decision 0073 r9) is merged last; None leaves the payload as it was."""
     payload = {"addr": addr, "step": refused.step, "why": refused.why}
-    store.ledger_append("host_import_failed", None, payload)
+    store.ledger_append("host_import_failed", None, payload | (extra or {}))
