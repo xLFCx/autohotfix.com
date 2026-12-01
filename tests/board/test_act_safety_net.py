@@ -5,8 +5,6 @@ inventory's stored choice becomes a `hosts[<id>].hypervisor` person proposal."""
 
 from __future__ import annotations
 
-import copy
-
 import pytest
 
 from autohotfix import approve as approve_mod
@@ -264,4 +262,28 @@ def test_action_table_entries():
     ok = _act._FIELD_OK["choice"]
     assert ok("none") and ok("nfs-bk") and ok("local.zfs_1")
     assert not any(ok(x) for x in ("", "-a", ".a", "a/b", "a b", "a\n"))
-    assert copy.copy(_act._BACK).match("/setup")
+    assert _act._BACK.match("/setup")
+
+
+def test_none_pick_refused_when_a_storage_is_named_none(tmp_path):
+    """0075 r4/r6: with a stored target named `none`, the pick "none" is ambiguous (it could
+    be that storage's radio): refused, nothing written. Other picks still work."""
+    tgt = [
+        *TGT,
+        {
+            "storage": "none",
+            "free": 10**12,
+            "need": 1,
+            "usable": False,
+            "why": "a storage named none cannot be chosen here: use proposals add",
+        },
+    ]
+    env, c = _env(tmp_path, choice={**CHOICE, "targets": tgt})
+    before = _count(env)
+    assert _msg(c, _sn(c, choice="none")) == (
+        "refused: storage none is ambiguous here: use proposals add"
+    )
+    _nothing_written(env, before)
+    _sn(c, choice="nfs-bk")
+    (p,) = _open(env)
+    assert p.value["backup_storage"] == "nfs-bk"

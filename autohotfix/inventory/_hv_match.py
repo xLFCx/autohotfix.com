@@ -23,7 +23,7 @@ from typing import Any
 from autohotfix.config import _hypervisors as _hv
 from autohotfix.config import _validate as v
 from autohotfix.config.model import Host, Hypervisor
-from autohotfix.hypervisor.base import Backend, GuestFacts, HvFailed
+from autohotfix.hypervisor.base import Backend, Capacity, GuestFacts, HvFailed
 from autohotfix.hypervisor.identity import target_macs
 from autohotfix.hypervisor.listing import clean_name, match
 from autohotfix.hypervisor.plan import identity_problem
@@ -69,9 +69,21 @@ def _choice(model: Hypervisor, name: object, why: str, facts: GuestFacts) -> dic
                   "node": model.node, "guest_type": model.guest_type},
         "name": clean_name(name),
         "why": why,
-        "targets": [{"storage": c.where, "free": c.free, "need": c.need_snapshot,
-                     "usable": c.snapshot_ok, "why": c.why} for c in facts.backup_targets],
+        "targets": [_target(c) for c in facts.backup_targets],
     }  # fmt: skip
+
+
+_NONE_WHY = "a storage named none cannot be chosen here: use proposals add"
+
+
+def _target(c: Capacity) -> dict[str, Any]:
+    """One backup target of the choice. A storage literally named `none` is stored unusable:
+    its radio would post the "none" pick and turn the net off (0075 r6)."""
+    if c.where == "none":
+        return {"storage": c.where, "free": c.free, "need": c.need_snapshot, "usable": False,
+                "why": _NONE_WHY}  # fmt: skip
+    return {"storage": c.where, "free": c.free, "need": c.need_snapshot,
+            "usable": c.snapshot_ok, "why": c.why}  # fmt: skip
 
 
 def _same_guest(cur: Hypervisor | None, new: Hypervisor) -> bool:

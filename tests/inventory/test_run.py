@@ -579,3 +579,15 @@ def test_pre_risky_reason_classes():
     why, cls, facts = _pre_risky(NetHv(guest_raises=HvFailed("x")), hv, macs, "web1")
     assert (why, cls, facts) == ("the guest's disks could not be read (x)", "facts", None)
     assert _pre_risky(NetHv(macs=frozenset()), hv, macs, "web1")[1] == "identity"
+
+
+def test_storage_named_none_is_stored_unusable(tmp_path, store):
+    """0075 r6: a backup storage literally named `none` is stored unusable, so no Setup radio
+    can post the "none" pick for it and turn the net off."""
+    cfg = config(tmp_path, store)
+    tg = (Capacity("none", 10**12, 10**9, True, ""), *TARGETS)
+    inventory_host(store, cfg, cfg.hosts[0], HostFake(), {"lab": NetHv(targets=tg)})
+    t = _hv_section(store)["choice"]["targets"]
+    assert t[0] == {"storage": "none", "free": 10**12, "need": 10**9, "usable": False,
+                    "why": "a storage named none cannot be chosen here: use proposals add"}  # fmt: skip
+    assert t[1]["usable"] is True and t[1]["storage"] == "nfs-bk"

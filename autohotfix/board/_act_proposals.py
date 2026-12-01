@@ -137,6 +137,8 @@ def _safety_net(f: dict[str, str], store, ctx, cfg, who) -> actions.Result:
     choice = _stored_choice(store, host)
     if choice is None:
         return actions.Result(2, f"no safety-net choice for {host}: run inventory")
+    if pick == "none" and any(t["storage"] == "none" for t in choice["targets"]):
+        return actions.Result(2, "storage none is ambiguous here: use proposals add")  # r6
     if pick != "none" and not any(
         t["storage"] == pick and t["usable"] is True for t in choice["targets"]
     ):
@@ -187,8 +189,9 @@ def outcome(
         pid, _ = r.out
         return "done", f"done: proposal {pid} added: approve it on the proposals page"
     if name == "safety_net":  # 0075 r4: host ids and storage names only; `_act` redacts it
+        assert f is not None
         pid, _ = r.out
-        h, s = (f or {})["host"], (f or {})["choice"]
+        h, s = f["host"], f["choice"]
         net = "backup to " + s if s != "none" else "none"
         return "done", f"safety net for {h}: proposal #{pid} ({net}); approve it on Proposals"
     note = ""
