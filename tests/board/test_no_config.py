@@ -70,7 +70,9 @@ def test_about_renders_without_config(fresh):
     assert "Outbound destinations" in r["body"]
 
 
-@pytest.mark.parametrize("path", ["/", "/hosts", "/runs", "/proposals", "/observation"])
+@pytest.mark.parametrize(
+    "path", ["/", "/hosts", "/runs", "/proposals", "/observation", "/hosts/web1", "/runs/1"]
+)
 def test_other_pages_say_not_set_up(fresh, path):
     """decision 0073: every other page is 200 and points to Setup."""
     r = fresh.client.call("GET", path)
@@ -104,3 +106,25 @@ def test_corrupt_config_still_cannot_tell(fresh):
 def test_state_check_passes_with_no_config(fresh):
     """decision 0073: the pairing check accepts an initialised state with no config version."""
     assert check_state(fresh.state, fresh.cfg, read_only=True) == ""
+
+
+def test_action_has_version_oserror_takes_cannot_tell_path(fresh, monkeypatch):
+    """decision 0073: a config dir has_version cannot list is not "not set up": the normal path
+    reports cannot tell and nothing is written."""
+    from autohotfix.board import _act
+
+    def broken(d):
+        raise PermissionError(13, "Permission denied", str(d))
+
+    monkeypatch.setattr(_act, "has_version", broken)
+    c = fresh.client
+    before = fresh.ledger()
+    csrf = c.ctx.sessions.get(c.cookies["ahf_session"]).csrf
+    form = {"csrf": csrf, "by": "alex-example", "reason": "maintenance window", "back": "/"}
+    r = c.call("POST", "/act/kill_set", form)
+    assert r["status"] == 303
+    page = c.call("GET", "/")
+    m = re.search(r'<p class="message" role="status">(.*?)</p>', page["body"])
+    assert m and m[1].startswith("cannot tell:")
+    assert m[1] != board_app.NOT_SET_UP_ACTION
+    assert fresh.ledger() == before

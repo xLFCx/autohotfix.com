@@ -33,6 +33,7 @@ from autohotfix.board._reasons import _reason, _state_reason
 # read by board._login at call time (app.check_password), so tests can patch it here
 from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash  # noqa: F401
 from autohotfix.config.load import ConfigError
+from autohotfix.config.model import Config
 from autohotfix.config.write import has_version, load_live
 from autohotfix.state.check import check_state
 from autohotfix.state.readonly import StateTooOld, open_read_only
@@ -163,10 +164,11 @@ def _static() -> _Resp:
     return _Resp(200, css, "text/css; charset=utf-8")
 
 
-def _live_or_none(cfg_dir: Path):
+def _live_or_none(cfg_dir: Path) -> Config | None:
     """The live config, or None when no config version exists (0073 r11: not "cannot tell").
     A corrupt or unreadable config still raises load_live's own error (cannot tell): has_version
     is asked only after load_live failed, and a directory it cannot list is that error too."""
+    # load_live first, has_version second: the app tests mock load_live over a missing dir
     try:
         return load_live(cfg_dir)[1]
     except ConfigError:
@@ -183,7 +185,7 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
     if bad := check_state(ctx.state, ctx.config_dir, read_only=True):
         raise CannotTell(_state_reason(bad))
     pattern = params.pop("_pattern")
-    cfg = _live_or_none(ctx.config_dir)
+    cfg = _live_or_none(ctx.config_dir)  # load_live before has_version: see _live_or_none
     if cfg is None and pattern not in _NO_CONFIG_PAGES:  # a fresh appliance (0073 r11)
         msg = ctx.sessions.take(session.token)
         body = '<p>Not set up yet: start at <a href="/setup">Setup</a>.</p>'

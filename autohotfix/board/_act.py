@@ -244,6 +244,7 @@ def _log(name: str, outcome: str) -> None:
 
 def handle(ctx, session, name: str, form: dict[str, str], now: datetime) -> _Resp:
     """One `POST /act/<name>` after the app's Origin, session and CSRF checks."""
+    # has_version first (unlike the pages): an action must refuse before it reads anything else
     if name != "import":  # no config version: refused before any field check (0073 r11)
         try:
             missing = not has_version(ctx.config_dir)

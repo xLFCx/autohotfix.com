@@ -214,8 +214,8 @@ def _next(d: dict, v: _View) -> str:
 
 def _body(cfg, store, now, mask: bool) -> tuple[str, _View]:
     d = setup(cfg, store, now)
-    named = address_named(cfg) if cfg else []  # no config version: no Names (0073 r11)
-    own = own_addresses(cfg, None) if cfg else []
+    named = address_named(cfg) if cfg is not None else []  # no config version: no Names (0073 r11)
+    own = own_addresses(cfg, None) if cfg is not None else []
     v = _View(d, mask, named, own)  # every non-IPv4 addr is a mask key
     link = (
         '<a href="/setup">Show addresses</a>'
