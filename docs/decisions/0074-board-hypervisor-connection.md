@@ -35,7 +35,8 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
    - A URL that fails the check above is HTTP 400 naming `url`, and no connection is made.
    - Every connection failure (refused, timeout, TLS error, no certificate) gives the same 303
      message, "could not read a certificate from that URL". It has no address and no exception
-     type name, so the step cannot be used to learn which ports are open.
+     type name, so the text is identical; a refused connection still returns sooner than a
+     filtered one, so the timing can tell them apart. Only a logged-in admin can use the step.
    - A `hv_cert` POST with an empty `url` clears the pending certificate.
    - One read runs at a time. A second one gets 303 and "a certificate read is already
      running". `hv_cert` has its own lock and does not take the setup lock of r8.
@@ -61,6 +62,10 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      - Exactly one of `fp_ok=yes` (the fingerprint is the pending one) or `fingerprint` (64 hex
        digits, colons allowed, equal to the pending one, else 400 "differs from the certificate
        read: read it again").
+     - With `fp_ok`, the hidden field `fp_shown` (the fingerprint the form showed, colons
+       optional, any case) must be present once and equal the pending one, else the same 400
+       `fingerprint: differs from the certificate read: read it again`, so a page left open
+       across a second read of the same URL cannot confirm a certificate the person never saw.
      - `id` passes `HOST_ID_RE` and is not a connection in config or in an open
        `hypervisors[...]` proposal.
      - `token_id` has the form `user@realm!tokenname`.
@@ -72,7 +77,7 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      through the existing `PveApi`: `GET /version` (proves the certificate and the token), then
      `GET /nodes`, then `GET /nodes/<n>/storage` per node, giving name, type, content and
      active.
-   - **Failures.** Nothing is written in any of them. Each is 303 to `/setup` with a message
+   - **Failures.** No token file and no proposal remain after any of them. Each is 303 to `/setup` with a message
      prefixed `hypervisor <id>: `, and each writes a `hypervisor_add_failed` row (r9).
      - pin: "the certificate changed since it was read; read it again". The pending
        certificate is dropped.
@@ -88,6 +93,8 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      "first 16 nodes listed". Each call has a timeout of `max(1, min(30, seconds left))`. An
      overall deadline of 90 seconds (`HV_DEADLINE_S`) and the board's `import_stop` event are
      checked before each call. A cut ends as `hypervisor_add_failed` with nothing written.
+     The 90-second bound is checked before each call only; each call's socket timeout bounds
+     each read, not that call's total time.
 5. **Writes, in this order.**
    1. The secret file `<secrets-dir>/proxmox-<id>.token`, mode 0600, holding exactly the secret
       bytes with no newline. It is written through a temp name, fsync and rename (the pattern
@@ -104,7 +111,14 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
    - The id check of r4 is repeated right before step 1, under the board's writer lock; if
      the id was taken during the probe, nothing is written and a `hypervisor_add_failed` row
      (step `write`) says "the id was taken while the token was checked". The CLI holds no board
-     lock, so a window of milliseconds remains.
+     lock, so a window of milliseconds remains. If that re-check cannot read the config or the
+     open proposals, the row (step `write`, why = the exception type) says "cannot tell whether
+     the id is free: <type>; nothing written". If `person_propose` raises, the token file is
+     removed and the row is step `proposal`, why = the exception type.
+   - A board killed mid-write (a second Ctrl-C, SIGKILL) can leave the temp file
+     `.proxmox-<id>.token.<16 hex>.tmp` holding the secret; `board serve` removes such files at
+     start (regular files of its own uid only, links never followed) and logs
+     "board: removed <n> leftover token temp file(s)".
 6. **Storage roles.** Shown for information only; choosing per host is a later slice.
    - `snapshot`: the storage type is in the always-capable set of the Proxmox disk check, or
      is file-based ("qcow2 only").
@@ -112,7 +126,9 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
 7. **The message.** It carries no address:
    `hypervisor <id>: token works; <k> storages seen (<names with roles>); proposal #<p> added:
    approve it on Proposals, then run inventory`. Storage names are customer labels and pass the
-   free-text redaction (0069 r5).
+   free-text redaction (0069 r5). Proxmox storage and node ids may embed an IPv4 literal (e.g.
+   `nfs-192.0.2.10`); only addresses the board knows are redacted, so such an embedded address
+   can appear on Proposals and in the message. This is a known residual.
 8. **Enabling and the shared lock.**
    - `hv_cert`, `hv_add` and the form exist only when `board serve` has the flags of 0073 r1
      (`--keys-dir`, `--known-hosts`, `--import-without-tls`). `--import-without-tls` is the
@@ -131,7 +147,8 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      or `SecretsDirProblem` text, or an exception type name.
    - No URL and no secret in either. CLI payloads are unchanged.
 10. **Setup rows.** The Hypervisors table also lists open `hypervisors[...]` proposals as
-    "proposed (#<p>), approve on Proposals". Their URL follows `/setup`'s own address rules
+    "proposed (#<p>), approve on Proposals", with the value's own `kind` when it is one of
+    proxmox, vmware, hyperv, else "-". Their URL follows `/setup`'s own address rules
     (0072 r3): shown unmasked, hidden with `?mask=1`.
 11. **README.** A section "Adding a Proxmox connection from the board" gives the token role
     (from the least-privilege list of 0050 r6), where Proxmox shows the fingerprint, and that
@@ -174,6 +191,11 @@ request byte. The board changes configuration only through a proposal (0070).
   proposal; 17 nodes list 16.
 - A pasted fingerprint different from the read one is 400 with no connection; a pin mismatch
   writes a failed row.
+- `fp_ok` with a missing `fp_shown`, or one from an earlier read of the same URL, is 400 with
+  no connection.
+- A leftover token temp file is removed at `board serve` start; a symlink, another user's file,
+  another name and the live token file are kept.
+- The id re-check raising, and `person_propose` raising, each write their own failed row.
 - `hv_cert` failures (refused, timeout, TLS error) all give the identical message; a second
   concurrent read is refused.
 - A secrets dir not owned by the board's uid or not 0700 refuses before any connection.

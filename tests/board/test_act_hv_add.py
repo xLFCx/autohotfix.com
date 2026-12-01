@@ -131,6 +131,7 @@ class HW:
             "csrf": self.csrf,
             "url": URL,
             "fp_ok": "yes",
+            "fp_shown": FP_COLON,
             "fingerprint": "",
             "id": "lab",
             "token_id": TOKEN_ID,
@@ -313,6 +314,53 @@ def test_pasted_fingerprint_differs_is_400_no_connect(hw):
     assert "differs from the certificate read: read it again" in r["body"]
     assert hw.pve.connects == []
     _no_writes(hw)
+
+
+def test_fp_ok_confirms_only_the_fingerprint_shown(hw):
+    """0074 r4: two reads of one URL give two certificates; a submit from the first page
+    (`fp_shown` = the first fingerprint) is 400 and makes no connection."""
+    assert hw.post([("csrf", hw.csrf), ("url", URL)], "/act/hv_cert")["status"] == 303
+    hw.pve.der = b"a second certificate"
+    assert hw.post([("csrf", hw.csrf), ("url", URL)], "/act/hv_cert")["status"] == 303
+    fp2 = hashlib.sha256(b"a second certificate").digest()
+    assert hw.ctx.sessions.pending_cert(hw.tok) == (URL, fp2)
+    n = len(hw.pve.connects)
+    r = hw.post(hw.form(fp_shown=FP_COLON))
+    assert r["status"] == 400 and "bad request: fingerprint" in r["body"]
+    assert "differs from the certificate read: read it again" in r["body"]
+    assert len(hw.pve.connects) == n
+    _no_writes(hw)
+    assert hw.ledger("hypervisor_add_failed") == []
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [None, "", "zz" * 32, "ab" * 31, "ab" * 32],
+)
+def test_fp_ok_needs_a_matching_fp_shown(hw, shown):
+    hw.pend()
+    r = hw.post(hw.form(fp_shown=shown))
+    assert r["status"] == 400 and "bad request: fingerprint" in r["body"]
+    assert FP_DIFFERS_TEXT in r["body"]
+    assert hw.pve.connects == []
+    _no_writes(hw)
+
+
+def test_fp_ok_with_two_fp_shown_is_400(hw):
+    hw.pend()
+    r = hw.post(hw.form() + [("fp_shown", FP_COLON)])
+    assert r["status"] == 400 and "bad request: fingerprint" in r["body"]
+    assert hw.pve.connects == []
+
+
+def test_fp_shown_any_case_without_colons_is_accepted(hw):
+    hw.pend()
+    r = hw.post(hw.form(fp_shown=FP.hex()))
+    assert r["status"] == 303, r["body"]
+    assert len(hw.props()) == 1
+
+
+FP_DIFFERS_TEXT = "differs from the certificate read: read it again"
 
 
 def test_pasted_fingerprint_equal_any_case_without_colons_is_accepted(hw):
@@ -599,8 +647,62 @@ def test_proposal_raising_removes_file(hw, monkeypatch):
     r = hw.post(hw.form())
     assert r["status"] == 303
     _no_writes(hw)
-    assert hw.said().startswith("hypervisor lab: cannot tell: ")
+    assert _failed(hw, "proposal")["why"] == "OSError"
+    assert hw.said() == "hypervisor lab: proposal refused: OSError; the token file was removed"
     assert not hw.ctx.import_busy.locked()
+
+
+@pytest.mark.parametrize("where", ["config", "proposals"])
+def test_id_recheck_raising_is_a_failed_write_row(hw, monkeypatch, where):
+    """0074 r5: the id re-check right before the write cannot read the config or the open
+    proposals: a `write` failed row, its own message, nothing written."""
+    hw.pend()
+    if where == "config":
+        real, calls = _act_hv._live_or_none, []
+
+        def live(d):
+            calls.append(d)
+            if len(calls) > 1:  # the first is the check before the probe
+                raise PermissionError("config")
+            return real(d)
+
+        monkeypatch.setattr(_act_hv, "_live_or_none", live)
+    else:
+        real = Store.open_proposals
+
+        def nodes_hook():
+            def boom(self):  # once: the re-check; the test's own reads below are real
+                monkeypatch.setattr(Store, "open_proposals", real)
+                raise PermissionError("proposals")
+
+            monkeypatch.setattr(Store, "open_proposals", boom)
+
+        hw.pve.on_nodes = nodes_hook
+    r = hw.post(hw.form())
+    assert r["status"] == 303
+    _no_writes(hw)
+    assert _failed(hw, "write")["why"] == "PermissionError"
+    assert hw.said() == (
+        "hypervisor lab: cannot tell whether the id is free: PermissionError; nothing written"
+    )
+    assert not hw.ctx.import_busy.locked()
+
+
+def test_added_row_failing_keeps_the_generic_cannot_tell(hw, monkeypatch):
+    """What `_run` cannot attribute (the ADDED ledger append) is the generic text."""
+    hw.pend()
+    real = Store.ledger_append
+
+    def append(self, kind, host, payload):
+        if kind == "hypervisor_added":
+            raise OSError("disk")
+        return real(self, kind, host, payload)
+
+    monkeypatch.setattr(Store, "ledger_append", append)
+    r = hw.post(hw.form())
+    assert r["status"] == 303
+    assert hw.said().startswith("hypervisor lab: cannot tell: ")
+    assert hw.said().endswith("see Setup and Proposals for what was written")
 
 
 def test_write_failure_is_step_write(hw, monkeypatch):

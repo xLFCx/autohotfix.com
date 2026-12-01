@@ -860,7 +860,9 @@ def test_e2e_hv_cert_then_add_then_approve(world, tmp_path, monkeypatch, capsys)
         ((f2, _),) = _forms(page, "hv_add")
         assert f2["url"] == url
         # step 2: add
-        add = {"csrf": f2["csrf"], "url": url, "fp_ok": "yes", "fingerprint": "", "id": "lab",
+        assert f2["fp_shown"] == PVE_FP
+        add = {"csrf": f2["csrf"], "url": url, "fp_ok": "yes", "fp_shown": f2["fp_shown"],
+               "fingerprint": "", "id": "lab",
                "token_id": "autohotfix@pve!board", "secret": PVE_SECRET, "by": WHO,
                "reason": WHY}  # fmt: skip
         status, h, _ = b.go("POST", "/act/hv_add", add)

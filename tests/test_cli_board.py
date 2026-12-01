@@ -276,6 +276,23 @@ def test_serve_removes_leftover_key_dirs(tmp_path, monkeypatch, capsys):
     assert "sentinel" not in err
 
 
+def test_serve_removes_leftover_token_temp_files(tmp_path, monkeypatch, capsys):
+    """decision 0074 r5: a token temp file left by a killed board goes at start."""
+    left = tmp_path / f".proxmox-lab.token.{'0' * 16}.tmp"
+    left.write_bytes(b"SECRET-SENTINEL-7f3a")
+    kept = tmp_path / "proxmox-lab.token"
+    kept.write_bytes(b"live")
+    code, err, _ctx, _made = _serve(tmp_path, monkeypatch, capsys, [])
+    assert code == 0 and not left.exists() and kept.read_bytes() == b"live"
+    assert "board: removed 1 leftover token temp file(s)\n" in err
+    assert "SECRET-SENTINEL" not in err
+
+
+def test_serve_without_token_leftovers_says_nothing(tmp_path, monkeypatch, capsys):
+    code, err, _ctx, _made = _serve(tmp_path, monkeypatch, capsys, [])
+    assert code == 0 and "leftover token" not in err
+
+
 # --- `board serve` shutdown: SIGTERM like Ctrl-C, a running import stops (decision 0073 r10) ---
 
 
@@ -394,7 +411,7 @@ def test_second_sigint_during_stop_wait_exits_without_traceback(tmp_path):
     import sys
 
     code = (
-        "import sys, threading\n"
+        "import signal, sys, threading\n"
         "from autohotfix import _cli_board\n"
         "class Ctx:\n"
         "    import_stop = threading.Event()\n"
@@ -402,7 +419,13 @@ def test_second_sigint_during_stop_wait_exits_without_traceback(tmp_path):
         "ctx = Ctx()\n"
         "ctx.import_busy.acquire()\n"
         "_cli_board.STOP_WAIT_S = 30\n"
-        "sys.stderr.write('ready\\n'); sys.stderr.flush()\n"
+        "class Busy:\n"  # 'ready' only once the second-SIGINT handler is in place
+        "    def acquire(self, timeout):\n"
+        "        assert signal.getsignal(signal.SIGINT) is _cli_board._stop_at_once\n"
+        "        sys.stderr.write('ready\\n'); sys.stderr.flush()\n"
+        "        return lock.acquire(timeout=timeout)\n"
+        "lock = ctx.import_busy\n"
+        "ctx.import_busy = Busy()\n"
         "_cli_board._stop_import(ctx)\n"
         "sys.stderr.write('returned\\n')\n"
     )
@@ -410,7 +433,6 @@ def test_second_sigint_during_stop_wait_exits_without_traceback(tmp_path):
         [sys.executable, "-c", code], stderr=subprocess.PIPE, text=True, cwd=os.getcwd()
     )
     assert p.stderr.readline() == "ready\n"
-    time.sleep(0.5)
     p.send_signal(signal.SIGINT)
     err = p.stderr.read()
     assert p.wait(10) == 130

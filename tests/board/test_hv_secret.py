@@ -117,3 +117,67 @@ def test_remove_token(sdir):
     remove_token(p)
     assert not p.exists()
     remove_token(p)  # already gone: fine
+
+
+# --- leftover temp files from a killed board (decision 0074 r5) ------------------------------
+
+
+def test_temp_name_of_write_token_matches_the_sweep(sdir, monkeypatch):
+    """The sweep's pattern matches the temp name write_token really uses."""
+    names = []
+    real = os.replace
+
+    def spy(src, dst):
+        names.append(Path(src).name)
+        return real(src, dst)
+
+    monkeypatch.setattr(_hv_secret.os, "replace", spy)
+    write_token(sdir, "Lab-1.x_y", bytearray(b"abc"))
+    (name,) = names
+    assert _hv_secret.TOKEN_TMP_RE.fullmatch(name), name
+
+
+def test_remove_token_leftovers_removes_only_ours(sdir, tmp_path):
+    hexpart = "0123456789abcdef"
+    left = sdir / f".proxmox-lab.token.{hexpart}.tmp"
+    left.write_bytes(b"SECRET-SENTINEL")
+    left2 = sdir / f".proxmox-a.b_c-d.token.{'f' * 16}.tmp"
+    left2.write_bytes(b"x")
+    real = sdir / "proxmox-lab.token"
+    real.write_bytes(b"live")
+    keep = [
+        real,
+        sdir / f".proxmox-lab.token.{hexpart.upper()}.tmp",  # not lowercase hex
+        sdir / f".proxmox-lab.token.{hexpart}.tmp.x",
+        sdir / f".vmware-lab.password.{hexpart}.tmp",
+        sdir / ".board-password.tmp",
+    ]
+    for k in keep[1:]:
+        k.write_bytes(b"x")
+    target = tmp_path / "elsewhere"
+    target.write_bytes(b"keep me")
+    link = sdir / f".proxmox-link.token.{hexpart}.tmp"
+    link.symlink_to(target)
+    adir = sdir / f".proxmox-dir.token.{hexpart}.tmp"
+    adir.mkdir()
+    assert _hv_secret.remove_token_leftovers(sdir) == 2
+    assert not left.exists() and not left2.exists()
+    assert all(k.exists() for k in keep)
+    assert link.is_symlink() and target.read_bytes() == b"keep me"
+    assert adir.is_dir()
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="needs root to chown to another user")
+def test_remove_token_leftovers_keeps_another_users_file(sdir):
+    other = sdir / f".proxmox-lab.token.{'a' * 16}.tmp"
+    other.write_bytes(b"x")
+    os.chown(other, 65534, -1)
+    assert _hv_secret.remove_token_leftovers(sdir) == 0
+    assert other.exists()
+
+
+def test_remove_token_leftovers_missing_or_unreadable_dir_is_zero(tmp_path):
+    assert _hv_secret.remove_token_leftovers(tmp_path / "nope") == 0
+    f = tmp_path / "a-file"
+    f.write_bytes(b"x")
+    assert _hv_secret.remove_token_leftovers(f) == 0

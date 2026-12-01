@@ -8,6 +8,8 @@ import hashlib
 import re
 from pathlib import Path
 
+import pytest
+
 from autohotfix.board import app as board_app
 from autohotfix.board import auth, page_setup, page_setup_hv
 from autohotfix.hypervisor import cert
@@ -111,6 +113,8 @@ def test_setup_form_after_read_shows_fingerprint_and_no_secret_value(tmp_path):
     body = _get(c)
     assert cert.colon_hex(FP) in body
     assert f'<input type="hidden" name="url" value="{URL}">' in body
+    # 0074 r4: the fingerprint shown travels with the submit, so fp_ok confirms only it
+    assert f'<input type="hidden" name="fp_shown" value="{cert.colon_hex(FP)}">' in body
     assert page_setup_hv.FP_OK in body
     assert re.search(r'name="fp_ok"', body) and "or paste it" in body
     assert 'name="fingerprint"' in body
@@ -174,3 +178,23 @@ def test_other_session_never_sees_pending_certificate(tmp_path):
     assert "198.51.100.9" not in body and cert.colon_hex(FP) not in body
     assert 'action="/act/hv_add"' not in body and "Read certificate" in body
     assert cert.colon_hex(FP) in _get(a)  # positive control
+
+
+@pytest.mark.parametrize(
+    ("kind", "shown"),
+    [("vmware", "vmware"), ("hyperv", "hyperv"), ("proxmox", "proxmox"), ("xen", "-"), (7, "-")],
+)
+def test_proposed_row_kind_comes_from_the_value(tmp_path, kind, shown):
+    """0074 r10: the proposed row's kind is the value's own, or "-" when it is not a known kind."""
+    env = _env(tmp_path)
+    _propose(env, PROPOSED | {"kind": kind})
+    _, c = _client(env, tmp_path)
+    body = _get(c)
+    row = re.search(r"<tr><td>lab2</td><td>([^<]*)</td>", body)
+    assert row is not None, body
+    assert row.group(1) == shown
+
+
+def test_proposed_row_with_a_non_dict_value_has_kind_dash():
+    p = type("P", (), {"path": "hypervisors[x]", "value": ["no"], "id": 3})()
+    assert page_setup._proposed([p]) == [{"id": "x", "proposal": 3, "addr": None, "kind": "-"}]

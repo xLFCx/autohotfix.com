@@ -11,6 +11,7 @@ secret.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import stat
 from pathlib import Path
@@ -18,7 +19,16 @@ from pathlib import Path
 from autohotfix.config.model import HypervisorConn
 from autohotfix.hypervisor.secret import secret_path
 
-__all__ = ["SecretsDirProblem", "check_secrets_dir", "remove_token", "write_token"]
+__all__ = [
+    "SecretsDirProblem",
+    "check_secrets_dir",
+    "remove_token",
+    "remove_token_leftovers",
+    "write_token",
+]
+
+# write_token's temp name: `.proxmox-<id>.token.<16 hex>.tmp` (<id> per HOST_ID_RE)
+TOKEN_TMP_RE = re.compile(r"\.proxmox-[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.token\.[0-9a-f]{16}\.tmp")
 
 
 class SecretsDirProblem(Exception):
@@ -85,3 +95,27 @@ def remove_token(path: Path) -> None:
         os.unlink(path)
     except FileNotFoundError:
         pass
+
+
+def remove_token_leftovers(d: Path) -> int:
+    """Remove the temp files a killed board left in `d` mid-`write_token` (0074 r5): regular
+    files only (lstat, a link is never followed), owned by this uid, named as write_token names
+    them. The count removed; a missing or unreadable dir is 0."""
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0
+    n = 0
+    for name in names:
+        if not TOKEN_TMP_RE.fullmatch(name):
+            continue
+        p = Path(d) / name
+        try:
+            st = os.lstat(p)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+                continue
+            os.unlink(p)
+        except OSError:
+            continue
+        n += 1
+    return n

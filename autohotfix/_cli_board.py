@@ -143,6 +143,15 @@ def _remove_key_leftovers() -> None:
         sys.stderr.write(f"board: removed {n} leftover import key dir(s)\n")
 
 
+def _remove_token_leftovers(secrets_dir) -> None:
+    """A token temp file left by a board killed mid-write goes at start (decision 0074 r5)."""
+    from autohotfix.board import _hv_secret
+
+    n = _hv_secret.remove_token_leftovers(Path(secrets_dir))
+    if n:
+        sys.stderr.write(f"board: removed {n} leftover token temp file(s)\n")
+
+
 STOP_WAIT_S = 120  # seconds `board serve` waits for a running import to stop (0073 r10)
 
 
@@ -200,6 +209,7 @@ def _serve(a) -> int:
     if not 0 <= a.port <= 65535:
         return _refuse("the port must be 0-65535")
     _remove_key_leftovers()
+    _remove_token_leftovers(a.secrets_dir)
     _warn_address_named(a.config_dir)
     clock = lambda: datetime.now(UTC)
     ctx = app.BoardCtx(

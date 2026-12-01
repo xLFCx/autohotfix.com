@@ -169,6 +169,16 @@ def _check_fields(ctx, session, form: ImportForm) -> tuple[str, bytes, str, str,
         raise _Bad("fp_ok")
     if ok and ok != ["yes"]:
         raise _Bad("fp_ok")
+    if ok:  # 0074 r4: fp_ok confirms the fingerprint the page showed, and only that one
+        shown = f.get("fp_shown", [])
+        try:
+            if len(shown) != 1:
+                raise _validate.Failure("fp_shown", "missing")
+            seen = _fingerprint(shown[0].strip(), "fp_shown")
+        except _validate.Failure:
+            raise _Bad(f"fingerprint: {FP_DIFFERS}") from None
+        if not hmac.compare_digest(seen, fp):
+            raise _Bad(f"fingerprint: {FP_DIFFERS}")
     if pasted:
         try:
             got = _fingerprint(pasted[0], "fingerprint")
@@ -317,11 +327,14 @@ def _run(ctx, session, store, a: _Add, secret: bytearray) -> str:
         return _failed(ctx, store, a, step, why)
     result = got
     evidence = {"storages": [asdict(row) for row in result.storages]}
-    taken, wfail, r = False, None, None
+    taken, unsure, wfail, pfail, r = False, None, None, None, None
     with _act._LOCK:  # the board's writers, one at a time; the CLI holds no board lock
         # 0074 r5: the id check again, right before the write (the probe took up to 90 s)
-        taken = _taken(a.conn.id, _live_or_none(ctx.config_dir), store.open_proposals())
-        if not taken:
+        try:
+            taken = _taken(a.conn.id, _live_or_none(ctx.config_dir), store.open_proposals())
+        except Exception as e:  # noqa: BLE001 - the type only (0068 r7)
+            unsure = type(e).__name__
+        if not taken and unsure is None:
             try:
                 path = write_token(ctx.secrets_dir, a.conn.id, secret)
             except SecretsDirProblem as e:
@@ -334,13 +347,21 @@ def _run(ctx, session, store, a: _Add, secret: bytearray) -> str:
                         store, ctx.config_dir, f"hypervisors[{a.conn.id}]", a.value,
                         a.by, a.reason, via="board", extra_evidence=evidence,
                     )  # fmt: skip
+                except Exception as e:  # noqa: BLE001 - the type only; the file goes
+                    remove_token(path)
+                    pfail = type(e).__name__
                 except BaseException:
                     remove_token(path)
                     raise
+    if unsure is not None:
+        text = f"cannot tell whether the id is free: {unsure}; nothing written"
+        return _failed(ctx, store, a, "write", unsure, text)
     if taken:
         return _failed(ctx, store, a, "write", ID_TAKEN, f"{ID_TAKEN}; nothing written")
     if wfail is not None:
         return _failed(ctx, store, a, "write", wfail)
+    if pfail is not None:
+        return _failed(ctx, store, a, "proposal", pfail)
     assert r is not None
     if r.code != 0:
         remove_token(path)

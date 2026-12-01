@@ -38,7 +38,8 @@ def form(v, *, csrf: str, pending: tuple[str, bytes] | None) -> str:
     url, fp = pending
     return (
         "<h3>Add a Proxmox connection</h3>"
-        f'<form class="act" method="post" action="/act/hv_add">{_hidden(csrf, url=url)}'
+        f'<form class="act" method="post" action="/act/hv_add">'
+        f"{_hidden(csrf, url=url, fp_shown=cert.colon_hex(fp))}"
         f"<p>URL <code>{esc(v.addr(url))}</code></p>"
         f"<p>Certificate fingerprint (SHA-256): <code>{esc(cert.colon_hex(fp))}</code></p>"
         f'<p><label><input type="checkbox" name="fp_ok" value="yes"> {esc(FP_OK)}</label></p>'

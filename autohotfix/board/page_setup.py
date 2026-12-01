@@ -176,11 +176,13 @@ def _import(d: dict, v: _View) -> str:
 
 
 _HV_PATH = re.compile(r"hypervisors\[(.+)\]")
+_KINDS = ("proxmox", "vmware", "hyperv")
 
 
 def _proposed(props: Sequence) -> list[dict]:
-    """The open `hypervisors[<id>]` proposals as {id, proposal, addr} (0074 r10); `addr` is the
-    URL's host, or None when the value holds none."""
+    """The open `hypervisors[<id>]` proposals as {id, proposal, addr, kind} (0074 r10); `addr`
+    is the URL's host, or None when the value holds none; `kind` is the value's own when it is
+    a known kind, else "-"."""
     out = []
     for p in props:
         m = _HV_PATH.fullmatch(p.path or "")
@@ -191,7 +193,9 @@ def _proposed(props: Sequence) -> list[dict]:
             host = urlsplit(url).hostname if isinstance(url, str) else None
         except ValueError:
             host = None
-        out.append({"id": m.group(1), "proposal": p.id, "addr": host})
+        kind = p.value.get("kind") if isinstance(p.value, dict) else None
+        kind = kind if isinstance(kind, str) and kind in _KINDS else "-"
+        out.append({"id": m.group(1), "proposal": p.id, "addr": host, "kind": kind})
     return out
 
 
@@ -204,7 +208,7 @@ def _hypervisors(d: dict, v: _View, proposed: Sequence[dict] = (), form: str = "
     if proposed:  # a 4th column only then, so the page is unchanged otherwise
         rows = [[*r, "configured"] for r in rows]
         rows += [
-            [v.ident(p["id"]), "proxmox", v.addr(p["addr"]),
+            [v.ident(p["id"]), p["kind"], v.addr(p["addr"]),
              f"proposed (#{p['proposal']}), approve on Proposals"]
             for p in proposed
         ]  # fmt: skip
