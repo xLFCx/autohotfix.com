@@ -12,7 +12,7 @@ import re
 from collections.abc import Sequence
 from urllib.parse import parse_qs
 
-from autohotfix.board import html
+from autohotfix.board import html, page_setup_import
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
 from autohotfix.views.names import EMBEDDED, MIN_OWN, address_named, own_addresses
@@ -126,7 +126,7 @@ class _View:
         return _MAC.sub("masked", _EMBEDDED.sub(lambda m: self.names.get(m.group(), "masked"), t))
 
 
-def _discover(d: dict, v: _View) -> str:
+def _discover(d: dict, v: _View, ctx=None, csrf: str = "", cfg_exists: bool = True) -> str:
     out = f"<h2>Discover</h2><p>Run <code>{DISCOVER_CMD}</code></p>"
     if not d["runs"]:
         out += "<p>no scan has run yet</p>"
@@ -149,7 +149,14 @@ def _discover(d: dict, v: _View) -> str:
         for h in d["hosts"]
     ]  # fmt: skip
     heads = ["address", "OS guess", "supported", "host keys", "MAC", "seen", "state"]
-    return out + html.table(heads, rows)
+    out += html.table(heads, rows)
+    if ctx is None or ctx.importer is None:
+        return out
+    if v.names is not None:
+        return out + "<p>unmask to import</p>"
+    return out + page_setup_import.form(
+        d, v, csrf=csrf, cfg_exists=cfg_exists, zone=page_setup_import.own_zone()
+    )
 
 
 def _import(d: dict, v: _View) -> str:
@@ -212,7 +219,7 @@ def _next(d: dict, v: _View) -> str:
     return "<h2>Next steps</h2>" + (f"<ul>{items}</ul>" if items else "<p>No hosts.</p>")
 
 
-def _body(cfg, store, now, mask: bool) -> tuple[str, _View]:
+def _body(cfg, store, now, mask: bool, ctx=None, csrf: str = "") -> tuple[str, _View]:
     d = setup(cfg, store, now)
     named = address_named(cfg) if cfg is not None else []  # no config version: no Names (0073 r11)
     own = own_addresses(cfg, None) if cfg is not None else []
@@ -222,7 +229,12 @@ def _body(cfg, store, now, mask: bool) -> tuple[str, _View]:
         if mask
         else '<a href="/setup?mask=1">Mask addresses</a>'
     )
-    page = f"<p>{link}</p>" + _discover(d, v) + _import(d, v) + _hypervisors(d, v)
+    page = (
+        f"<p>{link}</p>"
+        + _discover(d, v, ctx, csrf, cfg is not None)
+        + _import(d, v)
+        + _hypervisors(d, v)
+    )
     return page + _names(named, v) + _next(d, v), v
 
 
@@ -237,6 +249,6 @@ def _masked(query: str) -> bool:
 
 def render(ctx, store, cfg, params) -> tuple[int, str]:
     mask = _masked(params.get("query", ""))
-    body, v = read(lambda: _body(cfg, store, ctx.clock(), mask))
+    body, v = read(lambda: _body(cfg, store, ctx.clock(), mask, ctx, params["csrf"]))
     msg = params.get("message")
     return 200, html.page("Setup", body, params["csrf"], msg and v.mask_text(msg))
