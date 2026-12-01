@@ -49,7 +49,7 @@ first import (the one that writes config v1).
 5. **Credentials.**
    - `/act/import` is routed before the shared form parser. Its own reader puts the body in a
      `bytearray` and decodes `password` and `key` straight into bytearrays. Other fields are
-     parsed to text. The body and key bytearrays are wiped in a `finally`.
+     parsed to text, multi-valued (the repeated `host=` checkboxes need it). The body and key bytearrays are wiped in a `finally`.
    - The password becomes the importer's `Password`. Copies that WSGI itself hands over are the
      0053 limit, as for the CLI.
    - A pasted key is written to a fresh 0700 temp dir (`autohotfix-board-key-*`) as a 0600 file.

@@ -10,7 +10,6 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
 ## Rules
 
 1. **Sources.** The data comes from the live config and the state DB, opened read-only (0063 r8 behaviour): the same readers `explain`, `needs-human`, `hold list`, `pause list` and `notify status` use. The board never writes. (amended 2026-11-28 (plan 13): pages never write; the actions of 0069 are the only writes, made through POST /act.) (amended 2026-11-29 (plan 17): `/observation` is a board page (0071).) (amended 2026-11-29 (plan 18): `/setup` is a board page (0072).)
-   - (amended 2026-11-30, op: with no config version, `/setup` and `/about` render and every other page says "Not set up yet" (0073 r11); this is not "cannot tell".)
 2. **Home.**
    - **Needs you.** Rows with status `needs_you`, `needs_human`, `major` or `refused`, and open needs-human results. Each one shows its why and the exact closing command.
    - **Automatic.** Rows with status `wait`, `apply_in_window`, `queued`, `outside_window` or `watch`, each with its why and its `when`.
@@ -40,6 +39,7 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
    - A source that cannot be read (config, state pairing 0059, a DB at another migration, an unreadable control row) gives HTTP 503.
    - The page says `cannot tell: <reason>` with the exception type and any row id, never an empty table.
    - No traceback is ever shown. (amended 2026-11-30 (plan 19): a stored value nested too deep to decode (RecursionError) is also cannot tell.)
+   - (amended 2026-11-30, op: with no config version, `/setup` and `/about` render and every other page says "Not set up yet" (0073 r11); this is not "cannot tell".)
 7. **Text.**
    - Every value passes through `_text.safe` and then HTML escaping.
    - Host ids and package names appear; addresses do not (Hosts shows the id, not `addr`).

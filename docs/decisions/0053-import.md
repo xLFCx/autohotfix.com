@@ -26,7 +26,9 @@ only seen once is confirmed by the person, never trusted on first use.
      exception or output.
    - (amended 2026-11-27, op: OpenSSH closes inherited descriptors, so an inherited pipe cannot
      reach the helper)
-   - (amended 2026-11-30, op: on the board, a pasted key is written to a 0600 temp file in a fresh 0700 dir for the session only, then zeroed and removed, so "never copied" is relaxed for that path only (0073 r5).)
+   - (amended 2026-11-30, op: on the board, a pasted key is written to a 0600 temp file in a fresh
+     0700 dir for the session only, then zeroed and removed, so "never copied" is relaxed for that
+     path only (0073 r5).)
 2. **Host key.** `--host-key SHA256:...` must equal a key the `discovered` row recorded for that
    address and must still be served (re-scanned at import). The import's ssh calls use a temporary
    known_hosts that holds only that key, with `StrictHostKeyChecking=yes`. A mismatch is refused
