@@ -19,6 +19,7 @@ the board can run seven control actions with the CLI's own rules. Each one recor
    - `breaker_resume`.
 
    Nothing else is a board action.
+   - (amended 2026-11-30, op: one more action, `import`, is defined in 0073. It has its own body limit, `IMPORT_MAX_BODY` of 32768 bytes, and is routed before the shared form parser.)
    - (amended 2026-11-29 (plan 15): three more actions, `proposals_approve`, `proposals_reject` and `sign_off`, are defined in 0070.)
 2. **One implementation.** Each action is one function in `autohotfix/actions.py`, called by both the CLI and the board. Both give the same refusals, the same row kind and the same payload. The board adds `"via": "board"`.
 3. **Who and why.** `by` and `reason` are required form fields under the 0011 rules: one non-empty printable line of at most 200 characters. A missing or bad value is HTTP 400, names the field without echoing its value, and writes nothing.

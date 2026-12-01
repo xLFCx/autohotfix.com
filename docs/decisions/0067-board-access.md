@@ -28,6 +28,7 @@ every board page needs a logged-in admin session. A session ends after 30 minute
    - A session is kept in memory only.
    - It ends 30 minutes after its last request, 12 hours after login, at `POST /logout`, or when the board restarts.
    - An ended or unknown session gets a redirect to `/login`.
+   - (amended 2026-11-30, op: when an import ends, the session is refreshed, so a long import does not log the person out (0073 r7).)
 5. **CSRF.**
    - Every POST needs a token equal to its session's token: the pre-login token for `/login`, set as cookie `ahf_login`.
    - When an `Origin` header is present, it must equal the request's own origin.

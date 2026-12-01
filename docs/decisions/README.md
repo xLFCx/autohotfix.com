@@ -77,3 +77,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0070](0070-board-proposals.md) | Board proposals | I. Onboarding |
 | [0071](0071-board-observation-page.md) | Board observation page | I. Onboarding |
 | [0072](0072-board-setup-page.md) | Board setup page | I. Onboarding |
+| [0073](0073-board-import.md) | Board import | I. Onboarding |

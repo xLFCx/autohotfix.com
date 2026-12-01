@@ -18,6 +18,7 @@ when choosing hosts to import.
 
 1. **The page.** `GET /setup`, read-only (0068 r1). It has four sections, Discover, Import,
    Hypervisors and Next steps, and each shows the exact CLI command to run next.
+   - (amended 2026-11-30, op: `/setup` gains one write form, the import form of 0073. The page itself stays read-only: `GET /setup` writes nothing.)
 2. **Only this environment's addresses.** Every address shown comes from this appliance's own
    state DB (its own `discover` scans and `import` runs, 0052, 0053) or from its live config.
    Nothing ships preloaded. No address of the developer's or vendor's own networks is in any
