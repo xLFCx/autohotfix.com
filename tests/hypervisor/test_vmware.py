@@ -118,6 +118,7 @@ def test_macs_and_capacity_from_properties():
     b, _ = be()
     g = b.guest(hv())
     assert g.ref == UUID and g.where == "datastore1" and g.running and g.backup is None
+    assert g.backup_targets == ()
     assert g.macs == {"00:50:56:AB:CD:01", "00:50:56:ab:cd:02"}
     d1, d2 = g.capacity
     assert (d1.where, d1.free, d1.need_snapshot, d1.snapshot_ok) == (

@@ -771,7 +771,16 @@ def test_backup_target_need_is_sum_of_disk_sizes():
     assert t.need_snapshot == 10 * GIB + 512 * 1024**2
 
 
-def test_vmware_hyperv_backup_targets_empty():
+def test_guest_facts_backup_targets_defaults_to_empty():
     from autohotfix.hypervisor.base import GuestFacts
 
     assert GuestFacts("1", "w", True, frozenset(), (), None).backup_targets == ()
+
+
+@pytest.mark.parametrize("field", ["avail", "active"])
+def test_backup_target_infinite_field_is_unusable_and_guest_does_not_raise(field):
+    st = [{"storage": "pbs1", "type": "pbs", "avail": 5, "active": 1, "content": "backup"}]
+    st[0][field] = float("inf")
+    (t,), _ = _targets(st, hv(backup=None))
+    assert (t.free, t.snapshot_ok) == (0, False)
+    assert t.why == "storage pbs1 reports an unreadable field"

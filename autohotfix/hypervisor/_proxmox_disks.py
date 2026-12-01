@@ -151,7 +151,7 @@ def backup_targets(disks: list[Disk], storages: list[dict]) -> tuple[Capacity, .
         try:
             usable = _active(st)
             free = _int(st.get("avail", 0))
-        except HvFailed:
+        except (HvFailed, OverflowError):  # inf/1e999 from json: int() overflows
             out.append(
                 Capacity(name, 0, need, False, f"storage {name} reports an unreadable field")
             )
