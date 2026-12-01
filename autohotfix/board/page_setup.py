@@ -12,7 +12,7 @@ import re
 from collections.abc import Sequence
 from urllib.parse import parse_qs, urlsplit
 
-from autohotfix.board import html, page_setup_hv, page_setup_import
+from autohotfix.board import html, page_setup_hv, page_setup_import, page_setup_net
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
 from autohotfix.views.names import EMBEDDED, MIN_OWN, address_named, own_addresses
@@ -44,7 +44,7 @@ def _net(cidr: str) -> tuple[str, int]:
 def _free_texts(d: dict) -> list[str]:
     out = [r["reason"] for r in d["runs"]] + [i["why"] for i in d["imports"]]
     out += [i["os"] for i in d["imports"]] + [h["os_guess"] for h in d["hosts"]]
-    out += [i["user"] for i in d["imports"]]
+    out += [i["user"] for i in d["imports"]] + page_setup_net.texts(d["safety_choices"])
     return [t for t in out if t]
 
 
@@ -54,6 +54,7 @@ def _ids(d: dict) -> list[str]:
     out += [h["id"] for h in d["hypervisors"]]
     out += [n["host"] for n in d["safety_nets"]] + [n["hypervisor"] for n in d["safety_nets"]]
     out += [n["host"] for n in d["next"]] + [n["backup_storage"] for n in d["safety_nets"]]
+    out += page_setup_net.ids(d["safety_choices"])
     return [i for i in out if isinstance(i, str)]
 
 
@@ -199,10 +200,12 @@ def _proposed(props: Sequence) -> list[dict]:
     return out
 
 
-def _hypervisors(d: dict, v: _View, proposed: Sequence[dict] = (), form: str = "") -> str:
+def _hypervisors(
+    d: dict, v: _View, proposed: Sequence[dict] = (), form: str = "", net: str = ""
+) -> str:
     out = "<h2>Hypervisors</h2>"
     if not d["hypervisors"] and not proposed:
-        return out + "<p>none configured</p>" + form
+        return out + "<p>none configured</p>" + net + form
     rows = [[v.ident(h["id"]), h["kind"], v.addr(h["addr"])] for h in d["hypervisors"]]
     heads = ["connection", "kind", "address"]
     if proposed:  # a 4th column only then, so the page is unchanged otherwise
@@ -224,7 +227,10 @@ def _hypervisors(d: dict, v: _View, proposed: Sequence[dict] = (), form: str = "
         for n in d["safety_nets"]
     ]
     return (
-        out + html.table(["host", "connection", "before risky work", "backup storage"], rows) + form
+        out
+        + html.table(["host", "connection", "before risky work", "backup storage"], rows)
+        + net
+        + form
     )
 
 
@@ -258,7 +264,7 @@ def _next(d: dict, v: _View) -> str:
 def _body(
     cfg, store, now, mask: bool, ctx=None, csrf: str = "", props: Sequence = (), token=None
 ) -> tuple[str, _View]:
-    d = setup(cfg, store, now)
+    d = setup(cfg, store, now, props)
     flags = ctx is not None and ctx.importer is not None
     proposed = _proposed(props) if flags else []
     d["proposed"] = proposed  # their URL hosts are mask keys like every other address (0074 r10)
@@ -284,7 +290,7 @@ def _body(
         f"<p>{link}</p>"
         + _discover(d, v, ctx, csrf, cfg is not None)
         + _import(d, v)
-        + _hypervisors(d, v, proposed, hv_form)
+        + _hypervisors(d, v, proposed, hv_form, page_setup_net.table(d, v, csrf=csrf))
     )
     return page + _names(named, v) + _next(d, v), v
 

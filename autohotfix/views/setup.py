@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+from collections.abc import Sequence
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -143,9 +144,69 @@ def _discovered(store: Store) -> list[discovered.Discovered]:
     return rows
 
 
-def setup(cfg: Config | None, store: Store, now: datetime) -> dict:
+_GUEST = {"kind": str, "cluster": str, "vmid": int, "node": str, "guest_type": str}
+_TARGET = {"storage": str, "free": int, "need": int, "usable": bool, "why": str}
+
+
+def _typed(v: object, t: type) -> bool:
+    """`v` is exactly of type `t`: a bool is never an int, a count is never negative."""
+    return type(v) is t and not (t is int and v < 0)
+
+
+def _shaped(d: object, spec: dict[str, type]) -> bool:
+    return (
+        isinstance(d, dict)
+        and d.keys() == spec.keys()
+        and all(_typed(d[k], t) for k, t in spec.items())
+    )
+
+
+def _choice(choice: object) -> dict | None:
+    """A stored `choice` (decision 0075 r2) when every level has the stored shape, else None:
+    the document may be old or hand-edited, and the page skips that host rather than fail."""
+    if not isinstance(choice, dict):
+        return None
+    g, targets = choice.get("guest"), choice.get("targets")
+    if not _shaped(g, _GUEST) or g["kind"] != "proxmox":
+        return None
+    if not isinstance(choice.get("name"), str) or not isinstance(choice.get("why"), str):
+        return None
+    if not isinstance(targets, list) or not all(_shaped(t, _TARGET) for t in targets):
+        return None
+    return choice
+
+
+def _safety_choices(hosts_cfg: list[Host], store: Store, proposals: Sequence) -> list[dict]:
+    """The hosts `/setup` offers a safety-net choice for (decision 0075 r3): no `hypervisor`
+    block, no open `hosts[<id>].hypervisor` proposal, and a well-formed `choice` in the LATEST
+    inventory document. Sorted by host id; a malformed document skips its host."""
+    out = []
+    for h in sorted(hosts_cfg, key=lambda h: h.id):
+        if h.hypervisor is not None:
+            continue
+        if any(p.path == f"hosts[{h.id}].hypervisor" for p in proposals):
+            continue
+        try:
+            got = inventory.latest_with_time(store, h.id)
+        except (ValueError, TypeError):  # a zone-less time, or a stored blob that is not JSON
+            continue
+        if got is None or not isinstance(got[1], dict):
+            continue
+        sec = got[1].get("sections")
+        hv = sec.get("hypervisor") if isinstance(sec, dict) else None
+        c = _choice(hv.get("choice") if isinstance(hv, dict) else None)
+        if c is None:
+            continue
+        out.append({"host": h.id, "at": got[0].isoformat(), "guest": c["guest"],
+                    "name": c["name"], "why": c["why"], "targets": c["targets"]})  # fmt: skip
+    return out
+
+
+def setup(cfg: Config | None, store: Store, now: datetime, proposals: Sequence = ()) -> dict:
     """With no config version (cfg None, decision 0073 r11): no host is in the config, and
-    hypervisors, safety nets and next steps are empty."""
+    hypervisors, safety nets, safety choices and next steps are empty. `proposals` are the open
+    ones (the page passes what it already read): a host with one for `hosts[<id>].hypervisor`
+    has no safety choice."""
     ledger = store.ledger()
     hosts_cfg = cfg.hosts if cfg is not None else []
     hvs = cfg.hypervisors if cfg is not None else []
@@ -180,6 +241,7 @@ def setup(cfg: Config | None, store: Store, now: datetime) -> dict:
             for h in hosts_cfg
             if h.hypervisor is not None
         ],
+        "safety_choices": _safety_choices(hosts_cfg, store, proposals),
         "next": [
             {"host": h.id, "steps": _steps(h, store, now)}
             for h in sorted(hosts_cfg, key=lambda h: h.id)
