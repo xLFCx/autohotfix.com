@@ -276,11 +276,18 @@ def test_import_body_refusals(tmp_path, clock, monkeypatch, raw, status):
 
     monkeypatch.setattr(_act_import, "handle", lambda *a: pytest.fail("handler called"))
     c = _authed(_ctx(tmp_path, clock, _icfg(tmp_path)))
-    monkeypatch.setattr(
-        "tests.board.test_app.urlencode", lambda form: raw.decode("ascii"), raising=True
-    )
-    r = c.call("POST", "/act/import", {"x": "y"})
-    assert r["status"] == status
+    environ = {
+        "REQUEST_METHOD": "POST",
+        "PATH_INFO": "/act/import",
+        "HTTP_HOST": "127.0.0.1:8080",
+        "wsgi.url_scheme": "http",
+        "CONTENT_LENGTH": str(len(raw)),
+        "wsgi.input": io.BytesIO(raw),
+        "HTTP_COOKIE": f"ahf_session={c.cookies['ahf_session']}",
+    }
+    out = {}
+    b"".join(c.app(environ, lambda s, h: out.setdefault("status", int(s.split()[0]))))
+    assert out["status"] == status
 
 
 def test_import_good_csrf_reaches_handler_then_wiped(tmp_path, clock, monkeypatch):

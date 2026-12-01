@@ -151,10 +151,7 @@ def _match(path: str) -> dict[str, str] | None:
     return None
 
 
-def _length(environ: dict) -> int | None:
-    """The Content-Length, or None when it is not a non-negative integer."""
-    raw = (environ.get("CONTENT_LENGTH") or "0").strip()
-    return int(raw) if raw.isascii() and raw.isdigit() else None
+_length = _import_body._length  # the one Content-Length parser (board._login reads it here)
 
 
 def _form(environ: dict) -> dict[str, str] | None:

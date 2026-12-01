@@ -82,6 +82,7 @@ def _unquote_into(src, out: bytearray) -> bool:
 
 
 def _length(environ: dict) -> int | None:
+    """The Content-Length, or None when it is not a non-negative integer (shared with app)."""
     raw = (environ.get("CONTENT_LENGTH") or "0").strip()
     return int(raw) if raw.isascii() and raw.isdigit() else None
 
@@ -176,7 +177,10 @@ def read(environ: dict) -> ImportForm | int:
 def remove_leftovers(tmp: Path) -> int:
     """Remove ``KEY_DIR_PREFIX`` directories in ``tmp`` owned by this uid; the count removed.
 
-    Symlinks, files and other users' directories are left alone; nothing is followed."""
+    Symlinks, files and other users' directories are left alone; nothing is followed.
+    A second board started by the same uid while the first one runs an import would remove the
+    first one's live key dir: accepted, one board per appliance and the sweep runs only at start
+    (spec section 6)."""
     removed, uid = 0, os.getuid()
     try:
         names = os.listdir(tmp)
