@@ -249,12 +249,15 @@ class Sessions:
             if s is not None:
                 s.pending_cert = (url, fp)
 
-    def clear_pending_cert(self, token: str | None) -> None:
+    def clear_pending_cert(
+        self, token: str | None, only: tuple[str | None, bytes | None] | None = None
+    ) -> None:
+        """Drop the pending certificate; with `only`, just while it still equals `only`."""
         if not isinstance(token, str):
             return
         with self._lock:
             s = self._live(token)
-            if s is not None:
+            if s is not None and (only is None or s.pending_cert == only):
                 s.pending_cert = None
 
     def pending_cert(self, token: str | None) -> tuple[str, bytes] | None:

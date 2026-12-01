@@ -58,6 +58,7 @@ FP_DIFFERS = "differs from the certificate read: read it again"  # 0074 r4
 NO_STORAGES = "; the token sees no storages: check Datastore.Audit"  # 0074 r4
 NODES_CUT = f"; first {MAX_NODES} nodes listed"  # 0074 r4
 ADDED, FAILED = "hypervisor_added", "hypervisor_add_failed"  # the ledger rows (0074 r9)
+ID_TAKEN = "the id was taken while the token was checked"  # 0074 r5: the re-check
 _BLANK = b" \t\r\n\x0b\x0c"  # the surrounding ASCII whitespace stripped from the secret
 
 
@@ -159,9 +160,11 @@ def _check_fields(ctx, session, form: ImportForm) -> tuple[str, bytes, str, str,
     if pending is None or not hmac.compare_digest(pending[0].encode(), url.encode()):
         raise _Bad("url")
     fp = pending[1]
+    if len(f.get("fingerprint", [])) > 1:
+        raise _Bad("fingerprint")
     ok, pasted = f.get("fp_ok", []), [v.strip() for v in f.get("fingerprint", [])]
     pasted = [v for v in pasted if v]
-    if len(ok) + len(pasted) != 1 or len(f.get("fingerprint", [])) > 1:
+    if len(ok) + len(pasted) != 1:
         raise _Bad("fp_ok")
     if ok and ok != ["yes"]:
         raise _Bad("fp_ok")
@@ -191,14 +194,33 @@ def _check_fields(ctx, session, form: ImportForm) -> tuple[str, bytes, str, str,
     return url, fp, conn_id, token_id, by, reason  # type: ignore[return-value]
 
 
+def _state_ok(ctx, **kw) -> None:
+    """`check_state`; _CannotTell on a refusal or on any raise (the type only, 0068 r7)."""
+    try:
+        bad = check_state(ctx.state, ctx.config_dir, **kw)
+    except Exception as e:  # noqa: BLE001
+        raise _CannotTell(_act._why(e)) from None
+    if bad:
+        raise _CannotTell(_state_reason(bad))
+
+
+def _taken(conn_id: str, cfg, props) -> bool:
+    """A connection in `cfg` or an open `hypervisors[...]` proposal has this id, compared
+    without case as the config's own uniqueness check does (0074 r4)."""
+    want = conn_id.lower()
+    conns = cfg.hypervisors if cfg is not None else ()
+    return any(c.id.lower() == want for c in conns) or any(
+        p.path.lower() == f"hypervisors[{want}]" for p in props
+    )
+
+
 def _check_id_free(ctx, conn_id: str, url: str) -> Callable[[str], str]:
     """_Bad("id") when a connection in the live config or an open `hypervisors[...]` proposal
     has this id (ids compare without case, as the config's own uniqueness check, 0074 r4);
     _CannotTell when the state or the config cannot be read. Else the request's free-text
     redactor: the config's and the open proposals' addresses, the board's paths, and this
     connection's URL host as `<address of <id>>` (0068 r7, 0070 r2)."""
-    if bad := check_state(ctx.state, ctx.config_dir, read_only=True):
-        raise _CannotTell(_state_reason(bad))
+    _state_ok(ctx, read_only=True)
     try:
         cfg = _live_or_none(ctx.config_dir)
         store = open_read_only(ctx.state)
@@ -210,10 +232,7 @@ def _check_id_free(ctx, conn_id: str, url: str) -> Callable[[str], str]:
         raise _CannotTell(_act._why(e)) from None
     if cfg is None:
         raise _CannotTell("no config version")
-    want = conn_id.lower()
-    if any(c.id.lower() == want for c in cfg.hypervisors):
-        raise _Bad("id")
-    if any(p.path.lower() == f"hypervisors[{want}]" for p in props):
+    if _taken(conn_id, cfg, props):
         raise _Bad("id")
     this = SimpleNamespace(path=f"hypervisors[{conn_id}]", value={"url": url}, evidence={})
     return _redact.build(cfg, ctx, [*props, this]).free
@@ -267,26 +286,33 @@ def _probe(ctx, a: _Add, secret: bytearray) -> ProbeResult | tuple[str, str]:
             stop=ctx.import_stop,
         )
     except ProbeFailed as e:
-        return e.step, str(e)
-    except HvFailed as e:
-        return "api", str(e)
+        return e.step, a.free(str(e))
+    except HvFailed as e:  # its own text, through the request's redactor (0068 r7)
+        return "api", a.free(str(e))
     except Exception as e:  # noqa: BLE001 - the type only: the text may hold anything
         return "api", type(e).__name__
 
 
-def _failed(ctx, store, a: _Add, step: str, why: str) -> str:
-    """Write the `hypervisor_add_failed` row (0074 r9); the message."""
+def _failed(ctx, store, a: _Add, step: str, why: str, text: str | None = None) -> str:
+    """Write the `hypervisor_add_failed` row (0074 r9); the message (`text` overrides the
+    step's own)."""
     payload = {"id": a.conn.id, "step": step, "why": why}
     payload |= {"by": a.by, "reason": a.reason, "via": "board"}
     with _act._LOCK:
         store.ledger_append(FAILED, None, payload)
     _log(f"hv_add failed {step}")
-    text = {
+    text = text or {
         "api": f"cannot reach the API: {why}",
         "write": f"cannot write the token file: {why}",
         "proposal": f"proposal refused: {why}; the token file was removed",
     }.get(step, why)
     return f"hypervisor {a.conn.id}: {text}"
+
+
+def _drop_pending(ctx, session, a: _Add) -> None:
+    """Clear the pending certificate only while it is still the one this request used: a
+    newer `hv_cert` read in another tab survives."""
+    ctx.sessions.clear_pending_cert(session.token, only=(a.conn.url, a.conn.tls_fingerprint))
 
 
 def _run(ctx, session, store, a: _Add, secret: bytearray) -> str:
@@ -296,25 +322,35 @@ def _run(ctx, session, store, a: _Add, secret: bytearray) -> str:
     if isinstance(got, tuple):
         step, why = got
         if step == "pin":
-            ctx.sessions.clear_pending_cert(session.token)  # read it again (0074 r4)
+            _drop_pending(ctx, session, a)  # read it again (0074 r4)
         return _failed(ctx, store, a, step, why)
     result = got
-    try:
-        path = write_token(ctx.secrets_dir, a.conn.id, secret)
-    except SecretsDirProblem as e:
-        return _failed(ctx, store, a, "write", str(e))
-    except OSError as e:
-        return _failed(ctx, store, a, "write", type(e).__name__)
     evidence = {"storages": [asdict(row) for row in result.storages]}
-    try:
-        with _act._LOCK:
-            r = person_propose(
-                store, ctx.config_dir, f"hypervisors[{a.conn.id}]", a.value,
-                a.by, a.reason, via="board", extra_evidence=evidence,
-            )  # fmt: skip
-    except BaseException:
-        remove_token(path)
-        raise
+    taken, wfail, r = False, None, None
+    with _act._LOCK:  # the board's writers, one at a time; the CLI holds no board lock
+        # 0074 r5: the id check again, right before the write (the probe took up to 90 s)
+        taken = _taken(a.conn.id, _live_or_none(ctx.config_dir), store.open_proposals())
+        if not taken:
+            try:
+                path = write_token(ctx.secrets_dir, a.conn.id, secret)
+            except SecretsDirProblem as e:
+                wfail = str(e)
+            except OSError as e:
+                wfail = type(e).__name__
+            else:
+                try:
+                    r = person_propose(
+                        store, ctx.config_dir, f"hypervisors[{a.conn.id}]", a.value,
+                        a.by, a.reason, via="board", extra_evidence=evidence,
+                    )  # fmt: skip
+                except BaseException:
+                    remove_token(path)
+                    raise
+    if taken:
+        return _failed(ctx, store, a, "write", ID_TAKEN, f"{ID_TAKEN}; nothing written")
+    if wfail is not None:
+        return _failed(ctx, store, a, "write", wfail)
+    assert r is not None
     if r.code != 0:
         remove_token(path)
         return _failed(ctx, store, a, "proposal", a.free(str(r.out)))
@@ -324,7 +360,7 @@ def _run(ctx, session, store, a: _Add, secret: bytearray) -> str:
     payload |= {"by": a.by, "reason": a.reason, "via": "board"}
     with _act._LOCK:
         store.ledger_append(ADDED, None, payload)
-    ctx.sessions.clear_pending_cert(session.token)
+    _drop_pending(ctx, session, a)
     _log("hv_add added")
     return msg
 
@@ -359,10 +395,11 @@ def handle_add(ctx, session, form: ImportForm, now: datetime) -> _Resp:
         return _say(ctx, session, f"hypervisor {conn_id}: cannot tell: {e.args[0]}")
     a = _Add(conn, value, by, reason, red)
     secret = form.secrets["secret"]
-    if bad := check_state(ctx.state, ctx.config_dir, busy_timeout=BOARD_BUSY_TIMEOUT):
+    try:
+        _state_ok(ctx, busy_timeout=BOARD_BUSY_TIMEOUT)
+    except _CannotTell as e:
         _log("hv_add cannot tell")
-        msg = f"hypervisor {conn_id}: cannot tell: {_state_reason(bad)}"
-        return _say(ctx, session, msg, red)
+        return _say(ctx, session, f"hypervisor {conn_id}: cannot tell: {e.args[0]}", red)
     try:
         store = ctx.open_store(ctx.state)
     except Exception as e:  # noqa: BLE001 - the type only

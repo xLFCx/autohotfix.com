@@ -100,7 +100,11 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
       through an optional `extra_evidence` argument, so the CLI's evidence stays byte-identical.
       The Proposals page shows one line per storage for such evidence, with no address.
    - If step 2 refuses, the secret file just written is removed. On success the pending
-     certificate is dropped.
+     certificate is dropped, but only while it is still the one this submit used.
+   - The id check of r4 is repeated right before step 1, under the board's writer lock; if
+     the id was taken during the probe, nothing is written and a `hypervisor_add_failed` row
+     (step `write`) says "the id was taken while the token was checked". The CLI holds no board
+     lock, so a window of milliseconds remains.
 6. **Storage roles.** Shown for information only; choosing per host is a later slice.
    - `snapshot`: the storage type is in the always-capable set of the Proxmox disk check, or
      is file-based ("qcow2 only").

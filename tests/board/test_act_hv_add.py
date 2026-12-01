@@ -23,6 +23,7 @@ from autohotfix.config.write import load_live
 from autohotfix.hypervisor import factory
 from autohotfix.hypervisor.proxmox import ProxmoxBackend
 from autohotfix.hypervisor.proxmox_api import pve_path
+from autohotfix.state.store import Store
 from tests.board.test_act_import import BW
 from tests.test_cli_import import world  # noqa: F401  # fixture
 
@@ -58,6 +59,7 @@ class Pve:
         self.status: dict[str, int] = {}
         self.exc: BaseException | None = None
         self.storages = STORAGES
+        self.on_nodes = None  # a hook run inside the /nodes handler (a race during the probe)
 
     def __call__(self, host, port, timeout):
         self.connects.append((host, port, timeout))
@@ -85,6 +87,8 @@ class _Conn:
         tail = path[len(root) :]
         if tail in s.status:
             return s.status[tail], {}, b"{}"
+        if tail == "nodes" and s.on_nodes is not None:
+            s.on_nodes()
         if tail == "version":
             data: object = {"version": "8.2"}
         elif tail == "nodes":
@@ -798,3 +802,136 @@ def test_monotonic_defaults_to_time_monotonic(tmp_path):
     ctx = board_app.BoardCtx(tmp_path, tmp_path / "s", tmp_path, lambda: None, None)
     assert ctx.monotonic is time.monotonic
     assert isinstance(ctx.import_stop, threading.Event)
+
+
+# --- fix round 1: the id taken during the probe; the pending certificate; the minors --------
+
+OPERATOR_TOKEN = b"operator-hand-placed-token"
+OPERATOR_VALUE = {
+    "id": "lab",
+    "kind": "proxmox",
+    "url": "https://198.51.100.20:8006",
+    "token_id": "ops@pve!cli",
+    "tls_fingerprint": "cd" * 32,
+}
+TAKEN = "the id was taken while the token was checked"
+
+
+def _cli_proposal(hw, approve_it: bool) -> int:
+    from autohotfix.approve import approve
+
+    hw.token_file.write_bytes(OPERATOR_TOKEN)
+    os.chmod(hw.token_file, 0o600)
+    s = Store(hw.bw.w.state)
+    try:
+        key = "lab" if approve_it else "LAB"  # an open one: any case takes the id
+        n = load_live(hw.ctx.config_dir)[0]
+        ev = {"base_version": n, "by": "ops", "reason": None}
+        pid = s.add_proposal("person", None, f"hypervisors[{key}]", OPERATOR_VALUE, ev)
+        if approve_it:
+            approve(s, hw.ctx.config_dir, [pid], "ops", n)
+    finally:
+        s.close()
+    return pid
+
+
+@pytest.mark.parametrize("approve_it", [False, True])
+def test_id_taken_during_probe_writes_nothing(hw, approve_it):
+    """decision 0074 r5: the id check is repeated right before the write. A CLI proposal (or a
+    CLI proposal approved into the config) that lands during the probe is neither superseded
+    nor replaced, and the operator's token file is untouched."""
+    hw.pend()
+    pids = []
+    errs = []
+
+    def hook():
+        try:
+            pids.append(_cli_proposal(hw, approve_it))
+        except Exception as e:  # noqa: BLE001 - surfaced below, not swallowed by the probe
+            errs.append(repr(e))
+
+    hw.pve.on_nodes = hook
+    r = hw.post(hw.form())
+    assert errs == []
+    assert r["status"] == 303 and len(pids) == 1
+    assert hw.token_file.read_bytes() == OPERATOR_TOKEN
+    open_props = hw.props()
+    if approve_it:
+        assert open_props == []
+        (conn,) = load_live(hw.ctx.config_dir)[1].hypervisors
+        assert conn.token_id == "ops@pve!cli"
+    else:
+        assert [(p.id, p.value) for p in open_props] == [(pids[0], OPERATOR_VALUE)]
+    assert hw.ledger("hypervisor_added") == []
+    p = _failed(hw, "write")
+    assert p["why"] == TAKEN
+    assert hw.said() == f"hypervisor lab: {TAKEN}; nothing written"
+
+
+def test_repeated_fingerprint_field_is_400_fingerprint(hw):
+    hw.pend()
+    r = hw.post(hw.form(fp_ok=None, fingerprint=FP.hex()) + [("fingerprint", FP.hex())])
+    assert r["status"] == 400 and "bad request: fingerprint" in r["body"]
+    assert hw.pve.connects == []
+
+
+def test_newer_cert_read_survives_success(hw):
+    """A newer hv_cert read (another tab) during the probe is not cleared by this submit."""
+    hw.pend()
+    newer = ("https://198.51.100.30:8006", hashlib.sha256(b"newer").digest())
+    hw.pve.on_nodes = lambda: hw.ctx.sessions.set_pending_cert(hw.tok, *newer)
+    assert hw.post(hw.form())["status"] == 303
+    assert len(hw.props()) == 1
+    assert hw.ctx.sessions.pending_cert(hw.tok) == newer
+
+
+def test_newer_cert_read_survives_pin_failure(hw):
+    hw.pend()
+    hw.pve.der = b"another certificate"
+    newer = ("https://198.51.100.30:8006", hashlib.sha256(b"newer").digest())
+    real = hw.pve.__call__
+
+    class Swap:
+        def __call__(self, host, port, timeout):
+            hw.ctx.sessions.set_pending_cert(hw.tok, *newer)
+            return real(host, port, timeout)
+
+    hw.ctx.hv_connect = Swap()
+    assert hw.post(hw.form())["status"] == 303
+    assert _failed(hw, "pin")
+    assert hw.ctx.sessions.pending_cert(hw.tok) == newer
+
+
+@pytest.mark.parametrize("where", ["validation", "write"])
+def test_check_state_raising_is_cannot_tell(hw, monkeypatch, where):
+    hw.pend()
+    real = _act_hv.check_state
+
+    def boom(*a, **k):
+        if where == "validation" or not k.get("read_only"):
+            raise RuntimeError("x")
+        return real(*a, **k)
+
+    monkeypatch.setattr(_act_hv, "check_state", boom)
+    r = hw.post(hw.form())
+    assert r["status"] == 303
+    assert hw.said().startswith("hypervisor lab: cannot tell: RuntimeError")
+    assert hw.pve.connects == []
+    _no_writes(hw)
+
+
+def test_bare_hvfailed_why_is_redacted(hw, monkeypatch):
+    """0068 r7: a non-ProbeFailed HvFailed's own text passes the request's redactor before the
+    ledger row and the message."""
+    from autohotfix.hypervisor.base import HvFailed
+
+    hw.pend()
+
+    def boom(*a, **k):
+        raise HvFailed(f"odd reply from {HOSTPART}")
+
+    monkeypatch.setattr(_act_hv, "probe", boom)
+    assert hw.post(hw.form())["status"] == 303
+    why = _failed(hw, "api")["why"]
+    assert HOSTPART not in why and why == "odd reply from <address of lab>"
+    assert HOSTPART not in hw.said()
