@@ -194,6 +194,7 @@ def test_guest_facts_from_json():
     g = b.guest(hv())
     assert f.inputs(0) == {"vm": GUID}
     assert (g.ref, g.where, g.running, g.backup) == (GUID, LOC, True, None)
+    assert g.backup_targets == ()
     assert g.macs == {"00155D0A0B0C"}
     vhd, snapvol = g.capacity
     assert (vhd.where, vhd.free, vhd.need_snapshot, vhd.snapshot_ok) == (

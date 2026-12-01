@@ -13,6 +13,7 @@ from autohotfix.hypervisor import _proxmox_list as lister
 from autohotfix.hypervisor import _proxmox_names as names
 from autohotfix.hypervisor._proxmox_disks import (
     backup_capacity,
+    backup_targets,
     parse_disks,
     parse_macs,
     snapshot_capacity,
@@ -83,6 +84,7 @@ class ProxmoxBackend:
             macs=parse_macs(cfg),
             capacity=snapshot_capacity(disks, storages, str(hv.guest_type)),
             backup=backup_capacity(disks, storages, hv.backup_storage),
+            backup_targets=backup_targets(disks, storages),
         )
 
     def intent(

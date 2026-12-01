@@ -718,3 +718,60 @@ def test_proxmox_every_guest_skipped_is_a_failure_not_an_empty_list():
     with pytest.raises(HvFailed, match="every guest's details failed to read"):
         ProxmoxBackend(FakeApi(r)).list_guests()
     assert tuple(ProxmoxBackend(FakeApi(list_routes({("GET", RES): []}))).list_guests()) == ()
+
+
+# --- backup_targets (decision 0075 r1) ---
+
+
+def _targets(st, h=None, cfg=QEMU_CFG):
+    b, a = be(routes(cfg=cfg, st=st))
+    return b.guest(h or hv()).backup_targets, a
+
+
+def test_guest_fills_backup_targets_from_same_storage_list():
+    b, a = be(routes())
+    g = b.guest(hv())
+    # one request per call, as before: resources, config, storage
+    assert len(a.calls) == 3
+    assert [c.where for c in g.backup_targets] == ["pbs1"]
+    dirs = [*storages(), {**storages()[2], "storage": "dir2", "content": "images,backup"}]
+    targets, a = _targets(dirs)
+    assert len(a.calls) == 3
+    assert [c.where for c in targets] == ["pbs1", "dir2"]  # zfspool and images-only dir excluded
+    assert all(c.snapshot_ok and c.why == "" for c in targets)
+    assert targets[0].free == 50 * GIB
+
+
+def test_backup_target_inactive_is_unusable_with_why():
+    st = [{"storage": "pbs1", "type": "pbs", "avail": 9, "active": 0, "content": "backup"}]
+    (t,), _ = _targets(st)
+    assert not t.snapshot_ok
+    assert t.why == "backup storage pbs1 is not active or does not hold backups"
+
+
+def test_backup_target_unreadable_field_is_unusable_and_guest_does_not_raise():
+    st = [
+        {"storage": "pbs1", "type": "pbs", "avail": "x", "active": 1, "content": "backup"},
+        {"storage": "pbs2", "type": "pbs", "avail": 5, "active": "y", "content": "backup"},
+        {"storage": 7, "type": "pbs", "avail": 5, "active": 1, "content": "backup"},
+        {"storage": "", "type": "pbs", "avail": 5, "active": 1, "content": "backup"},
+        {"storage": "ok", "type": "pbs", "avail": 5, "active": 1, "content": "backup"},
+    ]
+    targets, _ = _targets(st, hv(backup=None))
+    assert [c.where for c in targets] == ["pbs1", "pbs2", "ok"]
+    need = 10 * GIB + 512 * 1024**2
+    for c in targets[:2]:
+        assert (c.free, c.need_snapshot, c.snapshot_ok) == (0, need, False)
+        assert c.why == f"storage {c.where} reports an unreadable field"
+    assert targets[2].snapshot_ok
+
+
+def test_backup_target_need_is_sum_of_disk_sizes():
+    (t,), _ = _targets(storages()[1:2])
+    assert t.need_snapshot == 10 * GIB + 512 * 1024**2
+
+
+def test_vmware_hyperv_backup_targets_empty():
+    from autohotfix.hypervisor.base import GuestFacts
+
+    assert GuestFacts("1", "w", True, frozenset(), (), None).backup_targets == ()

@@ -47,6 +47,9 @@ class GuestFacts:
     macs: frozenset[str]
     capacity: tuple[Capacity, ...]
     backup: Capacity | None
+    # Proxmox only (decision 0075 r1): every storage that holds backups, from the storage list
+    # guest() already reads. The other backends keep ().
+    backup_targets: tuple[Capacity, ...] = ()
 
 
 @dataclass(frozen=True)

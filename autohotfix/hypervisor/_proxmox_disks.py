@@ -131,3 +131,31 @@ def backup_capacity(disks: list[Disk], storages: list[dict], name: str | None) -
     usable = _active(st) and "backup" in str(st.get("content", "")).split(",")
     why = "" if usable else f"backup storage {name} is not active or does not hold backups"
     return Capacity(name, _int(st.get("avail", 0)), need, usable, why)
+
+
+def backup_targets(disks: list[Disk], storages: list[dict]) -> tuple[Capacity, ...]:
+    """Every storage that holds backups, in API order (decision 0075 r1).
+
+    Never raises: guest() runs before every risky change, so a storage with an unreadable
+    field becomes an unusable target, and one without a usable name is skipped."""
+    need = sum(d.size for d in disks)
+    out = []
+    for st in storages:
+        if not isinstance(st, dict):
+            continue
+        name = st.get("storage")
+        if not isinstance(name, str) or not name:
+            continue
+        if "backup" not in str(st.get("content", "")).split(","):
+            continue
+        try:
+            usable = _active(st)
+            free = _int(st.get("avail", 0))
+        except HvFailed:
+            out.append(
+                Capacity(name, 0, need, False, f"storage {name} reports an unreadable field")
+            )
+            continue
+        why = "" if usable else f"backup storage {name} is not active or does not hold backups"
+        out.append(Capacity(name, free, need, usable, why))
+    return tuple(out)
