@@ -5,6 +5,7 @@ action. Shown only on the unmasked view, so the page source never holds an addre
 
 from __future__ import annotations
 
+import functools
 import os
 import zoneinfo
 
@@ -14,6 +15,13 @@ from autohotfix.board.html import attr, esc
 APPROVE_V1 = "I approve the first configuration (v1) with the hosts that import successfully"
 # Built from parts: the leak gate rejects the literal absolute path.
 _LOCALTIME = os.sep.join(["", "etc", "localtime"])
+
+
+@functools.cache
+def zones() -> frozenset[str]:
+    """Every zone the form offers and the import accepts, built once per process: listing the
+    zone database walks the disk (decision 0074 r11)."""
+    return frozenset(zoneinfo.available_timezones() | {"UTC"})
 
 
 def own_zone() -> str:
@@ -26,7 +34,7 @@ def own_zone() -> str:
     if marker not in target:
         return "UTC"
     name = target.split(marker, 1)[1]
-    return name if name in zoneinfo.available_timezones() else "UTC"
+    return name if name in zones() else "UTC"
 
 
 def _host(h: dict, v) -> str:
@@ -49,10 +57,10 @@ def form(d: dict, v, *, csrf: str, cfg_exists: bool, zone: str) -> str:
     hosts = [h for h in d["hosts"] if h["supported"] and not h["imported_as"] and h["keys"]]
     if not hosts:
         return ""
-    zones = sorted(zoneinfo.available_timezones() | {"UTC"})
+    names = sorted(zones())
     opts = "".join(
         f'<option value="{attr(z)}"{" selected" if z == zone else ""}>{esc(z)}</option>'
-        for z in zones
+        for z in names
     )
     approve = (
         ""

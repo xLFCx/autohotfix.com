@@ -697,6 +697,13 @@ though the board opens the database read-only; without that access every page an
 page never writes the database file; only an action does (a ledger row, or a sign-off's
 proposal), and nothing else is written to disk except the next config version an approve writes.
 
+Run `board serve` as the same user that runs `run`, `inventory` and `reboot`, with the same
+`--secrets-dir`. The board writes a Proxmox token file as its own user (see
+[Adding a Proxmox connection from the board](#adding-a-proxmox-connection-from-the-board)), and
+the engine accepts that file only when it is owned by the user it runs as. The board refuses to
+add a connection when `--secrets-dir` is not a directory (not a symlink) owned by its user with
+mode `0700`.
+
 **Actions.** Each page shows, next to the CLI command, a form for the same change (decisions
 0069, 0070). There are ten, and nothing else is a board action:
 
@@ -816,6 +823,7 @@ it. Pick the time zone, and fill in who and why.
   Pause and the kill switch still work during an import.
 - The import runs inside the request, and the page waits for it. A submit has a 10-minute limit:
   a host not started by then is reported "not started"; submit it again.
+- If the browser times out during a long import, reload Setup: the outcome appears there.
 
 **A fresh appliance.** After `autohotfix init` and a `discover`, there is no config version yet.
 Setup and About work; every other page says "Not set up yet" and points to Setup, and every other
@@ -836,6 +844,52 @@ appliance, hosts that were verified but not yet written get a `host_import_faile
 steps to remove their key, and no v1 is written, as with Ctrl-C on the CLI. If the import is still
 running after 120 seconds, the board exits and prints
 `board: stopped while an import was running`.
+A second Ctrl-C during that wait ends the board at once: it prints `board: stopped at once` and
+exits with status 130.
+
+### Adding a Proxmox connection from the board
+
+Setup can add a Proxmox connection (decision 0074). It is on under the same condition as the
+import: `board serve` runs with `--keys-dir`, `--known-hosts` and `--import-without-tls`. The form
+is in the unmasked view of Setup, once a config version exists (on a fresh appliance, import a
+host first). Without the flags there is no form and both actions answer 404. Reach the board
+through the SSH tunnel described above: you type the token secret into the page.
+
+**Before you start.** Create an API token in Proxmox with the role from "Least-privilege
+accounts" under [Hypervisor kinds](#hypervisor-kinds): `VM.Audit`, `VM.Snapshot`,
+`VM.Snapshot.Rollback`, `VM.Backup` and `VM.PowerMgmt` on the managed guests, `Datastore.Audit`
+and `Datastore.AllocateSpace` on the named storages only, and `Sys.Audit`. Note the token id, in
+the form `user@realm!tokenname` (for example `autohotfix@pve!board`), and its secret.
+
+**Step 1: read the certificate.** Type the URL (`https://pve1.example:8006`; any port) and press
+"Read certificate". The board opens one TLS connection, takes the SHA-256 of the certificate the
+server presents, and closes it without sending a request. The fingerprint is shown in uppercase
+colon-hex. A URL that cannot be read gives one fixed message, "could not read a certificate from
+that URL", whatever the cause.
+
+**Step 2: confirm it and add.** Compare the fingerprint with the one Proxmox shows in its web UI:
+Datacenter, then the node, then System, then Certificates (the "Fingerprint" of the certificate
+in use). Tick "This matches the fingerprint Proxmox shows", or paste the fingerprint into the other
+box (colons are optional). Then fill in the connection id, the token id, the token secret, and who
+and why, and press Add. The board connects pinned to that fingerprint (a mismatch sends nothing),
+checks the token against the API within 90 seconds, and lists the nodes' storages. Only then does
+it write the secret to `proxmox-<id>.token` in `--secrets-dir` (mode `0600`, exactly the secret)
+and record a `hypervisors[<id>]` proposal. The secret is not in the proposal, the ledger, a log, a
+page or a message, and a failed submit never refills the field.
+
+**Then approve it.** The proposal is not live yet. Approve it on Proposals, as for any other
+config change. After that, `autohotfix inventory` proposes the guest blocks (the `hypervisor`
+entry of each host); approve those the same way. The Hypervisors table on Setup lists the
+connection as "proposed" until then.
+
+**Same user, same directory.** `run`, `inventory` and `reboot` must use the same `--secrets-dir`
+as `board serve`, and run as the same user. The directory must be a real directory (not a
+symlink) owned by that user with mode `0700`; otherwise the board refuses before it connects,
+and the engine refuses the token file (see [`--secrets-dir`](#--secrets-dir) and "Which user"
+under [Board](#board)).
+
+Only Proxmox can be added this way. VMware and Hyper-V connections, and changing or removing a
+connection or its token, stay on the CLI.
 
 ## License
 

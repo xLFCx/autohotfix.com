@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import os
 import signal
 import sys
 import threading
@@ -162,14 +163,28 @@ def _restore(previous) -> None:
         signal.signal(signal.SIGTERM, previous)
 
 
+def _stop_at_once(signum, frame):
+    """A second Ctrl-C during the stop wait: leave now, without a traceback (0074 r11)."""
+    sys.stderr.write("board: stopped at once\n")
+    sys.stderr.flush()
+    os._exit(130)
+
+
 def _stop_import(ctx) -> None:
     """Tell a running import to stop before its next host, and wait for it (0073 r10): the
-    request threads are daemons, so returning early would cut it mid-host."""
+    request threads are daemons, so returning early would cut it mid-host. A second SIGINT
+    during the wait ends the process at once; the previous handler is back afterwards."""
     ctx.import_stop.set()
-    if ctx.import_busy.acquire(timeout=STOP_WAIT_S):
-        ctx.import_busy.release()
-    else:
-        sys.stderr.write("board: stopped while an import was running\n")
+    on_main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGINT, _stop_at_once) if on_main else None
+    try:
+        if ctx.import_busy.acquire(timeout=STOP_WAIT_S):
+            ctx.import_busy.release()
+        else:
+            sys.stderr.write("board: stopped while an import was running\n")
+    finally:
+        if on_main:
+            signal.signal(signal.SIGINT, previous)
 
 
 def _serve(a) -> int:

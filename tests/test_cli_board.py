@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import getpass
 import io
+import os
 import sys
 import threading
 import time
@@ -380,3 +381,51 @@ def test_sigterm_handler_installed(tmp_path, monkeypatch, capsys, keep_sigterm):
     code, _err, _ctx = _serve_during(tmp_path, monkeypatch, capsys, during)
     assert code == 0 and box == {"callable": True, "raised": True}
     assert signal.getsignal(signal.SIGTERM) is keep_sigterm
+
+
+# --- a second Ctrl-C during the stop wait (decision 0074 r11) ---
+
+
+def test_second_sigint_during_stop_wait_exits_without_traceback(tmp_path):
+    """`_stop_import` waits on a held import lock; a SIGINT during the wait ends the process at
+    once: exit 130, one stderr line, no traceback."""
+    import signal
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, threading\n"
+        "from autohotfix import _cli_board\n"
+        "class Ctx:\n"
+        "    import_stop = threading.Event()\n"
+        "    import_busy = threading.Lock()\n"
+        "ctx = Ctx()\n"
+        "ctx.import_busy.acquire()\n"
+        "_cli_board.STOP_WAIT_S = 30\n"
+        "sys.stderr.write('ready\\n'); sys.stderr.flush()\n"
+        "_cli_board._stop_import(ctx)\n"
+        "sys.stderr.write('returned\\n')\n"
+    )
+    p = subprocess.Popen(
+        [sys.executable, "-c", code], stderr=subprocess.PIPE, text=True, cwd=os.getcwd()
+    )
+    assert p.stderr.readline() == "ready\n"
+    time.sleep(0.5)
+    p.send_signal(signal.SIGINT)
+    err = p.stderr.read()
+    assert p.wait(10) == 130
+    assert "board: stopped at once\n" in err
+    assert "Traceback" not in err and "returned" not in err
+
+
+def test_sigint_handler_is_restored_after_the_wait(monkeypatch):
+    import signal
+
+    from autohotfix import _cli_board
+
+    ctx = type("C", (), {})()
+    ctx.import_stop = threading.Event()
+    ctx.import_busy = threading.Lock()
+    before = signal.getsignal(signal.SIGINT)
+    _cli_board._stop_import(ctx)
+    assert signal.getsignal(signal.SIGINT) is before

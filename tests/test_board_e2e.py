@@ -765,3 +765,131 @@ def test_board_import_e2e_fresh_appliance(world, tmp_path, monkeypatch, capsys):
     for body in (home, hosts_page):  # only the unmasked /setup shows addresses
         assert not any(a in body for a in HOSTS)
     assert SECRET not in capsys.readouterr().err
+
+
+# --- plan 21 task 7: cached zones, the hypervisor flow end to end ---
+
+
+def test_zones_cached_once(world, tmp_path, monkeypatch):  # noqa: F811
+    """decision 0074 r11: the time-zone list is built once per process; two Setup renders and
+    one import POST call `zoneinfo.available_timezones` once in all."""
+    import zoneinfo
+
+    from autohotfix.board import page_setup_import
+    from tests.board.test_act_import import BW, A
+
+    page_setup_import.zones.cache_clear()
+    calls = []
+    real = zoneinfo.available_timezones
+    monkeypatch.setattr(zoneinfo, "available_timezones", lambda: calls.append(1) or real())
+    bw = BW(world, tmp_path, monkeypatch, fresh=False)
+    for _ in range(2):
+        assert bw.c.call("GET", "/setup")["status"] == 200
+    assert bw.post(bw.form(A))["status"] == 303
+    assert len(calls) == 1
+    assert page_setup_import.zones() == real() | {"UTC"}
+    page_setup_import.zones.cache_clear()
+
+
+PVE_DER = b"der-bytes-of-the-e2e-pve-certificate"
+PVE_FP = ":".join(f"{b:02X}" for b in hashlib.sha256(PVE_DER).digest())
+PVE_SECRET = "e2e-secret-sentinel-5c1d"
+
+
+def test_e2e_hv_cert_then_add_then_approve(world, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """decision 0074 r2 r4 r5 r11 r12: through `board serve` on a real socket with a fake
+    Proxmox behind `hv_connect`: read the certificate, add the connection with the form the page
+    rendered, then approve the proposal on /proposals. The token file is 0600 with exactly the
+    secret, the live config holds the connection, and the secret is on no page."""
+    import re
+    import stat
+    import tempfile
+
+    from tests.board.test_act_hv_add import Pve
+
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    for a in HOSTS:
+        (tmp_path / f"t-{a}").mkdir(exist_ok=True)
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    auth.write_password(sdir, PW)
+    pve = Pve()
+    pve.der = PVE_DER
+    real_ctx = board_app.BoardCtx
+
+    def ctx_with_fake(*a, **k):
+        ctx = real_ctx(*a, **k)
+        ctx.hv_connect = pve
+        return ctx
+
+    monkeypatch.setattr(board_app, "BoardCtx", ctx_with_fake)
+    made, real = [], serve.make_server
+    monkeypatch.setattr(serve, "make_server", lambda *a: made.append(real(*a)) or made[-1])
+    argv = [
+        "board", "serve", "--config-dir", str(world.cfg), "--state", str(world.state),
+        "--secrets-dir", str(sdir), "--port", "0", "--keys-dir", str(world.keys),
+        "--known-hosts", str(world.kh), "--import-without-tls",
+    ]  # fmt: skip
+    # a config version must exist: import one host first through the CLI path of the page
+    codes: list[int] = []
+    t = threading.Thread(target=lambda: codes.append(cli.main(argv)))
+    t.start()
+    try:
+        for _ in range(500):
+            if made:
+                break
+            threading.Event().wait(0.01)
+        b = Browser(made[0].server_port)
+        assert b.login()[0] == 303
+        page = b.go("GET", "/setup")[2]
+        ((fields, _),) = _forms(page, "import")
+        host = min(HOSTS)
+        form = [("csrf", fields["csrf"]), ("back", fields["back"]), ("host", host),
+                (f"fp-{host}", fields[f"fp-{host}"]), ("user", USER), ("password", SECRET),
+                ("key", ""), ("tz", "UTC"), ("approve_v1", "yes"), ("by", WHO), ("reason", WHY)]  # fmt: skip
+        assert b.go("POST", "/act/import", form)[0] == 303
+        # step 1: read the certificate
+        page = b.go("GET", "/setup")[2]
+        ((f1, _),) = _forms(page, "hv_cert")
+        url = "https://192.0.2.50:8006"
+        status, h, _ = b.go("POST", "/act/hv_cert", {"csrf": f1["csrf"], "url": url})
+        assert status == 303 and h["Location"] == "/setup"
+        page = b.go("GET", "/setup")[2]
+        assert PVE_FP in page
+        ((f2, _),) = _forms(page, "hv_add")
+        assert f2["url"] == url
+        # step 2: add
+        add = {"csrf": f2["csrf"], "url": url, "fp_ok": "yes", "fingerprint": "", "id": "lab",
+               "token_id": "autohotfix@pve!board", "secret": PVE_SECRET, "by": WHO,
+               "reason": WHY}  # fmt: skip
+        status, h, _ = b.go("POST", "/act/hv_add", add)
+        assert status == 303 and h["Location"] == "/setup"
+        done = b.go("GET", "/setup")[2]
+        assert "hypervisor lab: token works" in done and "proposal #" in done
+        tf = sdir / "proxmox-lab.token"
+        assert stat.S_IMODE(tf.stat().st_mode) == 0o600 and tf.read_text() == PVE_SECRET
+        assert all(PVE_SECRET not in a for r in pve.requests for a in map(str, r[:2]))
+        # approve on Proposals
+        page = b.go("GET", "/proposals")[2]
+        ((pf, _),) = _forms(page, "proposals_approve")
+        assert len([k for k in pf if re.fullmatch(r"p\d+", k)]) == 1
+        approve = dict(pf) | {"by": WHO, "reason": WHY}
+        status, h, _ = b.go("POST", "/act/proposals_approve", approve)
+        assert status == 303
+        assert "done: approved 1 proposal(s)" in b.go("GET", h["Location"])[2]
+        _n, cfg = load_live(world.cfg)
+        (hv,) = [x for x in cfg.hypervisors if x.id == "lab"]
+        assert (hv.kind, hv.url, hv.tls_fingerprint) == (
+            "proxmox",
+            url,
+            hashlib.sha256(PVE_DER).digest(),
+        )
+    finally:
+        if made:
+            made[0].shutdown()
+        t.join(10)
+    assert not t.is_alive() and codes == [0]
+    for _, _, body in b.seen:
+        assert PVE_SECRET not in body
+    assert PVE_SECRET not in capsys.readouterr().err

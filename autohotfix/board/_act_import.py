@@ -26,7 +26,6 @@ import contextlib
 import ipaddress
 import re
 import sys
-import zoneinfo
 from datetime import datetime
 
 from autohotfix import actions
@@ -34,6 +33,7 @@ from autohotfix.board import _act, _login_key, _redact, html
 from autohotfix.board._import_body import ImportForm
 from autohotfix.board._reasons import _state_reason
 from autohotfix.board.app import BOARD_BUSY_TIMEOUT, _live_or_none, _redirect, _Resp
+from autohotfix.board.page_setup_import import zones
 from autohotfix.config.addr import canonical
 from autohotfix.importer import ImportRefused, LoginKey, Password
 from autohotfix.importer.batch import BatchArgs, HostOutcome, run_batch
@@ -118,7 +118,7 @@ def _check_fields(form: ImportForm) -> tuple[list[tuple[str, str]], str, str, st
     if _given(form.password) == _filled(form.key):
         raise _Bad("credential")
     tz = _one(f, "tz")
-    if tz != "UTC" and tz not in zoneinfo.available_timezones():  # no file opened for tz
+    if tz not in zones():  # the cached list: no zone file is opened for a posted name
         raise _Bad("tz")
     by, reason = (v[0].strip() if len(v := f.get(k, [])) == 1 else None for k in ("by", "reason"))
     if (bad := actions.check_who(by, reason)) is not None:
