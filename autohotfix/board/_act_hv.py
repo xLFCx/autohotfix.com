@@ -31,6 +31,7 @@ from autohotfix import actions
 from autohotfix._actions_proposals import person_propose
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.board import _act, _redact, html
+from autohotfix.board._hv_roles import role_names, role_text
 from autohotfix.board._hv_secret import (
     SecretsDirProblem,
     check_secrets_dir,
@@ -243,18 +244,8 @@ def _roles(result: ProbeResult) -> tuple[int, str]:
     first-seen order; roles in the fixed order snapshot, qcow2 snapshot, backup (0074 r6)."""
     seen: dict[str, set[str]] = {}
     for row in result.storages:
-        roles = seen.setdefault(row.storage, set())
-        if row.snapshot == "yes":
-            roles.add("snapshot")
-        elif row.snapshot == "qcow2":
-            roles.add("qcow2 snapshot")
-        if row.backup:
-            roles.add("backup")
-    order = ("snapshot", "qcow2 snapshot", "backup")
-    parts = [
-        f"{name} ({', '.join(r for r in order if r in roles) or 'no role'})"
-        for name, roles in seen.items()
-    ]
+        seen.setdefault(row.storage, set()).update(role_names(row.snapshot, row.backup))
+    parts = [f"{name} ({role_text(roles)})" for name, roles in seen.items()]
     return len(seen), ", ".join(parts)
 
 

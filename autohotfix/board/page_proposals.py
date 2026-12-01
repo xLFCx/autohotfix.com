@@ -15,6 +15,7 @@ from autohotfix import _person
 from autohotfix._proposal_text import cut, line
 from autohotfix.approve import stale_text
 from autohotfix.board import html
+from autohotfix.board._hv_roles import role_names, role_text
 from autohotfix.board.html import esc
 
 HEAD = ["id", "source", "host", "path", "value", "made against", "state"]
@@ -37,11 +38,26 @@ def _masked(value: object) -> object:
     return value
 
 
-def _value(value: object) -> str:
+def _storages(evidence: object) -> str:
+    """` · storages: <node>/<storage>: <type>, <roles>; ...` from `hv_add`'s evidence (0074 r10),
+    or "" when the evidence holds no list of storage dicts. Roles are worded as in the message."""
+    rows = evidence.get("storages") if isinstance(evidence, dict) else None
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        return ""
+    parts = [
+        f"{r.get('node')}/{r.get('storage')}: {r.get('type')}, "
+        f"{role_text(role_names(r.get('snapshot'), r.get('backup')))}"
+        for r in rows
+    ]
+    return " · storages: " + "; ".join(parts)
+
+
+def _value(value: object, evidence: object = None) -> str:
     """Secrets masked, then the WHOLE line address-redacted, then cut (fix round 1 I1): a cut
-    first could leave part of an address that the redactor no longer matches."""
+    first could leave part of an address that the redactor no longer matches. A storage summary
+    from the evidence (0074 r10) joins the line before the redaction and the cut."""
     try:
-        text = line(_masked(value))
+        text = line(_masked(value)) + _storages(evidence)
     except RecursionError:
         return "<the value nests too deep to show>"
     redact = html.current_redactor()
@@ -63,7 +79,7 @@ def table(props: list, live_n: int) -> str:
     if not props:
         return "<p>none</p>"
     rows = [
-        [p.id, p.source, p.host_id or "-", p.path, html.Free(_value(p.value)),
+        [p.id, p.source, p.host_id or "-", p.path, html.Free(_value(p.value, p.evidence)),
          "-" if (b := _base(p)) is None else b, _state(p, live_n)]
         for p in props
     ]  # fmt: skip

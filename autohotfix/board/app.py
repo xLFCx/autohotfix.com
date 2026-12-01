@@ -223,7 +223,13 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
                 ctx,
                 store,
                 cfg,
-                {**params, "csrf": session.csrf, "message": msg, "proposals": props},
+                {
+                    **params,
+                    "csrf": session.csrf,
+                    "message": msg,
+                    "proposals": props,
+                    "session_token": session.token,  # only /setup reads it (0074 r3)
+                },
             )
     except BaseException:  # the page did not show it: kept for the next page
         _ = msg and ctx.sessions.say_if_empty(session.token, msg)

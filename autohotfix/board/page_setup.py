@@ -10,9 +10,9 @@ from __future__ import annotations
 import ipaddress
 import re
 from collections.abc import Sequence
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
-from autohotfix.board import html, page_setup_import
+from autohotfix.board import html, page_setup_hv, page_setup_import
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
 from autohotfix.views.names import EMBEDDED, MIN_OWN, address_named, own_addresses
@@ -62,6 +62,7 @@ def _labels(d: dict, named: Sequence[str] = (), own: Sequence[str] = ()) -> dict
     Names section's ids, which may appear nowhere else (a hypervisor no host uses)."""
     found = {h["addr"] for h in d["hosts"]} | {i["addr"] for i in d["imports"]}
     found |= {h["addr"] for h in d["hypervisors"] if h["addr"]}
+    found |= {p["addr"] for p in d.get("proposed", ()) if p["addr"]}
     found |= {_net(c)[0] for r in d["runs"] for c in r["cidrs"]}
     for t in _free_texts(d):
         found |= set(_EMBEDDED.findall(t))
@@ -174,12 +175,41 @@ def _import(d: dict, v: _View) -> str:
     return out + html.table(["at", "result", "address", "detail"], rows)
 
 
-def _hypervisors(d: dict, v: _View) -> str:
+_HV_PATH = re.compile(r"hypervisors\[(.+)\]")
+
+
+def _proposed(props: Sequence) -> list[dict]:
+    """The open `hypervisors[<id>]` proposals as {id, proposal, addr} (0074 r10); `addr` is the
+    URL's host, or None when the value holds none."""
+    out = []
+    for p in props:
+        m = _HV_PATH.fullmatch(p.path or "")
+        if m is None:
+            continue
+        url = p.value.get("url") if isinstance(p.value, dict) else None
+        try:
+            host = urlsplit(url).hostname if isinstance(url, str) else None
+        except ValueError:
+            host = None
+        out.append({"id": m.group(1), "proposal": p.id, "addr": host})
+    return out
+
+
+def _hypervisors(d: dict, v: _View, proposed: Sequence[dict] = (), form: str = "") -> str:
     out = "<h2>Hypervisors</h2>"
-    if not d["hypervisors"]:
-        return out + "<p>none configured</p>"
+    if not d["hypervisors"] and not proposed:
+        return out + "<p>none configured</p>" + form
     rows = [[v.ident(h["id"]), h["kind"], v.addr(h["addr"])] for h in d["hypervisors"]]
-    out += html.table(["connection", "kind", "address"], rows)
+    heads = ["connection", "kind", "address"]
+    if proposed:  # a 4th column only then, so the page is unchanged otherwise
+        rows = [[*r, "configured"] for r in rows]
+        rows += [
+            [v.ident(p["id"]), "proxmox", v.addr(p["addr"]),
+             f"proposed (#{p['proposal']}), approve on Proposals"]
+            for p in proposed
+        ]  # fmt: skip
+        heads.append("state")
+    out += html.table(heads, rows)
     rows = [
         [
             v.ident(n["host"]),
@@ -189,7 +219,9 @@ def _hypervisors(d: dict, v: _View) -> str:
         ]
         for n in d["safety_nets"]
     ]
-    return out + html.table(["host", "connection", "before risky work", "backup storage"], rows)
+    return (
+        out + html.table(["host", "connection", "before risky work", "backup storage"], rows) + form
+    )
 
 
 def _names(named: list[str], v: _View) -> str:
@@ -219,23 +251,42 @@ def _next(d: dict, v: _View) -> str:
     return "<h2>Next steps</h2>" + (f"<ul>{items}</ul>" if items else "<p>No hosts.</p>")
 
 
-def _body(cfg, store, now, mask: bool, ctx=None, csrf: str = "") -> tuple[str, _View]:
+def _body(
+    cfg, store, now, mask: bool, ctx=None, csrf: str = "", props: Sequence = (), token=None
+) -> tuple[str, _View]:
     d = setup(cfg, store, now)
+    flags = ctx is not None and ctx.importer is not None
+    proposed = _proposed(props) if flags else []
+    d["proposed"] = proposed  # their URL hosts are mask keys like every other address (0074 r10)
     named = address_named(cfg) if cfg is not None else []  # no config version: no Names (0073 r11)
     own = own_addresses(cfg, None) if cfg is not None else []
+    own = [*own, *(p["addr"] for p in proposed if p["addr"])]
     v = _View(d, mask, named, own)  # every non-IPv4 addr is a mask key
     link = (
         '<a href="/setup">Show addresses</a>'
         if mask
         else '<a href="/setup?mask=1">Mask addresses</a>'
     )
+    hv_form = ""
+    if flags:
+        hv_form = (
+            "<p>import a host first</p>"
+            if cfg is None and not mask
+            else page_setup_hv.form(
+                v, csrf=csrf, pending=_pending(ctx, token) if not mask else None
+            )
+        )
     page = (
         f"<p>{link}</p>"
         + _discover(d, v, ctx, csrf, cfg is not None)
         + _import(d, v)
-        + _hypervisors(d, v)
+        + _hypervisors(d, v, proposed, hv_form)
     )
     return page + _names(named, v) + _next(d, v), v
+
+
+def _pending(ctx, token) -> tuple[str, bytes] | None:
+    return ctx.sessions.pending_cert(token)
 
 
 def _masked(query: str) -> bool:
@@ -249,6 +300,11 @@ def _masked(query: str) -> bool:
 
 def render(ctx, store, cfg, params) -> tuple[int, str]:
     mask = _masked(params.get("query", ""))
-    body, v = read(lambda: _body(cfg, store, ctx.clock(), mask, ctx, params["csrf"]))
+    body, v = read(
+        lambda: _body(
+            cfg, store, ctx.clock(), mask, ctx, params["csrf"],
+            params.get("proposals", ()), params.get("session_token"),
+        )
+    )  # fmt: skip
     msg = params.get("message")
     return 200, html.page("Setup", body, params["csrf"], msg and v.mask_text(msg))

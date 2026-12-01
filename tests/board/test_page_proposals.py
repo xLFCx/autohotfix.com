@@ -227,3 +227,42 @@ def test_page_reads_open_proposals_once(tmp_path, monkeypatch, path):
     monkeypatch.setattr(Store, "open_proposals", counted)
     assert c.call("GET", path)["status"] == 200
     assert len(calls) == 1
+
+
+def _storage(node, name, typ, snap, backup, content="images"):
+    return {"node": node, "storage": name, "type": typ, "content": content, "active": True,
+            "snapshot": snap, "backup": backup}  # fmt: skip
+
+
+def test_proposals_storage_summary_and_other_rows_unchanged(tmp_path):
+    """decision 0074 r10: a proposal whose evidence lists storages shows a summary after the
+    value, worded as hv_add's message; every other row is byte-identical."""
+    env = _one(tmp_path)
+    _add(env, "inventory", "web1", "hosts[web1].os", "debian-13", {"base_version": 1})
+    ev = {"base_version": 1, "storages": [
+        _storage("n1", "local-zfs", "zfspool", "yes", False),
+        _storage("n1", "bk", "dir", "no", True),
+        _storage("n2", "q", "dir", "qcow2", True),
+        _storage("n2", "x", "dir", "no", False),
+    ]}  # fmt: skip
+    _add(env, "person", None, "hypervisors[lab2]", {"id": "lab2"}, ev)
+    status, body = render(env, page_proposals.render)
+    assert status == 200
+    assert " · storages: " in body
+    for want in ("n1/local-zfs: zfspool, snapshot", "n1/bk: dir, backup",
+                 "n2/q: dir, qcow2 snapshot, backup", "n2/x: dir, no role"):  # fmt: skip
+        assert std_html.escape(want, quote=True) in body or want in body
+    # the plain row has no summary and the same text as before
+    plain = page_proposals._value("debian-13")
+    assert plain == '"debian-13"' and f"{plain} · storages" not in body
+    # whole cell cut at 200 and redacted: no address from a storage name reaches the page
+    ev2 = {"base_version": 1, "storages": [_storage("n1", "s-192.0.2.10", "dir", "no", False)]}
+    _add(env, "person", None, "hypervisors[lab3]", {"id": "lab3"}, ev2)
+    _, body2 = render(env, page_proposals.render)
+    assert "192.0.2.10" not in body2
+    big = {
+        "base_version": 1,
+        "storages": [_storage("n1", f"s{i}", "dir", "no", False) for i in range(40)],
+    }
+    cell = page_proposals._value({"id": "lab"}, big)
+    assert len(cell) <= 201
