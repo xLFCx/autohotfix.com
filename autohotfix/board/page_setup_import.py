@@ -12,7 +12,8 @@ from autohotfix.board import html
 from autohotfix.board.html import attr, esc
 
 APPROVE_V1 = "I approve the first configuration (v1) with the hosts that import successfully"
-_LOCALTIME = os.sep.join(["", "etc", "localtime"])  # not a literal path: the leak gate
+# Built from parts: the leak gate rejects the literal absolute path.
+_LOCALTIME = os.sep.join(["", "etc", "localtime"])
 
 
 def own_zone() -> str:
@@ -28,15 +29,15 @@ def own_zone() -> str:
     return name if name in zoneinfo.available_timezones() else "UTC"
 
 
-def _host(h: dict) -> str:
+def _host(h: dict, v) -> str:
     a = attr(h["addr"])
     radios = "".join(
-        f'<label><input type="radio" name="fp-{a}" value="{attr(k["sha256"])}" required> '
-        f"{esc(k['type'])} {esc(k['sha256'])}</label> "
+        f'<label><input type="radio" name="fp-{a}" value="{attr(k["sha256"])}"> '
+        f"{esc(k['type'])} {esc(v.addr(k['sha256']))}</label> "
         for k in h["keys"]
     )
     return (
-        f'<li><label><input type="checkbox" name="host" value="{a}"> {esc(h["addr"])}</label> '
+        f'<li><label><input type="checkbox" name="host" value="{a}"> {esc(v.addr(h["addr"]))}</label> '
         f"{radios}</li>"
     )
 
@@ -65,7 +66,7 @@ def form(d: dict, v, *, csrf: str, cfg_exists: bool, zone: str) -> str:
         '<form class="act" method="post" action="/act/import">'
         f'<input type="hidden" name="csrf" value="{attr(csrf)}">'
         '<input type="hidden" name="back" value="/setup">'
-        f"<ul>{''.join(_host(h) for h in hosts)}</ul>"
+        f"<ul>{''.join(_host(h, v) for h in hosts)}</ul>"
         f'<p><label>user <input name="user" {box}></label> '
         '<label>password <input name="password" type="password" autocomplete="off"></label></p>'
         '<p><label>or private key <textarea name="key" rows="6" cols="60" autocomplete="off">'
