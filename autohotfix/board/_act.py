@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`POST /act/<name>`: the control actions with the CLI's own rules (decision 0069), and the
-three proposal actions of decision 0070 (`_act_proposals`).
+"""`POST /act/<name>`: the control actions with the CLI's own rules (decision 0069), the three
+proposal actions of decision 0070 and the `safety_net` pick of decision 0075 r4
+(`_act_proposals`).
 
 The app has already checked the Host, the Origin, the session and the CSRF token (0067 r5).
 Here: the action's fields are checked before any read (a bad one is 400 and names the field,
@@ -58,14 +59,16 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "proposals_approve": ("base_version",),  # 0070 r3, with the ids (`_ids`)
     "proposals_reject": (),
     "sign_off": ("host",),
+    "safety_net": ("host", "choice"),  # 0075 r4; 0069 as amended 2026-12-01
 }
 _FIELD_OK: dict[str, Callable[[str], bool]] = {
     "host": lambda v: HOST_ID_RE.fullmatch(v) is not None,
     "tag": lambda v: TAG_RE.fullmatch(v) is not None,
     "for": lambda v: v in actions.PAUSE_FOR,
     "base_version": lambda v: _ap.BASE_RE.fullmatch(v) is not None,
+    "choice": lambda v: v == "none" or _ap.storage_ok(v),
 }
-_BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals)?\Z")
+_BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals|setup)?\Z")
 _UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError, KeyError)
 _SHAPE = (ValueError, TypeError, KeyError, AttributeError)
 _UNCLEAN = " (the state database did not close cleanly)"
@@ -81,7 +84,8 @@ class _Bad(Exception):
 
 
 def _back(form: dict[str, str]) -> str:
-    """The form's own page (`/`, `/hosts`, `/hosts/<id>`, `/proposals`), else `/` (0069 r4)."""
+    """The form's own page (`/`, `/hosts`, `/hosts/<id>`, `/proposals`, `/setup`), else `/`
+    (0069 r4; `/setup` since 0075 r4)."""
     raw = form.get("back")
     m = _BACK.match(raw) if isinstance(raw, str) else None
     if m is None or (m["id"] is not None and HOST_ID_RE.fullmatch(m["id"]) is None):
@@ -216,7 +220,7 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
             clean = _closed(store)
     tail = ("" if clean else _UNCLEAN) + no_props  # the action returned: its outcome stands
     if name in _ap.NAMES:
-        outcome, msg = _ap.outcome(name, chosen, r, props)
+        outcome, msg = _ap.outcome(name, chosen, r, props, f)
         return outcome, msg + late + tail, cfg, props
     if r.code == 0 and isinstance(r.out, dict):
         return "done", _done(name, f, r.out) + tail, cfg, props

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The board's three proposal actions (decision 0070 r3 to r7), dispatched by `_act` (ruling
-P1): `proposals_approve`, `proposals_reject` and `sign_off`.
+"""The board's proposal actions (decision 0070 r3 to r7, 0075 r4), dispatched by `_act` (ruling
+P1): `proposals_approve`, `proposals_reject`, `sign_off` and `safety_net`.
 
 Each is one call of the shared function the CLI uses (`actions.proposals_approve`,
 `proposals_reject`, `person_propose`) with via="board"; this module only picks the ids out of
@@ -14,6 +14,12 @@ the form and turns the CLI's exit code into the board's outcome words (0069 r5):
 - sign_off: refused before any write when the host is already approved or an approval proposal
   for it is open; else the `person` proposal `hosts[<id>].approved = true` (0060). It never
   approves: the proposal waits on the proposals page.
+- safety_net (0075 r4; 0069 as amended 2026-12-01): refused before any write when the host
+  already has a `hypervisor` block, a `hosts[<id>].hypervisor` proposal is open, the latest
+  inventory document holds no well-formed `choice` (0075 r2; 0055 as amended 2026-12-01), or
+  the pick is neither "none" nor a stored target with `usable` true. Else the stored guest
+  fields plus the pick, checked by `_hv.guest`, become the `person` proposal
+  `hosts[<id>].hypervisor`. As sign_off, no ledger row: the proposal is the record.
 """
 
 from __future__ import annotations
@@ -23,9 +29,12 @@ import sqlite3
 from pathlib import Path
 
 from autohotfix import actions
+from autohotfix.config import _hypervisors as _hv
+from autohotfix.config import _validate as _v
 from autohotfix.importer import undo
+from autohotfix.state import inventory as _inventory
 
-NAMES = ("proposals_approve", "proposals_reject", "sign_off")
+NAMES = ("proposals_approve", "proposals_reject", "sign_off", "safety_net")
 MAX_IDS = 50
 BASE_RE = re.compile(r"\A[1-9][0-9]{0,8}\Z")
 _ID_KEY = re.compile(r"\Ap[1-9][0-9]{0,11}\Z")
@@ -83,6 +92,65 @@ def _approval(host: str) -> str:
     return f"hosts[{host}].approved"
 
 
+def storage_ok(name: str) -> bool:
+    """A storage name by the config's own name rule (`_validate._name`), the `choice` field."""
+    try:
+        _v._name(name, "choice")
+    except _v.Failure:
+        return False
+    return True
+
+
+_GUEST_KEYS = frozenset({"kind", "cluster", "vmid", "node", "guest_type"})
+_TARGET_KEYS = frozenset({"storage", "free", "need", "usable", "why"})
+
+
+def _stored_choice(store, host: str) -> dict | None:
+    """The latest inventory document's `sections.hypervisor.choice` of `host` (0075 r2), or
+    None when there is none or any level of it is not the stored shape: the document may be
+    old or hand-edited."""
+    doc = _inventory.latest(store, host)
+    sec = doc.get("sections") if isinstance(doc, dict) else None
+    hv = sec.get("hypervisor") if isinstance(sec, dict) else None
+    c = hv.get("choice") if isinstance(hv, dict) else None
+    if not isinstance(c, dict):
+        return None
+    g, targets = c.get("guest"), c.get("targets")
+    if not isinstance(g, dict) or g.keys() != _GUEST_KEYS or g.get("kind") != "proxmox":
+        return None
+    if not isinstance(targets, list) or not all(
+        isinstance(t, dict) and t.keys() == _TARGET_KEYS and isinstance(t["storage"], str)
+        for t in targets
+    ):
+        return None
+    return c
+
+
+def _safety_net(f: dict[str, str], store, ctx, cfg, who) -> actions.Result:
+    """0075 r4: the pick `f["choice"]` for `f["host"]`, refused before any write."""
+    host, pick = f["host"], f["choice"]
+    path = f"hosts[{host}].hypervisor"
+    if any(h.id == host and h.hypervisor is not None for h in cfg.hosts):
+        return actions.Result(2, f"host {host} already has a safety net")
+    if any(p.path == path for p in store.open_proposals(host)):
+        return actions.Result(2, f"a safety-net proposal for {host} is already open")
+    choice = _stored_choice(store, host)
+    if choice is None:
+        return actions.Result(2, f"no safety-net choice for {host}: run inventory")
+    if pick != "none" and not any(
+        t["storage"] == pick and t["usable"] is True for t in choice["targets"]
+    ):
+        return actions.Result(2, f"storage {pick} is not a usable backup storage for {host}")
+    net = {"pre_risky": "none"} if pick == "none" else {"pre_risky": "backup",
+                                                         "backup_storage": pick}  # fmt: skip
+    value = {**choice["guest"], **net}
+    try:
+        _hv.guest(value, "$.hypervisor")
+    except _v.Failure as e:  # the validator's text; `_act` redacts every message
+        return actions.Result(2, str(e))
+    return actions.person_propose(store, ctx.config_dir, path, value, who.by, who.reason, "board")
+
+
 def call(name: str, f: dict[str, str], chosen: list[int], store, ctx, cfg, who):
     """The one shared action of `name` (0070 r3), via="board"."""
     via = "board"
@@ -93,6 +161,8 @@ def call(name: str, f: dict[str, str], chosen: list[int], store, ctx, cfg, who):
         )
     if name == "proposals_reject":
         return actions.proposals_reject(store, chosen, who.by, who.reason, via)
+    if name == "safety_net":
+        return _safety_net(f, store, ctx, cfg, who)
     host = f["host"]  # sign_off: refused before any write (0070 r7)
     if any(h.id == host and h.approved for h in cfg.hosts):
         return actions.Result(2, f"host {host} is already approved")
@@ -103,9 +173,11 @@ def call(name: str, f: dict[str, str], chosen: list[int], store, ctx, cfg, who):
     )
 
 
-def outcome(name: str, chosen: list[int], r, props: list) -> tuple[str, str]:
+def outcome(
+    name: str, chosen: list[int], r, props: list, f: dict[str, str] | None = None
+) -> tuple[str, str]:
     """(outcome, message) of a returned action. `props` are the proposals that were open
-    before it (the reject's key note)."""
+    before it (the reject's key note); `f` the action's fields (the safety_net message)."""
     if name == "proposals_approve" and r.code == 4:
         return "cannot tell", MAY_EXIST
     if r.code != 0:
@@ -114,6 +186,11 @@ def outcome(name: str, chosen: list[int], r, props: list) -> tuple[str, str]:
     if name == "sign_off":
         pid, _ = r.out
         return "done", f"done: proposal {pid} added: approve it on the proposals page"
+    if name == "safety_net":  # 0075 r4: host ids and storage names only; `_act` redacts it
+        pid, _ = r.out
+        h, s = (f or {})["host"], (f or {})["choice"]
+        net = "backup to " + s if s != "none" else "none"
+        return "done", f"safety net for {h}: proposal #{pid} ({net}); approve it on Proposals"
     note = ""
     if name == "proposals_reject" and any(
         p.id in chosen and undo.from_proposal(p) is not None for p in props

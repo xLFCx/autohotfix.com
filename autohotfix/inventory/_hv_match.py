@@ -7,7 +7,10 @@ uses), every connection's `list_guests`, and for exactly one matching guest its 
 facts, to decide `pre_risky`. The block is proposed only when a snapshot is possible (or the
 operator's own block for the same guest is kept); otherwise nothing is proposed and a note
 says the person chooses a backup storage or `none` by hand (0055 r2, amended 2026-11-27).
-Every failure is a note and proposes nothing here; it never
+When the reason is a disk (reason class `disk`) and the guest is Proxmox, the section also
+stores a `choice` for `/setup`: the guest, the note's why and the node's backup targets, from
+which the person picks a storage or "none" (0075 r2; 0055 r2 as amended 2026-12-01). The note
+and "nothing proposed" are unchanged. Every failure is a note and proposes nothing here; it never
 blocks the rest of the inventory (0055 r4). A listing that is incomplete (a connection that
 failed, a guest that could not be read) cannot prove "exactly one", so nothing is proposed.
 """
@@ -20,7 +23,7 @@ from typing import Any
 from autohotfix.config import _hypervisors as _hv
 from autohotfix.config import _validate as v
 from autohotfix.config.model import Host, Hypervisor
-from autohotfix.hypervisor.base import Backend, HvFailed
+from autohotfix.hypervisor.base import Backend, GuestFacts, HvFailed
 from autohotfix.hypervisor.identity import target_macs
 from autohotfix.hypervisor.listing import clean_name, match
 from autohotfix.hypervisor.plan import identity_problem
@@ -35,19 +38,40 @@ class HvOutcome:
     section: dict[str, Any] = field(default_factory=dict)
 
 
-def _pre_risky(backend: Backend, hv: Hypervisor, macs: frozenset[str], hid: str) -> str:
-    """'' when a snapshot is possible, else why not."""
+def _pre_risky(
+    backend: Backend, hv: Hypervisor, macs: frozenset[str], hid: str
+) -> tuple[str, str, GuestFacts | None]:
+    """(why, reason class, facts): why is '' when a snapshot is possible, else why not (the
+    texts the note has always carried). The class (decision 0075 r2) is '' (a snapshot is
+    possible), "facts" (the guest could not be read; facts is None), "identity", "no_disks",
+    or "disk": a disk's storage cannot snapshot (a non-capable type, a passthrough disk, a
+    storage missing or inactive on the node). Only "disk" stores a `choice`."""
     try:
         facts = backend.guest(hv)
     except HvFailed as e:
-        return f"the guest's disks could not be read ({e.why})"
+        return f"the guest's disks could not be read ({e.why})", "facts", None
     bad = identity_problem(facts, macs, hid)
     if bad:
-        return bad
+        return bad, "identity", facts
     if not facts.capacity:
-        return "the guest reports no disks"
-    return next((c.why or f"{c.where} cannot snapshot" for c in facts.capacity
-                 if not c.snapshot_ok), "")  # fmt: skip
+        return "the guest reports no disks", "no_disks", facts
+    c = next((c for c in facts.capacity if not c.snapshot_ok), None)
+    if c is None:
+        return "", "", facts
+    return c.why or f"{c.where} cannot snapshot", "disk", facts
+
+
+def _choice(model: Hypervisor, name: object, why: str, facts: GuestFacts) -> dict[str, Any]:
+    """The safety-net choice `/setup` offers (decision 0075 r2): the matched guest, the note's
+    why and every backup target the backend read on the guest's node (0075 r1)."""
+    return {
+        "guest": {"kind": model.kind, "cluster": model.cluster, "vmid": model.vmid,
+                  "node": model.node, "guest_type": model.guest_type},
+        "name": clean_name(name),
+        "why": why,
+        "targets": [{"storage": c.where, "free": c.free, "need": c.need_snapshot,
+                     "usable": c.snapshot_ok, "why": c.why} for c in facts.backup_targets],
+    }  # fmt: skip
 
 
 def _same_guest(cur: Hypervisor | None, new: Hypervisor) -> bool:
@@ -104,8 +128,10 @@ def propose(
         value |= {"pre_risky": host.hypervisor.pre_risky,
                   "backup_storage": host.hypervisor.backup_storage}  # fmt: skip
     else:
-        why = _pre_risky(backends[g.conn], model, macs, host.id)
+        why, cls, facts = _pre_risky(backends[g.conn], model, macs, host.id)
         if why:  # 0055 r2 as amended 2026-11-27: approving a match never turns the net off
+            if cls == "disk" and model.kind == "proxmox" and facts is not None:  # 0075 r2
+                out.section["choice"] = _choice(model, g.name, why, facts)
             note = (f"hypervisor: guest {clean_name(g.name)} matched ({m.why}), but no "
                     f"snapshot is possible: {why}; nothing proposed: add the hypervisor block "
                     'by hand with a backup storage or pre_risky "none"')  # fmt: skip

@@ -411,3 +411,171 @@ def test_unreachable_doc_has_no_importers(tmp_path, store):
     fake = HostFake({("cat", "/etc/os-release"): TargetUnreachable("web1", "timeout")})
     inventory_host(store, cfg, cfg.hosts[0], fake, {})
     assert "importers" not in docs.latest(store, "web1")
+
+
+# -- the safety-net choice for Setup (decision 0075 r2, 0055 r2 as amended 2026-12-01) --------
+
+DISK_WHY = "disk scsi0 on local (dir) cannot be snapshotted; use pre_risky backup"
+VM_GUID = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"
+
+
+class NetHv(FakeHv):
+    """FakeHv whose guest() facts are chosen per test: the disk capacity, the node's backup
+    targets (decision 0075 r1), the MACs, or a raise."""
+
+    def __init__(self, guests=None, caps=None, targets=(), macs=None, guest_raises=None):
+        super().__init__(guests=guests)
+        why_cap = Capacity("local", 0, 10**9, False, DISK_WHY)
+        self.caps = (why_cap,) if caps is None else caps
+        self.targets, self.guest_raises = tuple(targets), guest_raises
+        self.macs = frozenset({MAC}) if macs is None else macs
+
+    def guest(self, hv):
+        self.read.append(hv)
+        if self.guest_raises is not None:
+            raise self.guest_raises
+        return GuestFacts(str(hv.vmid), "pve1", True, self.macs, self.caps, None, self.targets)
+
+
+TARGETS = (
+    Capacity("nfs-bk", 5 * 10**11, 2 * 10**9, True, ""),
+    Capacity("pbs-off", 0, 2 * 10**9, False,
+             "backup storage pbs-off is not active or does not hold backups"),
+)  # fmt: skip
+
+
+def _note(why: str, name: str = "guest101") -> str:
+    return (f"hypervisor: guest {name} matched (mac {MAC}), but no snapshot is possible: "
+            f"{why}; nothing proposed: add the hypervisor block by hand with a backup storage "
+            'or pre_risky "none"')  # fmt: skip
+
+
+def _hv_section(store) -> dict:
+    return docs.latest(store, "web1")["sections"]["hypervisor"]
+
+
+def test_disk_reason_stores_choice_note_unchanged(tmp_path, store):
+    """decision 0075 r2: a disk that cannot be snapshotted stores the choice (the matched
+    guest, the note's why, the node's backup targets from the backend); the note's bytes and
+    "nothing proposed" are as before."""
+    cfg = config(tmp_path, store)
+    res = inventory_host(store, cfg, cfg.hosts[0], HostFake(), {"lab": NetHv(targets=TARGETS)})
+    assert "hypervisor" not in _props(store) and "units" in _props(store)
+    assert _note(DISK_WHY) in res.notes
+    sec = _hv_section(store)
+    assert sec["ok"] is True and set(sec) == {"ok", "data", "choice"}
+    assert sec["data"] == {"macs": [MAC], "guests": 1, "match": f"mac {MAC}"}
+    assert sec["choice"] == {
+        "guest": {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1",
+                  "guest_type": "qemu"},
+        "name": "guest101",
+        "why": DISK_WHY,
+        "targets": [
+            {"storage": "nfs-bk", "free": 5 * 10**11, "need": 2 * 10**9, "usable": True,
+             "why": ""},
+            {"storage": "pbs-off", "free": 0, "need": 2 * 10**9, "usable": False,
+             "why": "backup storage pbs-off is not active or does not hold backups"},
+        ],
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        "disk scsi1 on lun0 (passthrough) cannot be snapshotted; use pre_risky backup",
+        "storage local-zfs not found on the node",
+        "storage local-zfs is not active",
+    ],
+)
+def test_every_disk_reason_stores_a_choice(tmp_path, store, why):
+    """decision 0075 r2: a passthrough disk and a disk storage missing or inactive on the node
+    are the disk class too."""
+    cfg = config(tmp_path, store)
+    caps = (Capacity("ok", 10**12, 1, True, ""), Capacity("local-zfs", 0, 1, False, why))
+    res = inventory_host(store, cfg, cfg.hosts[0], HostFake(), {"lab": NetHv(caps=caps)})
+    assert _note(why) in res.notes
+    assert _hv_section(store)["choice"]["why"] == why
+    assert _hv_section(store)["choice"]["targets"] == []
+
+
+def _fill_only(tmp_path, store):
+    hv = {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1", "guest_type": "qemu",
+          "pre_risky": "backup", "backup_storage": "nfs-bk"}  # fmt: skip
+    return config(tmp_path, store, {**HOST, "hypervisor": hv}), NetHv(targets=TARGETS)
+
+
+def _vmware(tmp_path, store):
+    g = GuestListing("vmware", "lab", {"vm": VM_GUID}, "vm1", frozenset({MAC}), frozenset(), True)
+    return config(tmp_path, store), NetHv(guests=[g], targets=TARGETS)
+
+
+@pytest.mark.parametrize(
+    ("case", "build", "note"),
+    [
+        ("facts", lambda t, s: (config(t, s), NetHv(guest_raises=HvFailed("rc 500"),
+                                                    targets=TARGETS)),
+         _note("the guest's disks could not be read (rc 500)")),
+        ("identity", lambda t, s: (config(t, s), NetHv(macs=frozenset({"02:00:00:00:00:77"}),
+                                                       targets=TARGETS)),
+         _note("guest 101 does not match host web1: no MAC address in common with the host")),
+        ("no_disks", lambda t, s: (config(t, s), NetHv(caps=(), targets=TARGETS)),
+         _note("the guest reports no disks")),
+        ("two_matches", lambda t, s: (config(t, s), NetHv(
+            guests=[_guest(101, MAC), _guest(102, MAC)], targets=TARGETS)),
+         "several guests match: guest101, guest102"),
+        ("zero_matches", lambda t, s: (config(t, s), NetHv(
+            guests=[_guest(102, "02:00:00:00:00:99")], targets=TARGETS)), None),
+        ("fill_only", _fill_only, None),
+        ("vmware", _vmware, None),
+    ],
+)  # fmt: skip
+def test_no_choice_for_facts_identity_no_disks_two_matches_fill_only(
+    tmp_path, store, case, build, note
+):
+    """decision 0075 r2: never a choice for unreadable facts, an identity mismatch, "the guest
+    reports no disks", a match count other than one, the fill-only path or a non-Proxmox
+    kind. The notes and the proposals are as before."""
+    cfg, hv = build(tmp_path, store)
+    res = inventory_host(store, cfg, cfg.hosts[0], HostFake(), {"lab": hv})
+    assert "hypervisor" not in _props(store)
+    assert "choice" not in _hv_section(store)
+    if note is not None:
+        assert note in res.notes
+
+
+def test_snapshot_capable_path_unchanged(tmp_path, store):
+    """decision 0075 r2: a guest that can snapshot is proposed exactly as before, and its
+    section has no choice."""
+    cfg = config(tmp_path, store)
+    caps = (Capacity("local-lvm", 10**12, 10**9, True, ""),)
+    inventory_host(store, cfg, cfg.hosts[0], HostFake(), {"lab": NetHv(caps=caps, targets=TARGETS)})
+    p = _props(store)["hypervisor"]
+    assert p.value == {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1",
+                       "guest_type": "qemu", "pre_risky": "snapshot", "backup_storage": None}  # fmt: skip
+    assert set(_hv_section(store)) == {"ok", "data"}
+
+
+def test_pre_risky_reason_classes():
+    """decision 0075 r2: `_pre_risky` returns (why, reason class, facts); the why texts are
+    today's."""
+    from autohotfix.config.model import Hypervisor
+    from autohotfix.inventory._hv_match import _pre_risky
+
+    hv = Hypervisor("proxmox", "lab", 101, "pve1", "qemu", "none", None)  # type: ignore[arg-type]
+    macs = frozenset({MAC})
+    ok = (Capacity("local-lvm", 1, 1, True, ""),)
+    assert _pre_risky(NetHv(caps=ok), hv, macs, "web1")[:2] == ("", "")
+    why, cls, facts = _pre_risky(NetHv(), hv, macs, "web1")
+    assert (why, cls) == (DISK_WHY, "disk") and facts is not None
+    nowhy = (Capacity("local-lvm", 1, 1, False, ""),)
+    assert _pre_risky(NetHv(caps=nowhy), hv, macs, "web1")[:2] == (
+        "local-lvm cannot snapshot",
+        "disk",
+    )
+    assert _pre_risky(NetHv(caps=()), hv, macs, "web1")[:2] == (
+        "the guest reports no disks",
+        "no_disks",
+    )
+    why, cls, facts = _pre_risky(NetHv(guest_raises=HvFailed("x")), hv, macs, "web1")
+    assert (why, cls, facts) == ("the guest's disks could not be read (x)", "facts", None)
+    assert _pre_risky(NetHv(macs=frozenset()), hv, macs, "web1")[1] == "identity"
