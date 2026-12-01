@@ -784,3 +784,18 @@ def test_backup_target_infinite_field_is_unusable_and_guest_does_not_raise(field
     (t,), _ = _targets(st, hv(backup=None))
     assert (t.free, t.snapshot_ok) == (0, False)
     assert t.why == "storage pbs1 reports an unreadable field"
+
+
+@pytest.mark.parametrize("avail", [-1, "-5", -(10**20)])
+def test_backup_target_negative_avail_is_unreadable_target(avail):
+    """A negative `avail` is an unusable target with the unreadable-field why (final review
+    M2), not a stored negative count that would hide the host's whole row on /setup. The
+    engine's own capacity checks are unchanged."""
+    st = [
+        {"storage": "pbs1", "type": "pbs", "avail": avail, "active": 1, "content": "backup"},
+        {"storage": "ok", "type": "pbs", "avail": 0, "active": 1, "content": "backup"},
+    ]
+    (t, ok), _ = _targets(st, hv(backup=None))
+    assert (t.free, t.snapshot_ok) == (0, False)
+    assert t.why == "storage pbs1 reports an unreadable field"
+    assert (ok.free, ok.snapshot_ok, ok.why) == (0, True, "")

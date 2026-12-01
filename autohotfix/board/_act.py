@@ -59,7 +59,7 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "proposals_approve": ("base_version",),  # 0070 r3, with the ids (`_ids`)
     "proposals_reject": (),
     "sign_off": ("host",),
-    "safety_net": ("host", "choice"),  # 0075 r4; 0069 as amended 2026-12-01
+    "safety_net": ("host", "choice", "at"),  # 0075 r4; 0069 as amended 2026-12-01
 }
 _FIELD_OK: dict[str, Callable[[str], bool]] = {
     "host": lambda v: HOST_ID_RE.fullmatch(v) is not None,
@@ -67,6 +67,7 @@ _FIELD_OK: dict[str, Callable[[str], bool]] = {
     "for": lambda v: v in actions.PAUSE_FOR,
     "base_version": lambda v: _ap.BASE_RE.fullmatch(v) is not None,
     "choice": lambda v: v == "none" or _ap.storage_ok(v),
+    "at": lambda v: _ap.AT_RE.fullmatch(v) is not None,  # 0075 r4 as amended 2026-12-01
 }
 _BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals|setup)?\Z")
 _UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError, KeyError)

@@ -137,7 +137,8 @@ def backup_targets(disks: list[Disk], storages: list[dict]) -> tuple[Capacity, .
     """Every storage that holds backups, in API order (decision 0075 r1).
 
     Never raises: guest() runs before every risky change, so a storage with an unreadable
-    field becomes an unusable target, and one without a usable name is skipped."""
+    field (a negative `avail` included) becomes an unusable target, and one without a usable
+    name is skipped."""
     need = sum(d.size for d in disks)
     out = []
     for st in storages:
@@ -151,6 +152,8 @@ def backup_targets(disks: list[Disk], storages: list[dict]) -> tuple[Capacity, .
         try:
             usable = _active(st)
             free = _int(st.get("avail", 0))
+            if free < 0:  # stored as is, a negative count would hide the host's whole row
+                raise HvFailed("proxmox returned a negative storage field")
         except (HvFailed, OverflowError):  # inf/1e999 from json: int() overflows
             out.append(
                 Capacity(name, 0, need, False, f"storage {name} reports an unreadable field")

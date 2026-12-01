@@ -78,7 +78,8 @@ _NONE_WHY = "a storage named none cannot be chosen here: use proposals add"
 
 def _target(c: Capacity) -> dict[str, Any]:
     """One backup target of the choice. A storage literally named `none` is stored unusable:
-    its radio would post the "none" pick and turn the net off (0075 r6)."""
+    its radio would post the "none" pick and turn the net off (0075 r2 as amended
+    2026-12-01)."""
     if c.where == "none":
         return {"storage": c.where, "free": c.free, "need": c.need_snapshot, "usable": False,
                 "why": _NONE_WHY}  # fmt: skip

@@ -176,10 +176,28 @@ def _choice(choice: object) -> dict | None:
     return choice
 
 
-def _safety_choices(hosts_cfg: list[Host], store: Store, proposals: Sequence) -> list[dict]:
+def same_addr(stored: object, addr: str) -> bool:
+    """The inventory document was taken of the host's CURRENT address (decision 0075 r3, r4
+    as amended 2026-12-01): a host re-pointed since, or a stored address that is not a
+    string, has no choice."""
+    return isinstance(stored, str) and canonical(stored) == canonical(addr)
+
+
+def proxmox_ids(hvs: Sequence[HypervisorConn]) -> frozenset[str]:
+    """The ids of the configured proxmox connections: a stored guest's cluster must be one
+    (decision 0075 r3, r4 as amended 2026-12-01), else the connection went since inventory."""
+    return frozenset(c.id for c in hvs if c.kind == "proxmox")
+
+
+def _safety_choices(
+    hosts_cfg: list[Host], hvs: Sequence[HypervisorConn], store: Store, proposals: Sequence
+) -> list[dict]:
     """The hosts `/setup` offers a safety-net choice for (decision 0075 r3): no `hypervisor`
     block, no open `hosts[<id>].hypervisor` proposal, and a well-formed `choice` in the LATEST
-    inventory document. Sorted by host id; a malformed document skips its host."""
+    inventory document, taken of the host's current address, whose guest is on a configured
+    proxmox connection. Sorted by host id; a malformed or stale document skips its host. `at`
+    is the document's time as ISO, which the form posts back (r4 as amended 2026-12-01)."""
+    conns = proxmox_ids(hvs)
     out = []
     for h in sorted(hosts_cfg, key=lambda h: h.id):
         if h.hypervisor is not None:
@@ -192,10 +210,12 @@ def _safety_choices(hosts_cfg: list[Host], store: Store, proposals: Sequence) ->
             continue
         if got is None or not isinstance(got[1], dict):
             continue
+        if not same_addr(got[1].get("addr"), h.addr):
+            continue
         sec = got[1].get("sections")
         hv = sec.get("hypervisor") if isinstance(sec, dict) else None
         c = _choice(hv.get("choice") if isinstance(hv, dict) else None)
-        if c is None:
+        if c is None or c["guest"]["cluster"] not in conns:
             continue
         out.append({"host": h.id, "at": got[0].isoformat(), "guest": c["guest"],
                     "name": c["name"], "why": c["why"], "targets": c["targets"]})  # fmt: skip
@@ -241,7 +261,7 @@ def setup(cfg: Config | None, store: Store, now: datetime, proposals: Sequence =
             for h in hosts_cfg
             if h.hypervisor is not None
         ],
-        "safety_choices": _safety_choices(hosts_cfg, store, proposals),
+        "safety_choices": _safety_choices(hosts_cfg, hvs, store, proposals),
         "next": [
             {"host": h.id, "steps": _steps(h, store, now)}
             for h in sorted(hosts_cfg, key=lambda h: h.id)

@@ -31,23 +31,28 @@ CHOICE = {"guest": GUEST, "name": "guest101", "why": "disk scsi0 cannot be snaps
           "targets": TGT}  # fmt: skip
 
 
-def _env(tmp_path, *, web2_block=True, choice=CHOICE, extra=()):
+ADDR = {"web1": "192.0.2.10", "web2": "192.0.2.11"}
+
+
+def _env(tmp_path, *, web2_block=True, choice=CHOICE, extra=(), conns=(LAB_CONN,), addr=None):
     web2 = _host("web2", "192.0.2.11", [APP])
     if web2_block:
         web2["hypervisor"] = BLOCK
     hosts = [_host("web1", "192.0.2.10", [APP]), web2, *extra]
     doc = _doc(hosts)
-    doc["hypervisors"] = [LAB_CONN]
+    doc["hypervisors"] = list(conns)
     env = make(tmp_path, doc)
     if choice is not None:
-        _inv(env, "web1", choice)
+        _inv(env, "web1", choice, addr=addr)
     return env
 
 
-def _inv(env, host, choice=None, doc=None):
+def _inv(env, host, choice=None, doc=None, addr=None):
+    """An inventory document as `inventory` writes it: the host's address and the section."""
     s = env.store()
     try:
-        d = doc or {"sections": {"hypervisor": {"ok": True, "data": {}, "choice": choice}}}
+        d = doc or {"addr": addr or ADDR[host],
+                    "sections": {"hypervisor": {"ok": True, "data": {}, "choice": choice}}}  # fmt: skip
         docs.add(s, host, d)
     finally:
         s.close()
@@ -184,7 +189,8 @@ def test_no_rows_no_heading(tmp_path):
 
 
 def test_form_posts_safety_net_to_setup(tmp_path):
-    body = _page(_env(tmp_path))
+    env = _env(tmp_path)
+    body = _page(env)
     m = re.search(r'<form class="act" method="post" action="/act/safety_net">(.*?)</form>',
                   body, re.DOTALL)  # fmt: skip
     assert m
@@ -194,6 +200,9 @@ def test_form_posts_safety_net_to_setup(tmp_path):
     assert 'name="csrf" value="tok"' in f
     assert f.count('name="choice"') == 5
     assert 'name="by"' in f and 'name="reason"' in f and ">Propose</button>" in f
+    (row,) = _rows(env)
+    at = re.search(r'<input type="hidden" name="at" value="([^"]*)">', f)
+    assert at and at.group(1) == row["at"]  # M1: the document the person saw
     from autohotfix.board import page_setup_net
 
     assert page_setup_net.table({"safety_choices": []}, None, csrf="x") == ""  # type: ignore[arg-type]
@@ -213,3 +222,64 @@ def test_setup_callers_keep_working_without_proposals(tmp_path, hv):
         assert setup(None, s, NOW)["safety_choices"] == []
     finally:
         s.close()
+
+
+def _latest_at(env) -> str:
+    s = env.store()
+    try:
+        got = docs.latest_with_time(s, "web1")
+    finally:
+        s.close()
+    assert got is not None
+    return got[0].isoformat()
+
+
+def test_row_at_is_latest_with_time_iso(tmp_path):
+    """0075 r4 as amended (M1): the row's `at` is exactly `latest_with_time`'s time, as ISO."""
+    env = _env(tmp_path)
+    (row,) = _rows(env)
+    assert row["at"] == _latest_at(env)
+    assert f'<input type="hidden" name="at" value="{row["at"]}">' in _page(env)
+
+
+@pytest.mark.parametrize("addr", ["198.51.100.7", "web1.example", 7, ["192.0.2.10"], "MISSING"])
+def test_host_repointed_since_inventory_not_listed(tmp_path, addr):
+    """0075 r3 as amended 2026-12-01 (I1): the choice is for the address inventory read; a
+    host now pointing elsewhere (or a stored address that is not a string) is not listed."""
+    env = _env(tmp_path, choice=None)
+    doc = {"addr": addr, "sections": {"hypervisor": {"ok": True, "data": {}, "choice": CHOICE}}}
+    if addr == "MISSING":
+        del doc["addr"]
+    _inv(env, "web1", doc=doc)
+    assert _rows(env) == []
+    assert "Choose a safety net" not in _page(env)
+
+
+def test_same_address_spelled_differently_is_listed(tmp_path):
+    """I1: the address is compared canonically (an IPv4-mapped IPv6 is the IPv4)."""
+    env = _env(tmp_path, addr="::ffff:192.0.2.10")
+    assert [r["host"] for r in _rows(env)] == ["web1"]
+
+
+VMW_LAB = {"id": "lab", "kind": "vmware", "url": "https://esx1.example", "user": "svc",
+           "tls_fingerprint": "ab" * 32}  # fmt: skip
+
+
+@pytest.mark.parametrize("conns", [({**LAB_CONN, "id": "other"},), (VMW_LAB,)])
+def test_connection_removed_since_inventory_not_listed(tmp_path, conns):
+    """0075 r3 as amended 2026-12-01 (I2): the stored guest's cluster must still be a
+    configured proxmox connection."""
+    env = _env(tmp_path, conns=conns, web2_block=False)
+    assert _rows(env) == []
+    assert "Choose a safety net" not in _page(env)
+
+
+def test_zero_connections_renders_no_table(tmp_path):
+    """I2 (and M5): with no hypervisor connection at all, /setup shows "none configured" and no
+    "Choose a safety net" table, in both views."""
+    env = _env(tmp_path, conns=(), web2_block=False)
+    assert _rows(env) == []
+    for q in ("", "mask=1"):
+        body = _page(env, q)
+        assert "<p>none configured</p>" in body
+        assert "Choose a safety net" not in body and "/act/safety_net" not in body

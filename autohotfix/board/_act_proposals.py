@@ -16,7 +16,9 @@ the form and turns the CLI's exit code into the board's outcome words (0069 r5):
   approves: the proposal waits on the proposals page.
 - safety_net (0075 r4; 0069 as amended 2026-12-01): refused before any write when the host
   already has a `hypervisor` block, a `hosts[<id>].hypervisor` proposal is open, the latest
-  inventory document holds no well-formed `choice` (0075 r2; 0055 as amended 2026-12-01), or
+  inventory document holds no well-formed `choice` (0075 r2; 0055 as amended 2026-12-01) for
+  the host's current address and a configured proxmox connection, the document is newer than
+  the one the page showed (`at`), "none" is ambiguous (a stored storage is named `none`), or
   the pick is neither "none" nor a stored target with `usable` true. Else the stored guest
   fields plus the pick, checked by `_hv.guest`, become the `person` proposal
   `hosts[<id>].hypervisor`. As sign_off, no ledger row: the proposal is the record.
@@ -33,10 +35,17 @@ from autohotfix.config import _hypervisors as _hv
 from autohotfix.config import _validate as _v
 from autohotfix.importer import undo
 from autohotfix.state import inventory as _inventory
+from autohotfix.views import setup as _setup
 
 NAMES = ("proposals_approve", "proposals_reject", "sign_off", "safety_net")
 MAX_IDS = 50
 BASE_RE = re.compile(r"\A[1-9][0-9]{0,8}\Z")
+# An inventory document's time as `datetime.isoformat()` writes a zone-aware one (0075 r4 as
+# amended 2026-12-01): seconds, optional microseconds, a numeric offset.
+AT_RE = re.compile(
+    r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?"
+    r"[+-][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{6})?)?\Z"
+)
 _ID_KEY = re.compile(r"\Ap[1-9][0-9]{0,11}\Z")
 _MOVED = "; review the proposals again"
 MAY_EXIST = (
@@ -105,40 +114,63 @@ _GUEST_KEYS = frozenset({"kind", "cluster", "vmid", "node", "guest_type"})
 _TARGET_KEYS = frozenset({"storage", "free", "need", "usable", "why"})
 
 
-def _stored_choice(store, host: str) -> dict | None:
-    """The latest inventory document's `sections.hypervisor.choice` of `host` (0075 r2), or
-    None when there is none or any level of it is not the stored shape: the document may be
-    old or hand-edited."""
-    doc = _inventory.latest(store, host)
-    sec = doc.get("sections") if isinstance(doc, dict) else None
+def _stored_choice(store, host, conns: frozenset[str]) -> tuple[str, dict | None] | None:
+    """(the latest inventory document's time as ISO, its `sections.hypervisor.choice`) of
+    `host` (0075 r2), or None when there is no readable document. The choice is None when any
+    level of it is not the stored shape (the document may be old or hand-edited), when the
+    document was taken of another address than the host's current one, or when its guest's
+    cluster is not a configured proxmox connection (r4 as amended 2026-12-01)."""
+    try:
+        got = _inventory.latest_with_time(store, host.id)
+    except (ValueError, TypeError):  # a zone-less time, or a stored blob that is not JSON
+        return None
+    if got is None:
+        return None
+    at, doc = got[0].isoformat(), got[1]
+    if not isinstance(doc, dict) or not _setup.same_addr(doc.get("addr"), host.addr):
+        return at, None
+    sec = doc.get("sections")
     hv = sec.get("hypervisor") if isinstance(sec, dict) else None
     c = hv.get("choice") if isinstance(hv, dict) else None
     if not isinstance(c, dict):
-        return None
+        return at, None
     g, targets = c.get("guest"), c.get("targets")
     if not isinstance(g, dict) or g.keys() != _GUEST_KEYS or g.get("kind") != "proxmox":
-        return None
+        return at, None
+    if not isinstance(g.get("cluster"), str) or g["cluster"] not in conns:
+        return at, None
     if not isinstance(targets, list) or not all(
         isinstance(t, dict) and t.keys() == _TARGET_KEYS and isinstance(t["storage"], str)
         for t in targets
     ):
-        return None
-    return c
+        return at, None
+    return at, c
+
+
+CHANGED = "inventory changed since the page was loaded; reload Setup"
 
 
 def _safety_net(f: dict[str, str], store, ctx, cfg, who) -> actions.Result:
-    """0075 r4: the pick `f["choice"]` for `f["host"]`, refused before any write."""
+    """0075 r4: the pick `f["choice"]` for `f["host"]`, made from the page that showed the
+    inventory document of time `f["at"]`, refused before any write."""
     host, pick = f["host"], f["choice"]
     path = f"hosts[{host}].hypervisor"
     if any(h.id == host and h.hypervisor is not None for h in cfg.hosts):
         return actions.Result(2, f"host {host} already has a safety net")
     if any(p.path == path for p in store.open_proposals(host)):
         return actions.Result(2, f"a safety-net proposal for {host} is already open")
-    choice = _stored_choice(store, host)
+    none_yet = actions.Result(2, f"no safety-net choice for {host}: run inventory")
+    h = next((h for h in cfg.hosts if h.id == host), None)
+    got = None if h is None else _stored_choice(store, h, _setup.proxmox_ids(cfg.hypervisors))
+    if got is None:
+        return none_yet
+    if f.get("at") != got[0]:  # r4 as amended 2026-12-01: a newer document since the page
+        return actions.Result(2, CHANGED)
+    choice = got[1]
     if choice is None:
-        return actions.Result(2, f"no safety-net choice for {host}: run inventory")
+        return none_yet
     if pick == "none" and any(t["storage"] == "none" for t in choice["targets"]):
-        return actions.Result(2, "storage none is ambiguous here: use proposals add")  # r6
+        return actions.Result(2, "storage none is ambiguous here: use proposals add")  # r4
     if pick != "none" and not any(
         t["storage"] == pick and t["usable"] is True for t in choice["targets"]
     ):

@@ -582,7 +582,7 @@ def test_pre_risky_reason_classes():
 
 
 def test_storage_named_none_is_stored_unusable(tmp_path, store):
-    """0075 r6: a backup storage literally named `none` is stored unusable, so no Setup radio
+    """0075 r2 (amended 2026-12-01): a backup storage literally named `none` is stored unusable, so no Setup radio
     can post the "none" pick for it and turn the net off."""
     cfg = config(tmp_path, store)
     tg = (Capacity("none", 10**12, 10**9, True, ""), *TARGETS)

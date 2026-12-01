@@ -10,6 +10,8 @@ space before each backup.
 
 Masked view: the rows are listed (names through the text rules) with no form, because the form
 must post the raw host id and storage name, which may embed an address. Nothing is preselected.
+The form also posts `at`, the time of the inventory document shown, so the action refuses a pick
+made from a page older than the latest document (r4 as amended 2026-12-01).
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ def _where(r: dict, v) -> str:
 
 def _radio(t: dict, v) -> str:
     """One target. A target that is not usable is `disabled` with its why, so a storage named
-    `none` never reaches the form as `value="none"` (0075 r6)."""
+    `none` never reaches the form as `value="none"` (0075 r2 as amended 2026-12-01)."""
     label = (
         f"{esc(v.ident(t['storage']))} — {esc(human(t['free']))} free, "
         f"{esc(human(t['need'], up=True))} needed"
@@ -67,7 +69,7 @@ def _radio(t: dict, v) -> str:
 def _form(r: dict, v, csrf: str) -> str:
     hidden = "".join(
         f'<input type="hidden" name="{k}" value="{attr(val)}">'
-        for k, val in (("csrf", csrf), ("back", "/setup"), ("host", r["host"]))
+        for k, val in (("csrf", csrf), ("back", "/setup"), ("host", r["host"]), ("at", r["at"]))
     )
     radios = "".join(_radio(t, v) for t in r["targets"])
     none = (

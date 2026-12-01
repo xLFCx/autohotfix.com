@@ -897,15 +897,18 @@ Setup lists each host whose guest cannot be snapshotted (for example a disk on a
 that has no snapshots) and that has no `hypervisor` block and no open proposal for one, under
 "Choose a safety net" in the Hypervisors section (decision 0075). Per host it shows the guest,
 the reason and one radio per backup storage on the guest's node, with the free space and the
-space a backup needs, plus "none (no safety net)". Nothing is preselected. A storage that cannot
-be used (not active, or not holding backups) is shown disabled with its reason; one with less
-free space than needed says "not enough free space now" and stays selectable. Fill in who and
-why and press "Propose".
+space a backup needs, plus "none (no safety net)". Nothing is preselected. Storages that hold no
+backups are not listed at all. A listed storage that cannot be used (not active, a field that
+cannot be read, or named `none`) is shown disabled with its reason; one with less free space than
+needed says "not enough free space now" and stays selectable. Fill in who and why and press
+"Propose".
 
 The list is as fresh as the last `autohotfix inventory` run: Setup makes no live call, so run
-inventory again to refresh it. The engine re-checks free space before each backup, so a choice
-that looked fine can still be refused later. The choice is only a proposal: approve it on
-Proposals, as for any other config change. The masked view (`/setup?mask=1`) lists the hosts but
+inventory again to refresh it. A host whose address changed since that run, or whose Proxmox
+connection was removed, is not listed until inventory runs again; if inventory ran again after
+you opened Setup, the pick is refused with "reload Setup". The engine re-checks free space
+before each backup, so a choice that looked fine can still be refused later. The choice is only
+a proposal: approve it on Proposals, as for any other config change. The masked view (`/setup?mask=1`) lists the hosts but
 shows no form ("unmask to choose"). Only Proxmox guests are listed.
 
 ## License
