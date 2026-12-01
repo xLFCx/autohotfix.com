@@ -24,6 +24,7 @@ MAC or a guest-agent IP that both sides report is.
    inventory notes that the guest was matched, that no snapshot is possible and why, and that the
    person adds the block by hand with a backup storage or `pre_risky: "none"`. A block the
    operator already wrote for the same guest is kept as it is.
+   - (amended 2026-12-01, op: on the disk-reason path (a non-capable storage type, a passthrough disk, a disk storage missing or inactive on the node) the inventory also stores a `choice` for Setup, defined in 0075. The note and the "nothing proposed" outcome are unchanged.)
    - (amended 2026-11-27, controller ruling in the final review, confirmed by the op 2026-11-27:
      the rule proposed `pre_risky: "none"` when no snapshot was possible, so approving an identity
      match silently allowed risky changes with no net. Was: "`pre_risky` is `snapshot` when every
