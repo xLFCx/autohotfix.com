@@ -241,7 +241,7 @@ def _read_and_route(ctx: BoardCtx, params: dict, session) -> _Resp:
 
 def _post_import(ctx: BoardCtx, environ: dict, session) -> _Resp:
     """`POST /act/import`: 404 without the serve flags (body unread); the import lock taken
-    without blocking (busy: 303 "an import is already running", body unread, 0073 r6); its own
+    without blocking (busy: 303 with `_act_import.BUSY`, body unread, 0073 r6); its own
     body reader (secrets in bytearrays), the CSRF check, the handler. The import runs inside
     the handler; the form is wiped on every exit, then the lock is released."""
     if ctx.importer is None:
@@ -255,10 +255,26 @@ def _post_import(ctx: BoardCtx, environ: dict, session) -> _Resp:
     )  # fmt: skip
 
 
+def _post_discover(ctx: BoardCtx, environ: dict, session) -> _Resp:
+    """`POST /act/discover` (decision 0076 r1, r2, r6): 404 without the serve flags (body
+    unread); no config-version check (discover precedes import); the setup lock shared with
+    the import (busy: body unread); the form reader with no secret field and a 4096-byte
+    limit; CSRF; the handler, which runs the scan inside the request."""
+    if ctx.importer is None:
+        return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    return _with_setup_lock(
+        ctx, environ, session, "discover",
+        lambda e: _import_body.read(e, (), 4096),
+        lambda c, s, f, now: importlib.import_module("autohotfix.board._act_discover").handle(
+            c, s, f, now
+        ),
+    )  # fmt: skip
+
+
 def _with_setup_lock(ctx: BoardCtx, environ: dict, session, what: str,
                      read_body: Callable, handle: Callable) -> _Resp:  # fmt: skip
-    """The setup lock taken without blocking (busy: 303 "an import or connection check is
-    already running", body unread, 0073 r6, 0074 r8); the secret-form body reader; the CSRF
+    """The setup lock taken without blocking (busy: 303 with `_act_import.BUSY`, body unread,
+    0073 r6, 0074 r8, 0076 r6); the secret-form body reader; the CSRF
     check; the handler. The form is wiped on every exit, then the lock is released."""
     if not ctx.import_busy.acquire(blocking=False):
         mod = importlib.import_module("autohotfix.board._act_import")
@@ -353,6 +369,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         return _post_hv(ctx, environ, session, path)
     if method == "POST" and path == "/act/import":  # before the shared parser (0073 r5)
         return _post_import(ctx, environ, session)
+    if method == "POST" and path == "/act/discover":  # before the shared parser (0076 r2)
+        return _post_discover(ctx, environ, session)
     if method == "POST":
         form = _form(environ)
         if form is None:

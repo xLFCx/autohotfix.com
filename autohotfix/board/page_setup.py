@@ -25,6 +25,7 @@ IMPORT_CMD = (  # the real flags of `autohotfix import`; the address is a placeh
     "--user &lt;user&gt; --host-key &lt;addr&gt;=SHA256:&lt;fingerprint&gt; "
     "--password-stdin &lt;addr&gt;"
 )
+OWN_LABEL = "also scan this appliance's own subnets"
 _EMBEDDED = EMBEDDED  # shared with the start warning, so the two cannot drift
 _MAC = re.compile(r"[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")  # no boundary: z_aa:bb:..
 
@@ -128,6 +129,26 @@ class _View:
         return _MAC.sub("masked", _EMBEDDED.sub(lambda m: self.names.get(m.group(), "masked"), t))
 
 
+def _scan_form(v: _View, ctx, csrf: str) -> str:
+    """The discover form (decision 0076 r1, r2): only with the serve flags, only unmasked;
+    masked it says "unmask to scan". Without the flags: "" (the page keeps its bytes)."""
+    if ctx is None or ctx.importer is None:
+        return ""
+    if v.names is not None:
+        return "<p>unmask to scan</p>"
+    return (
+        "<h3>Scan</h3>"
+        '<form class="act" method="post" action="/act/discover">'
+        f'<input type="hidden" name="csrf" value="{html.attr(csrf)}">'
+        "<p><label>CIDRs, one per line (up to 4) "
+        '<textarea name="cidr" rows="4" cols="40" autocomplete="off"></textarea></label></p>'
+        '<p><label><input type="checkbox" name="own" value="yes"> '
+        f"{esc(OWN_LABEL)}</label></p>"
+        f"<p>{html.WHO_INPUTS}</p>"
+        '<button type="submit">Scan</button></form>'
+    )
+
+
 def _discover(d: dict, v: _View, ctx=None, csrf: str = "", cfg_exists: bool = True) -> str:
     out = f"<h2>Discover</h2><p>Run <code>{DISCOVER_CMD}</code></p>"
     if not d["runs"]:
@@ -141,6 +162,7 @@ def _discover(d: dict, v: _View, ctx=None, csrf: str = "", cfg_exists: bool = Tr
             for r in d["runs"]
         ]  # fmt: skip
         out += html.table(["at", "outcome", "scanned", "addresses", "ssh hosts", "reason"], rows)
+    out += _scan_form(v, ctx, csrf)
     if not d["hosts"]:
         return out + ("<p>no host with SSH found</p>" if d["runs"] else "")
     rows = [

@@ -44,7 +44,9 @@ from autohotfix.target._ssh_common import _USER_RE
 
 MAX_HOSTS = 4  # per submit (0073 r7)
 DEADLINE_S = 600  # the board's 10-minute bound, checked before each host (0073 r7)
-BUSY = "an import or connection check is already running"  # 0073 r6
+BUSY = (  # the shared setup lock (0073 r6, 0074 r8, 0076 r6)
+    "another setup job is already running (import, connection check, discover or inventory)"
+)
 BACK = "/setup"
 DETAILS = "details in the Import table on Setup"
 DEADLINE_HIT = "not started: the 10-minute limit was reached; submit them again"  # 0073 r7
