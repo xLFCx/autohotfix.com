@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`board serve`: a threaded WSGI server on loopback only (decisions 0067 r7 r8, 0044).
+"""`board serve`: a threaded WSGI server on loopback only (decisions 0067 r7 r8, 0044), and the
+front unix socket nginx reaches the board through (decision 0077 r3).
+
+A request is a front request if and only if the unix-socket handler set `environ[FRONT_KEY]`;
+the loopback handler removes that key. No header, query or body can set it (WSGI header keys
+start with `HTTP_`).
 
 The request log is one line on stderr: method, path without its query string, and status. No
 client address, cookie, header or body is ever written, and a server error logs a fixed line,
@@ -9,15 +14,22 @@ never a traceback (a traceback could carry a request value).
 
 from __future__ import annotations
 
+import os
 import socket
+import socketserver
+import stat
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from socketserver import ThreadingMixIn
 from wsgiref.simple_server import ServerHandler, WSGIRequestHandler, WSGIServer
 from wsgiref.simple_server import make_server as _make
 
 LOOPBACK = ("127.0.0.1", "::1")
 SOCKET_TIMEOUT = 10.0  # seconds: a body shorter than its Content-Length cannot pin a thread
+FRONT_KEY = "autohotfix.front"  # set only by the front socket's handler (0077 r3)
+FRONT_MODE = 0o660
+_SUN_PATH_MAX = 107  # bytes in sockaddr_un.sun_path, less the NUL
 
 
 def check_listen(host: str) -> None:
@@ -40,6 +52,12 @@ class _Handler(WSGIRequestHandler):
     timeout = SOCKET_TIMEOUT
     server_version = "autohotfix"
     sys_version = ""
+
+    def get_environ(self):
+        """wsgiref's environ, never carrying the front marker (0077 r3, defence in depth)."""
+        env = super().get_environ()
+        env.pop(FRONT_KEY, None)
+        return env
 
     def handle(self):
         """wsgiref's own handle(), with the Server header carrying no version."""
@@ -99,3 +117,138 @@ def make_server(host: str, port: int, app: Callable, timeout: float = SOCKET_TIM
     check_listen(host)
     handler = type("_BoardHandler", (_Handler,), {"timeout": timeout})
     return _make(host, port, app, _Server6 if ":" in host else _Server, handler)
+
+
+# ---- the front socket (0077 r3) --------------------------------------------------------------
+
+
+class _FrontHandler(_Handler):
+    """The loopback handler, marking its requests as front requests. A unix peer has no
+    address: REMOTE_ADDR and REMOTE_HOST are empty, and the log line is unchanged."""
+
+    def setup(self):
+        self.client_address = ("", 0)  # accept() gives '' for AF_UNIX; wsgiref indexes [0]
+        super().setup()
+
+    def get_environ(self):
+        env = super().get_environ()
+        env["REMOTE_ADDR"] = env["REMOTE_HOST"] = ""
+        env[FRONT_KEY] = True
+        return env
+
+
+class _FrontServer(_Server):
+    address_family = socket.AF_UNIX
+    allow_reuse_address = False
+    allow_reuse_port = False
+
+    def server_bind(self):
+        """Bind with no access for anyone else until the mode is set (umask 0177), then a fixed
+        SERVER_NAME/SERVER_PORT: a socket path is not a host name."""
+        old = os.umask(0o177)
+        try:
+            socketserver.TCPServer.server_bind(self)
+        finally:
+            os.umask(old)
+        self.server_name, self.server_port = "localhost", 0
+        self.setup_environ()
+
+
+def check_front_path(path: Path) -> None:
+    """Refuse a front socket path before anything binds (0077 r3). Fixed texts only."""
+    path = Path(path)
+    if not path.is_absolute():
+        raise ValueError("the front socket path must be absolute")
+    if len(os.fsencode(path)) > _SUN_PATH_MAX:
+        raise ValueError("the front socket path is too long")
+    try:
+        parent = os.stat(path.parent)
+    except OSError:
+        parent = None
+    if parent is None or not stat.S_ISDIR(parent.st_mode):
+        raise ValueError("the front socket's directory does not exist")
+    if parent.st_mode & stat.S_IWOTH:
+        raise ValueError("the front socket's directory must not be world-writable")
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise ValueError("cannot read the front socket path") from None
+    if not stat.S_ISSOCK(st.st_mode):
+        raise ValueError("the front socket path exists and is not a socket")
+
+
+def _remove_stale(path: Path) -> None:
+    """A socket nobody listens on (left by a crash) is removed; a live one is refused."""
+    if not os.path.lexists(path):
+        return
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(1.0)
+        probe.connect(os.fspath(path))
+    except ConnectionRefusedError:
+        pass  # stale
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise ValueError("cannot tell whether the front socket is in use") from None
+    else:
+        raise ValueError("another process is serving on the front socket")
+    finally:
+        probe.close()
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        raise ValueError("cannot remove the stale front socket") from None
+
+
+def _unlink_ours(path: Path, ino: int | None) -> None:
+    """Best effort: remove the socket file, only when it is still the one this board made."""
+    try:
+        if ino is not None and os.lstat(path).st_ino == ino:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def make_front_server(path: Path, app: Callable, timeout: float = SOCKET_TIMEOUT) -> WSGIServer:
+    """The front socket server (0077 r3): mode 0660, the directory's group. Raises ValueError
+    with a fixed text for a refused path, OSError when the bind fails."""
+    path = Path(path)
+    check_front_path(path)
+    _remove_stale(path)
+    handler = type("_BoardFrontHandler", (_FrontHandler,), {"timeout": timeout})
+    server = _FrontServer(os.fspath(path), handler)
+    server.set_app(app)
+    try:
+        st = os.lstat(path)
+        server.front_ino = st.st_ino
+    except OSError:
+        server.server_close()
+        raise ValueError("cannot read the front socket after binding") from None
+    try:
+        os.chmod(path, FRONT_MODE)
+    except OSError:
+        server.server_close()
+        _unlink_ours(path, st.st_ino)
+        raise ValueError("cannot set the front socket's mode") from None
+    try:
+        gid = os.stat(path.parent).st_gid
+        if st.st_gid != gid:
+            os.chown(path, -1, gid)
+    except OSError:
+        server.server_close()
+        _unlink_ours(path, st.st_ino)
+        raise ValueError("cannot give the front socket to its directory's group") from None
+    return server
+
+
+def close_front(server: WSGIServer, path: Path) -> None:
+    """Close the front server and remove its socket file (best effort, 0077 r3)."""
+    try:
+        server.server_close()
+    finally:
+        _unlink_ours(Path(path), getattr(server, "front_ino", None))

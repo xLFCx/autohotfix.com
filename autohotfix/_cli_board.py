@@ -4,7 +4,8 @@
 0077 r1).
 
 `board serve` runs the board (pages, and the seven actions of 0069) on a loopback address
-(see `board/serve.py`).
+(see `board/serve.py`), and with `--front-socket` also on a unix socket for the nginx TLS front
+(0077 r3).
 
 `board tls-init` makes the self-signed key and certificate the nginx front presents and prints
 its SHA-256 fingerprint; `board tls-show` prints it again (see `board/tls.py`).
@@ -69,6 +70,12 @@ def add_parsers(sub, parser_class) -> None:
         action="store_true",
         help="enable the import; only when the path to the board is already encrypted "
         "(an SSH tunnel to the loopback port) (decision 0073)",
+    )
+    sv.add_argument(
+        "--front-socket",
+        type=Path,
+        help="also serve on this unix socket for the nginx TLS front; needs board-tls.crt in "
+        "--secrets-dir (decision 0077)",
     )
 
     ti = bsub.add_parser("tls-init", help="make the board's self-signed TLS key and certificate")
@@ -142,15 +149,18 @@ _IMPORT_FLAGS = "the import needs --keys-dir, --known-hosts and --import-without
 
 
 def _importer(a):
-    """The import config when all three flags are given, None when none is, else ValueError."""
+    """The import config, None when no import flag is given, else ValueError (0073 r1). It is
+    set by `--keys-dir` and `--known-hosts` with `--import-without-tls` (the tunnel too) or
+    `--front-socket` (the front only) (0077 r5)."""
     from autohotfix.board import app
 
     given = (a.keys_dir is not None, a.known_hosts is not None, a.import_without_tls)
     if not any(given):
         return None
-    if not all(given):
+    front = getattr(a, "front_socket", None) is not None
+    if not (given[0] and given[1] and (a.import_without_tls or front)):
         raise ValueError(_IMPORT_FLAGS)
-    return app.ImportCfg(a.keys_dir, a.known_hosts)
+    return app.ImportCfg(a.keys_dir, a.known_hosts, tunnel_ok=a.import_without_tls)
 
 
 def _remove_key_leftovers() -> None:
@@ -217,6 +227,42 @@ def _stop_import(ctx) -> None:
             signal.signal(signal.SIGINT, previous)
 
 
+def _front_checks(a):
+    """The certificate and the socket path, before anything binds (0077 r3): the names, or
+    a refusal text."""
+    from autohotfix.board import serve, tls
+
+    try:
+        cert = tls.read_cert(a.secrets_dir)
+    except tls.CertProblem as e:
+        return None, e.reason
+    try:
+        serve.check_front_path(a.front_socket)
+    except ValueError as e:
+        return None, str(e)
+    return cert.dns + cert.ips, None
+
+
+class _Front:
+    """The front socket server, served in a daemon thread; stopped and removed once."""
+
+    def __init__(self, server, path) -> None:
+        self.server, self.path, self.done = server, path, False
+        self.thread = threading.Thread(target=server.serve_forever, name="board-front", daemon=True)
+
+    def stop(self) -> None:
+        """Stop accepting, close, and remove the socket file (best effort)."""
+        from autohotfix.board import serve
+
+        if self.done:
+            return
+        self.done = True
+        if self.thread.is_alive():
+            self.server.shutdown()
+            self.thread.join(5)
+        serve.close_front(self.server, self.path)
+
+
 def _serve(a) -> int:
     from datetime import UTC, datetime
 
@@ -229,25 +275,53 @@ def _serve(a) -> int:
         return _refuse(str(e))
     if not 0 <= a.port <= 65535:
         return _refuse("the port must be 0-65535")
+    names: tuple[str, ...] = ()
+    if a.front_socket is not None:
+        names, why = _front_checks(a)
+        if why is not None:
+            return _refuse(why)
     _remove_key_leftovers()
     _remove_token_leftovers(a.secrets_dir)
     _warn_address_named(a.config_dir)
     clock = lambda: datetime.now(UTC)
     ctx = app.BoardCtx(
-        a.config_dir, a.state, a.secrets_dir, clock, auth.Sessions(clock), importer=importer
+        a.config_dir,
+        a.state,
+        a.secrets_dir,
+        clock,
+        auth.Sessions(clock),
+        importer=importer,
+        front_names=names,
     )
+    wsgi = app.make_app(ctx)
     try:
-        server = serve.make_server(a.listen, a.port, app.make_app(ctx))
+        server = serve.make_server(a.listen, a.port, wsgi)
     except OSError as e:
         return _refuse(f"cannot listen: {e.strerror or type(e).__name__}")
+    front = None
+    if a.front_socket is not None:
+        try:
+            front = _Front(serve.make_front_server(a.front_socket, wsgi), a.front_socket)
+        except (OSError, ValueError) as e:
+            server.server_close()
+            if isinstance(e, ValueError):
+                return _refuse(str(e))
+            return _refuse(f"cannot listen on the front socket: {e.strerror or type(e).__name__}")
     sys.stderr.write(f"board: serving on {a.listen}:{server.server_port}\n")
+    if front is not None:
+        front.thread.start()
+        sys.stderr.write(f"board: front socket ready ({len(names)} names)\n")
     previous = _sigterm_as_interrupt()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         _restore(previous)  # a second SIGTERM during the wait ends the process at once
+        if front is not None:
+            front.stop()  # nothing new starts on either listener while an import stops
         _stop_import(ctx)
     finally:
+        if front is not None:
+            front.stop()
         server.server_close()
         _restore(previous)
     return 0

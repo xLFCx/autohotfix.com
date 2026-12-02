@@ -100,10 +100,13 @@ class CannotTell(Exception):
 
 @dataclass(frozen=True)
 class ImportCfg:
-    """Where the import writes (decision 0073 r1): set only when all three serve flags are given."""
+    """Where the import writes (decision 0073 r1): set when `--keys-dir` and `--known-hosts` are
+    given with `--import-without-tls` or `--front-socket` (0077 r5). `tunnel_ok`: the tunnel
+    (loopback) listener may offer the credential forms too, only with `--import-without-tls`."""
 
     keys_dir: Path
     known_hosts: Path
+    tunnel_ok: bool = True
 
 
 def _make_localrunner():
@@ -131,6 +134,7 @@ class BoardCtx:
     monotonic: Callable[[], float] = time.monotonic  # the hv_add probe's 90 s clock (0074 r4)
     make_localrunner: Callable = _make_localrunner
     make_session: Callable = _make_session
+    front_names: tuple[str, ...] = ()  # the certificate's SAN names and addresses (0077 r3)
 
 
 def _match(path: str) -> dict[str, str] | None:
