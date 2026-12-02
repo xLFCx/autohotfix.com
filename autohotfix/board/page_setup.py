@@ -28,7 +28,8 @@ IMPORT_CMD = (  # the real flags of `autohotfix import`; the address is a placeh
 )
 OWN_LABEL = "also scan this appliance's own subnets"
 INVENTORY_LINE = (
-    "Each host takes up to a few minutes; the board stops starting new hosts after 10 minutes."
+    "Each host takes up to a few minutes; the board stops starting new hosts after 10 minutes. "
+    "To run the hosts not started, untick the hosts that finished and submit again."
 )
 _EMBEDDED = EMBEDDED  # shared with the start warning, so the two cannot drift
 _MAC = re.compile(r"[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")  # no boundary: z_aa:bb:..

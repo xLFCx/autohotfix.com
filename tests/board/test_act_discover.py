@@ -13,7 +13,7 @@ import threading
 import pytest
 
 from autohotfix import _cli_discover, cli
-from autohotfix.board import _act_discover, _act_import, _import_body, auth, page_setup
+from autohotfix.board import _act_discover, _act_import, _act_setup, _import_body, auth, page_setup
 from autohotfix.board import app as board_app
 from autohotfix.discover import scan as _scan
 from autohotfix.discover.run import SKIPPED_WHY, STOPPED_BEFORE
@@ -389,6 +389,14 @@ def _assert_clean(bd, err):
         for a in (SENTINEL, *SENT_ADDRS, "198.51.100"):
             assert a not in t, (where, a, t)
     assert re.search(r"\d+\.\d+\.\d+\.\d+", texts["said"] + texts["log"]) is None
+
+
+@pytest.mark.parametrize("text", ["at192.0.2.1", "192.0.2.1_a", "id.192.0.2.1"])
+def test_masked_address_touching_a_word(text):
+    """An address glued to a letter, digit, `_` or `.` is masked too (no boundary rule)."""
+    out = _act_setup.masked(text)
+    assert "192.0.2.1" not in out and "<address>" in out
+    assert re.search(r"\d+\.\d+\.\d+\.\d+", out) is None
 
 
 def test_no_address_anywhere(bd, monkeypatch, capsys):

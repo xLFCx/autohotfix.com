@@ -24,7 +24,10 @@ HOST2 = {**HOST, "id": "web2", "addr": "192.0.2.12"}
 NEW = {**HOST, "id": "h_1a2b3c4d", "addr": "192.0.2.13"}
 SENTINEL = "198.51.100.77"
 OK_TAIL = "; approve the proposals on Proposals"
-LINE = "Each host takes up to a few minutes; the board stops starting new hosts after 10 minutes."
+LINE = (
+    "Each host takes up to a few minutes; the board stops starting new hosts after 10 minutes. "
+    "To run the hosts not started, untick the hosts that finished and submit again."
+)
 
 
 class BI:
@@ -229,7 +232,7 @@ def test_runs_ticked_hosts_in_config_order(tmp_path, monkeypatch, capsys):
     ((host, row),) = bi.ledger("board_inventory")
     assert host is None
     assert row == {"by": "alex-example", "reason": "read the hosts", "via": "board",
-                   "passed": 2, "did_not_run": 0, "not_started": 0,
+                   "outcome": "ok", "passed": 2, "did_not_run": 0, "not_started": 0,
                    "hosts": ["web1", "web2"]}  # fmt: skip
     assert "board: inventory 2 passed 0 did_not_run 0 not_started\n" in capsys.readouterr().err
     # the CLI on a twin appliance writes the same per-host rows and proposals
@@ -243,6 +246,18 @@ def test_runs_ticked_hosts_in_config_order(tmp_path, monkeypatch, capsys):
     assert cli_env.ledger("board_inventory") == []
     for h in ("web1", "web2"):
         assert cli_env.proposals(h) == bi.proposals(h)
+
+
+def test_many_ticked_ids_fit_the_body_limit(bi):
+    """The inventory form reads up to IMPORT_MAX_BODY (32768), not 8192: 200 ticked 64-character
+    ids (~14 KB) are read and checked (400 naming `host`: not targets), never a 413."""
+    ids = [f"h{i:03d}" + "x" * 60 for i in range(200)]
+    form = bi.form(hosts=ids)
+    size = sum(len(k) + len(v) + 2 for k, v in form)
+    assert 8192 < size < _import_body.IMPORT_MAX_BODY
+    r = bi.post(form)
+    assert r["status"] == 400 and "bad request: host" in r["body"]
+    assert bi.made == [] and bi.ledger("board_inventory") == []
 
 
 def test_one_ticked_host_only(bi):

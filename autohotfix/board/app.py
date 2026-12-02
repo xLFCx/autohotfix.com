@@ -275,7 +275,7 @@ def _post_inventory(ctx: BoardCtx, environ: dict, session) -> _Resp:
     """`POST /act/inventory` (decision 0076 r1, r3, r6): 404 without the serve flags; no config
     version (or one that cannot be read): 303 /setup with a message; both before the body is
     read. Then the setup lock shared with the import (busy: body unread), the form reader with
-    no secret field and an 8192-byte limit, CSRF, the handler, which runs inside the request."""
+    no secret field and the import's body limit (`IMPORT_MAX_BODY`), CSRF, the handler, which runs inside the request."""
     if ctx.importer is None:
         return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
     try:
@@ -290,7 +290,7 @@ def _post_inventory(ctx: BoardCtx, environ: dict, session) -> _Resp:
         return _redirect("/setup")
     return _with_setup_lock(
         ctx, environ, session, "inventory",
-        lambda e: _import_body.read(e, (), 8192),
+        lambda e: _import_body.read(e, (), _import_body.IMPORT_MAX_BODY),
         lambda c, s, f, now: importlib.import_module("autohotfix.board._act_inventory").handle(
             c, s, f, now
         ),

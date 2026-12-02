@@ -735,8 +735,9 @@ add a connection when `--secrets-dir` is not a directory (not a symlink) owned b
 mode `0700`.
 
 **Actions.** Each page shows, next to the CLI command, a form for the same change (decisions
-0069, 0070, 0075, 0076). There are fourteen; the Setup jobs (import, the Proxmox connection
-check, discover and inventory) are described in their own sections below:
+0069, 0070, 0075, 0076). There are fourteen in the table below. The Setup jobs (import, the
+Proxmox connection check and add, discover and inventory) are more, each described in its own
+section below:
 
 | Action | Where | Fields |
 |---|---|---|
@@ -916,9 +917,9 @@ still run.
   discover or inventory)".
 - Both run inside the request, and the page waits. A submit has a 10-minute limit. Inventory
   then starts no new host: those not started are listed as "not started" with no ledger row;
-  submit them again. Discover stops scanning host keys: each SSH host whose key scan was skipped
-  says "key scan not run: the board stopped or hit its 10-minute limit; scan again", and the
-  message adds "<s> key scans skipped; scan again".
+  untick the hosts that finished and submit again. Discover stops scanning host keys: each SSH
+  host whose key scan was skipped says "key scan not run: the board stopped or hit its 10-minute
+  limit; scan again", and the message adds "<s> key scans skipped; scan again".
 - Stopping the board (Ctrl-C or SIGTERM) works the same way: inventory finishes the host in
   progress and starts no new one; the board waits up to 120 seconds. The first pass of a
   discover, the SSH probe of every address, cannot be interrupted. A small scan ends well within

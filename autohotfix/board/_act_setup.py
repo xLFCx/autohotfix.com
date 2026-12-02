@@ -19,7 +19,8 @@ from autohotfix.board import _act_import, _redact
 from autohotfix.board.app import _live_or_none, _redirect, _Resp
 
 BACK = "/setup"
-_IPV4 = re.compile(r"(?<![0-9A-Za-z_.])\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?(?![0-9A-Za-z_])")
+# no boundary lookarounds: an address touching a letter, digit, `_` or `.` is masked too
+_IPV4 = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?")
 _ADDRESS = "<address>"
 
 

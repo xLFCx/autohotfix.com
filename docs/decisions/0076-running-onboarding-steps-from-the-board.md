@@ -31,9 +31,12 @@ plan 22 final review ruling 2 is carried in (r8).
    - Admitted with no config version (discover precedes import). Taken under the setup lock
      (r6).
    - HTTP 400 naming the field, before any scan: none of `cidr`/`own` given, a bad CIDR, more than
-     4 lines, or a planned count over 4096 addresses (`cidr: more than 4096 addresses`, planned
-     before probing as the CLI does). `own` with no own subnet found is did_not_run, as the CLI.
-     An overlap with the appliance's own subnet is scanned once per address (the CLI's plan dedup).
+     4 lines, or the typed ranges alone planning over 4096 addresses
+     (`cidr: more than 4096 addresses`). The own subnets are only known during the run: typed and
+     own together over 4096 is `discover did not run: scan too large: <n> addresses, limit 4096`,
+     as the CLI. `own` with no own subnet found scans what was typed, as the CLI: outcome `ok`,
+     and with nothing typed `0 addresses scanned`. An overlap with the appliance's own subnet is
+     scanned once per address (the CLI's plan dedup).
    - The scan and the store are one function shared with the CLI (`discover.run_scan`); the CLI
      passes no `keep_going` and behaves as before. The board looks the CLI's factories up at call
      time, so one monkeypatch fakes both.
@@ -47,7 +50,9 @@ plan 22 final review ruling 2 is carried in (r8).
        stop wait.
    - Message: `discover: <n> addresses scanned, <k> with SSH; see the Discover table`, plus
      `; <s> key scans skipped; scan again` when some were skipped, or
-     `discover did not run: <fixed reason>`.
+     `discover did not run: <reason>`. The reason is the CLI's text (the `discover_run` row's
+     `reason`, or the error's type name), with every address masked, then passed through
+     `redact.free`.
 3. **Inventory.** `POST /act/inventory`, from a new "Inventory" section on Setup (unmasked view,
    a config version must exist).
    - One checkbox per target: the config's hosts and the hosts only in an open `hosts[<id>]`
@@ -67,15 +72,17 @@ plan 22 final review ruling 2 is carried in (r8).
    - `observe_start`: fields `host`, `hours`, `by`, `reason`. `hours` matches
      `^[1-9][0-9]{0,2}$` and is 1–720 (default 48 in the form). `48.0`, ` 48`, `1e2`, `0` and
      `721` are 400 naming `hours`; an unknown host is 400 naming `host`. Message
-     `observation of <host> started for <h> h`.
+     `done: observation of <host> started for <h> h`.
    - `observe_propose` (field `host`) and `observe_propose_all` (no fields besides `by`,
      `reason`): the board has two actions here.
      - `observe_propose` runs `propose_host` for that host, finished or not, as `--host` does.
      - `observe_propose_all` runs it only for hosts whose period has ended (`host_status`
        complete), so one click never writes a refusal row for every unfinished host. With none
-       finished it is a 303 with `no finished observation period` and nothing written.
-     - Message: one line per host, joined: `propose: <host> proposed (#<p>)`, `propose: <host>
-       equal` or `propose: <host> refused: <why>` (`why` is propose's fixed text).
+       finished it is a 303 with `refused: no finished observation period` and nothing written.
+     - Message: `done: ` and one part per host joined by `; `: `<host> proposed (#<p>)`,
+       `<host> equal`, `<host> refused: <why>` (`why` is propose's fixed text) or
+       `<host> did not run (<Type>)`. As in every 0069 action, a refusal that wrote nothing is
+       `refused: <why>`.
    - The Observation page replaces the printed command with a form per unobserved host ("Start
      observing for [48] h"), a "Propose windows" button per host whose period has ended, and one
      "Propose for all finished" button at the top. For an already observed host the form says
@@ -99,8 +106,10 @@ plan 22 final review ruling 2 is carried in (r8).
      r10) sets it and waits up to 120 s for the lock. `cidr.LIMIT` (4096) is unchanged.
 7. **Messages and masking.** A one-shot message, a log line or a `board_*` row carries counts,
    host ids through `redact.free`, and fixed reasons; never an address, CIDR, hostname or command
-   output. One log line of counts per slow action, as 0073 r13: `board: discover <n> scanned, <k>
-   ssh, <s> skipped` and `board: inventory <p> passed, <d> did not run, <n> not started`. Addresses
+   output. One log line of counts per slow action, as 0073 r13: `board: discover <outcome> <n>
+   addresses <k> ssh` (`-` for a count not reached) and
+   `board: inventory <p> passed <d> did_not_run <n> not_started` (`board: inventory did_not_run`
+   when no host was run). Addresses
    stay on unmasked `/setup` only.
 8. **The `inf` fix.** `_proxmox_disks._int` and `_active` map `OverflowError` (`1e999`, `inf` in
    the JSON) and `ValueError` from a non-finite float to the `HvFailed` their other bad-field

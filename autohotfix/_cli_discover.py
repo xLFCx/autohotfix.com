@@ -122,6 +122,8 @@ def _scan_and_store(
     a: argparse.Namespace, store: Store
 ) -> tuple[int, dict, list[_disc.Discovered]]:
     """run_scan writes the discover_run row, also for an unexpected error (then re-raised)."""
+    # Built here, not inside run_scan: a factory failure must still go through the recorded path
+    # below and write the same did_not_run row as before (the board guards it the same way).
     try:
         lr = _make_localrunner()
     except Exception as e:  # recorded as run_scan would record it, then re-raised

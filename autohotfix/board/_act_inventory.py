@@ -110,8 +110,8 @@ def _run_it(ctx, session, hosts: list[str], by: str, reason: str, t0: float) -> 
         d, n = len(results) - p, len(not_started)
         ids = f" ({', '.join(not_started)})" if n else ""
         msg = OK.format(p=p, d=d, n=n, ids=ids)
-        row = {"by": by, "reason": reason, "via": "board", "passed": p, "did_not_run": d,
-               "not_started": n, "hosts": [t[0] for t in targets]}  # fmt: skip
+        row = {"by": by, "reason": reason, "via": "board", "outcome": "ok", "passed": p,
+               "did_not_run": d, "not_started": n, "hosts": [t[0] for t in targets]}  # fmt: skip
         try:
             store.ledger_append("board_inventory", None, row)
         except Exception as e:  # noqa: BLE001 - the hosts' own rows stand

@@ -158,7 +158,7 @@ def backup_targets(disks: list[Disk], storages: list[dict]) -> tuple[Capacity, .
             negative = isinstance(raw, (int, float)) and raw < 0
             if free < 0 or negative:
                 raise HvFailed("proxmox returned a negative storage field")
-        except (HvFailed, OverflowError):  # inf/1e999 from json: int() overflows
+        except HvFailed:  # _int maps inf/1e999 (OverflowError) to HvFailed
             out.append(
                 Capacity(name, 0, need, False, f"storage {name} reports an unreadable field")
             )
