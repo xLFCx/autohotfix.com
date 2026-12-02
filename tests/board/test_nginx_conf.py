@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from autohotfix import cli
-from autohotfix.board import nginx_conf, tls
+from autohotfix.board import nginx_conf, serve, tls
 from autohotfix.localrun import SubprocessRunner
 
 FIXTURE = Path(__file__).parent / "fixtures" / "nginx_conf_golden.conf"
@@ -116,6 +116,13 @@ def test_missing_key_exit_2(d, capsys):
         "/run/a}b.sock",
         '/run/a"b.sock',
         "/run/a'b.sock",
+        "/run/a$b.sock",
+        "/run/a#b.sock",
+        "/run/a\\b.sock",
+        "/run/a`b.sock",
+        "/run/a:b/s.sock",
+        "/run/a?b.sock",
+        "/run/a%b.sock",
     ],
 )
 def test_socket_path_must_be_absolute(d, sock, capsys):
@@ -124,6 +131,37 @@ def test_socket_path_must_be_absolute(d, sock, capsys):
     cap = capsys.readouterr()
     assert cap.out == "" and cap.err.startswith("autohotfix: --socket must")
     assert cap.err.count("\n") == 1 and sock not in cap.err
+
+
+@pytest.mark.parametrize("ch", [" ", ";", "{", "}", '"', "'", "$", "#", "\\", "`"])
+def test_secrets_dir_special_chars_exit_2(tmp_path, ch, capsys):
+    s = tmp_path / f"se{ch}crets"
+    argv = ["board", "nginx-conf", "--secrets-dir", str(s), "--socket", SOCK]
+    assert cli.main(argv) == 2
+    cap = capsys.readouterr()
+    assert cap.out == "" and cap.err.startswith("autohotfix: --secrets-dir must not contain")
+    assert cap.err.count("\n") == 1 and str(s) not in cap.err
+
+
+def test_colon_socket_refused_by_render_and_serve(tmp_path):
+    """m8: nginx ends `unix:<path>:` at the first ':', so `/run/a:b/s.sock` would proxy to
+    `/run/a`. `render` and `check_front_path` share one predicate and both refuse it."""
+    with pytest.raises(tls.CertProblem) as e:
+        nginx_conf.render(tmp_path, Path("/run/a:b/s.sock"))
+    assert str(e.value) == f"--socket {serve.SOCKET_PATH_CHARS_TEXT}"
+    d = tmp_path / "a:b"
+    d.mkdir(mode=0o700)
+    with pytest.raises(ValueError) as e:
+        serve.check_front_path(d / "s.sock")
+    assert str(e.value) == f"the front socket path {serve.SOCKET_PATH_CHARS_TEXT}"
+
+
+def test_socket_predicate_covers_every_config_unsafe_char():
+    for ch in " \t\n;{}\"'`\\$#:?%\x00\x7f":
+        assert not serve.socket_path_ok(f"/run/a{ch}b.sock"), repr(ch)
+        assert not serve.socket_path_ok(f"/run/a{ch}b/front.sock"), repr(ch)
+    assert serve.socket_path_ok(SOCK)
+    assert serve.socket_path_ok("/run/autohotfix-1_2.x/front.sock")
 
 
 @needs_openssl

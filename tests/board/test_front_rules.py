@@ -108,7 +108,7 @@ def test_front_http_origin_403(tmp_path):
      "127.0.0.1:8080", "localhost", "[::1]", "appliance.lan:0", "appliance.lan:65536",
      "appliance.lan:", "appliance.lan:080", "appliance.lan:+80", "appliance.lan:80:80",
      "appliance.lan@evil", "appliance.lan/x", "ApplianceK.lan".replace("K", "K"),
-     "appliance.lan ", "é.lan", "192.0.2.5:99999"],
+     "appliance.lan ", "é.lan", "192.0.2.5:99999", "appliance.lan.evil", "xappliance.lan"],
 )  # fmt: skip
 def test_front_unlisted_host_421(tmp_path, host):
     ctx = _ctx(tmp_path)

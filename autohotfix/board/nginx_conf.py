@@ -17,6 +17,7 @@ import secrets
 import stat
 from pathlib import Path
 
+from autohotfix.board.serve import SOCKET_PATH_CHARS_TEXT, socket_path_ok
 from autohotfix.board.tls import CRT_NAME, KEY_NAME, CertProblem, read_cert
 
 __all__ = ["render", "write_atomic"]
@@ -46,7 +47,11 @@ def render(secrets_dir: Path, socket: Path, https_port: int = 443, http_port: in
     http_port = _check_port(http_port, "--http-port")
     if https_port == http_port:
         raise CertProblem("--https-port and --http-port must differ")
-    sock = _check_path(Path(socket), "--socket")
+    sock = str(Path(socket))
+    if not os.path.isabs(sock):
+        raise CertProblem("--socket must be an absolute path")
+    if not socket_path_ok(sock):  # the same predicate `board serve --front-socket` uses
+        raise CertProblem(f"--socket {SOCKET_PATH_CHARS_TEXT}")
     d = _check_path(Path(secrets_dir), "--secrets-dir")
     info = read_cert(Path(secrets_dir))
     if not os.path.isfile(os.path.join(d, KEY_NAME)):

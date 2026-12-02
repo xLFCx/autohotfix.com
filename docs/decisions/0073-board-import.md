@@ -29,6 +29,7 @@ first import (the one that writes config v1).
      already encrypted (an SSH tunnel to the loopback port).
    - There is no `X-Forwarded-Proto` code. A TLS front, with the Host and Origin changes it
      needs, is deferred to the Alpine-image plan.
+   - (amended 2026-12-02, op: the loopback-only path and the deferred TLS front above are superseded by 0077 (TLS front through nginx); the tunnel path is unchanged.)
 3. **The form.**
    - It sits in the Discover section, in the unmasked view only.
    - Per discovered SSH host not already in config: a checkbox `host=<addr>`, and one radio

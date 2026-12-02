@@ -11,7 +11,7 @@ _DIR = Path(__file__).parent.parent / "docs" / "decisions"
 _DOC = _DIR / "0077-lan-access-through-a-tls-front.md"
 _AMENDED = (
     ("0067-board-access.md", (3, 5, 7)),
-    ("0073-board-import.md", (1,)),
+    ("0073-board-import.md", (1, 2)),
     ("0076-running-onboarding-steps-from-the-board.md", (1,)),
 )
 

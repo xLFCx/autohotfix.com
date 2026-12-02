@@ -32,8 +32,8 @@ when the address changes are the next slice.
    - It runs `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days <N>
      -subj /CN=<first name> -addext subjectAltName=<DNS:…,IP:…> -keyout <tmp key> -out <tmp crt>`
      through `autohotfix.localrun`, with temp files in D, then fsync and rename into place. No key
-     byte appears in argv, stdout, stderr, a log or a page. A missing or failing `openssl` is exit 2
-     with one fixed line; its stderr is not echoed.
+     byte appears in argv, the environment, stdout, stderr, a log or a page. A missing or failing
+     `openssl` is exit 2 with one fixed line; its stderr is not echoed.
    - It prints `fingerprint SHA256:<32 upper-case hex pairs joined by ":">` (SHA-256 of the
      certificate DER) and the names and addresses covered.
    - `tls-show` reads the fingerprint, the SANs and the expiry from `board-tls.crt` with the
@@ -74,6 +74,9 @@ when the address changes are the next slice.
      brackets. DNS names compare case-insensitively with any port; IPv6 compares as an address
      (`[2001:DB8::5]:443` matches certificate address `2001:db8::5`); a bare unbracketed IPv6 is
      421. Anything else, and a missing Host, is HTTP 421, never a 500.
+   - Certificate names are plain ASCII DNS labels (`tls-init` makes no other), and a Host is
+     read only as ASCII letters, digits, `-` and `.`, so a wildcard or non-ASCII name can never
+     match a Host.
    - `_origin_ok` requires an Origin present to equal `https://` plus the Host exactly as sent.
 5. **Credential forms per listener.** `ctx.importer` is set when `--keys-dir --known-hosts` are
    given and either `--import-without-tls` or `--front-socket` is given.
@@ -88,8 +91,9 @@ when the address changes are the next slice.
    - A LAN device guessing passwords therefore cannot lock the SSH-tunnel login, which is the
      recovery path.
 7. **Logs.** The front writes counts only, never a name, address, Host or certificate detail.
-   - One start line carries the number of certificate names and addresses. A failed login logs the
-     same line as 0067 r8, whichever listener it came on.
+   - One start line carries the number of certificate names and addresses.
+   - A failed login on the front logs `board: login failed on the front (<n> in window)`; one on
+     the tunnel logs the unchanged 0067 r8 line, `board: login failed (<n> in window)`.
 
 ## Alternatives
 

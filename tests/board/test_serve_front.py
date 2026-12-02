@@ -183,6 +183,37 @@ def test_group_failure_closes_and_unlinks(sockdir, monkeypatch):
     assert not os.path.lexists(path)
 
 
+def test_group_set_before_mode(sockdir, monkeypatch):
+    """m12: the socket gets its directory's group before it is made 0660; on a group failure
+    the mode is never widened."""
+    gid = _other_gid()
+    if gid is None:
+        pytest.skip("no second usable group")
+    os.chown(sockdir, -1, gid)
+    os.chmod(sockdir, 0o750)
+    path = sockdir / "board.sock"
+    calls: list[str] = []
+    real_chown, real_chmod = os.chown, os.chmod
+    monkeypatch.setattr(os, "chown", lambda *a, **k: calls.append("chown") or real_chown(*a, **k))
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: calls.append("chmod") or real_chmod(*a, **k))
+    server = serve.make_front_server(path, _echo)
+    try:
+        assert calls == ["chown", "chmod"]
+        assert os.lstat(path).st_gid == gid and _mode(path) == 0o660
+    finally:
+        server.server_close()
+
+    def refuse(*a, **k):
+        raise PermissionError(1, "not permitted")
+
+    calls.clear()
+    monkeypatch.setattr(os, "chown", refuse)
+    other = sockdir / "other.sock"
+    with pytest.raises(ValueError):
+        serve.make_front_server(other, _echo)
+    assert calls == [] and not os.path.lexists(other)
+
+
 def _stale_socket(path: Path) -> None:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.bind(str(path))
@@ -251,6 +282,32 @@ def test_missing_dir_and_long_path_refused(tmp_path):
     with pytest.raises(ValueError) as e:
         serve.check_front_path(tmp_path / ("x" * 120))
     assert str(e.value) == "the front socket path is too long"
+
+
+@pytest.mark.parametrize("name", ["a:b", "a?b", "a%b", "a$b", "a#b", "a b", "a;b"])
+def test_special_char_path_refused(tmp_path, name):
+    """m8: nginx ends `unix:<path>:` at the first ':' (`/run/a:b/s.sock` proxies to `/run/a`);
+    the same predicate as `board nginx-conf` refuses it, before anything binds."""
+    d = tmp_path / name
+    d.mkdir(mode=0o700)
+    for path in (d / "board.sock", tmp_path / f"{name}.sock"):
+        with pytest.raises(ValueError) as e:
+            serve.check_front_path(path)
+        assert str(e.value) == f"the front socket path {serve.SOCKET_PATH_CHARS_TEXT}"
+        with pytest.raises(ValueError):
+            serve.make_front_server(path, _echo)
+        assert not os.path.lexists(path)
+
+
+def test_serve_refuses_colon_path_before_bind(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(tls, "read_cert", lambda d: tls.CertInfo("f", ("a.lan",), (), "x"))
+    monkeypatch.setattr(serve, "make_server", lambda *a, **k: pytest.fail("bound loopback"))
+    d = tmp_path / "a:b"
+    d.mkdir(mode=0o700)
+    assert cli.main(_argv(tmp_path, d / "s.sock")) == 2
+    err = capsys.readouterr().err
+    assert err == f"autohotfix: the front socket path {serve.SOCKET_PATH_CHARS_TEXT}\n"
+    assert list(d.iterdir()) == []
 
 
 # ---- `board serve --front-socket` -------------------------------------------------------------

@@ -15,6 +15,7 @@ never a traceback (a traceback could carry a request value).
 from __future__ import annotations
 
 import os
+import re
 import socket
 import socketserver
 import stat
@@ -30,6 +31,19 @@ SOCKET_TIMEOUT = 10.0  # seconds: a body shorter than its Content-Length cannot 
 FRONT_KEY = "autohotfix.front"  # set only by the front socket's handler (0077 r3)
 FRONT_MODE = 0o660
 _SUN_PATH_MAX = 107  # bytes in sockaddr_un.sun_path, less the NUL
+# nginx's `proxy_pass http://unix:<path>:` ends the path at the first ':', so a ':' (and '?' or
+# '%', which a URL reads) would silently proxy elsewhere; the rest would break or inject into the
+# generated config. One set, used by both `check_front_path` and `nginx_conf.render`.
+_SOCKET_UNSAFE = re.compile(r"[\s;{}\"'`\\$#:?%]")
+SOCKET_PATH_CHARS_TEXT = (
+    "must not contain whitespace, quotes, ':', '?', '%', ';', '{', '}' or other special characters"
+)
+
+
+def socket_path_ok(path: str | os.PathLike) -> bool:
+    """True when nginx can name `path` in `proxy_pass http://unix:<path>:` unchanged (0077 r3)."""
+    s = os.fspath(path)
+    return isinstance(s, str) and s.isprintable() and not _SOCKET_UNSAFE.search(s)
 
 
 def check_listen(host: str) -> None:
@@ -159,6 +173,8 @@ def check_front_path(path: Path) -> None:
     path = Path(path)
     if not path.is_absolute():
         raise ValueError("the front socket path must be absolute")
+    if not socket_path_ok(path):
+        raise ValueError(f"the front socket path {SOCKET_PATH_CHARS_TEXT}")
     if len(os.fsencode(path)) > _SUN_PATH_MAX:
         raise ValueError("the front socket path is too long")
     try:
@@ -229,12 +245,7 @@ def make_front_server(path: Path, app: Callable, timeout: float = SOCKET_TIMEOUT
     except OSError:
         server.server_close()
         raise ValueError("cannot read the front socket after binding") from None
-    try:
-        os.chmod(path, FRONT_MODE)
-    except OSError:
-        server.server_close()
-        _unlink_ours(path, st.st_ino)
-        raise ValueError("cannot set the front socket's mode") from None
+    # The group first, then the mode: the socket is never 0660 while it still has the wrong group.
     try:
         gid = os.stat(path.parent).st_gid
         if st.st_gid != gid:
@@ -243,6 +254,12 @@ def make_front_server(path: Path, app: Callable, timeout: float = SOCKET_TIMEOUT
         server.server_close()
         _unlink_ours(path, st.st_ino)
         raise ValueError("cannot give the front socket to its directory's group") from None
+    try:
+        os.chmod(path, FRONT_MODE)
+    except OSError:
+        server.server_close()
+        _unlink_ours(path, st.st_ino)
+        raise ValueError("cannot set the front socket's mode") from None
     return server
 
 

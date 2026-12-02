@@ -198,9 +198,10 @@ def init(
     lr: LocalRunner,
     now: datetime,
 ) -> CertInfo:
-    """Make the key and certificate (0077 r1). Refuses an existing pair unless `replace`, which
-    first renames the old pair to `*.bak.<YYYYMMDDTHHMMSSZ>` (0600). The old pair is moved only
-    after the new one was made and checked, so a failed openssl leaves it in place."""
+    """Make the key and certificate (0077 r1). Refuses an existing pair unless `replace`. With
+    `replace`, the old pair is renamed to `*.bak.<YYYYMMDDTHHMMSSZ>` (0600) only after the new pair
+    was made and verified, just before the new pair moves into place, so a failed openssl leaves
+    the old pair where it was."""
     d = Path(secrets_dir)
     names = _check_names(list(names))
     ips = _check_ips(list(ips))
