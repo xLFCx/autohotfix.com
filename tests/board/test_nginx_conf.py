@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""`board nginx-conf` and `board/nginx_conf.py` (decision 0077 r2)."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import stat
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from autohotfix import cli
+from autohotfix.board import nginx_conf, tls
+from autohotfix.localrun import SubprocessRunner
+
+FIXTURE = Path(__file__).parent / "fixtures" / "nginx_conf_golden.conf"
+NOW = datetime(2026, 12, 2, 3, 4, 5, tzinfo=UTC)
+SOCK = "/run/autohotfix/front.sock"
+
+needs_openssl = pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl absent")
+_FP = re.compile(
+    r"^# certificate fingerprint: SHA256:(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$", re.MULTILINE
+)
+
+
+@pytest.fixture
+def d(tmp_path):
+    s = tmp_path / "secrets"
+    s.mkdir(mode=0o700)
+    if shutil.which("openssl") is not None:
+        tls.init(s, ["appliance.lan"], ["192.0.2.7"], 30, False, SubprocessRunner(), NOW)
+    return s
+
+
+def _normalised(text: str, secrets_dir: Path) -> str:
+    assert len(_FP.findall(text)) == 1
+    text = _FP.sub("# certificate fingerprint: <FINGERPRINT>", text)
+    return text.replace(str(secrets_dir), "/srv/secrets")
+
+
+@needs_openssl
+def test_golden(d):
+    out = nginx_conf.render(d, Path(SOCK))
+    assert _normalised(out, d) == FIXTURE.read_text()
+    assert tls.read_cert(d).fingerprint in out
+
+
+@needs_openssl
+def test_non_443_redirect_carries_port(d):
+    out = nginx_conf.render(d, Path(SOCK), https_port=8443, http_port=8080)
+    assert "return 301 https://$host:8443$request_uri;" in out
+    assert "listen 8443 ssl default_server;" in out
+    assert "listen [::]:8443 ssl default_server;" in out
+    assert "listen 8080;" in out and "listen [::]:8080;" in out
+    assert "return 301 https://$host$request_uri;" not in out
+
+
+@needs_openssl
+def test_no_hsts(d):
+    out = nginx_conf.render(d, Path(SOCK))
+    assert "strict-transport-security" not in out.lower()
+    assert "add_header" not in out
+
+
+@needs_openssl
+def test_out_atomic_0644(d, tmp_path, capsys):
+    out = tmp_path / "board.conf"
+    out.write_text("old")
+    os.chmod(out, 0o600)
+    old_umask = os.umask(0o077)
+    try:
+        argv = ["board", "nginx-conf", "--secrets-dir", str(d), "--socket", SOCK]
+        assert cli.main([*argv, "--out", str(out)]) == 0
+    finally:
+        os.umask(old_umask)
+    assert capsys.readouterr().out == ""
+    assert stat.S_IMODE(os.stat(out).st_mode) == 0o644
+    assert out.read_text() == nginx_conf.render(d, Path(SOCK))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["board.conf", "secrets"]
+    assert cli.main(argv) == 0  # no --out: printed
+    assert capsys.readouterr().out == out.read_text()
+
+
+def test_missing_cert_exit_2(tmp_path, capsys):
+    s = tmp_path / "s"
+    s.mkdir()
+    argv = ["board", "nginx-conf", "--secrets-dir", str(s), "--socket", SOCK]
+    assert cli.main(argv) == 2
+    cap = capsys.readouterr()
+    assert cap.out == ""
+    assert cap.err == "autohotfix: no board-tls.crt: run `autohotfix board tls-init`\n"
+
+
+@needs_openssl
+def test_missing_key_exit_2(d, capsys):
+    (d / tls.KEY_NAME).unlink()
+    argv = ["board", "nginx-conf", "--secrets-dir", str(d), "--socket", SOCK]
+    assert cli.main(argv) == 2
+    assert "board-tls.key" in capsys.readouterr().err
+
+
+@needs_openssl
+@pytest.mark.parametrize(
+    "sock",
+    [
+        "front.sock",
+        "run/front.sock",
+        "/run/a b/front.sock",
+        "/run/a\tb.sock",
+        "/run/a;b.sock",
+        "/run/a{b.sock",
+        "/run/a}b.sock",
+        '/run/a"b.sock',
+        "/run/a'b.sock",
+    ],
+)
+def test_socket_path_must_be_absolute(d, sock, capsys):
+    argv = ["board", "nginx-conf", "--secrets-dir", str(d), "--socket", sock]
+    assert cli.main(argv) == 2
+    cap = capsys.readouterr()
+    assert cap.out == "" and cap.err.startswith("autohotfix: --socket must")
+    assert cap.err.count("\n") == 1 and sock not in cap.err
+
+
+@needs_openssl
+def test_bad_ports_exit_2(d, capsys):
+    base = ["board", "nginx-conf", "--secrets-dir", str(d), "--socket", SOCK]
+    assert cli.main([*base, "--https-port", "0"]) == 2
+    assert cli.main([*base, "--http-port", "70000"]) == 2
+    assert cli.main([*base, "--https-port", "80"]) == 2
+    capsys.readouterr()

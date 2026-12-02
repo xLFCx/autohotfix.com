@@ -81,6 +81,12 @@ def add_parsers(sub, parser_class) -> None:
     )
     ts = bsub.add_parser("tls-show", help="print the board certificate's fingerprint")
     ts.add_argument("--secrets-dir", required=True, type=Path)
+    nc = bsub.add_parser("nginx-conf", help="print the nginx config for the board's TLS front")
+    nc.add_argument("--secrets-dir", required=True, type=Path)
+    nc.add_argument("--socket", required=True, type=Path)
+    nc.add_argument("--https-port", type=int, default=443)
+    nc.add_argument("--http-port", type=int, default=80)
+    nc.add_argument("--out", type=Path, help="write the config here (atomic, 0644), not stdout")
 
 
 def _board_parse(self, args=None, namespace=None):
@@ -291,7 +297,25 @@ def _tls(a) -> int:
     return 0
 
 
+def _nginx_conf(a) -> int:
+    """`board nginx-conf` (0077 r2): print or write the config; exit 2 with one fixed line."""
+    from autohotfix.board import nginx_conf
+    from autohotfix.board.tls import CertProblem
+
+    try:
+        text = nginx_conf.render(a.secrets_dir, a.socket, a.https_port, a.http_port)
+        if a.out is None:
+            sys.stdout.write(text)
+        else:
+            nginx_conf.write_atomic(a.out, text)
+    except CertProblem as e:
+        return _refuse(e.reason)
+    return 0
+
+
 def run(a) -> int:
+    if a.board == "nginx-conf":
+        return _nginx_conf(a)
     if a.board == "serve":
         return _serve(a)
     if a.board in ("tls-init", "tls-show"):
