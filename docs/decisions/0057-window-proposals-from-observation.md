@@ -57,6 +57,7 @@ enough samples is never trusted, and a block with a gap in coverage is never cho
      path.
    - `approve` refuses a stale `observe` proposal exactly as it does an inventory one (0054 r7,
      exit 5).
+   - (amended 2026-12-01, op: `observe propose` can also be run from the Observation page, per host or for all finished hosts, the actions `observe_propose` and `observe_propose_all` of 0076 r4.)
 
 ## Tests
 

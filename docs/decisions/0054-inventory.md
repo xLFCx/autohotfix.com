@@ -38,6 +38,7 @@ the web server's own reload) and lets a person edit them at sign-off.
    - (amended 2026-11-27 (plan 8 final review): the text named `command -v docker podman` and left
      out `find -H`, `ip -o link` and `apt list --upgradable`; it now lists the commands the code
      runs.)
+   - (amended 2026-12-01, op: the board also runs inventory, from Setup, through the same per-host loop (0076 r3). Hosts not reached on stop or the 10-minute limit are `not_started` and write no ledger row.)
 2. **Trees.**
    - pip: a dir with `venv/` or `.venv/` holding `pyvenv.cfg` AND a `requirements.txt` gives
      `{path, kind: pip, owner, manifest: requirements.txt, units, enabled: true}`. A venv with no

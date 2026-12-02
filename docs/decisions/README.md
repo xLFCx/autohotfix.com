@@ -80,3 +80,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0073](0073-board-import.md) | Board import | I. Onboarding |
 | [0074](0074-board-hypervisor-connection.md) | Board hypervisor connection | I. Onboarding |
 | [0075](0075-choosing-the-safety-net-on-setup.md) | Choosing the safety net on Setup | I. Onboarding |
+| [0076](0076-running-onboarding-steps-from-the-board.md) | Running the onboarding steps from the board | I. Onboarding |

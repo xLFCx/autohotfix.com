@@ -20,6 +20,7 @@ writes config cannot change a host, and a result is only a hint until a person i
      ("scan too large: N addresses, limit 4096").
    - Network and broadcast addresses are skipped for prefixes shorter than /31.
    - IPv6 CIDRs are refused in v1.
+   - (amended 2026-12-01, op: the board also runs discover, from Setup, through the same shared scan-and-store function (0076 r2). Typed CIDRs and `own` follow this rule; a key scan the board skips on stop or its 10-minute limit is recorded in `why`.)
 2. **Probe.** A TCP connect to port 22 with a **1.5 s** timeout, at most **64** connects at once.
    Then read the identification line: at most 255 bytes, within 3 s, starting with `SSH-2.0-`. A
    port that is open but sends no valid line is recorded `ssh: false` with the reason.

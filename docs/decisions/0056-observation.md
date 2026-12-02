@@ -21,6 +21,7 @@ into an hourly aggregate at once and the raw reads are dropped.
    - A host that is paused (0033) or held (0026) is skipped with that reason.
    - A host's observation period starts at `observe start --host H [--hours N]` (N 1–720, default
      48), or else at its first sample, with 48 h. Learning continues after the period ends.
+   - (amended 2026-12-01, op: `observe start` can also be run from the Observation page, the action `observe_start` of 0076 r4. A restart discards the current period, as on the CLI.)
 2. **Slot.** Time is cut into 5-minute UTC slots. A host already sampled in the current slot is
    skipped ("already sampled in this slot"), so a duplicated timer never counts twice.
 3. **Reads.** Fixed argv only:

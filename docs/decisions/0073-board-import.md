@@ -64,6 +64,7 @@ first import (the one that writes config v1).
    gets 303 and "an import is already running", and nothing is read. The import does not hold the
    action lock throughout, so pause and kill stay usable.
    - (amended 2026-12-01, op: this lock is shared with `hv_add` (0074 r8). A busy lock gives "an import or connection check is already running" in both cases.)
+   - (amended 2026-12-01, op: the lock also covers `discover` and `inventory` (0076 r6). A busy lock gives "another setup job is already running (import, connection check, discover or inventory)" in every case.)
 7. **Time bound.**
    - At most 4 hosts per submit, and a 10-minute deadline checked before each host.
    - Hosts not started are reported "not started: the 10-minute limit was reached; submit them
@@ -82,6 +83,7 @@ first import (the one that writes config v1).
     - The host in progress finishes or fails on its own timeouts. No new host starts.
     - In a no-config batch, hosts verified but not yet written get `host_import_failed` with
       removal steps, as on the CLI's Ctrl-C. Unstarted hosts are left alone.
+   - (amended 2026-12-01, op: shutdown also stops a running discover or inventory the same way, at the checks of 0076 r6, and waits up to 120 seconds for the lock.)
 11. **No config version.** A missing config version is not "cannot tell" (0068 r6).
     - `/setup` renders without a config: Discover and Import as usual, Hypervisors "none
       configured", no Next steps, no Names. Redaction is the paths-only redactor plus `/setup`'s
@@ -91,6 +93,7 @@ first import (the one that writes config v1).
     - Every action but `import` is 303 with "not set up yet: import a host first", and writes
       nothing.
     - Any other config load failure stays HTTP 503 "cannot tell".
+   - (amended 2026-12-01, op: `discover` is admitted with no config version, so every action but `import` and `discover` is refused then; `inventory` and the observe actions are refused with "not set up yet: import a host first" (0076 r2).)
 12. **Message has no address.** The one-shot message is
     `import: <a> imported (<ids>), <r> refused, <d> did not run, <f> failed, <n> not started;
     details in the Import table on Setup`, plus `; configuration v1 approved by <by>` for v1.

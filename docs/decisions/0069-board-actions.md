@@ -11,6 +11,7 @@ the board can run seven control actions with the CLI's own rules. Each one recor
 
 1. **The actions.**
    - (amended 2026-12-01, op: the action `safety_net` is defined in 0075 r4.)
+   - (amended 2026-12-01, op: five more actions are defined in 0076 r2–r4: `discover`, `inventory`, `observe_start`, `observe_propose` and `observe_propose_all`; the first two exist only with the serve flags of 0073 r1. `discover` and `inventory` are routed before the shared form parser, as `import` is.)
    - `pause_set` (host, for 1 h, 4 h, 24 h or 7 d);
    - `pause_release` (host);
    - `hold_release` (host);
@@ -32,6 +33,7 @@ the board can run seven control actions with the CLI's own rules. Each one recor
    - A request that is accepted answers 303 to its `back` page (`/`, `/hosts` or `/hosts/<id>`, else `/`) with a one-shot message.
    - (amended 2026-11-29 (plan 16): `back` may also be `/proposals` (0070).)
    - (amended 2026-12-01, op: one more action, `safety_net`, is defined in 0075, and `back` may also be `/setup`.)
+   - (amended 2026-12-01, op: `back` may also be `/observation` (0076 r4).)
 5. **Outcomes.**
    - `done: <what changed>`.
    - `refused: <the CLI's refusal text>`.
