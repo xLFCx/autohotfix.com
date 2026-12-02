@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The Observation page (decision 0071): per host the `observe status` fields, the 24-hour
-busyness strip and the window preview, read-only. Free text goes through `html.Free` (0068 r7)."""
+busyness strip and the window preview. Free text goes through `html.Free` (0068 r7).
+
+The forms of decision 0076 r4, each posting `back=/observation`: per host "Start observing"
+(an observed host's form says the current period is discarded), "Propose windows" for a host
+whose period has ended, and "Propose for all finished" at the top when any host has."""
 
 from __future__ import annotations
 
@@ -10,9 +14,23 @@ from autohotfix.board._guard import read
 from autohotfix.board.html import Free, esc
 from autohotfix.views import observation
 
-START_CMD = (
-    "autohotfix observe start --state S --config-dir C --host {} --hours 48 --by &lt;you&gt;"
+BACK = "/observation"
+RESTART = "restart observation (the current period is discarded)"
+_HOURS = (
+    '<label>hours <input type="number" name="hours" value="48" min="1" max="720" required></label> '
 )
+
+
+def _start_form(host_id: str, observed: bool, csrf: str) -> str:
+    """`observe_start` for one host: the hours box (default 48), who and why (0076 r4)."""
+    form = html.action_form("observe_start", {"host": host_id}, "Start observing", csrf, BACK)
+    form = form.replace(html.WHO_INPUTS, _HOURS + html.WHO_INPUTS, 1)
+    title = RESTART if observed else "start observation"
+    return f"<h3>{esc(title)}</h3>{form}"
+
+
+def _propose_form(host_id: str, csrf: str) -> str:
+    return html.action_form("observe_propose", {"host": host_id}, "Propose windows", csrf, BACK)
 
 
 def _spans(spans) -> str:
@@ -100,16 +118,22 @@ def _status(st: dict) -> str:
     return html.table(["field", "value"], rows)
 
 
-def _section(h, cur: str, prop: str | None, st: dict, s: dict | None) -> str:
+def _section(h, cur: str, prop: str | None, st: dict, s: dict | None, csrf: str) -> str:
     out = f"<h2>{esc(h.id)}</h2><p>Current windows: {cur}</p>"
     out += _status(st)
     if s is None:
-        return out + f"<p>not observed; start with <code>{START_CMD.format(esc(h.id))}</code></p>"
+        return out + "<p>not observed</p>" + _start_form(h.id, False, csrf)
     out += _strip(s) + _preview(s)
-    return out + (_proposal(h.id, prop) if prop is not None else "")
+    out += _proposal(h.id, prop) if prop is not None else ""
+    out += _propose_form(h.id, csrf) if st["complete"] else ""
+    return out + _start_form(h.id, True, csrf)
 
 
 def render(ctx, store, cfg, params) -> tuple[int, str]:
     got = read(lambda: _load(ctx, store, cfg, params["proposals"]))
-    body = "".join(_section(*g) for g in got) or "<p>No hosts.</p>"
+    csrf = params["csrf"]
+    body = "".join(_section(*g, csrf) for g in got) or "<p>No hosts.</p>"
+    if any(g[3]["complete"] for g in got):
+        every = html.action_form("observe_propose_all", {}, "Propose for all finished", csrf, BACK)
+        body = every + body
     return 200, html.page("Observation", body, params["csrf"], params.get("message"))

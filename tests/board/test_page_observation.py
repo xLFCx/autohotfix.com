@@ -71,7 +71,9 @@ def test_uncovered_reason_listed(tmp_path):
 def test_not_observed_host(tmp_path):
     body = _page(_seeded(tmp_path))
     assert "not observed" in body
-    assert "autohotfix observe start --state S --config-dir C --host web2 --hours 48" in body
+    assert "autohotfix observe start" not in body  # 0076 r4: a form, not a command
+    web2 = body[body.index("<h2>web2</h2>") :]
+    assert 'action="/act/observe_start"' in web2 and 'name="host" value="web2"' in web2
 
 
 def test_open_observe_proposal_linked(tmp_path):
@@ -246,7 +248,7 @@ def test_unobserved_host_shows_its_last_error(tmp_path):
     finally:
         s.close()
     body = _page(env)
-    assert "not observed; start with" in body
+    assert "not observed" in body and 'action="/act/observe_start"' in body  # 0076 r4
     assert "last error" in body and "&lt;address of web1&gt;" in body and "192.0.2." not in body
 
 

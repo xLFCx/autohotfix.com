@@ -2,7 +2,7 @@
 # Copyright (C) 2026 GIGDATA LLC
 """`POST /act/<name>`: the control actions with the CLI's own rules (decision 0069), the three
 proposal actions of decision 0070 and the `safety_net` pick of decision 0075 r4
-(`_act_proposals`).
+(`_act_proposals`), and the observe actions of decision 0076 r4 (`_act_observe`).
 
 The app has already checked the Host, the Origin, the session and the CSRF token (0067 r5).
 Here: the action's fields are checked before any read (a bad one is 400 and names the field,
@@ -32,6 +32,7 @@ from datetime import datetime
 
 from autohotfix import actions
 from autohotfix._ids import HOST_ID_RE
+from autohotfix.board import _act_observe as _ao
 from autohotfix.board import _act_proposals as _ap
 from autohotfix.board import _redact, html
 from autohotfix.board._reasons import _reason, _state_reason
@@ -60,6 +61,9 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "proposals_reject": (),
     "sign_off": ("host",),
     "safety_net": ("host", "choice", "at"),  # 0075 r4; 0069 as amended 2026-12-01
+    "observe_start": ("host", "hours"),  # 0076 r4
+    "observe_propose": ("host",),
+    "observe_propose_all": (),
 }
 _FIELD_OK: dict[str, Callable[[str], bool]] = {
     "host": lambda v: HOST_ID_RE.fullmatch(v) is not None,
@@ -68,8 +72,10 @@ _FIELD_OK: dict[str, Callable[[str], bool]] = {
     "base_version": lambda v: _ap.BASE_RE.fullmatch(v) is not None,
     "choice": lambda v: v == "none" or _ap.storage_ok(v),
     "at": lambda v: _ap.AT_RE.fullmatch(v) is not None,  # 0075 r4 as amended 2026-12-01
+    # 0076 r4: digits only, no sign, space, point, exponent or leading zero; 1-720
+    "hours": lambda v: re.fullmatch(r"[1-9][0-9]{0,2}", v) is not None and int(v) <= 720,
 }
-_BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals|setup)?\Z")
+_BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals|setup|observation)?\Z")
 _UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError, KeyError)
 _SHAPE = (ValueError, TypeError, KeyError, AttributeError)
 _UNCLEAN = " (the state database did not close cleanly)"
@@ -85,8 +91,8 @@ class _Bad(Exception):
 
 
 def _back(form: dict[str, str]) -> str:
-    """The form's own page (`/`, `/hosts`, `/hosts/<id>`, `/proposals`, `/setup`), else `/`
-    (0069 r4; `/setup` since 0075 r4)."""
+    """The form's own page (`/`, `/hosts`, `/hosts/<id>`, `/proposals`, `/setup`,
+    `/observation`), else `/` (0069 r4; `/setup` since 0075 r4, `/observation` since 0076 r4)."""
     raw = form.get("back")
     m = _BACK.match(raw) if isinstance(raw, str) else None
     if m is None or (m["id"] is not None and HOST_ID_RE.fullmatch(m["id"]) is None):
@@ -209,6 +215,8 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
                 called = True
                 if name in _ap.NAMES:
                     r = _ap.call(name, f, chosen, store, ctx, cfg, who)
+                elif name in _ao.NAMES:
+                    r = _ao.call(name, f, store, cfg, who, now)
                 else:
                     r = _call(name, f, store, cfg, now, who)
                 late = _after(store, before) if name in _ap.NAMES and r.code == 4 else ""
@@ -223,6 +231,9 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
     if name in _ap.NAMES:
         outcome, msg = _ap.outcome(name, chosen, r, props, f)
         return outcome, msg + late + tail, cfg, props
+    if name in _ao.NAMES:
+        outcome, msg = _ao.outcome(r)
+        return outcome, msg + tail, cfg, props
     if r.code == 0 and isinstance(r.out, dict):
         return "done", _done(name, f, r.out) + tail, cfg, props
     return "refused", f"refused: {r.out}{tail}", cfg, props

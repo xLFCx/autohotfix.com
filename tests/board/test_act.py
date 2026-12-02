@@ -16,7 +16,7 @@ import pytest
 
 from autohotfix import actions, cli
 from autohotfix import approve as approve_mod
-from autohotfix.board import _act, _act_proposals
+from autohotfix.board import _act, _act_observe, _act_proposals
 from autohotfix.board import app as board_app
 from autohotfix.state import check as state_check
 from autohotfix.state import controls
@@ -108,7 +108,8 @@ def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch
         ),
         (["breaker", "resume", *st, *cd, *who], "breaker_resume", {}, "done: breaker resumed"),
     ]  # fmt: skip
-    assert {name for _, name, _, _ in cases} == set(_act.ACTIONS) - set(_act_proposals.NAMES)
+    dispatched = set(_act_proposals.NAMES) | set(_act_observe.NAMES)
+    assert {name for _, name, _, _ in cases} == set(_act.ACTIONS) - dispatched
     for argv, name, fields, done in cases:
         assert cli.main(argv) == 0, argv
         want = a.rows()[-1]
