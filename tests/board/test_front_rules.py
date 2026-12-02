@@ -237,3 +237,23 @@ def test_creds_both_with_tunnel_flag(tmp_path):
         assert all(a in page for a in CRED_ACTIONS), type(c).__name__
         r, read = _post_import(c, {"csrf": "wrong"})
         assert r["status"] == 403 and read > 0
+
+
+def _bad_login(c, password="wrong"):
+    c.call("GET", "/login")
+    return c.call("POST", "/login", {"csrf": c.cookies["ahf_login"], "password": password})
+
+
+def test_front_logins_throttled_apart_from_tunnel(tmp_path):
+    """0077 r6: five bad logins on the front lock the front (429); the tunnel still logs in.
+    Only a strict `True` marker counts as the front."""
+    ctx = _ctx(tmp_path)
+    front = FrontClient(ctx, origin=f"https://{FRONT_HOST}")
+    for _ in range(4):
+        assert _bad_login(front)["status"] == 200
+    assert _bad_login(front)["status"] == 429  # the 5th failure locks
+    assert _bad_login(front)["status"] == 429
+    assert front.call("POST", "/login", {"csrf": "x", "password": PW})["status"] == 429
+    assert Client(ctx).login()["status"] == 303  # the tunnel is not locked
+    odd = Client(ctx)  # a non-True marker is the tunnel, not the front
+    assert odd.call("GET", "/login", None, {FRONT_KEY: "1"})["status"] == 200

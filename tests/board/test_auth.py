@@ -351,3 +351,48 @@ def test_put_back_never_overwrites_newer_message(sessions):
     sessions.say_if_empty("nope", "x")
     sessions.say_if_empty(None, "x")
     assert sessions.get("nope") is None
+
+
+def test_front_lockout_spares_tunnel(sessions, capsys):
+    """decision 0077 r6 (0067 r3): 5 bad front logins lock the front; the tunnel still logs in."""
+    for _ in range(5):
+        assert sessions.login(False, "front") is None
+    assert sessions.locked("front")
+    assert not sessions.locked("tunnel")
+    assert sessions.login(True, "front") is None
+    assert sessions.login(True, "tunnel") is not None
+    assert sessions.locked("front")
+    assert capsys.readouterr().err.splitlines() == [
+        f"board: login failed on the front ({n} in window)" for n in range(1, 6)
+    ]
+
+
+def test_tunnel_lockout_spares_front(sessions):
+    """decision 0077 r6."""
+    for _ in range(5):
+        sessions.login(False, "tunnel")
+    assert sessions.locked("tunnel")
+    assert not sessions.locked("front")
+    assert sessions.login(True, "front") is not None
+    assert sessions.login(True, "tunnel") is None
+
+
+def test_success_clears_own_channel_only(sessions):
+    """decision 0077 r6: a success clears only its own window."""
+    for _ in range(4):
+        sessions.login(False, "front")
+        sessions.login(False, "tunnel")
+    assert sessions.login(True, "tunnel") is not None
+    sessions.login(False, "front")  # the front's 5th, not the 1st
+    assert sessions.locked("front")
+    for _ in range(4):
+        assert sessions.login(False, "tunnel") is None
+    assert not sessions.locked("tunnel")
+
+
+@pytest.mark.parametrize("bad", ["", "Front", "lan", None])
+def test_bad_channel_value_error(sessions, bad):
+    with pytest.raises(ValueError):
+        sessions.login(True, bad)
+    with pytest.raises(ValueError):
+        sessions.locked(bad)

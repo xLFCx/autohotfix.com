@@ -32,6 +32,7 @@ ABSOLUTE = timedelta(hours=12)
 FAILS = 5
 WINDOW = timedelta(minutes=15)
 LOCKOUT = timedelta(seconds=60)
+CHANNELS = ("front", "tunnel")  # one failure window each (0077 r6)
 MAX_LOGIN_TOKENS = 1000
 _N, _R, _P, _SALT, _DK = 16384, 8, 1, 16, 32
 _PREFIX = f"scrypt${_N}${_R}${_P}$"
@@ -148,31 +149,52 @@ class Sessions:
         self._clock = clock
         self._lock = threading.Lock()
         self._sessions: dict[str, Session] = {}
-        self._fails: list[datetime] = []
-        self._locked_until: datetime | None = None
+        self._fail_log: dict[str, list[datetime]] = {c: [] for c in CHANNELS}
+        self._locked_until: dict[str, datetime | None] = {c: None for c in CHANNELS}
         self._login_tokens: OrderedDict[str, None] = OrderedDict()
 
-    def _is_locked(self, now: datetime) -> bool:
-        return self._locked_until is not None and now < self._locked_until
+    @property
+    def _fails(self) -> list[datetime]:
+        """The tunnel's failure window (the name the pre-0077 tests read)."""
+        return self._fail_log["tunnel"]
 
-    def locked(self) -> bool:
+    @staticmethod
+    def _channel(channel: str) -> str:
+        if channel not in CHANNELS:
+            raise ValueError(f"unknown login channel: {channel!r}")
+        return channel
+
+    def _is_locked(self, now: datetime, channel: str) -> bool:
+        until = self._locked_until[channel]
+        return until is not None and now < until
+
+    def locked(self, channel: str = "tunnel") -> bool:
+        """Is this listener's login throttled (decisions 0067 r3, 0077 r6)?"""
+        self._channel(channel)
         with self._lock:
-            return self._is_locked(self._clock())
+            return self._is_locked(self._clock(), channel)
 
-    def login(self, pw_ok: bool) -> str | None:
-        """A new session token, or None (wrong password, or locked: even the right one)."""
+    def login(self, pw_ok: bool, channel: str = "tunnel") -> str | None:
+        """A new session token, or None (wrong password, or locked: even the right one).
+
+        Failures are counted and throttled per channel, `front` or `tunnel` (0077 r6, amending
+        0067 r3): a LAN guesser cannot lock the SSH-tunnel login.
+        """
+        self._channel(channel)
         with self._lock:
             now = self._clock()
-            if self._is_locked(now):
+            if self._is_locked(now, channel):
                 return None  # does not extend the lock
             if not pw_ok:
-                self._fails = [t for t in self._fails if now - t < WINDOW] + [now]
-                sys.stderr.write(f"board: login failed ({len(self._fails)} in window)\n")
-                if len(self._fails) >= FAILS:
-                    self._locked_until = now + LOCKOUT
+                fails = [t for t in self._fail_log[channel] if now - t < WINDOW] + [now]
+                self._fail_log[channel] = fails
+                where = " on the front" if channel == "front" else ""
+                sys.stderr.write(f"board: login failed{where} ({len(fails)} in window)\n")
+                if len(fails) >= FAILS:
+                    self._locked_until[channel] = now + LOCKOUT
                 return None
-            self._fails = []
-            self._locked_until = None
+            self._fail_log[channel] = []
+            self._locked_until[channel] = None
             s = Session(secrets.token_urlsafe(32), secrets.token_urlsafe(32), now, now)
             self._sessions[s.token] = s
             return s.token
