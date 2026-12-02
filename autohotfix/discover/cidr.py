@@ -62,13 +62,15 @@ def plan(cidrs: list[str], own: list[str], limit: int = LIMIT) -> list[str]:
     return [str(a) for a in sorted(addrs)]
 
 
-def own_subnets(lr: LocalRunner) -> list[str]:
+def own_addresses(lr: LocalRunner) -> list[tuple[ipaddress.IPv4Address, int]]:
+    """This machine's IPv4 addresses with their prefix lengths, from `ip -j -4 addr`: not `lo`,
+    not loopback, not link-local, in the order `ip` lists them. DidNotRun when unreadable."""
     r = lr.run(["ip", "-j", "-4", "addr"], timeout=10.0)
     if r.rc != 0 or r.timed_out or r.overflow:
         raise DidNotRun(f"ip -j -4 addr failed (rc {r.rc})")
     try:
         ifaces = json.loads(r.stdout)
-        out: list[str] = []
+        out: list[tuple[ipaddress.IPv4Address, int]] = []
         for itf in ifaces:
             if itf.get("ifname") == "lo":
                 continue
@@ -78,9 +80,18 @@ def own_subnets(lr: LocalRunner) -> list[str]:
                 ip = ipaddress.ip_address(a["local"])
                 if ip.is_loopback or ip.is_link_local:
                     continue
-                net = str(ipaddress.ip_network(f"{ip}/{int(a['prefixlen'])}", strict=False))
-                if net not in out:
-                    out.append(net)
+                prefixlen = int(a["prefixlen"])
+                ipaddress.ip_network(f"{ip}/{prefixlen}", strict=False)  # a bad prefix: unreadable
+                out.append((ip, prefixlen))
         return out
     except (ValueError, KeyError, TypeError, AttributeError) as e:
         raise DidNotRun(f"ip -j -4 addr output unreadable: {type(e).__name__}") from None
+
+
+def own_subnets(lr: LocalRunner) -> list[str]:
+    out: list[str] = []
+    for ip, prefixlen in own_addresses(lr):
+        net = str(ipaddress.ip_network(f"{ip}/{prefixlen}", strict=False))
+        if net not in out:
+            out.append(net)
+    return out

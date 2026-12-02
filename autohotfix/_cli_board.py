@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`board passwd` and `board serve` (decisions 0067 r1, 0044).
+"""`board passwd`, `board serve`, `board tls-init` and `board tls-show` (decisions 0067 r1, 0044,
+0077 r1).
 
 `board serve` runs the board (pages, and the seven actions of 0069) on a loopback address
 (see `board/serve.py`).
+
+`board tls-init` makes the self-signed key and certificate the nginx front presents and prints
+its SHA-256 fingerprint; `board tls-show` prints it again (see `board/tls.py`).
 
 `board passwd` sets the board admin password. The password is read from the terminal twice, or
 read from stdin until end of input with `--stdin`; there is no option that takes it on argv.
@@ -66,6 +70,17 @@ def add_parsers(sub, parser_class) -> None:
         help="enable the import; only when the path to the board is already encrypted "
         "(an SSH tunnel to the loopback port) (decision 0073)",
     )
+
+    ti = bsub.add_parser("tls-init", help="make the board's self-signed TLS key and certificate")
+    ti.add_argument("--secrets-dir", required=True, type=Path)
+    ti.add_argument("--name", action="append", default=[], help="a DNS name (repeatable)")
+    ti.add_argument("--ip", action="append", default=[], help="an address (repeatable)")
+    ti.add_argument("--days", type=int, default=3650)
+    ti.add_argument(
+        "--replace", action="store_true", help="rename the old pair to *.bak.<stamp> first"
+    )
+    ts = bsub.add_parser("tls-show", help="print the board certificate's fingerprint")
+    ts.add_argument("--secrets-dir", required=True, type=Path)
 
 
 def _board_parse(self, args=None, namespace=None):
@@ -232,9 +247,55 @@ def _serve(a) -> int:
     return 0
 
 
+def _make_localrunner():
+    from autohotfix.localrun import SubprocessRunner
+
+    return SubprocessRunner()
+
+
+def _hostname() -> str:
+    import socket
+
+    return socket.gethostname()
+
+
+def _now():
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC)
+
+
+def _print_cert(info, expires: bool) -> None:
+    sys.stdout.write(f"fingerprint {info.fingerprint}\n")
+    sys.stdout.write(f"names: {', '.join(info.dns) or '(none)'}\n")
+    sys.stdout.write(f"addresses: {', '.join(info.ips) or '(none)'}\n")
+    if expires:
+        sys.stdout.write(f"expires {info.not_after}\n")
+
+
+def _tls(a) -> int:
+    """`board tls-init` / `board tls-show` (0077 r1): exit 0, or 2 with one fixed line."""
+    from autohotfix.board import tls
+
+    try:
+        if a.board == "tls-show":
+            info = tls.read_cert(a.secrets_dir)
+        else:
+            lr = _make_localrunner()
+            names = a.name or tls.default_names(_hostname())
+            ips = a.ip or tls.default_ips(lr)
+            info = tls.init(a.secrets_dir, names, ips, a.days, a.replace, lr, _now())
+    except tls.CertProblem as e:
+        return _refuse(e.reason)
+    _print_cert(info, expires=a.board == "tls-show")
+    return 0
+
+
 def run(a) -> int:
     if a.board == "serve":
         return _serve(a)
+    if a.board in ("tls-init", "tls-show"):
+        return _tls(a)
     try:
         pw = _read(a.stdin)
         if pw:

@@ -1,0 +1,277 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The board's self-signed TLS certificate for the nginx front (decision 0077 r1).
+
+`init` makes `<secrets-dir>/board-tls.key` (0600) and `board-tls.crt` (0644) with `openssl req`
+run through `autohotfix.localrun` (the stdlib cannot create certificates). openssl writes into
+0600 temp files in the secrets dir that exist before it runs; they are fsynced and renamed into
+place. The key never passes through this process: not in argv, stdin, stdout or stderr.
+
+`read_cert` reads the fingerprint, the SANs and the expiry back with the standard library only.
+Every refusal is a `CertProblem` with a fixed reason; openssl's own output is never shown.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import os
+import re
+import secrets
+import ssl
+import stat
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from autohotfix.discover.cidr import own_addresses
+from autohotfix.discover.scan import DidNotRun
+from autohotfix.localrun import LocalRunner
+
+__all__ = [
+    "CRT_NAME",
+    "KEY_NAME",
+    "CertInfo",
+    "CertProblem",
+    "default_ips",
+    "default_names",
+    "fingerprint",
+    "init",
+    "read_cert",
+]
+
+KEY_NAME = "board-tls.key"
+CRT_NAME = "board-tls.crt"
+TMP_PREFIX = ".board-tls-new-"
+DEFAULT_DAYS = 3650
+MAX_DAYS = 36500
+OPENSSL_TIMEOUT_S = 60.0
+
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_DNS_RE = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
+
+
+class CertProblem(Exception):
+    """The certificate cannot be made or read. `reason` is a fixed text, never openssl output
+    and never key material."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class CertInfo:
+    fingerprint: str
+    dns: tuple[str, ...]
+    ips: tuple[str, ...]  # canonical text (ipaddress)
+    not_after: str
+
+
+def fingerprint(der: bytes) -> str:
+    """`SHA256:` + the 32 upper-case hex pairs of SHA-256(der), joined by `:` (0077 r1)."""
+    h = hashlib.sha256(der).hexdigest().upper()
+    return "SHA256:" + ":".join(h[i : i + 2] for i in range(0, len(h), 2))
+
+
+def default_names(hostname: str) -> list[str]:
+    """The hostname, plus `<hostname>.local` when it has no dot (0077 r1)."""
+    return [hostname] if "." in hostname else [hostname, f"{hostname}.local"]
+
+
+def default_ips(lr: LocalRunner) -> list[str]:
+    """This machine's IPv4 addresses, read as discover's `own_subnets` reads `ip -j -4 addr`."""
+    try:
+        addrs = own_addresses(lr)
+    except DidNotRun:
+        raise CertProblem("cannot read this machine's addresses (ip -j -4 addr)") from None
+    out: list[str] = []
+    for ip, _prefixlen in addrs:
+        if str(ip) not in out:
+            out.append(str(ip))
+    return out
+
+
+def _check_names(names: list[str]) -> list[str]:
+    out: list[str] = []
+    for n in names:
+        if not isinstance(n, str) or len(n) > 253 or not _DNS_RE.fullmatch(n):
+            raise CertProblem("a name must be a DNS name (letters, digits, '-' and '.')")
+        if n not in out:
+            out.append(n)
+    if not out:
+        raise CertProblem("at least one name is needed")
+    return out
+
+
+def _check_ips(ips: list[str]) -> list[str]:
+    out: list[str] = []
+    for a in ips:
+        try:
+            ip = ipaddress.ip_address(a)
+        except ValueError:
+            raise CertProblem("an address must be an IPv4 or IPv6 address") from None
+        if getattr(ip, "scope_id", None):
+            raise CertProblem("an address must be an IPv4 or IPv6 address")
+        if str(ip) not in out:
+            out.append(str(ip))
+    return out
+
+
+def _decoder():
+    decode = getattr(getattr(ssl, "_ssl", None), "_test_decode_cert", None)
+    if decode is None:
+        raise CertProblem("cannot read the certificate on this Python")
+    return decode
+
+
+def _read_crt(path: Path) -> CertInfo:
+    decode = _decoder()
+    try:
+        pem = path.read_text(encoding="ascii")
+    except FileNotFoundError:
+        raise CertProblem(f"no {CRT_NAME}: run `autohotfix board tls-init`") from None
+    except (OSError, UnicodeError):
+        raise CertProblem(f"cannot read {CRT_NAME}") from None
+    pem = pem.strip()
+    if pem.count(ssl.PEM_HEADER) != 1 or pem.count(ssl.PEM_FOOTER) != 1:
+        raise CertProblem(f"{CRT_NAME} is not one readable certificate")
+    try:
+        der = ssl.PEM_cert_to_DER_cert(pem + "\n")
+        decoded = decode(str(path))
+        san = decoded.get("subjectAltName", ())
+        dns = tuple(v for k, v in san if k == "DNS")
+        ips = tuple(str(ipaddress.ip_address(v.strip())) for k, v in san if k == "IP Address")
+        not_after = str(decoded["notAfter"])
+    except (ssl.SSLError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise CertProblem(f"{CRT_NAME} is not one readable certificate") from None
+    if not dns and not ips:
+        raise CertProblem(f"{CRT_NAME} has no subjectAltName")
+    return CertInfo(fingerprint(der), dns, ips, not_after)
+
+
+def read_cert(secrets_dir: Path) -> CertInfo:
+    return _read_crt(Path(secrets_dir) / CRT_NAME)
+
+
+def _exists(p: Path) -> os.stat_result | None:
+    try:
+        return os.lstat(p)
+    except FileNotFoundError:
+        return None
+
+
+def _touch_0600(p: Path) -> None:
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)  # whatever the umask
+    finally:
+        os.close(fd)
+
+
+def _fsync(p: Path, mode: int) -> None:
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _openssl(lr: LocalRunner, argv: list[str]) -> None:
+    try:
+        r = lr.run(argv, timeout=OPENSSL_TIMEOUT_S)
+    except FileNotFoundError:
+        raise CertProblem("openssl not found") from None
+    if r.rc == 127:
+        raise CertProblem("openssl not found")
+    if r.rc != 0 or r.timed_out or r.overflow:
+        raise CertProblem(f"openssl failed (exit {r.rc})")
+
+
+def init(
+    secrets_dir: Path,
+    names: list[str],
+    ips: list[str],
+    days: int,
+    replace: bool,
+    lr: LocalRunner,
+    now: datetime,
+) -> CertInfo:
+    """Make the key and certificate (0077 r1). Refuses an existing pair unless `replace`, which
+    first renames the old pair to `*.bak.<YYYYMMDDTHHMMSSZ>` (0600). The old pair is moved only
+    after the new one was made and checked, so a failed openssl leaves it in place."""
+    d = Path(secrets_dir)
+    names = _check_names(list(names))
+    ips = _check_ips(list(ips))
+    if not isinstance(days, int) or not 1 <= days <= MAX_DAYS:
+        raise CertProblem(f"--days must be 1-{MAX_DAYS}")
+    key, crt = d / KEY_NAME, d / CRT_NAME
+    stamp = now.strftime("%Y%m%dT%H%M%SZ")
+    old = [p for p in (key, crt) if _exists(p) is not None]
+    if old and not replace:
+        raise CertProblem("already exists: use --replace")
+    baks: list[tuple[Path, Path]] = []
+    for p in old:
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            raise CertProblem(f"{p.name} is not a regular file")
+        bak = p.with_name(f"{p.name}.bak.{stamp}")
+        if _exists(bak) is not None:
+            raise CertProblem(f"{bak.name} already exists: try again in a second")
+        baks.append((p, bak))
+    tag = secrets.token_hex(8)
+    tkey, tcrt = d / f"{TMP_PREFIX}{tag}.key", d / f"{TMP_PREFIX}{tag}.crt"
+    made: list[Path] = []
+    try:
+        try:
+            for t in (tkey, tcrt):
+                _touch_0600(t)
+                made.append(t)
+        except OSError as e:
+            raise CertProblem(
+                f"cannot write in the secrets dir: {e.strerror or type(e).__name__}"
+            ) from None
+        san = ",".join([*(f"DNS:{n}" for n in names), *(f"IP:{a}" for a in ips)])
+        argv = ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
+        argv += ["-nodes", "-days", str(days), "-subj", f"/CN={names[0]}"]
+        argv += ["-addext", f"subjectAltName={san}", "-keyout", str(tkey), "-out", str(tcrt)]
+        _openssl(lr, argv)
+        try:
+            key_written = os.lstat(tkey).st_size > 0
+        except OSError:
+            key_written = False
+        try:
+            info = _read_crt(tcrt)
+        except CertProblem:
+            info = None
+        if not key_written or info is None or (info.dns, info.ips) != (tuple(names), tuple(ips)):
+            raise CertProblem("openssl failed (exit 0)")
+        try:
+            _fsync(tkey, 0o600)
+            _fsync(tcrt, 0o644)
+            for p, bak in baks:
+                os.rename(p, bak)
+                _fsync(bak, 0o600)
+            os.rename(tkey, key)
+            made.remove(tkey)
+            os.rename(tcrt, crt)
+            made.remove(tcrt)
+        except OSError as e:
+            raise CertProblem(
+                f"cannot write the certificate files: {e.strerror or type(e).__name__}"
+            ) from None
+    finally:
+        for t in made:
+            try:
+                os.unlink(t)
+            except OSError:
+                pass
+    try:  # the pair is live: a failed directory sync is ignored
+        dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass
+    return info
