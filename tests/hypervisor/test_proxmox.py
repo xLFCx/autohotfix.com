@@ -799,3 +799,46 @@ def test_backup_target_negative_avail_is_unreadable_target(avail):
     assert (t.free, t.snapshot_ok) == (0, False)
     assert t.why == "storage pbs1 reports an unreadable field"
     assert (ok.free, ok.snapshot_ok, ok.why) == (0, True, "")
+
+
+# --- non-finite storage numbers (decision 0076 r8) ---
+
+
+def _st_with(name, **over):
+    st = storages()
+    (row,) = [s for s in st if s["storage"] == name]
+    row.update(over)
+    return st
+
+
+@pytest.mark.parametrize("field,val", [("avail", float("inf")), ("active", 1e999)])
+def test_inf_on_disk_storage_is_hvfailed(field, val):
+    b, _ = be(routes(st=_st_with("local-zfs", **{field: val})))
+    with pytest.raises(HvFailed, match="non-numeric storage field"):
+        b.guest(hv())
+
+
+@pytest.mark.parametrize("field,val", [("avail", float("inf")), ("active", 1e999)])
+def test_inf_on_configured_backup_storage_is_hvfailed(field, val):
+    b, _ = be(routes(st=_st_with("pbs1", **{field: val})))
+    with pytest.raises(HvFailed, match="non-numeric storage field"):
+        b.guest(hv())
+
+
+def test_inf_on_other_backup_target_is_unusable():
+    st = [
+        *storages(),
+        {"storage": "pbs2", "type": "pbs", "avail": 1e999, "active": 1, "content": "backup"},
+    ]
+    targets, _ = _targets(st)
+    bad = next(c for c in targets if c.where == "pbs2")
+    assert bad.snapshot_ok is False
+    assert bad.why == "storage pbs2 reports an unreadable field"
+
+
+@pytest.mark.parametrize("avail", [-0.5, -0.0001])
+def test_fractional_negative_avail_unusable(avail):
+    st = [{"storage": "pbs1", "type": "pbs", "avail": avail, "active": 1, "content": "backup"}]
+    (t,), _ = _targets(st, hv(backup=None))
+    assert (t.free, t.snapshot_ok) == (0, False)
+    assert t.why == "storage pbs1 reports an unreadable field"

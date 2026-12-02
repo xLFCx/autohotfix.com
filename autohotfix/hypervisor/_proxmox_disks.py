@@ -84,7 +84,7 @@ def _not_capable(disk: Disk, stype: str) -> str:
 def _int(v: object) -> int:
     try:
         return int(v)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # inf/1e999 from json (decision 0076 r8)
         raise HvFailed("proxmox returned a non-numeric storage field") from None
 
 
@@ -151,8 +151,12 @@ def backup_targets(disks: list[Disk], storages: list[dict]) -> tuple[Capacity, .
             continue
         try:
             usable = _active(st)
-            free = _int(st.get("avail", 0))
-            if free < 0:  # stored as is, a negative count would hide the host's whole row
+            raw = st.get("avail", 0)
+            free = _int(raw)
+            # a negative count would hide the host's whole row; test the raw value too,
+            # int(-0.5) is 0 and would read as a usable empty target
+            negative = isinstance(raw, (int, float)) and raw < 0
+            if free < 0 or negative:
                 raise HvFailed("proxmox returned a negative storage field")
         except (HvFailed, OverflowError):  # inf/1e999 from json: int() overflows
             out.append(
