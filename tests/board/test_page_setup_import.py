@@ -52,7 +52,9 @@ def test_no_form_without_import_flags(tmp_path):
 def test_form_lists_unimported_ssh_hosts_with_radio_per_key(tmp_path):
     env = make(tmp_path)
     _seed(env)
-    body = _get(_client(env, tmp_path, True), "/setup")
+    page = _get(_client(env, tmp_path, True), "/setup")
+    body = page[page.index('action="/act/import"') :]  # the Inventory form also has `host`
+    body = body[: body.index("</form>")]
     assert body.count('name="host"') == 1
     assert 'name="host" value="192.0.2.6"' in body
     assert f'name="fp-192.0.2.6" value="{SHA}"' in body

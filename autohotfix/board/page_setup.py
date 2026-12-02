@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 from autohotfix.board import html, page_setup_hv, page_setup_import, page_setup_net
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
+from autohotfix.inventory import batch
 from autohotfix.views.names import EMBEDDED, MIN_OWN, address_named, own_addresses
 from autohotfix.views.setup import setup
 
@@ -26,6 +27,9 @@ IMPORT_CMD = (  # the real flags of `autohotfix import`; the address is a placeh
     "--password-stdin &lt;addr&gt;"
 )
 OWN_LABEL = "also scan this appliance's own subnets"
+INVENTORY_LINE = (
+    "Each host takes up to a few minutes; the board stops starting new hosts after 10 minutes."
+)
 _EMBEDDED = EMBEDDED  # shared with the start warning, so the two cannot drift
 _MAC = re.compile(r"[0-9A-Fa-f]{2}(?:[:-][0-9A-Fa-f]{2}){5}")  # no boundary: z_aa:bb:..
 
@@ -198,6 +202,35 @@ def _import(d: dict, v: _View) -> str:
     return out + html.table(["at", "result", "address", "detail"], rows)
 
 
+def _inventory(v: _View, ctx, cfg, store, csrf: str) -> str:
+    """The Inventory section (decision 0076 r1, r3): only with the serve flags and a config
+    version; masked it says "unmask to run inventory". One checkbox per target (config hosts
+    in config order, then proposal-only hosts, suffixed "(proposed)"), all ticked."""
+    if ctx is None or ctx.importer is None or cfg is None:
+        return ""
+    out = "<h2>Inventory</h2>"
+    if v.names is not None:
+        return out + "<p>unmask to run inventory</p>"
+    targets = batch.targets(store, cfg)
+    if not targets:
+        return out + "<p>no host to inventory</p>"
+    configured = {h.id for h in cfg.hosts}
+    boxes = "".join(
+        f'<label><input type="checkbox" name="host" value="{html.attr(hid)}" checked> '
+        f"{esc(hid)}{'' if hid in configured else ' (proposed)'}</label> "
+        for hid, _, _ in targets
+    )
+    return (
+        out
+        + '<form class="act" method="post" action="/act/inventory">'
+        + f'<input type="hidden" name="csrf" value="{html.attr(csrf)}">'
+        + f"<p>{boxes}</p>"
+        + f"<p>{html.WHO_INPUTS}</p>"
+        + '<button type="submit">Run inventory</button></form>'
+        + f"<p>{esc(INVENTORY_LINE)}</p>"
+    )
+
+
 _HV_PATH = re.compile(r"hypervisors\[(.+)\]")
 _KINDS = ("proxmox", "vmware", "hyperv")
 
@@ -312,6 +345,7 @@ def _body(
         f"<p>{link}</p>"
         + _discover(d, v, ctx, csrf, cfg is not None)
         + _import(d, v)
+        + _inventory(v, ctx, cfg, store, csrf)
         + _hypervisors(d, v, proposed, hv_form, page_setup_net.table(d, v, csrf=csrf))
     )
     return page + _names(named, v) + _next(d, v), v

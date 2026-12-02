@@ -271,6 +271,32 @@ def _post_discover(ctx: BoardCtx, environ: dict, session) -> _Resp:
     )  # fmt: skip
 
 
+def _post_inventory(ctx: BoardCtx, environ: dict, session) -> _Resp:
+    """`POST /act/inventory` (decision 0076 r1, r3, r6): 404 without the serve flags; no config
+    version (or one that cannot be read): 303 /setup with a message; both before the body is
+    read. Then the setup lock shared with the import (busy: body unread), the form reader with
+    no secret field and an 8192-byte limit, CSRF, the handler, which runs inside the request."""
+    if ctx.importer is None:
+        return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    try:
+        cfg = _live_or_none(ctx.config_dir)
+    except Exception as e:  # noqa: BLE001  # value-free reason only (0068 r7)
+        why = importlib.import_module("autohotfix.board._act")._why(e)
+        return importlib.import_module("autohotfix.board._act_setup").say(
+            ctx, session, f"cannot tell: {why}"
+        )
+    if cfg is None:
+        ctx.sessions.say(session.token, NOT_SET_UP_ACTION)
+        return _redirect("/setup")
+    return _with_setup_lock(
+        ctx, environ, session, "inventory",
+        lambda e: _import_body.read(e, (), 8192),
+        lambda c, s, f, now: importlib.import_module("autohotfix.board._act_inventory").handle(
+            c, s, f, now
+        ),
+    )  # fmt: skip
+
+
 def _with_setup_lock(ctx: BoardCtx, environ: dict, session, what: str,
                      read_body: Callable, handle: Callable) -> _Resp:  # fmt: skip
     """The setup lock taken without blocking (busy: 303 with `_act_import.BUSY`, body unread,
@@ -371,6 +397,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         return _post_import(ctx, environ, session)
     if method == "POST" and path == "/act/discover":  # before the shared parser (0076 r2)
         return _post_discover(ctx, environ, session)
+    if method == "POST" and path == "/act/inventory":  # before the shared parser (0076 r3)
+        return _post_inventory(ctx, environ, session)
     if method == "POST":
         form = _form(environ)
         if form is None:

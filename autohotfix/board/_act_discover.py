@@ -23,30 +23,24 @@ unexpected error: this module never writes a second one.
 from __future__ import annotations
 
 import importlib
-import re
 import sys
 from datetime import datetime
 
 from autohotfix import actions
-from autohotfix.board import _act, _redact, html
+from autohotfix.board import _act, _act_import, _act_setup, html
 from autohotfix.board._import_body import ImportForm
 from autohotfix.board._reasons import _state_reason
-from autohotfix.board.app import BOARD_BUSY_TIMEOUT, _live_or_none, _redirect, _Resp
+from autohotfix.board.app import BOARD_BUSY_TIMEOUT, _Resp
 from autohotfix.discover import cidr as _cidr
 from autohotfix.discover import run as _run
 from autohotfix.state.check import check_state
 
 MAX_CIDRS = 4  # lines in the cidr textarea (0076 r2)
-DEADLINE_S = 600  # the board's 10-minute bound (0076 r6)
-BACK = "/setup"
+DEADLINE_S = _act_import.DEADLINE_S  # the board's 10-minute bound (0076 r6)
 OK = "discover: {n} addresses scanned, {k} with SSH; see the Discover table"
 SKIPPED = "; {s} key scans skipped; scan again"
 DID_NOT_RUN = "discover did not run: {why}"
 TOO_LARGE = "cidr: more than {limit} addresses"
-# Any IPv4 address or CIDR in a did_not_run reason (0076 r7, controller ruling 4): the
-# redactor knows the configured addresses, not the ranges typed in this request.
-_IPV4 = re.compile(r"(?<![0-9A-Za-z_.])\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?(?![0-9A-Za-z_])")
-_ADDRESS = "<address>"
 
 
 class _Bad(Exception):
@@ -83,18 +77,12 @@ def _check_fields(form: ImportForm) -> tuple[list[str], bool, str, str]:
     return typed, own == ["yes"], by, reason  # type: ignore[return-value]
 
 
-def _masked(text: str) -> str:
-    return _IPV4.sub(_ADDRESS, text)
-
-
 def _scan(ctx, store, typed: list[str], own: bool, t0: float) -> tuple[str, dict, str]:
     """(outcome, run_scan's context, the did_not_run reason). The factories are the CLI's,
     looked up at call time; an unexpected error is reported by its type name only."""
     cli = importlib.import_module("autohotfix._cli_discover")
 
-    def keep_going() -> bool:
-        return not ctx.import_stop.is_set() and ctx.monotonic() - t0 < DEADLINE_S
-
+    keep_going = _act_setup.keep_going(ctx, t0)
     try:
         try:
             lr = cli._make_localrunner()
@@ -125,7 +113,7 @@ def _run_it(ctx, typed: list[str], own: bool, by: str, reason: str, t0: float) -
         if outcome == "ok":
             msg = OK.format(n=n, k=k) + (SKIPPED.format(s=s) if s else "")
         else:
-            msg = DID_NOT_RUN.format(why=_masked(why))
+            msg = DID_NOT_RUN.format(why=_act_setup.masked(why))
         row = {"by": by, "reason": reason, "via": "board", "outcome": outcome,
                "addresses": n, "ssh_hosts": k, "skipped": s}  # fmt: skip
         try:
@@ -157,27 +145,4 @@ def handle(ctx, session, form: ImportForm, now: datetime) -> _Resp:
         body = f"<p>bad request: {html.esc(e.args[0])}</p>"
         return _Resp(400, html.page("Bad request", body, session.csrf))
     msg = _run_it(ctx, typed, own, by, reason, t0)
-    return _say(ctx, session, msg)
-
-
-def _redactor(ctx) -> _redact.Redactors:
-    """`build` with the config and the open proposals when a config version exists, else the
-    directories alone (as `_act.handle` does); any failure reading them: the directories."""
-    try:
-        cfg = _live_or_none(ctx.config_dir)
-        if cfg is None:
-            return _redact.paths_only(ctx)
-        store = ctx.open_store(ctx.state)
-        try:
-            props = store.open_proposals()
-        finally:
-            store.close()
-        return _redact.build(cfg, ctx, props)
-    except Exception:  # noqa: BLE001 - the message holds no address already
-        return _redact.paths_only(ctx)
-
-
-def _say(ctx, session, msg: str) -> _Resp:
-    ctx.sessions.touch(session.token)  # the scan may have taken minutes (0076 r6)
-    ctx.sessions.say(session.token, _redactor(ctx).free(_masked(msg)))  # free text (0068 r7)
-    return _redirect(BACK)
+    return _act_setup.say(ctx, session, msg)  # masked, then redact.free (0076 r7)
