@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from importlib import resources
 from pathlib import Path
@@ -29,11 +29,12 @@ from autohotfix._secret import SecretProblem
 from autohotfix.board import _import_body, _redact, html
 from autohotfix.board._guard import _cookies, read
 from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login  # noqa: F401
-from autohotfix.board._origin import _host_ok, _origin_ok
+from autohotfix.board._origin import _host_ok, _origin_ok, front_host_ok
 from autohotfix.board._reasons import _reason, _state_reason
 
 # read by board._login at call time (app.check_password), so tests can patch it here
 from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash  # noqa: F401
+from autohotfix.board.serve import FRONT_KEY
 from autohotfix.config.load import ConfigError
 from autohotfix.config.model import Config
 from autohotfix.config.write import has_version, load_live
@@ -373,8 +374,15 @@ def _post_hv(ctx: BoardCtx, environ: dict, session, path: str) -> _Resp:
 
 
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
-    if not _host_ok(environ):
+    front = environ.get(FRONT_KEY) is True  # only the board's own socket handler sets it (0077 r3)
+    if front:  # 0077 r4: the certificate's names, and `https`
+        host_ok, scheme = front_host_ok(environ.get("HTTP_HOST"), ctx.front_names), "https"
+    else:  # the tunnel: as before (0067 r5 r7)
+        host_ok, scheme = _host_ok(environ), environ.get("wsgi.url_scheme", "http")
+    if not host_ok:
         return _Resp(421, html.page("Misdirected request", "<p>Unknown host name.</p>", None))
+    if ctx.importer is not None and not front and not ctx.importer.tunnel_ok:
+        ctx = replace(ctx, importer=None)  # 0077 r5: no credential form on this tunnel request
     method, path = environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "")
     if path == "/static/board.css" and method == "GET":  # before the password check: 0067
         return _static()
@@ -386,7 +394,7 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         return _Resp(503, html.set_password_page())
     if not valid_hash(stored):  # 0021: a corrupt hash is cannot-tell, not a login form
         return _Resp(503, html.cannot_tell("the board password file is malformed"))
-    if method == "POST" and not _origin_ok(environ):
+    if method == "POST" and not _origin_ok(environ, scheme):
         return _Resp(403, html.page("Forbidden", "<p>Foreign origin.</p>", None))
     if path == "/login" and method == "GET":
         return _login_page(ctx)
