@@ -45,7 +45,8 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
 
    Each host with an SSH banner is printed with an OS guess from the banner and the SHA-256
    fingerprints of its host keys. Every probed address is stored, so `discovered list` shows
-   them again later.
+   them again later. Or use the board: see
+   [Discover and inventory from the board](#discover-and-inventory-from-the-board).
 2. **Import** installs the appliance's own key, one per host:
 
    ```sh
@@ -91,7 +92,8 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
    with `proposals add` (below), with a backup storage or `pre_risky: "none"`. Connections are
    not proposed either: add the `hypervisors[<id>]` entry with `proposals add`. Anything it could
    not read is a note, never a guess. `--key F` (one key for every host) works in place of
-   `--keys-dir`.
+   `--keys-dir`. Or use the board: see
+   [Discover and inventory from the board](#discover-and-inventory-from-the-board).
 4. **Proposals** are approved or rejected by a person:
 
    ```sh
@@ -197,6 +199,9 @@ autohotfix observe status --state S --config-dir C [--host h_1a2b3c4d] [--json]
 autohotfix observe propose --state S --config-dir C [--host h_1a2b3c4d]
 ```
 
+`start` and `propose` can also be run from the board's Observation page: see
+[Starting and proposing from the board](#starting-and-proposing-from-the-board).
+
 - **`sample`** reads every host in the live config once, approved or not: load per core,
   established connections per listening port, logged-in sessions, new access-log lines (the
   files `/var/log/apache2/*access*.log` and `/var/log/nginx/*access*.log`), and timer and cron
@@ -250,6 +255,29 @@ Until the image ships its timer, run `sample` every 5 minutes from cron:
 */5 * * * * autohotfix observe sample --state S --config-dir C --keys-dir K --known-hosts F
 ```
 
+### Starting and proposing from the board
+
+The Observation page runs `observe start` and `observe propose` (decision 0076). They are
+ordinary board actions: present whenever a config version exists, with no extra `board serve`
+flag, and each needs who and why.
+
+- **Start observing.** Each host has a form with an hours box (1 to 720, default 48). Only a
+  whole number is accepted: `48.0`, ` 48`, `1e2`, `0` or `721` is a bad request (HTTP 400 naming
+  `hours`), and a host not in the config is one naming `host`. For a host already being observed
+  the form is titled "restart observation (the current period is discarded)": as with the CLI,
+  a restart begins a new period now. The message is `observation of <host> started for <h> h`.
+- **Propose windows.** A host whose period has ended has a "Propose windows" button; it runs
+  `observe propose --host` for that host. "Propose for all finished" at the top runs it for every
+  host whose period has ended, in config order, and never for an unfinished one; with none
+  finished it says "no finished observation period" and writes nothing. The message has one part
+  per host: `propose: <host> proposed (#<id>)`, `propose: <host> equal` or
+  `propose: <host> refused: <why>`. Approve a proposal on the Proposals page.
+- **Rows.** The CLI's own rows (`observe_started`, the proposal) are written as by the CLI, then
+  one `board_observe_start` or `board_observe_propose` row with `by`, `reason` and
+  `"via": "board"`.
+
+`sample` stays a timer or cron job; the board does not take samples.
+
 ## Watch mode
 
 A host that is imported but not yet signed off (`approved: false`) is **under watch** while its
@@ -258,7 +286,7 @@ keeps only the changes that need no pickup (decision 0058):
 
 - **pip/npm**: only in a tree that is enabled, has no `units` in the config, and that the
   host's newest inventory (at most 7 days old, with its trees and services sections read)
-  lists with no importing unit. Run `autohotfix inventory` first.
+  lists with no importing unit. Run `autohotfix inventory` first, or use the board's Setup page.
 - **apt**: only the any-hour batch (packages classed `auto`: no unit shipped, not a risky
   class, a rollback copy kept, not reboot work, not pulled into a change set).
 - **never**: risky apt, stale-library restarts, reboot work and reboots.
@@ -617,16 +645,18 @@ it is refused before anything runs.
 
 ## Board
 
-A loopback-only web board shows what autohotfix knows: Home (what needs you, what did not run, what
-is held, what will apply by itself, how many proposals are open), Setup (what discover found, what import did, the hypervisors and what each host still needs; the one page that shows this environment's own addresses, with a one-click mask, `/setup?mask=1`; decision 0072), Hosts and one host, Observation (each host's observation status, a 24-hour
-busyness strip and the window preview from the data so far; read-only), Runs and one
-run, Proposals, and About (version, source link and the outbound destinations by host name). It
-shows no secret, no host address (Setup excepted) and no channel topic (decisions 0067, 0068), and it can run seven
-control actions and three proposal actions (below). A why the engine
-recorded that quotes an address (an ssh error) or a directory (a missing key) is redacted when the
-page is built: a host or hypervisor address becomes `<address of web1>`, and the config, secrets and
-state locations and the keys directory become `<config-dir>`, `<secrets-dir>`, `<state-dir>`,
-`<state>` and `<keys-dir>`.
+A loopback-only web board shows what autohotfix knows: Home (what needs you, what did not run,
+what is held, what will apply by itself, how many proposals are open), Setup (what discover found,
+what import did, the hypervisors and what each host still needs; the one page that shows this
+environment's own addresses, with a one-click mask, `/setup?mask=1`; decision 0072), Hosts and one
+host, Observation (each host's observation status, a 24-hour busyness strip and the window preview
+from the data so far, with the observe actions of decision 0076), Runs and one run, Proposals, and
+About (version, source link and the outbound destinations by host name). It shows no secret, no
+host address (Setup excepted) and no channel topic (decisions 0067, 0068), and it can run the
+actions below. A why the engine recorded that quotes an address (an ssh error) or a directory (a
+missing key) is redacted when the page is built: a host or hypervisor address becomes `<address of
+web1>`, and the config, secrets and state locations and the keys directory become `<config-dir>`,
+`<secrets-dir>`, `<state-dir>`, `<state>` and `<keys-dir>`.
 
 The redaction compares each configured tree path as written and as resolved on the appliance. The
 trees live on remote hosts, so resolving them there finds nothing: in practice the resolved form
@@ -705,7 +735,8 @@ add a connection when `--secrets-dir` is not a directory (not a symlink) owned b
 mode `0700`.
 
 **Actions.** Each page shows, next to the CLI command, a form for the same change (decisions
-0069, 0070). There are ten, and nothing else is a board action:
+0069, 0070, 0075, 0076). There are fourteen; the Setup jobs (import, the Proxmox connection
+check, discover and inventory) are described in their own sections below:
 
 | Action | Where | Fields |
 |---|---|---|
@@ -719,6 +750,10 @@ mode `0700`.
 | `proposals_approve` | Proposals, the host page | the ticked proposals, the page's config version |
 | `proposals_reject` | Proposals, the host page | the ticked proposals |
 | `sign_off` | the host page, for a host not approved yet | host |
+| `safety_net` | Setup, "Choose a safety net" | host, a storage or none, the inventory time shown |
+| `observe_start` | Observation | host, hours: 1 to 720 |
+| `observe_propose` | Observation, a host whose period has ended | host |
+| `observe_propose_all` | Observation, when any period has ended | none |
 
 - **Who and why are required.** Every form has `by` and `reason`: one non-empty printable line
   of at most 200 characters each. A form without them is refused (HTTP 400, naming the field,
@@ -819,7 +854,8 @@ it. Pick the time zone, and fill in who and why.
   (HTTP 400, naming the field, never its value) and nothing runs.
 - The password and the key are never written to a log, a page, the ledger or a message. A
   pasted key lives in a private temp file for that one request, and is removed after it.
-- One import runs at a time. A second submit while one runs gets "an import is already running".
+- One setup job runs at a time. A second submit while one runs gets "another setup job is already
+  running (import, connection check, discover or inventory)".
   Pause and the kill switch still work during an import.
 - The import runs inside the request, and the page waits for it. A submit has a 10-minute limit:
   a host not started by then is reported "not started"; submit it again.
@@ -846,6 +882,49 @@ running after 120 seconds, the board exits and prints
 `board: stopped while an import was running`.
 A second Ctrl-C during that wait ends the board at once: it prints `board: stopped at once` and
 exits with status 130.
+
+### Discover and inventory from the board
+
+Setup can run `discover` and `inventory` (decision 0076). Both are on under the same condition
+as the import: `board serve` runs with `--keys-dir`, `--known-hosts` and `--import-without-tls`.
+Without the flags Setup has neither form and `POST /act/discover` and `POST /act/inventory`
+answer 404. Both forms are in the unmasked view only; `/setup?mask=1` says "unmask to scan" and
+"unmask to run inventory". Each does what the CLI subcommand does and writes the same rows, plus
+one `board_discover` or `board_inventory` row with `by`, `reason`, `"via": "board"` and counts
+(never an address or a range).
+
+**Discover.** It runs before any config exists, so it works on a fresh appliance. Type up to 4
+IPv4 ranges in CIDR form, one per line, and/or tick "also scan this appliance's own subnets";
+fill in who and why and press Scan. A bad range, more than 4 lines, neither a range nor the box,
+or more than 4096 addresses in the typed ranges is a bad request (HTTP 400 naming `cidr`; the
+last says `cidr: more than 4096 addresses`) and nothing is probed. An address in both a typed
+range and an own subnet is scanned once. The message is `discover: <n> addresses scanned, <k>
+with SSH; see the Discover table`; the addresses are in the Discover table only.
+
+**Inventory.** It needs a config version (on a fresh appliance, import first). The Inventory
+section has one box per host, all ticked: the config's hosts, then hosts that are only in an
+open `hosts[<id>]` proposal, marked "(proposed)". Untick what you want to skip, fill in who and
+why and press "Run inventory". It reads the hosts and writes proposals, never config: approve
+them on the Proposals page. The message is `inventory: <p> passed, <d> did not run, <n> not
+started (<ids>); approve the proposals on Proposals`. A host with no key file, or a Proxmox
+token that cannot be read, is that host's `did not run` or note, as on the CLI; the others
+still run.
+
+**Limits and stopping.**
+- Discover, inventory, the import and the Proxmox connection check share one lock: a second
+  submit while one runs gets "another setup job is already running (import, connection check,
+  discover or inventory)".
+- Both run inside the request, and the page waits. A submit has a 10-minute limit. Inventory
+  then starts no new host: those not started are listed as "not started" with no ledger row;
+  submit them again. Discover stops scanning host keys: each SSH host whose key scan was skipped
+  says "key scan not run: the board stopped or hit its 10-minute limit; scan again", and the
+  message adds "<s> key scans skipped; scan again".
+- Stopping the board (Ctrl-C or SIGTERM) works the same way: inventory finishes the host in
+  progress and starts no new one; the board waits up to 120 seconds. The first pass of a
+  discover, the SSH probe of every address, cannot be interrupted. A small scan ends well within
+  the wait, but one of thousands of addresses that do not answer can outlast it: the board then
+  exits and prints `board: stopped while an import was running` (the same line for every setup
+  job).
 
 ### Adding a Proxmox connection from the board
 
@@ -878,9 +957,9 @@ and record a `hypervisors[<id>]` proposal. The secret is not in the proposal, th
 page or a message, and a failed submit never refills the field.
 
 **Then approve it.** The proposal is not live yet. Approve it on Proposals, as for any other
-config change. After that, `autohotfix inventory` proposes the guest blocks (the `hypervisor`
-entry of each host); approve those the same way. The Hypervisors table on Setup lists the
-connection as "proposed" until then.
+config change. After that, `autohotfix inventory` (or Run inventory on Setup) proposes the guest
+blocks (the `hypervisor` entry of each host); approve those the same way. The Hypervisors table on
+Setup lists the connection as "proposed" until then.
 
 **Same user, same directory.** `run`, `inventory` and `reboot` must use the same `--secrets-dir`
 as `board serve`, and run as the same user. The directory must be a real directory (not a
@@ -904,12 +983,13 @@ needed says "not enough free space now" and stays selectable. Fill in who and wh
 "Propose".
 
 The list is as fresh as the last `autohotfix inventory` run: Setup makes no live call, so run
-inventory again to refresh it. A host whose address changed since that run, or whose Proxmox
-connection was removed, is not listed until inventory runs again; if inventory ran again after
-you opened Setup, the pick is refused with "reload Setup". The engine re-checks free space
-before each backup, so a choice that looked fine can still be refused later. The choice is only
-a proposal: approve it on Proposals, as for any other config change. The masked view (`/setup?mask=1`) lists the hosts but
-shows no form ("unmask to choose"). Only Proxmox guests are listed.
+inventory again (on the CLI, or use the board) to refresh it. A host whose address changed since
+that run, or whose Proxmox connection was removed, is not listed until inventory runs again; if
+inventory ran again after you opened Setup, the pick is refused with "reload Setup". The engine
+re-checks free space before each backup, so a choice that looked fine can still be refused later.
+The choice is only a proposal: approve it on Proposals, as for any other config change. The
+masked view (`/setup?mask=1`) lists the hosts but shows no form ("unmask to choose"). Only
+Proxmox guests are listed.
 
 ## License
 

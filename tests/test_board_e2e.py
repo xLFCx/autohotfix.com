@@ -30,11 +30,12 @@ from autohotfix.state import store as state_store
 from autohotfix.state.controls import KILL_CLEAR, KILL_SET, PAUSE
 from autohotfix.state.holds import HOLD, RELEASE, open_holds
 from autohotfix.state.needs_human import RESUME, open_needs_human
-from autohotfix.target.runner import TargetUnreachable
+from autohotfix.target.runner import Result, TargetUnreachable
 from autohotfix.views.explain import SUMMARY
 from tests.engine.test_run import APP, NOW, OLD, Env, _body, _doc, _host
 from tests.importer.test_install import USER
-from tests.test_cli_import import HOSTS, SECRET, world  # noqa: F401
+from tests.test_cli_discover import FakeSock, connect_adapter
+from tests.test_cli_import import HOSTS, SECRET, LocalFake, world  # noqa: F401
 
 PW = "correct-horse-battery-example"
 WHO, WHY = "alex-example", "sentinel-reason-q7 board check"
@@ -50,6 +51,7 @@ class Browser:
     def __init__(self, port: int):
         self.port, self.jar = port, {}
         self.seen: list[tuple[int, dict, str]] = []  # every response: status, headers, body
+        self.asked: list[tuple[str, str]] = []  # every request: method, path (seen's order)
 
     def go(self, method, path, form=None, cookies=None, extra=None):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -74,6 +76,7 @@ class Browser:
                 if not val:
                     self.jar.pop(name)
         self.seen.append((r.status, headers, raw))
+        self.asked.append((method, path))
         return r.status, dict(headers), raw
 
     def login(self, pw: str = PW):
@@ -895,3 +898,179 @@ def test_e2e_hv_cert_then_add_then_approve(world, tmp_path, monkeypatch, capsys)
     for _, _, body in b.seen:
         assert PVE_SECRET not in body
     assert PVE_SECRET not in capsys.readouterr().err
+
+
+# --- plan 23 task 7: the onboarding path with no shell (decision 0076) ---
+
+
+class _DiscoverLocal(LocalFake):
+    """The discover side of the appliance: ssh-keyscan answers the import world's host keys
+    (so the import's own key check agrees with what discover stored), and no neighbours."""
+
+    def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
+        if argv == ["ip", "-j", "neigh"]:
+            return Result(0, b"[]", b"")
+        return super().run(argv, stdin, timeout, env, pass_fds)
+
+
+def _ssh_banner(addr, port, timeout):
+    if addr in HOSTS:
+        return FakeSock(b"SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3\r\n")
+    raise ConnectionRefusedError()
+
+
+def test_onboarding_without_shell(tmp_path, monkeypatch, capsys):
+    """decision 0076 r1-r5, r7: on a fresh appliance (`autohotfix init` only) and a real
+    `board serve` with its three flags, every onboarding step runs from the board with fakes for
+    ssh: discover finds both hosts, import writes v1 approved by the person, inventory reads
+    both hosts and writes proposals, approving them makes v2, and "Start observing" opens a
+    period. Each step leaves its rows; no body but the unmasked /setup shows an address."""
+    import re
+    import tempfile
+
+    from autohotfix import _cli_discover, _cli_import, _cli_inventory
+    from autohotfix.state import discovered
+    from autohotfix.state import observe as _observe
+    from autohotfix.state.init import init_state
+    from tests.inventory.test_run import HostFake
+    from tests.test_cli_import import Session
+
+    cidr = "192.0.2.4/30"
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    cfg_dir, state = tmp_path / "cfg", tmp_path / "state.db"
+    keys, kh = tmp_path / "keys", tmp_path / "known_hosts"
+    init_state(state, "test", cfg_dir)
+    monkeypatch.setattr(_cli_discover, "_make_localrunner", _DiscoverLocal)
+    monkeypatch.setattr(_cli_discover, "_make_connect", lambda: connect_adapter(_ssh_banner))
+
+    def make_session(lr, addr, user, cred, kh_path):
+        (tmp_path / f"t-{addr}").mkdir(exist_ok=True)
+        return Session(tmp_path / f"t-{addr}", addr)
+
+    monkeypatch.setattr(_cli_import, "_make_localrunner", LocalFake)
+    monkeypatch.setattr(_cli_import, "_make_session", make_session)
+    inventoried: list[str] = []
+    monkeypatch.setattr(_cli_inventory, "_make_runner",
+                        lambda host, key, k: inventoried.append(host.id) or HostFake())  # fmt: skip
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    auth.write_password(sdir, PW)
+    made, real = [], serve.make_server
+    monkeypatch.setattr(serve, "make_server", lambda *a: made.append(real(*a)) or made[-1])
+    argv = [
+        "board", "serve", "--config-dir", str(cfg_dir), "--state", str(state),
+        "--secrets-dir", str(sdir), "--port", "0", "--keys-dir", str(keys),
+        "--known-hosts", str(kh), "--import-without-tls",
+    ]  # fmt: skip
+    codes: list[int] = []
+    t = threading.Thread(target=lambda: codes.append(cli.main(argv)))
+    t.start()
+
+    def rows(kind):
+        return [r for r in _ledger(state) if r.kind == kind]
+
+    try:
+        for _ in range(500):
+            if made:
+                break
+            threading.Event().wait(0.01)
+        b = Browser(made[0].server_port)
+        assert b.login()[0] == 303
+        # 1. discover: the form the page rendered, one typed range
+        page = b.go("GET", "/setup")[2]
+        assert "no scan has run yet" in page
+        ((fields, _),) = _forms(page, "discover")
+        assert fields.pop("own") == "yes"  # an unticked checkbox: a browser does not send it
+        form = dict(fields) | {"cidr": cidr, "by": WHO, "reason": WHY}
+        status, h, _ = b.go("POST", "/act/discover", form)
+        assert status == 303 and h["Location"] == "/setup"
+        page = b.go("GET", "/setup")[2]
+        assert "discover: 2 addresses scanned, 2 with SSH; see the Discover table" in page
+        s = state_store.Store(state)
+        try:
+            assert sorted(x.addr for x in discovered.all(s)) == sorted(HOSTS)
+        finally:
+            s.close()
+        assert len(rows("discover_run")) == 1 and len(rows("board_discover")) == 1
+        # 2. import both found hosts, approving v1 on the same form
+        ((fields, _),) = _forms(page, "import")
+        hosts = re.findall(r'name="host" value="([^"]+)"', page)
+        assert sorted(hosts) == sorted(HOSTS)
+        form = [("csrf", fields["csrf"]), ("back", fields["back"])]
+        for a in hosts:
+            form += [("host", a), (f"fp-{a}", fields[f"fp-{a}"])]
+        form += [("user", USER), ("password", SECRET), ("key", ""), ("tz", "UTC")]
+        form += [("approve_v1", "yes"), ("by", WHO), ("reason", WHY)]
+        status, h, _ = b.go("POST", "/act/import", form)
+        assert status == 303 and h["Location"] == "/setup"
+        page = b.go("GET", "/setup")[2]
+        assert "import: 2 imported" in page and f"configuration v1 approved by {WHO}" in page
+        n, cfg = load_live(cfg_dir)
+        ids = [x.id for x in cfg.hosts]
+        assert n == 1 and sorted(x.addr for x in cfg.hosts) == sorted(HOSTS)
+        assert sorted(r.host_id for r in rows("host_imported")) == sorted(ids)
+        # 3. inventory every ticked host from the Inventory section
+        ((fields, _),) = _forms(page, "inventory")
+        ticked = re.findall(r'name="host" value="([^"]+)" checked', page)
+        assert sorted(ticked) == sorted(ids)
+        form = [("csrf", fields["csrf"]), *(("host", x) for x in ticked)]
+        form += [("by", WHO), ("reason", WHY)]
+        status, h, _ = b.go("POST", "/act/inventory", form)
+        assert status == 303 and h["Location"] == "/setup"
+        page = b.go("GET", "/setup")[2]
+        assert "inventory: 2 passed" in page, page
+        assert sorted(inventoried) == sorted(ids) and len(rows("board_inventory")) == 1
+        assert sorted(r.host_id for r in rows("inventory_run")) == sorted(ids)
+        # 4. approve the inventory's proposals on Proposals
+        page = b.go("GET", "/proposals")[2]
+        ((pf, _),) = _forms(page, "proposals_approve")
+        assert [k for k in pf if re.fullmatch(r"p\d+", k)]
+        status, h, _ = b.go("POST", "/act/proposals_approve", dict(pf) | {"by": WHO, "reason": WHY})
+        assert status == 303
+        assert "done: approved" in b.go("GET", h["Location"])[2]
+        assert load_live(cfg_dir)[0] == 2 and len(rows("config_approved")) == 1
+        # 5. start observing the first host on Observation
+        page = b.go("GET", "/observation")[2]
+        where, form = _act(b, page, "observe_start", host=ids[0])
+        assert where == "/observation" and form["hours"] == "48"
+        done = b.go("GET", where)[2]
+        assert f"done: observation of {ids[0]} started for 48 h" in done
+        s = state_store.Store(state)
+        try:
+            assert _observe.host_state(s, ids[0]).period_hours == 48
+        finally:
+            s.close()
+        assert [r.host_id for r in rows("observe_started")] == [ids[0]]
+        (row,) = rows("board_observe_start")
+        assert row.payload["via"] == "board" and row.payload["host"] == ids[0]
+        for path in ("/", "/hosts", *(f"/hosts/{x}" for x in ids), "/runs", "/proposals"):
+            assert b.go("GET", path)[0] == 200, path
+    finally:
+        if made:
+            made[0].shutdown()
+        t.join(10)
+    assert not t.is_alive() and codes == [0]
+    sentinels = (*HOSTS, cidr)
+    shown = 0
+    for (method, path), (_, _, body) in zip(b.asked, b.seen, strict=True):
+        assert SECRET not in body
+        if (method, path) != ("GET", "/setup"):  # only the unmasked /setup shows addresses
+            assert not any(x in body for x in sentinels), (method, path)
+        else:
+            shown += all(a in body for a in HOSTS)
+    assert shown >= 3  # positive control: the check above sees the addresses where they are
+    for kind in ("board_discover", "board_inventory", "board_observe_start"):
+        for r in rows(kind):
+            assert r.payload["by"] == WHO and r.payload["via"] == "board"
+            assert not any(x in json.dumps(r.payload) for x in sentinels), kind
+    err = capsys.readouterr().err
+    assert SECRET not in err and not any(x in err for x in sentinels)
+
+
+def _ledger(state):
+    s = state_store.Store(state)
+    try:
+        return list(s.ledger())
+    finally:
+        s.close()
