@@ -17,11 +17,10 @@ import json
 import os
 import socket
 import sys
-from dataclasses import replace
 from pathlib import Path
 
-from autohotfix.discover import cidr as _cidr
-from autohotfix.discover import scan as _scan
+from autohotfix.discover import run as _run
+from autohotfix.discover import scan as _scan  # noqa: F401 - patch point (tests)
 from autohotfix.localrun import LocalRunner, SubprocessRunner
 from autohotfix.state import discovered as _disc
 from autohotfix.state.check import check_state
@@ -93,19 +92,12 @@ def run_discover(a: argparse.Namespace) -> int:
         store = Store(a.state)
     except Exception as e:  # noqa: BLE001
         return _fail(f"{type(e).__name__}: {e}")
-    ctx: dict = {"cidrs": list(a.cidr), "own": [], "addresses": None}
     try:
         try:
-            code, rows = _scan_and_store(a, store, ctx)
+            code, ctx, rows = _scan_and_store(a, store)
         except Exception as e:  # noqa: BLE001 - no traceback; the scan did not complete
-            reason = f"{type(e).__name__}: {e}"[:200]
-            try:  # best effort: the ledger itself may be what failed
-                store.ledger_append(
-                    "discover_run", None, ctx | {"outcome": "did_not_run", "reason": reason}
-                )
-            except Exception:  # noqa: BLE001, S110 - already failing; the exit code says so
-                pass
-            return _fail(reason)
+            # run_scan already wrote the did_not_run row (best effort) with this reason
+            return _fail(f"{type(e).__name__}: {e}"[:200])
     finally:
         store.close()
     # Output comes after the commit and the ok row: a failure here must not add a did_not_run
@@ -126,38 +118,19 @@ def run_discover(a: argparse.Namespace) -> int:
     return code
 
 
-def _with_why(probe: _scan.Probe, why: str) -> _scan.Probe:
-    """A failed key scan is stored in the row's `why` (Minor 8): no keys is then visibly not
-    a complete result."""
-    return replace(probe, why="; ".join(filter(None, [probe.why, why]))) if why else probe
-
-
 def _scan_and_store(
-    a: argparse.Namespace, store: Store, ctx: dict
-) -> tuple[int, list[_disc.Discovered]]:
-    lr = _make_localrunner()
-    own: list[str] = ctx["own"]
+    a: argparse.Namespace, store: Store
+) -> tuple[int, dict, list[_disc.Discovered]]:
+    """run_scan writes the discover_run row, also for an unexpected error (then re-raised)."""
     try:
-        if a.own_subnets:
-            own.extend(_cidr.own_subnets(lr))
-        addrs = _cidr.plan(list(a.cidr), own)
-        ctx["addresses"] = len(addrs)
-        probes = _scan.probe_all(addrs, _connect)
-        keys = {x: _scan.host_keys_why(lr, x) for x in addrs if probes[x].ssh}
-        macs = _scan.neighbour_macs(lr)
-    except (_scan.DidNotRun, ValueError) as e:  # ScanTooLarge is a ValueError
-        store.ledger_append(
-            "discover_run", None, ctx | {"outcome": "did_not_run", "reason": str(e)}
-        )
-        return _fail(f"did_not_run: {e}"), []
-    items = [(x, _with_why(probes[x], keys.get(x, ((), ""))[1]), keys.get(x, ((), ""))[0],
-              macs.get(x)) for x in addrs]  # fmt: skip
-    stored = _disc.upsert_many(store, items)
-    ssh_hosts = sum(1 for x in addrs if probes[x].ssh)
-    ctx["ssh_hosts"] = ssh_hosts
-    rows = [d for d in stored if d.ssh]  # from memory: nothing is read after the ok row
-    store.ledger_append("discover_run", None, ctx | {"outcome": "ok"})  # last statement
-    return 0, rows
+        lr = _make_localrunner()
+    except Exception as e:  # recorded as run_scan would record it, then re-raised
+        _run.record_failure(store, _run.new_ctx(a.cidr), e)
+        raise
+    code, ctx, rows = _run.run_scan(store, a.cidr, a.own_subnets, lr, _connect)
+    if code != 0:
+        _fail(f"did_not_run: {ctx['reason']}")
+    return code, ctx, rows
 
 
 def run(a: argparse.Namespace) -> int:

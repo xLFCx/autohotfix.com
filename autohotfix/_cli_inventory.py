@@ -22,12 +22,12 @@ from pathlib import Path
 
 from autohotfix._cli_args import add_key_args
 from autohotfix.config.load import ConfigError
-from autohotfix.config.model import Config, Host
+from autohotfix.config.model import Host
 from autohotfix.config.write import load_live
-from autohotfix.hypervisor.base import Backend, HvFailed
+from autohotfix.hypervisor.base import Backend
 from autohotfix.hypervisor.factory import backend_for
-from autohotfix.hypervisor.secret import SecretProblem
-from autohotfix.inventory.run import InventoryResult, inventory_host, ledger, proposed_hosts
+from autohotfix.inventory import batch
+from autohotfix.inventory.run import InventoryResult
 from autohotfix.state.check import check_state
 from autohotfix.state.store import Store
 from autohotfix.target.keys import key_for
@@ -63,59 +63,12 @@ class _NoKey:
         raise self._err
 
 
-class _ListOnce:
-    """One `list_guests` per connection per run, shared by every host; the rest delegates."""
-
-    def __init__(self, backend: Backend) -> None:
-        self._b = backend
-        self._got: object = None
-
-    def list_guests(self):
-        if self._got is None:
-            try:
-                self._got = self._b.list_guests()
-            except HvFailed as e:
-                self._got = e
-        if isinstance(self._got, HvFailed):
-            raise self._got
-        return self._got
-
-    def __getattr__(self, name):
-        return getattr(self._b, name)
-
-
-def _backends(cfg: Config, a) -> tuple[dict[str, Backend], dict[str, str]]:
-    backends: dict[str, Backend] = {}
-    errors: dict[str, str] = {}
-    for conn in cfg.hypervisors:
-        if a.secrets_dir is None:
-            errors[conn.id] = "not listed: no --secrets-dir"
-            continue
-        try:
-            backends[conn.id] = _ListOnce(  # type: ignore[assignment]
-                _make_backend(conn, a.secrets_dir, a.known_hosts)
-            )
-        except SecretProblem as e:
-            errors[conn.id] = f"secret: {e.reason}"
-        except HvFailed as e:
-            errors[conn.id] = e.why
-        except Exception as e:  # noqa: BLE001 - one line; never a traceback
-            errors[conn.id] = f"backend could not be built ({type(e).__name__})"
-    return backends, errors
-
-
-def _one(store, cfg, host: Host, a, backends, errors) -> InventoryResult:
-    runner: Runner
+def _runner(host: Host, a) -> Runner:
+    """The host's runner, or ``_NoKey`` when its key is missing (did_not_run, nothing sent)."""
     try:
-        runner = _make_runner(host, key_for(host, a.key, a.keys_dir), a.known_hosts)
+        return _make_runner(host, key_for(host, a.key, a.keys_dir), a.known_hosts)
     except TargetUnreachable as e:
-        runner = _NoKey(e)
-    try:
-        return inventory_host(store, cfg, host, runner, backends, errors)
-    except Exception as e:  # noqa: BLE001 - one line; no traceback (frames may hold facts)
-        res = InventoryResult("did_not_run", [], [f"inventory failed ({type(e).__name__})"])
-        ledger(store, host.id, res)
-        return res
+        return _NoKey(e)
 
 
 def _print(results: list[tuple[str, InventoryResult]], as_json: bool) -> None:
@@ -137,7 +90,7 @@ def _run(store: Store, a) -> int:
     except ConfigError as e:
         sys.stderr.write(f"autohotfix: config: {e}\n")
         return 2
-    targets = [(h.id, h, "") for h in cfg.hosts] + proposed_hosts(store, cfg)
+    targets = batch.targets(store, cfg)
     known = {t[0] for t in targets}
     unknown = [h for h in a.host if h not in known]
     if unknown:
@@ -145,15 +98,10 @@ def _run(store: Store, a) -> int:
         return 2
     if a.host:
         targets = [t for t in targets if t[0] in a.host]
-    backends, errors = _backends(cfg, a) if targets else ({}, {})
-    results: list[tuple[str, InventoryResult]] = []
-    for hid, host, why in targets:
-        if host is None:
-            res = InventoryResult("did_not_run", [], [why])
-            ledger(store, hid, res)
-        else:
-            res = _one(store, cfg, host, a, backends, errors)
-        results.append((hid, res))
+    backends, errors = (
+        batch.backends(cfg, a.secrets_dir, a.known_hosts, _make_backend) if targets else ({}, {})
+    )
+    results, _ = batch.run_hosts(store, cfg, targets, lambda h: _runner(h, a), backends, errors)
     _print(results, a.json)
     return 2 if any(r.outcome != "passed" for _, r in results) else 0
 
