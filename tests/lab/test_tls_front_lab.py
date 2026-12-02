@@ -21,6 +21,7 @@ Runs only when ``AUTOHOTFIX_LAB_NGINX=1`` and ``nginx`` is on PATH (``openssl`` 
 
 from __future__ import annotations
 
+import contextlib
 import grp
 import hashlib
 import http.client
@@ -99,14 +100,24 @@ def _listening(port: int) -> bool:
 
 
 def _stop(p: subprocess.Popen) -> int:
+    """SIGTERM (nginx: the master stops its workers; the board: its Ctrl-C path) and wait. As
+    a last resort SIGKILL the whole process group (each process is started in its own
+    session), so no nginx worker outlives a killed master."""
     if p.poll() is None:
         p.send_signal(signal.SIGTERM)
         try:
-            return p.wait(30)
+            p.wait(30)
         except subprocess.TimeoutExpired:
-            p.kill()
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             p.wait(10)
             raise AssertionError(f"{p.args[0]} did not stop on SIGTERM") from None
+    try:  # anything the process left behind in its group (nginx workers)
+        os.killpg(p.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
     return p.returncode
 
 
@@ -165,7 +176,7 @@ class _Browser:
                 val = rest.split(";")[0]
                 self.jar[name] = val
                 if not val:
-                    self.jar.pop(name)
+                    self.jar.pop(name, None)
         return r.status, dict(headers), raw
 
     def login(self):
@@ -224,6 +235,9 @@ def test_board_behind_nginx_over_https(tmp_path):
     run = tmp_path / "run"
     run.mkdir(mode=0o750)
     sock = run / "board.sock"
+    if len(os.fsencode(sock)) > 107:
+        pytest.skip("the socket path under tmp_path is over the 107-byte AF_UNIX limit: "
+                    "set a shorter TMPDIR or --basetemp")  # fmt: skip
     https_port, http_port = _free_port(), _free_port()
     assert https_port != http_port
 
@@ -252,13 +266,17 @@ def test_board_behind_nginx_over_https(tmp_path):
          "--state", str(env.state), "--secrets-dir", str(sdir), "--port", "0",
          "--front-socket", str(sock)],
         cwd=REPO, stdin=subprocess.DEVNULL, stdout=board_log, stderr=subprocess.STDOUT,
+        start_new_session=True,
     )  # fmt: skip
     nginx = None
+    rcs: list[int] = []
     try:
-        _wait("the board's socket", lambda: sock.is_socket() and _connects(sock), [board])
+        # the ready line is written only after the mode and the group are set
+        _wait("the board's socket", lambda: _ready(tmp_path / "board.log") and _connects(sock),
+              [board])  # fmt: skip
         assert stat.S_IMODE(os.lstat(sock).st_mode) == 0o660
         nginx = subprocess.Popen(ngx, stdin=subprocess.DEVNULL, stdout=nginx_log,
-                                 stderr=subprocess.STDOUT)  # fmt: skip
+                                 stderr=subprocess.STDOUT, start_new_session=True)  # fmt: skip
         _wait("nginx", lambda: _listening(https_port) and _listening(http_port), [board, nginx])
 
         # plain HTTP only redirects to the HTTPS port
@@ -281,16 +299,22 @@ def test_board_behind_nginx_over_https(tmp_path):
             assert "done: kill switch cleared" in b.act("kill_clear"), name
             assert len(_rows(env, KILL_CLEAR)) == before_clear + 1
     finally:
-        if nginx is not None:
-            _stop(nginx)
-        rc = _stop(board)
-        board_log.close()
-        nginx_log.close()
+        with contextlib.ExitStack() as stack:  # every stop runs even if an earlier one raises
+            stack.callback(nginx_log.close)
+            stack.callback(board_log.close)
+            stack.callback(lambda: rcs.append(_stop(board)))
+            if nginx is not None:
+                stack.callback(_stop, nginx)
+    (rc,) = rcs
     log = (tmp_path / "board.log").read_text()
     assert rc == 0, log
     assert "board: front socket ready (2 names)" in log
     assert NAME not in log and IP not in log.replace("serving on 127.0.0.1", "")
     assert not os.path.lexists(sock)
+
+
+def _ready(log: Path) -> bool:
+    return "board: front socket ready" in log.read_text(errors="replace")
 
 
 def _connects(path: Path) -> bool:
