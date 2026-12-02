@@ -1,0 +1,305 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The board behind a real nginx over HTTPS (decision 0077), on this machine only.
+
+Runs only when ``AUTOHOTFIX_LAB_NGINX=1`` and ``nginx`` is on PATH (``openssl`` too, for
+`tls-init`). Everything lives in ``tmp_path`` and on 127.0.0.1; nothing outside it is written.
+
+1. `board tls-init --name lab.test --ip 127.0.0.1` makes the pair and prints the fingerprint.
+2. `board nginx-conf` writes the config for two free unprivileged ports and the board's socket.
+   A wrapper ``nginx.conf`` (pid, error log and temp paths in ``tmp_path``, `daemon off`)
+   includes it, unedited. `nginx -t` passes on the wrapper.
+3. `board passwd --stdin`, then `board serve --front-socket` (loopback port 0) on a config and
+   state made by the engine tests' ``Env``; the socket appears with mode 0660.
+4. nginx starts. Plain HTTP answers 301 to the HTTPS port. Over HTTPS, with the peer
+   certificate's SHA-256 checked against the printed fingerprint before any byte is sent:
+   once by name (SNI ``lab.test``, Host ``lab.test:<port>``) and once by IP (no SNI, Host
+   ``127.0.0.1:<port>``), log in, post ``kill_set`` (a ``kill_set`` ledger row via the board),
+   then ``kill_clear`` so the next pass can set it again. An unlisted Host is 421.
+5. Both stop (SIGTERM); the board removes its socket.
+"""
+
+from __future__ import annotations
+
+import grp
+import hashlib
+import http.client
+import os
+import pwd
+import shutil
+import signal
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+from urllib.parse import urlencode
+
+import pytest
+
+from autohotfix.board.app import LOGIN_COOKIE, SESSION_COOKIE
+from autohotfix.state.controls import KILL_CLEAR, KILL_SET
+from tests.engine.test_run import Env, _doc
+from tests.test_board_e2e import _forms
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("AUTOHOTFIX_LAB_NGINX") != "1" or shutil.which("nginx") is None,
+    reason="AUTOHOTFIX_LAB_NGINX=1 not set or nginx not on PATH",
+)
+
+REPO = Path(__file__).resolve().parents[2]
+PW = "correct-horse-battery-example"
+NAME, IP = "lab.test", "127.0.0.1"
+WHO, WHY = "lab-example", "tls front lab check"
+START_S = 20.0
+
+
+def _cli(*argv: str, stdin: str | None = None) -> tuple[int, str, str]:
+    r = subprocess.run([sys.executable, "-m", "autohotfix", *argv], input=stdin, cwd=REPO,
+                       capture_output=True, text=True, timeout=120, check=False)  # fmt: skip
+    return r.returncode, r.stdout, r.stderr
+
+
+def _free_port() -> int:
+    """A port free on both IPv4 and IPv6 (nginx-conf listens on both)."""
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        s.bind(("::", 0))
+        return s.getsockname()[1]
+
+
+def _ipv6_ok() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
+            s.bind(("::", 0))
+        return True
+    except OSError:
+        return False
+
+
+def _wait(what: str, ok, procs) -> None:
+    deadline = time.monotonic() + START_S
+    while time.monotonic() < deadline:
+        for p in procs:
+            assert p.poll() is None, f"{what}: a process exited early ({p.args[0]})"
+        if ok():
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"{what}: not ready after {START_S}s")
+
+
+def _listening(port: int) -> bool:
+    try:
+        socket.create_connection((IP, port), timeout=1).close()
+        return True
+    except OSError:
+        return False
+
+
+def _stop(p: subprocess.Popen) -> int:
+    if p.poll() is None:
+        p.send_signal(signal.SIGTERM)
+        try:
+            return p.wait(30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait(10)
+            raise AssertionError(f"{p.args[0]} did not stop on SIGTERM") from None
+    return p.returncode
+
+
+class _Pinned(http.client.HTTPSConnection):
+    """TLS to 127.0.0.1 with the given SNI (None: none sent). The peer certificate's SHA-256
+    must equal the fingerprint `tls-init` printed, before any request byte is sent; there is
+    no CA check (the certificate is self-signed)."""
+
+    def __init__(self, port: int, sni: str | None, fp: str):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        super().__init__(IP, port, timeout=30, context=ctx)
+        self._sni, self._fp = sni, fp
+
+    def connect(self):
+        raw = socket.create_connection((self.host, self.port), self.timeout)
+        tls = self._context.wrap_socket(raw, server_hostname=self._sni)
+        der = tls.getpeercert(binary_form=True)
+        h = hashlib.sha256(der).hexdigest().upper()
+        if "SHA256:" + ":".join(h[i : i + 2] for i in range(0, 64, 2)) != self._fp:
+            tls.close()
+            raise AssertionError("the peer certificate is not the one tls-init printed")
+        assert tls.version() in ("TLSv1.2", "TLSv1.3")
+        self.sock = tls
+
+
+class _Browser:
+    """One cookie jar over the pinned connection; a POST carries the browser's Origin."""
+
+    def __init__(self, port: int, sni: str | None, host: str, fp: str):
+        self.port, self.sni, self.host, self.fp, self.jar = port, sni, host, fp, {}
+
+    def go(self, method: str, path: str, form=None, host: str | None = None):
+        host = host or self.host
+        c = _Pinned(self.port, self.sni, self.fp)
+        hdrs = {"Host": host}
+        if self.jar:
+            hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.jar.items())
+        body = urlencode(form).encode() if form is not None else None
+        if method == "POST":
+            hdrs["Origin"] = f"https://{host}"
+        if body is not None:
+            hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+        try:
+            c.request(method, path, body=body, headers=hdrs)
+            r = c.getresponse()
+            raw = r.read().decode("utf-8")
+            headers = r.getheaders()
+        finally:
+            c.close()
+        for k, v in headers:
+            if k.lower() == "set-cookie":
+                name, _, rest = v.partition("=")
+                val = rest.split(";")[0]
+                self.jar[name] = val
+                if not val:
+                    self.jar.pop(name)
+        return r.status, dict(headers), raw
+
+    def login(self):
+        assert self.go("GET", "/login")[0] == 200
+        return self.go("POST", "/login", {"csrf": self.jar[LOGIN_COOKIE], "password": PW})
+
+    def act(self, name: str) -> str:
+        ((fields, _),) = _forms(self.go("GET", "/")[2], name)
+        status, h, _ = self.go("POST", f"/act/{name}", dict(fields) | {"by": WHO, "reason": WHY})
+        assert status == 303 and h["Location"] == "/", (name, status)
+        return self.go("GET", "/")[2]
+
+
+def _wrapper(tmp: Path, conf: Path) -> Path:
+    """nginx.conf for an unprivileged run: every path nginx writes is in `tmp`. As root, the
+    workers run as this user so they can open the board's 0660 socket."""
+    for d in ("body", "proxy", "fastcgi", "uwsgi", "scgi"):
+        (tmp / "ngx" / d).mkdir(parents=True, exist_ok=True)
+    who = ""
+    if os.geteuid() == 0:
+        who = f"user {pwd.getpwuid(os.geteuid()).pw_name} {grp.getgrgid(os.getegid()).gr_name};\n"
+    t = tmp / "ngx"
+    text = f"""{who}daemon off;
+worker_processes 1;
+pid {t}/nginx.pid;
+error_log {t}/error.log info;
+events {{ worker_connections 64; }}
+http {{
+    access_log off;
+    client_body_temp_path {t}/body;
+    proxy_temp_path {t}/proxy;
+    fastcgi_temp_path {t}/fastcgi;
+    uwsgi_temp_path {t}/uwsgi;
+    scgi_temp_path {t}/scgi;
+    include {conf};
+}}
+"""
+    w = tmp / "nginx.conf"
+    w.write_text(text)
+    return w
+
+
+def _rows(env: Env, kind: str):
+    return [r for r in env.rows(kind) if r.payload.get("via") == "board"]
+
+
+def test_board_behind_nginx_over_https(tmp_path):
+    """0077 r1-r5: the certificate, the generated config under a real nginx, the board on its
+    socket; a login and an action over HTTPS pinned to the fingerprint, by name and by IP."""
+    if not _ipv6_ok():
+        pytest.skip("no IPv6 on this machine: the generated config listens on [::] too")
+    (tmp_path / "e").mkdir()
+    env = Env(tmp_path / "e", _doc())
+    sdir = tmp_path / "secrets"
+    sdir.mkdir(mode=0o700)
+    run = tmp_path / "run"
+    run.mkdir(mode=0o750)
+    sock = run / "board.sock"
+    https_port, http_port = _free_port(), _free_port()
+    assert https_port != http_port
+
+    rc, out, err = _cli("board", "tls-init", "--secrets-dir", str(sdir), "--name", NAME,
+                        "--ip", IP)  # fmt: skip
+    assert rc == 0, err
+    (fp,) = [ln.split(" ", 1)[1] for ln in out.splitlines() if ln.startswith("fingerprint ")]
+    assert fp.startswith("SHA256:") and len(fp) == 7 + 32 * 3 - 1
+    conf = tmp_path / "board-nginx.conf"
+    rc, _, err = _cli("board", "nginx-conf", "--secrets-dir", str(sdir), "--socket", str(sock),
+                      "--https-port", str(https_port), "--http-port", str(http_port),
+                      "--out", str(conf))  # fmt: skip
+    assert rc == 0, err
+    assert stat.S_IMODE(conf.stat().st_mode) == 0o644
+    wrapper = _wrapper(tmp_path, conf)
+    ngx = ["nginx", "-c", str(wrapper), "-p", str(tmp_path / "ngx"),
+           "-e", str(tmp_path / "ngx" / "error.log")]  # fmt: skip
+    t = subprocess.run([*ngx, "-t"], capture_output=True, text=True, timeout=60, check=False)
+    assert t.returncode == 0, t.stderr
+
+    assert _cli("board", "passwd", "--secrets-dir", str(sdir), "--stdin", stdin=PW + "\n")[0] == 0
+    board_log = (tmp_path / "board.log").open("w")
+    nginx_log = (tmp_path / "nginx.out").open("w")
+    board = subprocess.Popen(
+        [sys.executable, "-m", "autohotfix", "board", "serve", "--config-dir", str(env.cfg),
+         "--state", str(env.state), "--secrets-dir", str(sdir), "--port", "0",
+         "--front-socket", str(sock)],
+        cwd=REPO, stdin=subprocess.DEVNULL, stdout=board_log, stderr=subprocess.STDOUT,
+    )  # fmt: skip
+    nginx = None
+    try:
+        _wait("the board's socket", lambda: sock.is_socket() and _connects(sock), [board])
+        assert stat.S_IMODE(os.lstat(sock).st_mode) == 0o660
+        nginx = subprocess.Popen(ngx, stdin=subprocess.DEVNULL, stdout=nginx_log,
+                                 stderr=subprocess.STDOUT)  # fmt: skip
+        _wait("nginx", lambda: _listening(https_port) and _listening(http_port), [board, nginx])
+
+        # plain HTTP only redirects to the HTTPS port
+        c = http.client.HTTPConnection(IP, http_port, timeout=30)
+        c.request("GET", "/login", headers={"Host": f"{NAME}:{http_port}"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        assert r.status == 301 and r.getheader("Location") == f"https://{NAME}:{https_port}/login"
+
+        for sni, name in ((NAME, NAME), (None, IP)):
+            b = _Browser(https_port, sni, f"{name}:{https_port}", fp)
+            assert b.go("GET", "/login", host=f"other.test:{https_port}")[0] == 421
+            status, h, _ = b.login()
+            assert status == 303 and h["Location"] == "/" and SESSION_COOKIE in b.jar, name
+            before_set, before_clear = len(_rows(env, KILL_SET)), len(_rows(env, KILL_CLEAR))
+            assert "done: kill switch set" in b.act("kill_set"), name
+            (row,) = _rows(env, KILL_SET)[before_set:]
+            assert (row.payload["by"], row.payload["reason"]) == (WHO, WHY)
+            assert "done: kill switch cleared" in b.act("kill_clear"), name
+            assert len(_rows(env, KILL_CLEAR)) == before_clear + 1
+    finally:
+        if nginx is not None:
+            _stop(nginx)
+        rc = _stop(board)
+        board_log.close()
+        nginx_log.close()
+    log = (tmp_path / "board.log").read_text()
+    assert rc == 0, log
+    assert "board: front socket ready (2 names)" in log
+    assert NAME not in log and IP not in log.replace("serving on 127.0.0.1", "")
+    assert not os.path.lexists(sock)
+
+
+def _connects(path: Path) -> bool:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(1)
+        s.connect(str(path))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()

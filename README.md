@@ -686,12 +686,16 @@ lock logins for a minute. The request log on stderr holds the method, the path (
 and the status, and nothing else.
 
 **Reach it from a browser.**
+- From the LAN over HTTPS, use the nginx front the board sets up itself: see
+  [LAN access (HTTPS through nginx)](#lan-access-https-through-nginx). The rest of this list is
+  about the loopback port.
 - The session cookie is `Secure`. Over plain `http://127.0.0.1:8080` Chrome and Firefox accept it
   (they treat loopback as a secure context); Safari may drop it. Put nginx with TLS in front, or
   use an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 board.example.test`) and browse to the tunnel's
   `127.0.0.1` end.
-- Any reverse proxy must send `Host: 127.0.0.1` (nginx: `proxy_set_header Host 127.0.0.1;`).
-  The board answers every other Host name with 421, which stops a DNS-rebinding page.
+- Any reverse proxy on the loopback port must send `Host: 127.0.0.1`
+  (nginx: `proxy_set_header Host 127.0.0.1;`). The board answers every other Host name with 421,
+  which stops a DNS-rebinding page.
 - A POST (login, logout, an action) is accepted only when its `Origin` equals the request's own
   origin, and
   the board sees `http://127.0.0.1`. A browser at `https://board.example.test` sends that name as
@@ -818,14 +822,118 @@ section below:
 Every other request is a read: the board opens the state database read-only for pages, and
 opens it for writing only inside an action.
 
+### LAN access (HTTPS through nginx)
+
+A person on the LAN can reach the board at `https://<appliance>/` (decision 0077). nginx
+terminates TLS with a self-signed certificate the board makes, and talks to the board over a unix
+socket that only nginx and the board can open. The loopback port and the SSH tunnel stay exactly
+as they are, and stay the way back in.
+
+**1. Make the certificate and note its fingerprint.**
+
+```
+autohotfix board tls-init --secrets-dir /etc/autohotfix/secrets \
+    --name appliance.lan --name appliance --ip 192.0.2.5
+```
+
+- It writes `board-tls.key` (mode `0600`) and `board-tls.crt` (mode `0644`) in `--secrets-dir`,
+  valid for 3650 days (`--days`). It needs `openssl`; the key never shows on the terminal.
+- It prints `fingerprint SHA256:<32 hex pairs>` and the names and addresses covered. Write the
+  fingerprint down: `autohotfix board tls-show --secrets-dir ...` prints it again, with the
+  expiry.
+- Without `--name`, the names are the hostname (and `<hostname>.local` when it has no dot).
+  Without `--ip`, the addresses are this machine's IPv4 addresses (not loopback or link-local).
+- List every name and address people will type. The board answers only those (any other Host is
+  421). Names are plain DNS names: a wildcard (`*.lan`) or a non-ASCII name is refused, since the
+  board compares the Host with each name exactly (case aside) and such a name could never match.
+- An existing pair is refused (`already exists: use --replace`).
+
+**2. Make the socket directory.** The board makes its socket there with mode `0660`, owned by
+the board's user and by the directory's group. Give the directory nginx's group (`www-data` on
+Debian, `nginx` on Alpine) and the setgid bit, so the socket gets that group when it is made:
+
+```
+install -d -o autohotfix -g www-data -m 2750 /run/autohotfix
+```
+
+- The board gives the socket its directory's group itself, and refuses to start (exit 2) if it
+  cannot; with the setgid bit it never has to.
+- The directory must exist and must not be world-writable, or `board serve` refuses (exit 2)
+  before it binds anything.
+- `/run` is emptied at boot: create the directory again before the board starts (for example a
+  `tmpfiles.d` line `d /run/autohotfix 2750 autohotfix www-data -`).
+
+**3. Make the nginx config, test it and reload.**
+
+```
+autohotfix board nginx-conf --secrets-dir /etc/autohotfix/secrets \
+    --socket /run/autohotfix/board.sock --out /etc/nginx/conf.d/autohotfix-board.conf
+nginx -t && nginx -s reload
+```
+
+- Without `--out` it prints the config; with it the file is written atomically, mode `0644`.
+  The config is generated: do not edit it by hand, make it again.
+- Port 80 only redirects to HTTPS. One `default_server` on 443 presents the board certificate
+  for every request (a browser sends no server name for `https://<IP>/`), TLS 1.2 and later, and
+  passes the request to the socket with its `Host` unchanged. There is no HSTS: with a
+  self-signed certificate it could lock a browser out after a rotation.
+- Other ports: `--https-port 8443 --http-port 8080`. The redirect then names the HTTPS port.
+- nginx reads the key as root when it starts or reloads; the key stays `0600`.
+
+**4. Serve the board on the socket as well.**
+
+```
+autohotfix board serve --config-dir /etc/autohotfix --state /var/lib/autohotfix/state.db \
+    --secrets-dir /etc/autohotfix/secrets --listen 127.0.0.1 --port 8080 \
+    --front-socket /run/autohotfix/board.sock
+```
+
+- It needs `board-tls.crt` in `--secrets-dir` and reads the names and addresses from it at start.
+  A missing or unreadable certificate, or one with no names, is exit 2 before anything binds.
+- A stale socket at the path (left by a crash) is removed. A socket another process still serves
+  on is refused, and so is any other file there. The socket is removed when `board serve` exits.
+- stderr gets `board: front socket ready (<n> names)`: a count, never a name or an address.
+- The loopback port still serves the tunnel, with its own rules, as before.
+
+**5. Open it in a browser.** Browse to `https://appliance.lan/` (or the address). The browser
+warns that the certificate is not trusted: it is self-signed. Open the certificate details, and
+go on only if its SHA-256 fingerprint equals the one `tls-init` or `tls-show` printed.
+
+**Credential forms.** With `--keys-dir` and `--known-hosts`, `--front-socket` turns on the Setup
+forms that take a secret (the import, the Proxmox connection, discover and inventory) for HTTPS
+requests only. On the tunnel they stay off unless `--import-without-tls` is also given, so
+enabling the front never opens them on the loopback port.
+
+**Logins.** The LAN and the tunnel count wrong passwords separately: five in 15 minutes lock
+that one listener's logins for a minute (HTTP 429 "Too many attempts"). A device on the LAN
+guessing passwords never locks the tunnel login, which is the way back in. A failed LAN login
+logs `board: login failed on the front (<n> in window)`, with no address.
+
+**Rotating the certificate.** To add a name or an address, or before the certificate expires:
+
+```
+autohotfix board tls-init --secrets-dir /etc/autohotfix/secrets --replace \
+    --name appliance.lan --name appliance --ip 192.0.2.5
+```
+
+- The old pair is kept as `board-tls.key.bak.<YYYYMMDDTHHMMSSZ>` and
+  `board-tls.crt.bak.<YYYYMMDDTHHMMSSZ>`, mode `0600`. It is moved only once the new pair is made.
+- Then run `nginx-conf` again (its header carries the fingerprint), `nginx -t`, reload nginx, and
+  restart `board serve`: nginx presents the new certificate only after the reload, and the board
+  reads the names only at start.
+- Browsers warn again; compare the new fingerprint.
+
 ### Importing hosts from the board
 
 The board can import discovered hosts from Setup, including the first import on a fresh appliance
 (decision 0073). It does what `autohotfix import` does, with the same rules and the same writes.
 
-**Only over an SSH tunnel.** The person types a password or pastes a private key into the form,
-and the board itself serves plain HTTP. So the import is off unless `board serve` gets all three
-of these flags; one or two of them is refused (exit 2):
+**Only over an encrypted path.** The person types a password or pastes a private key into the
+form, and the loopback port serves plain HTTP. So the import is off unless `board serve` gets
+`--keys-dir` and `--known-hosts`, plus `--import-without-tls` (the SSH tunnel and the HTTPS front)
+or `--front-socket` (the HTTPS front only; see
+[LAN access (HTTPS through nginx)](#lan-access-https-through-nginx)). Any other mix of these flags
+is refused (exit 2). For the tunnel:
 
 ```
 autohotfix board serve --config-dir /etc/autohotfix --state /var/lib/autohotfix/state.db \
@@ -842,8 +950,9 @@ an SSH tunnel to the loopback port, and browse to `http://127.0.0.1:8080`:
 ssh -L 8080:127.0.0.1:8080 <appliance>
 ```
 
-Do not use the import through a TLS proxy on another name; that path is not supported yet.
-Without the flags, Setup has no import form and `POST /act/import` answers 404.
+Do not use the import through any other TLS proxy in front of the loopback port; use the HTTPS
+front instead. Without the flags, Setup has no import form and `POST /act/import` answers 404, and
+on the tunnel the same holds when only `--front-socket` turned it on.
 
 **The form.** It is on Setup, in the unmasked view only (`/setup?mask=1` shows none). Tick 1 to 4
 discovered hosts that are not in the config yet. For each, pick the host-key fingerprint that
@@ -887,12 +996,13 @@ exits with status 130.
 ### Discover and inventory from the board
 
 Setup can run `discover` and `inventory` (decision 0076). Both are on under the same condition
-as the import: `board serve` runs with `--keys-dir`, `--known-hosts` and `--import-without-tls`.
-Without the flags Setup has neither form and `POST /act/discover` and `POST /act/inventory`
-answer 404. Both forms are in the unmasked view only; `/setup?mask=1` says "unmask to scan" and
-"unmask to run inventory". Each does what the CLI subcommand does and writes the same rows, plus
-one `board_discover` or `board_inventory` row with `by`, `reason`, `"via": "board"` and counts
-(never an address or a range).
+as the import: `board serve` runs with `--keys-dir` and `--known-hosts`, plus
+`--import-without-tls` or (HTTPS front only) `--front-socket`. Without them Setup has neither
+form and `POST /act/discover` and `POST /act/inventory` answer 404. Both forms are in the
+unmasked view only; `/setup?mask=1` says "unmask to scan" and "unmask to run inventory". Each
+does what the CLI subcommand does and writes the same rows, plus one `board_discover` or
+`board_inventory` row with `by`, `reason`, `"via": "board"` and counts (never an address or a
+range).
 
 **Discover.** It runs before any config exists, so it works on a fresh appliance. Type up to 4
 IPv4 ranges in CIDR form, one per line, and/or tick "also scan this appliance's own subnets";
@@ -930,10 +1040,11 @@ still run.
 ### Adding a Proxmox connection from the board
 
 Setup can add a Proxmox connection (decision 0074). It is on under the same condition as the
-import: `board serve` runs with `--keys-dir`, `--known-hosts` and `--import-without-tls`. The form
-is in the unmasked view of Setup, once a config version exists (on a fresh appliance, import a
-host first). Without the flags there is no form and both actions answer 404. Reach the board
-through the SSH tunnel described above: you type the token secret into the page.
+import: `board serve` runs with `--keys-dir` and `--known-hosts`, plus `--import-without-tls` or
+(HTTPS front only) `--front-socket`. The form is in the unmasked view of Setup, once a config
+version exists (on a fresh appliance, import a host first). Without the flags there is no form
+and both actions answer 404. Reach the board through the SSH tunnel described above or the HTTPS
+front: you type the token secret into the page.
 
 **Before you start.** Create an API token in Proxmox with the role from "Least-privilege
 accounts" under [Hypervisor kinds](#hypervisor-kinds): `VM.Audit`, `VM.Snapshot`,
