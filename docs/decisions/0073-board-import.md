@@ -21,6 +21,7 @@ first import (the one that writes config v1).
    The import form and `POST /act/import` exist only when all three are given. Otherwise `/setup`
    is byte-identical to slice 1 and `POST /act/import` is 404.
    - (amended 2026-12-01, op: the same three flags also enable the hypervisor connection form and the actions `hv_cert` and `hv_add` of 0074.)
+   - (amended 2026-12-02, op: on a front request (0077 r3) `--keys-dir --known-hosts` are enough; `--import-without-tls` still controls the tunnel (0077 r5).)
 2. **Transport.**
    - Only the SSH-tunnel path works today: the board binds loopback only (0067 r7), and Host and
      Origin checks accept only loopback names over http.

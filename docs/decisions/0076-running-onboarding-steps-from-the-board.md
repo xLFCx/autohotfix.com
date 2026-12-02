@@ -26,6 +26,7 @@ plan 22 final review ruling 2 is carried in (r8).
    - The discover and inventory forms exist only in the unmasked view. Masked, Setup says
      `unmask to scan` and `unmask to run inventory`. Observation shows host ids only and is
      unchanged in that respect.
+   - (amended 2026-12-02, op: on a front request (0077 r3) `--keys-dir --known-hosts` are enough for these two forms; `--import-without-tls` still controls the tunnel (0077 r5).)
 2. **Discover.** `POST /act/discover`, fields `cidr` (0–4 lines, each an IPv4 CIDR the CLI
    accepts), `own` (checkbox), `by`, `reason`, CSRF.
    - Admitted with no config version (discover precedes import). Taken under the setup lock

@@ -24,6 +24,7 @@ every board page needs a logged-in admin session. A session ends after 30 minute
    - After 5 failures within 15 minutes, every login attempt is refused for 60 seconds with HTTP 429, password right or wrong.
    - A success clears the count.
    - No client address is stored.
+   - (amended 2026-12-02, op: with the TLS front there are two windows, `front` and `tunnel`, each with these numbers; a login counts in its own listener's window only (0077 r6).)
 4. **Sessions.**
    - A session is kept in memory only.
    - It ends 30 minutes after its last request, 12 hours after login, at `POST /logout`, or when the board restarts.
@@ -33,12 +34,14 @@ every board page needs a logged-in admin session. A session ends after 30 minute
    - Every POST needs a token equal to its session's token: the pre-login token for `/login`, set as cookie `ahf_login`.
    - When an `Origin` header is present, it must equal the request's own origin.
    - Anything else is HTTP 403 and changes nothing.
+   - (amended 2026-12-02, op: on a front request the Origin must equal `https://` plus the Host as sent (0077 r4).)
 6. **Headers on every response.**
    - `Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
    - `X-Content-Type-Options: nosniff`
    - `Referrer-Policy: no-referrer`
    - `Cache-Control: no-store`
 7. **Bind.** `board serve` listens on `127.0.0.1` or `::1` only. Any other address is refused before binding.
+   - (amended 2026-12-02, op: the board also serves a unix socket for the TLS front, `--front-socket` (0077 r3); it never listens on a network address.)
 8. **Logs.** A failed login logs one line, `board: login failed (n in window)`, with no password, address or session token. No secret ever appears in a page, a log or an error.
 
 ## Tests
