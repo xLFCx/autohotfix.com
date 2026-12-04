@@ -46,6 +46,7 @@ from functools import partial
 from pathlib import Path
 
 from autohotfix import (
+    _cli_appliance,
     _cli_board,
     _cli_discover,
     _cli_import,
@@ -164,6 +165,7 @@ def _parser() -> argparse.ArgumentParser:
     _observe.add_parsers(sub, _Parser)  # decision 0056
     add_notify_parser(sub, _Parser)  # decision 0063
     _cli_board.add_parsers(sub, _Parser)  # decision 0067
+    _cli_appliance.add_parsers(sub, _Parser)  # decision 0078
     return p
 
 
@@ -331,6 +333,8 @@ def main(argv: list[str] | None = None) -> int:
         return _observe.run(a)
     if a.cmd == "board":
         return _cli_board.run(a)
+    if a.cmd == "appliance":
+        return _cli_appliance.run(a)
     lane = _LANES[a.lane]
     if waiver_error(a):  # 0011: before any runner call or ledger row
         sys.stderr.write(f"autohotfix: {waiver_error(a)}\n")
