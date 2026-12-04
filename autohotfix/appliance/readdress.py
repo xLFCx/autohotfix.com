@@ -13,13 +13,19 @@ board picks the new certificate up by itself (CertWatch); it is not restarted.
 
 from __future__ import annotations
 
+import fcntl
+import json
 import os
 import shutil
+import sys
 import tempfile
+import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from autohotfix._time import utc_now_iso
 from autohotfix.board import nginx_conf, tls
 from autohotfix.localrun import LocalRunner
 
@@ -29,6 +35,8 @@ BOARD_USER = "autohotfix"
 NGINX_CONF = Path("/etc/nginx/http.d/autohotfix.conf")
 DAYS = 3650
 _NGINX_TIMEOUT_S = 60.0
+LOCK_TIMEOUT_S = 120.0
+STAMP_NAME = "readdress.json"
 
 
 class ReaddressProblem(Exception):
@@ -75,6 +83,54 @@ def _restore(conf: Path, old: bytes | None) -> None:
         os.rename(tmp, conf)
 
 
+def _present(p: Path) -> bool:
+    return p.exists() or p.is_symlink()
+
+
+@contextmanager
+def _locked(path: Path, timeout_s: float):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ReaddressProblem("another address change is running") from None
+                time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+        yield
+    finally:
+        os.close(fd)  # drops the lock
+
+
+def _stamp_fingerprint(path: Path) -> str | None:
+    try:
+        return json.loads(path.read_text()).get("fingerprint")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _write_stamp(path: Path, fingerprint: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.new-{os.getpid()}")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        try:
+            os.fchmod(fd, 0o644)
+            os.write(fd, json.dumps({"fingerprint": fingerprint, "at": utc_now_iso()}).encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(tmp, path)
+    except OSError as e:
+        raise ReaddressProblem(f"cannot write {path.name}: {e.strerror}") from None
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def run(
     L,
     lr: LocalRunner,
@@ -82,34 +138,38 @@ def run(
     conf_path: Path = NGINX_CONF,
     chown: Callable[[Path], None] = _chown_board,
     now: datetime | None = None,
+    lock_timeout_s: float = LOCK_TIMEOUT_S,
 ) -> str:
-    """ "unchanged" or "issued"; ReaddressProblem otherwise."""
-    secrets_dir, conf = Path(L.SECRETS), Path(conf_path)
+    """ "unchanged", "issued" (new certificate) or "repaired" (certificate fine, nginx side redone);
+    ReaddressProblem otherwise. The whole run holds an exclusive lock (R13)."""
+    with _locked(Path(L.RUN_LOCK), lock_timeout_s):
+        return _run(L, lr, hostname, Path(conf_path), chown, now)
+
+
+def _run(L, lr, hostname, conf: Path, chown, now) -> str:
+    secrets_dir = Path(L.SECRETS)
+    stamp = Path(L.STATUS_DIR) / STAMP_NAME
     try:
         names, ips = wanted(hostname, lr)
         names = tls._check_names(names)
         ips = tls._check_ips(ips)
     except tls.CertProblem as e:
         raise ReaddressProblem(e.reason) from None
-    exists = any((secrets_dir / n).exists() or (secrets_dir / n).is_symlink()
-                 for n in (tls.KEY_NAME, tls.CRT_NAME))  # fmt: skip
+    exists = any(_present(secrets_dir / n) for n in (tls.KEY_NAME, tls.CRT_NAME))
+    cert_ok = False
     if exists:
         try:
             cur = tls.read_cert(secrets_dir)
-            if set(cur.dns) == set(names) and set(cur.ips) == set(ips):
-                return "unchanged"
+            cert_ok = set(cur.dns) == set(names) and set(cur.ips) == set(ips)
         except tls.CertProblem:
             pass  # unreadable: replace it
+    if not cert_ok:
+        try:
+            tls.init(secrets_dir, names, ips, DAYS, exists, lr, now or datetime.now(UTC))
+        except tls.CertProblem as e:
+            raise ReaddressProblem(e.reason) from None
     try:
-        tls.init(secrets_dir, names, ips, DAYS, exists, lr, now or datetime.now(UTC))
-    except tls.CertProblem as e:
-        raise ReaddressProblem(e.reason) from None
-    try:
-        for n in (tls.KEY_NAME, tls.CRT_NAME):
-            chown(secrets_dir / n)
-    except (OSError, LookupError) as e:
-        raise ReaddressProblem(f"cannot give the certificate to {BOARD_USER}: {e}") from None
-    try:
+        fp = tls.read_cert(secrets_dir).fingerprint
         text = nginx_conf.render(secrets_dir, Path(L.FRONT_SOCKET))
     except tls.CertProblem as e:
         raise ReaddressProblem(e.reason) from None
@@ -117,10 +177,18 @@ def run(
         old = conf.read_bytes() if conf.exists() else None
     except OSError as e:
         raise ReaddressProblem(f"cannot read {conf.name}: {e.strerror}") from None
+    if cert_ok and old == text.encode() and _stamp_fingerprint(stamp) == fp:
+        return "unchanged"
     try:
-        nginx_conf.write_atomic(conf, text)
-    except tls.CertProblem as e:
-        raise ReaddressProblem(e.reason) from None
+        for n in (tls.KEY_NAME, tls.CRT_NAME):
+            chown(secrets_dir / n)
+    except (OSError, LookupError) as e:
+        raise ReaddressProblem(f"cannot give the certificate to {BOARD_USER}: {e}") from None
+    if old != text.encode():
+        try:
+            nginx_conf.write_atomic(conf, text)
+        except tls.CertProblem as e:
+            raise ReaddressProblem(e.reason) from None
     r = _nginx(lr, ["nginx", "-t"])
     if r.rc != 0 or r.timed_out:
         _restore(conf, old)
@@ -131,14 +199,13 @@ def run(
         r = _nginx(lr, ["rc-service", "nginx", "start"])
     if r.rc != 0 or r.timed_out:
         raise ReaddressProblem(f"nginx did not reload: {_first_line(r.stderr or r.stdout)}")
-    return "issued"
+    _write_stamp(stamp, fp)
+    return "issued" if not cert_ok else "repaired"
 
 
-def main(L, lr: LocalRunner, hostname: str) -> int:
-    import sys
-
+def main(L, lr: LocalRunner, hostname: str, **kw) -> int:
     try:
-        print(run(L, lr, hostname))
+        print(run(L, lr, hostname, **kw))
     except ReaddressProblem as e:
         print(f"readdress: {e.reason}", file=sys.stderr)
         return 2

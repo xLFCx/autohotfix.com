@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -124,9 +125,8 @@ def test_nginx_t_failure_keeps_old_conf(env):
     ):
         _go(env, rn)
     assert conf.read_bytes() == old
-    assert "nginx -s reload" not in " ".join(
-        rn.verbs()
-    ) and "rc-service nginx start" not in " ".join(" ".join(c) for c in rn.calls)
+    assert ["nginx", "-s", "reload"] not in rn.calls
+    assert ["rc-service", "nginx", "start"] not in rn.calls
     assert rn.conf_at_test != old.decode()  # the NEW config was what got tested
     assert not [p for p in conf.parent.iterdir() if p != conf]
 
@@ -177,3 +177,110 @@ def test_chown_failure_is_a_problem_and_no_nginx_call(env):
 def test_board_user_named_once():
     assert readdress.BOARD_USER == "autohotfix"
     assert readdress.NGINX_CONF == Path("/etc/nginx/http.d/autohotfix.conf")
+
+
+def _stamp(L):
+    return json.loads((L.STATUS_DIR / "readdress.json").read_text())
+
+
+def test_success_writes_stamp_with_fingerprint(env):
+    L, conf, _ = env
+    _go(env, Runner(conf))
+    st = _stamp(L)
+    assert st["fingerprint"] == tls.read_cert(L.SECRETS).fingerprint and st["at"]
+    assert ((L.STATUS_DIR / "readdress.json").stat().st_mode & 0o777) == 0o644
+
+
+def test_nginx_t_failure_is_retried_without_reissue(env):
+    L, conf, _ = env
+    with pytest.raises(readdress.ReaddressProblem):
+        _go(env, Runner(conf, nginx_t_rc=1))
+    assert not (L.STATUS_DIR / "readdress.json").exists()
+    fp = tls.read_cert(L.SECRETS).fingerprint
+    rn = Runner(conf)
+    assert _go(env, rn) == "repaired"
+    assert ["nginx", "-t"] in rn.calls and ["nginx", "-s", "reload"] in rn.calls
+    assert not any(c[0] == "openssl" for c in rn.calls)
+    assert tls.read_cert(L.SECRETS).fingerprint == fp
+    assert _stamp(L)["fingerprint"] == fp
+    assert _go(env, Runner(conf)) == "unchanged"
+
+
+class _ReloadFails(Runner):
+    def run(self, argv, *a, **k):
+        r = super().run(argv, *a, **k)
+        if argv in (["nginx", "-s", "reload"], ["rc-service", "nginx", "start"]):
+            return Result(1, b"", b"nginx: cannot signal\n")
+        return r
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_reload_or_start_failure_is_retried(env, running):
+    L, conf, _ = env
+    with pytest.raises(readdress.ReaddressProblem, match="did not reload"):
+        _go(env, _ReloadFails(conf, running=running))
+    assert not (L.STATUS_DIR / "readdress.json").exists()
+    rn = Runner(conf, running=running)
+    assert _go(env, rn) == "repaired"
+    assert ["nginx", "-t"] in rn.calls
+    assert (["nginx", "-s", "reload"] if running else ["rc-service", "nginx", "start"]) in rn.calls
+    assert not any(c[0] == "openssl" for c in rn.calls)
+
+
+def test_chown_failure_is_retried(env):
+    L, conf, chowned = env
+
+    def boom(p):
+        raise LookupError("no such user")
+
+    with pytest.raises(readdress.ReaddressProblem):
+        readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=boom)
+    rn = Runner(conf)
+    assert _go(env, rn) == "repaired"
+    assert {p.name for p in chowned} == {tls.KEY_NAME, tls.CRT_NAME}
+    assert ["nginx", "-t"] in rn.calls and ["nginx", "-s", "reload"] in rn.calls
+
+
+def test_edited_conf_is_repaired(env):
+    _L, conf, _ = env
+    _go(env, Runner(conf))
+    good = conf.read_bytes()
+    conf.write_bytes(b"# drifted\n")
+    rn = Runner(conf)
+    assert _go(env, rn) == "repaired"
+    assert conf.read_bytes() == good
+    assert not any(c[0] == "openssl" for c in rn.calls)
+
+
+def test_stale_stamp_is_repaired(env):
+    L, conf, _ = env
+    _go(env, Runner(conf))
+    (L.STATUS_DIR / "readdress.json").write_text('{"fingerprint": "SHA256:00", "at": "x"}')
+    assert _go(env, Runner(conf)) == "repaired"
+
+
+def test_second_run_waits_then_refuses_while_lock_held(env):
+    L, conf, _ = env
+    L.RUN_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(L.RUN_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        rn = Runner(conf)
+        with pytest.raises(readdress.ReaddressProblem, match="another address change is running"):
+            readdress.run(L, rn, HOST, conf_path=conf, chown=lambda p: None, lock_timeout_s=0.3)
+        assert rn.calls == []
+    finally:
+        os.close(fd)
+    assert _go(env, Runner(conf)) == "issued"  # lock released: runs normally
+
+
+def test_main_exit_codes(env, capsys):
+    L, conf, _ = env
+    assert readdress.main(L, Runner(conf), HOST, conf_path=conf, chown=lambda p: None) == 0
+    assert capsys.readouterr().out.strip() == "issued"
+    assert readdress.main(L, Runner(conf), HOST, conf_path=conf, chown=lambda p: None) == 0
+    assert capsys.readouterr().out.strip() == "unchanged"
+    conf.write_bytes(b"x")
+    bad = Runner(conf, nginx_t_rc=1)
+    assert readdress.main(L, bad, HOST, conf_path=conf, chown=lambda p: None) == 2
+    assert "nginx -t failed" in capsys.readouterr().err

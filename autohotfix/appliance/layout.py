@@ -20,6 +20,7 @@ ENGINE_LOCK = DATA / "appliance/engine.lock"
 RUN = Path("/run/autohotfix")
 FRONT_SOCKET = RUN / "board.sock"
 CONSOLE_RUN = Path("/run/autohotfix-console")
+RUN_LOCK = Path("/run/autohotfix-readdress.lock")
 
 _NAMES = [
     "APP",
@@ -35,6 +36,7 @@ _NAMES = [
     "RUN",
     "FRONT_SOCKET",
     "CONSOLE_RUN",
+    "RUN_LOCK",
 ]
 
 
