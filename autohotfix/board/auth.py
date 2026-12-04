@@ -32,7 +32,7 @@ ABSOLUTE = timedelta(hours=12)
 FAILS = 5
 WINDOW = timedelta(minutes=15)
 LOCKOUT = timedelta(seconds=60)
-CHANNELS = ("front", "tunnel")  # one failure window each (0077 r6)
+CHANNELS = ("front", "tunnel", "claim")  # one failure window each (0077 r6, 0078 r1)
 MAX_LOGIN_TOKENS = 1000
 _N, _R, _P, _SALT, _DK = 16384, 8, 1, 16, 32
 _PREFIX = f"scrypt${_N}${_R}${_P}$"
@@ -101,8 +101,15 @@ def write_password(secrets_dir: Path, pw: str) -> bool:
     """
     if len(pw) < MIN_LEN:
         raise PasswordTooShort(f"password must be at least {MIN_LEN} characters (decision 0067)")
-    d = Path(secrets_dir)
-    tmp = d / f".{PASSWORD_FILE}.{secrets.token_hex(8)}.tmp"
+    return _write_secret_line(Path(secrets_dir) / PASSWORD_FILE, hash_password(pw))
+
+
+def _write_secret_line(path: Path, line: str) -> bool:
+    """Write one line to `path` 0600 through a temp name, fsync and an atomic rename, then fsync
+    the directory. Returns that directory sync's result (False: written, but it may not survive a
+    power cut). Shared by the password and the claim code (0067 r1, 0078 r1, 0044)."""
+    d, name = path.parent, path.name
+    tmp = d / f".{name}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         try:
@@ -111,17 +118,17 @@ def write_password(secrets_dir: Path, pw: str) -> bool:
             os.close(fd)
             raise
         with os.fdopen(fd, "w", encoding="ascii") as f:
-            f.write(hash_password(pw) + "\n")
+            f.write(line + "\n")
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, d / PASSWORD_FILE)
+        os.replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
-    try:  # after the rename the password is live: a failure here is a warning, not a refusal
+    try:  # after the rename the line is live: a failure here is a warning, not a refusal
         dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(dfd)
@@ -188,8 +195,9 @@ class Sessions:
             if not pw_ok:
                 fails = [t for t in self._fail_log[channel] if now - t < WINDOW] + [now]
                 self._fail_log[channel] = fails
+                what = "claim failed" if channel == "claim" else "login failed"
                 where = " on the front" if channel == "front" else ""
-                sys.stderr.write(f"board: login failed{where} ({len(fails)} in window)\n")
+                sys.stderr.write(f"board: {what}{where} ({len(fails)} in window)\n")
                 if len(fails) >= FAILS:
                     self._locked_until[channel] = now + LOCKOUT
                 return None

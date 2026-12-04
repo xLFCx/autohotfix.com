@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`board passwd`, `board serve`, `board tls-init` and `board tls-show` (decisions 0067 r1, 0044,
-0077 r1).
+"""`board passwd`, `board claim-reset`, `board serve`, `board tls-init` and `board tls-show`
+(decisions 0067 r1, 0044, 0077 r1, 0078 r1).
 
 `board serve` runs the board (pages, and the seven actions of 0069) on a loopback address
 (see `board/serve.py`), and with `--front-socket` also on a unix socket for the nginx TLS front
@@ -57,6 +57,11 @@ def add_parsers(sub, parser_class) -> None:
         action="store_true",
         help="read the password from stdin until end of input, not a terminal",
     )
+    cr = bsub.add_parser(
+        "claim-reset",
+        help="remove the admin password and make a new claim code (decision 0078); prints it",
+    )
+    cr.add_argument("--secrets-dir", required=True, type=Path)
     sv = bsub.add_parser("serve", help="serve the board on loopback (pages and actions)")
     sv.add_argument("--config-dir", required=True, type=Path)
     sv.add_argument("--state", required=True, type=Path)
@@ -387,7 +392,27 @@ def _nginx_conf(a) -> int:
     return 0
 
 
+def _claim_reset(a) -> int:
+    """`board claim-reset` (0078 r1): the password file goes, a new claim code is stored hashed,
+    and the code is printed once, as `claim XXXX-XXXX`, on stdout only. Exit 2, one fixed line."""
+    from autohotfix.board import claim
+
+    try:
+        try:
+            os.unlink(Path(a.secrets_dir) / auth.PASSWORD_FILE)
+        except FileNotFoundError:
+            pass
+        code = claim.new_code()
+        claim.write_claim(a.secrets_dir, code)
+    except (OSError, SecretProblem) as e:
+        return _refuse(f"cannot reset the board claim: {type(e).__name__}")
+    sys.stdout.write(f"claim {code}\n")
+    return 0
+
+
 def run(a) -> int:
+    if a.board == "claim-reset":
+        return _claim_reset(a)
     if a.board == "nginx-conf":
         return _nginx_conf(a)
     if a.board == "serve":
