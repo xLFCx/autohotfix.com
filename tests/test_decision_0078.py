@@ -10,7 +10,7 @@ from pathlib import Path
 _DIR = Path(__file__).parent.parent / "docs" / "decisions"
 _DOC = _DIR / "0078-the-appliance-image.md"
 _AMENDED = (
-    ("0067-board-access.md", (1, 2)),
+    ("0067-board-access.md", (1, 4)),
     ("0077-lan-access-through-a-tls-front.md", (3,)),
 )
 
