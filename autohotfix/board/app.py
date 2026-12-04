@@ -42,6 +42,7 @@ from autohotfix.board.auth import (  # noqa: F401
     valid_hash,
 )
 from autohotfix.board.serve import FRONT_KEY
+from autohotfix.board.tls import CertProblem
 from autohotfix.config.load import ConfigError
 from autohotfix.config.model import Config
 from autohotfix.config.write import has_version, load_live
@@ -142,7 +143,9 @@ class BoardCtx:
     monotonic: Callable[[], float] = time.monotonic  # the hv_add probe's 90 s clock (0074 r4)
     make_localrunner: Callable = _make_localrunner
     make_session: Callable = _make_session
-    front_names: tuple[str, ...] = ()  # the certificate's SAN names and addresses (0077 r3)
+    # the certificate's SAN names and addresses (0077 r3): a tuple, or a callable that re-reads
+    # them from the certificate file and raises CertProblem when it cannot (0078 r3)
+    front_names: tuple[str, ...] | Callable[[], tuple[str, ...]] = ()
 
 
 def _match(path: str) -> dict[str, str] | None:
@@ -477,7 +480,11 @@ def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     front = environ.get(FRONT_KEY) is True  # only the board's own socket handler sets it (0077 r3)
     if front:  # 0077 r4: the certificate's names, and `https`
-        host_ok, scheme = front_host_ok(environ.get("HTTP_HOST"), ctx.front_names), "https"
+        try:
+            names = ctx.front_names() if callable(ctx.front_names) else ctx.front_names
+        except CertProblem:
+            return _Resp(503, html.cannot_tell("the front certificate cannot be read"))
+        host_ok, scheme = front_host_ok(environ.get("HTTP_HOST"), names), "https"
     else:  # the tunnel: as before (0067 r5 r7)
         host_ok, scheme = _host_ok(environ), environ.get("wsgi.url_scheme", "http")
     if not host_ok:

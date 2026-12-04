@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import secrets
 import ssl
 import stat
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +35,7 @@ __all__ = [
     "KEY_NAME",
     "CertInfo",
     "CertProblem",
+    "CertWatch",
     "default_ips",
     "default_names",
     "fingerprint",
@@ -79,8 +82,32 @@ def default_names(hostname: str) -> list[str]:
     return [hostname] if "." in hostname else [hostname, f"{hostname}.local"]
 
 
-def default_ips(lr: LocalRunner) -> list[str]:
-    """This machine's IPv4 addresses, read as discover's `own_subnets` reads `ip -j -4 addr`."""
+def _global_v6(lr: LocalRunner) -> list[str]:
+    """Global IPv6 addresses from `ip -j -6 addr`: scope global, not deprecated or tentative."""
+    try:
+        r = lr.run(["ip", "-j", "-6", "addr"], timeout=10.0)
+        if r.rc != 0 or r.timed_out or r.overflow:
+            raise ValueError
+        out: list[str] = []
+        for itf in json.loads(r.stdout):
+            if itf.get("ifname") == "lo":
+                continue
+            for a in itf.get("addr_info", []):
+                if a.get("family") != "inet6" or a.get("scope") != "global":
+                    continue
+                if a.get("deprecated") or a.get("tentative"):
+                    continue
+                ip = ipaddress.ip_address(a["local"])
+                if ip.version == 6 and str(ip) not in out:
+                    out.append(str(ip))
+        return out
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise CertProblem("cannot read this machine's addresses (ip -j -6 addr)") from None
+
+
+def default_ips(lr: LocalRunner, v6: bool = False) -> list[str]:
+    """This machine's IPv4 addresses, read as discover's `own_subnets` reads `ip -j -4 addr`;
+    with `v6`, its global IPv6 addresses too (0078 r3)."""
     try:
         addrs = own_addresses(lr)
     except DidNotRun:
@@ -89,6 +116,8 @@ def default_ips(lr: LocalRunner) -> list[str]:
     for ip, _prefixlen in addrs:
         if str(ip) not in out:
             out.append(str(ip))
+    if v6:
+        out += [a for a in _global_v6(lr) if a not in out]
     return out
 
 
@@ -152,6 +181,31 @@ def _read_crt(path: Path) -> CertInfo:
 
 def read_cert(secrets_dir: Path) -> CertInfo:
     return _read_crt(Path(secrets_dir) / CRT_NAME)
+
+
+class CertWatch:
+    """The certificate's names, re-read only when `board-tls.crt` changes (inode, mtime, size),
+    so a replaced certificate is seen on the next call with no restart (0078 r3)."""
+
+    def __init__(self, secrets_dir: Path) -> None:
+        self._dir = Path(secrets_dir)
+        self._lock = threading.Lock()
+        self._sig: tuple[int, int, int] | None = None
+        self._names: tuple[str, ...] = ()
+
+    def names(self) -> tuple[str, ...]:
+        """The certificate's DNS names then addresses; CertProblem when it cannot be read."""
+        with self._lock:
+            try:
+                st = os.stat(self._dir / CRT_NAME)
+                sig: tuple[int, int, int] | None = (st.st_ino, st.st_mtime_ns, st.st_size)
+            except OSError:
+                sig = None  # read_cert gives the reason (0077 r1 wording)
+            if sig is None or sig != self._sig:
+                self._sig = None
+                info = read_cert(self._dir)
+                self._names, self._sig = tuple(info.dns) + tuple(info.ips), sig
+            return self._names
 
 
 def _exists(p: Path) -> os.stat_result | None:

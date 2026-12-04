@@ -237,15 +237,16 @@ def _front_checks(a):
     a refusal text."""
     from autohotfix.board import serve, tls
 
+    watch = tls.CertWatch(a.secrets_dir)
     try:
-        cert = tls.read_cert(a.secrets_dir)
+        watch.names()
     except tls.CertProblem as e:
         return None, e.reason
     try:
         serve.check_front_path(a.front_socket)
     except ValueError as e:
         return None, str(e)
-    return cert.dns + cert.ips, None
+    return watch.names, None
 
 
 class _Front:
@@ -280,7 +281,7 @@ def _serve(a) -> int:
         return _refuse(str(e))
     if not 0 <= a.port <= 65535:
         return _refuse("the port must be 0-65535")
-    names: tuple[str, ...] = ()
+    names = ()
     if a.front_socket is not None:
         names, why = _front_checks(a)
         if why is not None:
@@ -315,7 +316,7 @@ def _serve(a) -> int:
     sys.stderr.write(f"board: serving on {a.listen}:{server.server_port}\n")
     if front is not None:
         front.thread.start()
-        sys.stderr.write(f"board: front socket ready ({len(names)} names)\n")
+        sys.stderr.write(f"board: front socket ready ({len(names())} names)\n")
     previous = _sigterm_as_interrupt()
     try:
         server.serve_forever()
