@@ -134,6 +134,8 @@ def test_render_jobs_and_os_lines(tmp_path):
     line, notices = console.os_line(L)
     assert line == f"OS updates: failed {AT}"
     assert notices == ("OS update failed: nginx -t: [emerg] x", console.REBOOT_NOTICE)
+    _write(sd / "patch.json", {"outcome": "passed", "at": AT, "reboot_needed": False})
+    assert console.os_line(L) == (f"OS updates: ok {AT}", ())  # R16
     _write(sd / "patch.json", "[]")
     assert console.os_line(L) == ("OS updates: not run yet", ("patch.json unreadable",))
 
@@ -142,7 +144,8 @@ def test_render_jobs_and_os_lines(tmp_path):
 
 
 def test_signals_ignored():
-    saved = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTSTP, signal.SIGQUIT)}
+    sigs = (signal.SIGINT, signal.SIGTSTP, signal.SIGQUIT, signal.SIGHUP)
+    saved = {s: signal.getsignal(s) for s in sigs}
     try:
         console.setup_signals()
         for s in saved:
@@ -364,6 +367,7 @@ class Harness:
                 hostname="autohotfix",
                 etc=self.etc,
                 poll_s=0.05,
+                eof_sleep_s=0.0,
             )
             self.result.append("returned")
         except BaseException as e:  # noqa: BLE001 - reported by __exit__
@@ -584,3 +588,102 @@ def test_no_test_address_outside_documentation_ranges():
     src = Path(__file__).read_text() + Path(console.__file__).read_text()
     for ip in re.findall(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", src):
         assert ip.startswith(("192.0.2.", "198.51.100.")), ip
+
+
+# ---------------------------------------------------------------- fix round 1
+
+
+class SlowResetLR(FakeLR):
+    """claim-reset waits until `go` is set; `issued` is what the board holds last."""
+
+    def __init__(self):
+        super().__init__(codes=("AAAA-AAAA", "BBBB-BBBB"))
+        self.go = threading.Event()
+        self.entered = threading.Event()
+        self.issued: list[str] = []
+
+    def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
+        if "claim-reset" in argv:
+            self.calls.append(list(argv))
+            self.entered.set()
+            self.go.wait(5)
+            code = self.codes.pop(0)
+            self.issued.append(code)
+            return Result(0, f"claim {code}\n".encode(), b"")
+        return super().run(argv, stdin, timeout, env, pass_fds)
+
+
+def test_two_consoles_do_not_race_on_the_claim(tree):
+    L, etc = tree
+    lr = SlowResetLR()
+    got: dict = {}
+
+    def one(name):
+        got[name] = console.gather(L, lr, hostname="autohotfix", etc=etc)
+
+    a = threading.Thread(target=one, args=("a",), daemon=True)
+    a.start()
+    assert lr.entered.wait(5)
+    b = threading.Thread(target=one, args=("b",), daemon=True)
+    b.start()
+    time.sleep(0.3)  # b now waits on the console lock (without it, b would reset too)
+    lr.go.set()
+    a.join(5)
+    b.join(5)
+    assert not a.is_alive() and not b.is_alive()
+    assert len(lr.resets()) == 1
+    stored = (Path(L.CONSOLE_RUN) / "claim").read_text().strip()
+    assert stored == lr.issued[-1] == got["a"].claim == got["b"].claim
+
+
+def test_reset_refused_until_first_boot_finished(tree):
+    Path(tree[0].MARKER).unlink()
+    with Harness(tree, [_ok()]) as h:
+        h.expect("[P] power off")
+        h.send("r")
+        h.expect("[y/N]")
+        h.send("y")
+        h.expect("setting up the data disk")
+        assert h.lr.resets() == []
+
+
+def test_network_apply_refused_while_another_console_applies(tree):
+    import fcntl
+
+    L = tree[0]
+    d = Path(L.CONSOLE_RUN)
+    d.mkdir(parents=True, mode=0o700)
+    fd = os.open(d / console.NET_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        with Harness(tree, [_ok()]) as h:
+            h.expect("[P] power off")
+            h.send("n")
+            h.expect("[Esc] back")
+            h.send("d")
+            h.expect("another console is changing the network")
+            assert h.applied == [] and h.readdressed == 0
+    finally:
+        os.close(fd)
+
+
+def test_eof_sleeps_before_returning(tree):
+    L, etc = tree
+    master, slave = pty.openpty()
+    os.close(master)
+    slept: list[float] = []
+    try:
+        console.loop(
+            slave,
+            L,
+            FakeLR(),
+            Clock(),
+            gather_fn=lambda *a, **k: _ok(),
+            hostname="autohotfix",
+            etc=etc,
+            poll_s=0.05,
+            sleep_fn=slept.append,
+        )
+    finally:
+        os.close(slave)
+    assert slept and slept[-1] >= 1.0

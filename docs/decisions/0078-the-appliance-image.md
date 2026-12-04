@@ -40,6 +40,10 @@ choices 2026-12-04:
      service user, 0044 file rules). The plaintext exists only on the console and in
      `/run/autohotfix-console/claim` (root, 0600, tmpfs). It is never in a log, argv, environment,
      URL or any page.
+   - The plaintext is kept only in `/run/autohotfix-console/claim` (tmpfs, root 0600, directory
+     0700) so the console can show it again after a respawn; it is
+     never written to persistent storage. The two consoles (tty1, ttyS0) make it under one lock in
+     that directory (2026-12-04).
    - ⛔ The code is made by the console program, not by first boot: the first time the console
      gathers its state with no password and no code in `/run`, it makes one. First boot still
      writes the data-disk marker last (r5).

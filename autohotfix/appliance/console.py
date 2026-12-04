@@ -15,6 +15,7 @@ CONSOLE_RUN/claim (root 0600, tmpfs), so a respawned console shows the same code
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -26,7 +27,7 @@ import termios
 import textwrap
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,6 +42,12 @@ MAX_NOTICES = 6
 CLAIM_NAME = "claim"
 STOP_NAME = "stop.txt"
 WARN_NAME = "warn.txt"
+CLAIM_LOCK = "claim.lock"
+NET_LOCK = "net.lock"
+LOCK_WAIT_S = 90.0
+EOF_SLEEP_S = 2.0
+SETTING_UP = "setting up the data disk; the claim code appears when it is ready"
+NET_BUSY = "another console is changing the network"
 CLAIM_RETRY_S = 30.0
 AUTO_MENU_S = 60.0
 FOOTER = "[N] network settings    [R] reset admin password    [P] power off"
@@ -173,7 +180,7 @@ def os_line(L) -> tuple[str, tuple[str, ...]]:
         return "OS updates: not run yet", ("patch.json unreadable",)
     notices: list[str] = []
     outcome = doc["outcome"]
-    if outcome == "ok":
+    if outcome in ("passed", "ok"):  # R16: the vocabulary is `passed`; shown as ok
         line = f"OS updates: ok {_at(doc)}"
     elif outcome == "failed":
         line = f"OS updates: failed {_at(doc)}"
@@ -208,6 +215,33 @@ def _write_private(path: Path, text: str) -> None:
         raise
 
 
+class _Busy(Exception):
+    """The lock is held by the other console."""
+
+
+@contextmanager
+def _console_lock(L, name: str, wait_s: float):
+    """flock on CONSOLE_RUN/<name>: tty1 and ttyS0 run one console each (inittab), and they must
+    not make two claim codes or apply two network changes at once. _Busy after `wait_s`."""
+    d = Path(L.CONSOLE_RUN)
+    d.mkdir(parents=True, exist_ok=True)
+    os.chmod(d, 0o700)
+    fd = os.open(d / name, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise _Busy from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _stored_code(L) -> str | None:
     try:
         text = (Path(L.CONSOLE_RUN) / CLAIM_NAME).read_text().strip()
@@ -218,7 +252,7 @@ def _stored_code(L) -> str | None:
 
 def new_claim(L, lr: LocalRunner) -> str:
     """Run `board claim-reset` as the board user; store the printed code (root 0600). Returns the
-    code; raises ClaimProblem with one line otherwise."""
+    code; raises ClaimProblem with one line otherwise. Callers hold the claim lock."""
     r = lr.run(claim_reset_argv(L), timeout=60.0)
     out = r.stdout.decode(errors="replace").strip()
     m = re.fullmatch(r"claim (" + _CODE_RE.pattern + ")", out)
@@ -240,6 +274,11 @@ class ClaimProblem(Exception):
         self.reason = reason
 
 
+def _set_up(L) -> bool:
+    """First boot finished: it writes the marker last (R2), after the secrets dir exists."""
+    return Path(L.MARKER).exists() and Path(L.SECRETS).is_dir()
+
+
 def _claim(L, lr, memo: dict, now: Callable[[], float]) -> tuple[str | None, str | None]:
     """(code or None, notice or None)."""
     secrets = Path(L.SECRETS)
@@ -247,8 +286,8 @@ def _claim(L, lr, memo: dict, now: Callable[[], float]) -> tuple[str | None, str
         with suppress(OSError):
             (Path(L.CONSOLE_RUN) / CLAIM_NAME).unlink()  # spent: claimed in the browser
         return None, None
-    if not Path(L.MARKER).exists() or not secrets.is_dir():
-        return None, "setting up the data disk; the claim code appears when it is ready"
+    if not _set_up(L):
+        return None, SETTING_UP
     code = _stored_code(L)
     if code:
         return code, None
@@ -256,7 +295,13 @@ def _claim(L, lr, memo: dict, now: Callable[[], float]) -> tuple[str | None, str
     if last is not None and now() - last < CLAIM_RETRY_S:
         return None, memo.get("claim_notice")
     try:
-        code = new_claim(L, lr)
+        with _console_lock(L, CLAIM_LOCK, LOCK_WAIT_S):
+            code = _stored_code(L)  # the other console may have made it while we waited
+            if code:
+                return code, None
+            code = new_claim(L, lr)
+    except _Busy:
+        return None, "the other console is making the claim code"
     except ClaimProblem as e:
         memo["claim_failed_at"] = now()
         memo["claim_notice"] = f"no claim code yet: {e.reason}"
@@ -389,8 +434,8 @@ def _render_menu(s: Status, body: list[str], width: int = WIDTH) -> str:
 
 
 def setup_signals() -> None:
-    """Ctrl-C, Ctrl-Z and Ctrl-\\ do nothing (0078 r7)."""
-    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGQUIT):
+    """Ctrl-C, Ctrl-Z and Ctrl-\\ do nothing (0078 r7); a serial hang-up is not a signal death."""
+    for sig in (signal.SIGINT, signal.SIGTSTP, signal.SIGQUIT, signal.SIGHUP):
         signal.signal(sig, signal.SIG_IGN)
 
 
@@ -586,6 +631,13 @@ class Console:
                 buf += ch
 
     def _apply(self, mode) -> None:
+        try:
+            with _console_lock(self.L, NET_LOCK, 0.0):
+                self._apply_locked(mode)
+        except _Busy:
+            self.message = NET_BUSY
+
+    def _apply_locked(self, mode) -> None:
         self.write(_render_menu(self._cur(), ["Applying the network settings..."]))
         try:
             self.apply_fn(mode, self.lr, etc=self.etc)
@@ -611,8 +663,15 @@ class Console:
     def reset_flow(self) -> None:
         if not self._confirm(RESET_PROMPT):
             return
+        if not _set_up(self.L):
+            self.message = SETTING_UP
+            return
         try:
-            new_claim(self.L, self.lr)
+            with _console_lock(self.L, CLAIM_LOCK, LOCK_WAIT_S):
+                new_claim(self.L, self.lr)
+        except _Busy:
+            self.message = "reset failed: the other console is making the claim code"
+            return
         except ClaimProblem as e:
             self.message = f"reset failed: {e.reason}"
             return
@@ -669,8 +728,11 @@ def loop(
     hostname: str | None = None,
     etc: Path = Path("/etc"),
     poll_s: float = 2.0,
+    eof_sleep_s: float = EOF_SLEEP_S,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> None:
-    """Run the console on the open terminal fd `tty` until the terminal goes away."""
+    """Run the console on the open terminal fd `tty` until the terminal goes away; then wait
+    `eof_sleep_s` so a hung-up serial line cannot respawn in a tight loop."""
     old = _set_mode(tty)
     try:
         Console(
@@ -685,6 +747,7 @@ def loop(
             etc,
             poll_s,
         ).run()
+        sleep_fn(eof_sleep_s)
     finally:
         if old is not None:
             with suppress(termios.error, OSError):

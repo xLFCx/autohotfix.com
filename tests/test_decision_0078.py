@@ -63,6 +63,7 @@ def test_decision_0078_states_the_load_bearing_constants():
         "autohotfix-release",
         "release@autohotfix.com",
         "192.0.2.50",
+        "never written to persistent storage",
     ):
         assert needle in text, needle
     assert "192.168." not in text
