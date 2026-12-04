@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.leak_gate import scan
+from tools.leak_gate import scan, scan_text
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -140,3 +140,46 @@ def test_binary_text_like_file_is_did_not_run(tmp_path, ext):
     r = run_cli(str(f))
     assert r.returncode == 2
     assert f"{f}: skipped (binary)" in r.stderr
+
+
+IMAGE_PATHS = (
+    "/etc/inittab",
+    "/etc/init.d/autohotfix-board",
+    "/etc/conf.d/autohotfix-board",
+    "/etc/crontabs/autohotfix",
+    "/etc/network/interfaces",
+    "/etc/udhcpc/udhcpc.conf",
+    "/etc/nginx/http.d/autohotfix.conf",
+    "/etc/hostname",
+    "/etc/fstab",
+    "/etc/apk/repositories",
+    "/etc/motd",
+    "/etc/resolv.conf",
+    "/run/autohotfix",
+)
+
+
+@pytest.mark.parametrize("path", IMAGE_PATHS)
+def test_image_paths_allowed(path):
+    assert scan_text(f"the image keeps {path} here\n", [], "a.txt") == []
+
+
+# Built from parts so this file's own scan stays clean.
+OTHER_PATHS = tuple(
+    "/".join(("", *parts))
+    for parts in (
+        ("etc", "shadow"),
+        ("etc", "conf.d", "sshd"),
+        ("etc", "hostname-evil", "x"),
+        ("etc", "crontab"),
+        ("etc", "network", "if-up.d", "x"),
+        ("etc", "apkx", "y"),
+        ("root", "autohotfix-private", "x"),
+    )
+)
+
+
+@pytest.mark.parametrize("path", OTHER_PATHS)
+def test_other_paths_still_flagged(path):
+    hits = scan_text(f"see {path} for details\n", [], "a.txt")
+    assert [h.reason for h in hits] == ["absolute path outside the appliance's own locations"]
