@@ -38,6 +38,10 @@ _CHANGE = re.compile(r"^\(\d+/\d+\)\s+(Upgrading|Installing)\s+(\S+)")
 _NOT_KERNEL = ("linux-pam", "linux-headers")
 
 
+def _names(v) -> list[str]:
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
 def _boot_id() -> str:
     try:
         return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
@@ -83,6 +87,8 @@ class _Out:
             self.prev.get("boot_id") == self.boot
         )
         self.pending = bool(self.prev.get("pending"))
+        self.changed: list[str] = []  # this run's, kept for the catch-all
+        self.kernel = False
 
     def must_check(self) -> bool:
         """R18: pending packages or a previous run that did not pass force the restart chain."""
@@ -106,7 +112,7 @@ class _Out:
         if outcome == "did_not_run" and self.prev.get("outcome") == "failed":
             doc = dict(self.prev)  # the failure stays, with the newer attempt beside it
             doc["last_attempt"] = {"outcome": outcome, "reason": reason, "at": now}
-            doc["changed"] = list(dict.fromkeys([*self.prev.get("changed", []), *changed]))
+            doc["changed"] = list(dict.fromkeys([*_names(self.prev.get("changed")), *changed]))
             doc["reboot_needed"] = reboot
             doc["pending"] = pend
             doc["boot_id"] = self.boot
@@ -229,7 +235,9 @@ def run(L, lr, clock, fetch=https_fetch) -> int:
     try:
         return _patch(L, lr, clock, fetch, out)
     except Exception as e:  # noqa: BLE001 - never leave a stale "passed" behind
-        return out.finish("failed", f"internal error: {type(e).__name__}", [], False, 1)
+        return out.finish(
+            "failed", f"internal error: {type(e).__name__}", out.changed, out.kernel, 1
+        )
     finally:
         os.close(fd)
 
@@ -254,6 +262,7 @@ def _patch(L, lr, clock, fetch, out: _Out) -> int:
     changed = _changes(sim.stdout or b"")
     upgraded = bool(changed)
     kernel = any(_is_kernel(n) for n in changed)
+    out.changed, out.kernel = changed, kernel
     if changed:
         res, t = step(["apk", "upgrade"], APK_TIMEOUT_S)
         if res.rc != 0:
@@ -261,10 +270,13 @@ def _patch(L, lr, clock, fetch, out: _Out) -> int:
         # packages are on disk now; until the restart chain verifies, say so (a crash keeps it)
         out.pending = True
         out.finish("failed", "restart and verify not finished", changed, kernel, 1, True)
-    elif not out.must_check():
-        return out.finish("passed", "nothing to upgrade", [], False, 0)
+    elif not out.must_check():  # nothing to restart, but "passed" still needs a verify (R18)
+        why = _verify(L, clock, fetch)
+        if why is not None:
+            return fail(why)
+        return out.finish("passed", "nothing to upgrade", [], False, 0, False)
     elif out.prev.get("pending"):
-        changed = list(out.prev.get("changed", []))
+        changed = _names(out.prev.get("changed"))
     try:
         with readdress._locked(Path(L.RUN_LOCK), RUN_LOCK_WAIT_S):
             t, tt = step(["nginx", "-t"], 60.0)

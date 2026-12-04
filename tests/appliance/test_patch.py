@@ -307,9 +307,56 @@ def test_failed_verify_is_rechecked_next_night(L):
 
 def test_quiet_night_after_pass_does_nothing(L):
     go(L)
-    _rc, lr = go(L, Runner(sim=b""))
-    assert lr.calls == ["apk update", "apk upgrade --simulate"]
+    seen = []
+    _rc, lr = go(L, Runner(sim=b""), fetch=lambda h: (seen.append(h), (200, FP))[1])
+    assert lr.calls == ["apk update", "apk upgrade --simulate"]  # verify only, no restarts
+    assert seen == ["ahf.lan"]
     assert status(L)["outcome"] == "passed"
+
+
+def test_quiet_night_verify_fails_then_chain_next_night(L):
+    go(L)
+    rc, lr = go(L, Runner(sim=b""), fetch=lambda h: (502, FP))
+    assert rc == 1 and lr.calls == ["apk update", "apk upgrade --simulate"]
+    d = status(L)
+    assert d["outcome"] == "failed" and d["reason"].startswith("verify: status 502")
+    rc, lr = go(L, Runner(sim=b""))
+    assert rc == 0 and "rc-service autohotfix-board restart" in lr.calls
+    assert status(L)["outcome"] == "passed"
+
+
+def test_no_previous_file_nothing_to_upgrade_still_verifies(L):
+    seen = []
+    rc, _ = go(L, Runner(sim=b""), fetch=lambda h: (seen.append(h), (502, FP))[1])
+    assert seen and rc == 1 and status(L)["outcome"] == "failed"
+
+
+def test_crash_keeps_kernel_flag_and_changed(L):
+    class R(Runner):
+        def run(self, argv, *a, **k):
+            if argv == ["nginx", "-t"]:
+                raise RuntimeError("x")
+            return super().run(argv, *a, **k)
+
+    rc, _ = go(L, R(sim=SIM + b"(4/4) Upgrading linux-virt (1-r0 -> 2-r0)\n"))
+    d = status(L)
+    assert rc == 1 and d["reason"] == "internal error: RuntimeError"
+    assert d["reboot_needed"] is True and "linux-virt" in d["changed"] and d["pending"] is True
+
+
+@pytest.mark.parametrize("bad", ["x", 5, {"a": 1}])
+def test_malformed_previous_changed_does_not_crash(L, bad):
+    def put(doc):
+        (L.STATUS_DIR / "patch.json").write_text(json.dumps(doc))
+
+    put({"outcome": "failed", "reason": "r", "at": "t", "changed": bad})  # engine-busy path
+    L.ENGINE_LOCK.unlink()
+    rc, _ = go(L)
+    assert rc == 2 and status(L)["outcome"] == "failed" and status(L)["changed"] == []
+    L.ENGINE_LOCK.write_bytes(b"")
+    put({"outcome": "failed", "reason": "r", "at": "t", "pending": True, "changed": bad})
+    rc, _ = go(L, Runner(sim=b""))  # pending path
+    assert rc == 0 and status(L)["outcome"] == "passed"
 
 
 def test_nginx_restart_failure_tries_start(L):
