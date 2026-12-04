@@ -93,6 +93,12 @@ def read_password(secrets_dir: Path) -> str | None:
     return read_secret_file(path)
 
 
+def password_stamp(stored: str) -> str:
+    """A short stamp of the stored password line (0078 r2): a session holds the stamp of the line
+    it was made under and ends when the line changes. It is a hash of the line, never the line."""
+    return hashlib.sha256(stored.encode("utf-8")).hexdigest()[:16]
+
+
 def write_password(secrets_dir: Path, pw: str) -> bool:
     """Atomically write the hash 0600 (temp name, fsync, rename). PasswordTooShort under MIN_LEN.
 
@@ -147,6 +153,7 @@ class Session:
     last: datetime
     message: str | None = field(default=None, repr=False)
     pending_cert: tuple[str, bytes] | None = field(default=None, repr=False)  # 0074 r2
+    stamp: str = field(default="", repr=False)  # password_stamp of the line it was made under
 
 
 class Sessions:
@@ -181,7 +188,7 @@ class Sessions:
         with self._lock:
             return self._is_locked(self._clock(), channel)
 
-    def login(self, pw_ok: bool, channel: str = "tunnel") -> str | None:
+    def login(self, pw_ok: bool, channel: str = "tunnel", stamp: str = "") -> str | None:
         """A new session token, or None (wrong password, or locked: even the right one).
 
         Failures are counted and throttled per channel, `front` or `tunnel` (0077 r6, amending
@@ -203,12 +210,13 @@ class Sessions:
                 return None
             self._fail_log[channel] = []
             self._locked_until[channel] = None
-            s = Session(secrets.token_urlsafe(32), secrets.token_urlsafe(32), now, now)
+            s = Session(secrets.token_urlsafe(32), secrets.token_urlsafe(32), now, now, stamp=stamp)
             self._sessions[s.token] = s
             return s.token
 
-    def get(self, token: str | None) -> Session | None:
-        """The live session (idle time refreshed), or None; an expired one is deleted."""
+    def get(self, token: str | None, stamp: str | None = None) -> Session | None:
+        """The live session (idle time refreshed), or None; an expired one is deleted. With
+        `stamp`, a session made under another password line is deleted too (0078 r2)."""
         if not isinstance(token, str):
             return None
         with self._lock:
@@ -217,6 +225,11 @@ class Sessions:
                 return None
             now = self._clock()
             if now - s.created >= ABSOLUTE or now - s.last >= IDLE:
+                del self._sessions[token]
+                return None
+            if stamp is not None and not hmac.compare_digest(
+                s.stamp.encode("ascii", "replace"), stamp.encode("ascii", "replace")
+            ):
                 del self._sessions[token]
                 return None
             s.last = now

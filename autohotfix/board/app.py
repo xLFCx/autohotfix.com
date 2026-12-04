@@ -37,6 +37,7 @@ from autohotfix.board.auth import (  # noqa: F401
     MIN_LEN,
     Sessions,
     check_password,
+    password_stamp,
     read_password,
     valid_hash,
 )
@@ -462,7 +463,11 @@ def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
             )
         else:
             sys.stderr.write("board: claimed on the front\n")
-    session = ctx.sessions.login(True, "claim")
+    try:  # the stamp of the line consume just wrote, read back (never the plaintext)
+        written = read_password(ctx.secrets_dir)
+    except SecretProblem:
+        written = None
+    session = ctx.sessions.login(True, "claim", password_stamp(written) if written else "")
     clear = f"{LOGIN_COOKIE}=; Max-Age=0; {COOKIE_FLAGS}"
     if session is None:  # cannot happen after the checks above; the password is set either way
         return _redirect("/login", clear)
@@ -498,7 +503,7 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         return _login_page(ctx)
     if path == "/login" and method == "POST":
         return _post_login(ctx, environ, stored)
-    session = ctx.sessions.get(_cookies(environ).get(SESSION_COOKIE))
+    session = ctx.sessions.get(_cookies(environ).get(SESSION_COOKIE), password_stamp(stored))
     if session is None:
         return _redirect("/login")
     if method == "POST" and path in ("/act/hv_cert", "/act/hv_add"):  # before the shared parser

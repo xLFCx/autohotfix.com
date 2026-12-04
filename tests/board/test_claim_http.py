@@ -198,3 +198,13 @@ def test_no_code_in_logs(tmp_path, capfd):
     for r in (r1, r2):
         assert CODE not in r["body"] and "ZZZZ" not in r["body"]
         assert all(CODE not in v for _, v in r["headers"])
+
+
+def test_claim_session_survives_its_own_password_but_not_a_reset(tmp_path):
+    ctx = _ctx(tmp_path)
+    c = FrontClient(ctx, origin=ORIGIN)
+    assert _claim(c)["status"] == 303
+    assert c.call("GET", "/setup")["status"] != 303  # the claim's session is still valid
+    auth.write_password(ctx.secrets_dir, "another-correct-horse-example")
+    r = c.call("GET", "/setup")
+    assert r["status"] == 303 and dict(r["headers"])["Location"] == "/login"
