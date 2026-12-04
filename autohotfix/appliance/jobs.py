@@ -76,6 +76,8 @@ def _flock(path: Path, timeout_s: float):
 
 def main(job: str, L, lr, lock_timeout_s: float = 600.0) -> int:
     name = f"job-{job}.json"
+    if not Path(L.MARKER).is_file():
+        return 0  # the data disk is not mounted and set up: nothing exists to write into (R22)
     try:
         versions = config_dir_versions(L.CONFIG)
     except OSError as e:

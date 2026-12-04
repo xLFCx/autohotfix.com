@@ -25,16 +25,15 @@ start() {
 	local agent
 	agent=$(_agent)
 	[ -n "$agent" ] || return 0
-	ebegin "starting $agent"
-	rc-service --ifstopped "$agent" start
-	eend $?
+	# an agent is a convenience: a failure to start is a warning, never a failed boot
+	rc-service --ifstopped "$agent" start || ewarn "$agent did not start"
+	return 0
 }
 
 stop() {
 	local agent
 	agent=$(_agent)
 	[ -n "$agent" ] || return 0
-	ebegin "stopping $agent"
-	rc-service --ifstarted "$agent" stop
-	eend $?
+	rc-service --ifstarted "$agent" stop || ewarn "$agent did not stop"
+	return 0
 }

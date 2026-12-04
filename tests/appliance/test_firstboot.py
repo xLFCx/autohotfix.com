@@ -589,3 +589,17 @@ def test_cli_firstboot_registered(monkeypatch):
     monkeypatch.setattr(firstboot, "main", lambda L, lr, host: seen.append((L, host)) or 7)
     assert cli.main(["appliance", "firstboot"]) == 7
     assert seen and seen[0][0] is layout
+
+
+def test_firstboot_calls_readdress_without_the_marker_guard(w, monkeypatch):
+    """The marker is written LAST, so firstboot's own readdress must skip the guard (R22)."""
+    seen = []
+    real = firstboot.readdress.run
+
+    def spy(*a, **kw):
+        seen.append(kw.get("require_marker"))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(firstboot.readdress, "run", spy)
+    assert w.go(_blank(w)) == 0
+    assert seen == [False]

@@ -7,7 +7,7 @@ description="autohotfix: data disk and first boot"
 
 depend() {
 	need localmount net
-	before nginx autohotfix-board crond
+	before autohotfix-board
 }
 
 start() {

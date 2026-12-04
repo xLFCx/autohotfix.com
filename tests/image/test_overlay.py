@@ -138,7 +138,8 @@ def test_firstboot_service():
     body = text(rel)
     assert body.startswith("#!/sbin/openrc-run")
     assert re.search(r"need\b.*localmount.*net|need\b.*net.*localmount", body)
-    assert re.search(r"before\b.*nginx.*autohotfix-board|before\b.*autohotfix-board.*nginx", body)
+    before = re.search(r"^\s*before\b(.*)$", body, re.MULTILINE).group(1).split()
+    assert before == ["autohotfix-board"]  # nginx is started BY firstboot (R21)
     assert "/usr/bin/autohotfix appliance firstboot" in body
 
 
@@ -198,7 +199,7 @@ def test_udhcpc_hook_runs_readdress_in_background_to_syslog():
     assert body.startswith("#!/bin/sh")
     assert "/usr/bin/autohotfix appliance readdress" in body
     assert "logger -t autohotfix-readdress" in body
-    assert re.search(r"&\s*$", body.split("exit 0")[0].strip(), re.MULTILINE)
+    assert re.search(r"&\s*$", body.rsplit("exit 0", 1)[0].strip(), re.MULTILINE)
     assert "exit 0" in body
     assert (ROOTFS / rel).stat().st_mode & 0o111
 
@@ -238,16 +239,20 @@ def test_setup_never_enables_sshd_and_locks_root():
     assert "http.d/default.conf" in s
     # python3 -I ignores PYTHONPATH (and `-m` needs it), so the wrapper sets sys.path itself
     wrapper = s.split("<<'WRAP'\n")[1].split("WRAP\n")[0]
-    assert wrapper.startswith("#!/bin/sh\nexec python3 -I -c ")
+    assert wrapper.startswith("#!/bin/sh\nexec /usr/bin/python3 -I -c ")
     assert (
         'sys.path.insert(0, "/opt/autohotfix")' in wrapper and 'run_module("autohotfix"' in wrapper
     )
     assert "PYTHONPATH" not in wrapper
 
 
-def test_extlinux_timeout_zero_and_serial_console():
+def test_extlinux_hidden_menu_with_master_password_and_serial_console():
     s = (IMAGE / "setup.sh").read_text()
-    assert "timeout=0" in s
+    assert "timeout=1" in s and "timeout=0" not in s  # 0 would wait forever at the menu
+    assert "hidden=1" in s
+    m = re.search(r"^HASH='(\$6\$[^']+)'$", s, re.MULTILINE)
+    assert m, "a crypt hash password= line"
+    assert re.fullmatch(r"\$6\$[./A-Za-z0-9]{8,16}\$[./A-Za-z0-9]{86}", m.group(1))
     assert 'default_kernel_opts="console=tty1 console=ttyS0,115200 quiet"' in s
     assert "update-extlinux" in s
 
@@ -267,18 +272,70 @@ def test_shell_scripts_parse(path):
     assert r.returncode == 0, r.stderr
 
 
+EXPECTED_MODES = {
+    "etc/init.d/autohotfix-firstboot": "755",
+    "etc/init.d/autohotfix-board": "755",
+    "etc/init.d/autohotfix-guest-agents": "755",
+    "etc/udhcpc/post-bound/autohotfix": "755",
+    "etc/udhcpc/post-renew/autohotfix": "755",
+    "etc/crontabs/autohotfix": "600",
+    "etc/crontabs/root": "600",
+    "etc/inittab": "644",
+    "etc/network/interfaces": "644",
+    "etc/hostname": "644",
+    "etc/motd": "644",
+}
+
+
+def test_overlay_is_installed_file_by_file_with_a_mode_table():
+    s = (IMAGE / "setup.sh").read_text()
+    assert "cp -a" not in s  # never the build checkout's owner and modes, never onto / or /etc
+    on_disk = {str(p.relative_to(ROOTFS)) for p in ROOTFS.rglob("*") if p.is_file()}
+    assert on_disk == set(EXPECTED_MODES) | {"etc/fstab.autohotfix"}
+    for rel, mode in EXPECTED_MODES.items():
+        assert re.search(rf"install -D -o root -g root -m {mode} \S*{re.escape(rel)}\b", s), rel
+    assert not re.search(r"chmod\s+\S+\s+/\s|chown\s+\S+\s+/\s|chmod\s+\S+\s+/etc\s", s)
+
+
+def test_hooks_cover_renew_and_wait_for_the_data_disk():
+    for ev in ("bound", "renew"):
+        body = text(f"etc/udhcpc/post-{ev}/autohotfix")
+        assert "/var/lib/autohotfix/.autohotfix-data" in body
+        guard = body.index(".autohotfix-data")
+        assert guard < body.index("appliance readdress")
+        assert "mountpoint -q /var/lib/autohotfix" in body
+    assert text("etc/udhcpc/post-bound/autohotfix").split("\n", 1)[1] == text(
+        "etc/udhcpc/post-renew/autohotfix"
+    ).split("\n", 1)[1].replace("renew", "bound")
+
+
+def test_wrapper_uses_absolute_python_and_setup_is_robust():
+    s = (IMAGE / "setup.sh").read_text()
+    assert "exec /usr/bin/python3 -I -c " in s  # crond sets no PATH
+    assert "python3 -m compileall -q /opt/autohotfix" in s
+    assert re.search(r"passwd -l root.*\|\| true", s)
+    assert "relative" in "\n".join(s.split("\ncd /etc")[0].splitlines()[-3:]).lower()
+
+
+def test_guest_agents_never_fail_boot():
+    body = text("etc/init.d/autohotfix-guest-agents")
+    assert "ewarn" in body
+    assert "eend $?" not in body
+
+
 def test_every_script_is_executable_and_has_spdx():
     for p in scripts():
         assert p.stat().st_mode & 0o100, p
         assert "SPDX-License-Identifier: AGPL-3.0-only" in p.read_text()
 
 
-def test_overlay_modes_are_set_by_setup():
+def test_crontabs_are_root_owned_for_busybox_crond():
     s = (IMAGE / "setup.sh").read_text()
-    # git does not carry owner or group: setup.sh sets them
-    assert "chown autohotfix:autohotfix crontabs/autohotfix" in s
-    assert re.search(r"chmod 600 .*crontabs/autohotfix", s)
-    assert re.search(r"chmod 600 .*crontabs/root", s)
+    # busybox crond reads a crontab only when ROOT owns it (DAEMON_UID 0), whatever user it names
+    for name in ("autohotfix", "root"):
+        assert "-o root -g root -m 600" in s
+        assert re.search(rf"install -D -o root -g root -m 600 \S*etc/crontabs/{name}\b", s)
+    assert "chown autohotfix" not in s
 
 
 def test_no_secret_or_default_credential_in_overlay():

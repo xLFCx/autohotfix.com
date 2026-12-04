@@ -37,6 +37,7 @@ DAYS = 3650
 _NGINX_TIMEOUT_S = 60.0
 LOCK_TIMEOUT_S = 120.0
 STAMP_NAME = "readdress.json"
+NOT_READY = "not ready: the data disk is not mounted and set up yet"
 
 
 class ReaddressProblem(Exception):
@@ -139,9 +140,17 @@ def run(
     chown: Callable[[Path], None] = _chown_board,
     now: datetime | None = None,
     lock_timeout_s: float = LOCK_TIMEOUT_S,
+    require_marker: bool = True,
+    ismount: Callable[[str], bool] = os.path.ismount,
 ) -> str:
     """ "unchanged", "issued" (new certificate) or "repaired" (certificate fine, nginx side redone);
-    ReaddressProblem otherwise. The whole run holds an exclusive lock (R13)."""
+    ReaddressProblem otherwise. The whole run holds an exclusive lock (R13).
+
+    R22: unless `require_marker` is False (first boot, which writes the marker last), nothing
+    happens, and nothing is written, until DATA is a mount point and holds the marker: a lease
+    that arrives before the data disk is mounted must not make a certificate on the system disk."""
+    if require_marker and not (ismount(str(L.DATA)) and Path(L.MARKER).is_file()):
+        return NOT_READY
     with _locked(Path(L.RUN_LOCK), lock_timeout_s):
         return _run(L, lr, hostname, Path(conf_path), chown, now)
 

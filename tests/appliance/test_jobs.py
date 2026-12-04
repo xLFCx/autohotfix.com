@@ -31,6 +31,7 @@ class FakeRunner:
 def L(tmp_path):
     L = layout.under(tmp_path / "root")
     L.STATUS_DIR.mkdir(parents=True)
+    L.MARKER.write_text("autohotfix-data v1 x\n")
     init_state(L.STATE, "tester", L.CONFIG)  # a fresh image: state paired, config dir empty
     return L
 
@@ -65,6 +66,8 @@ def test_waiting_before_first_import_exit_0_silent(L, job, capsys):
 
 def test_missing_config_dir_is_an_error_not_waiting(tmp_path):
     L = layout.under(tmp_path)
+    L.MARKER.parent.mkdir(parents=True)
+    L.MARKER.write_text("autohotfix-data v1 x\n")
     lr = FakeRunner()
     assert jobs.main("sample", L, lr) == 2
     assert status(L, "sample")["outcome"] == "did_not_run"
@@ -147,5 +150,16 @@ def test_lock_is_held_while_the_command_runs(L):
 def test_cli_registered(L, capsys, monkeypatch):
     monkeypatch.setattr(layout, "CONFIG", L.CONFIG)
     monkeypatch.setattr(layout, "STATUS_DIR", L.STATUS_DIR)
+    monkeypatch.setattr(layout, "MARKER", L.MARKER)
     assert cli.main(["appliance", "job", "sample"]) == 0
     assert status(L, "sample")["outcome"] == "waiting"
+
+
+@pytest.mark.parametrize("job", jobs.JOBS)
+def test_no_marker_exits_0_silently_and_writes_nothing(tmp_path, job, capsys):
+    L = layout.under(tmp_path)  # a data disk that is not mounted: nothing under DATA exists
+    lr = FakeRunner()
+    assert jobs.main(job, L, lr) == 0
+    cap = capsys.readouterr()
+    assert cap.out == "" and cap.err == "" and lr.calls == []
+    assert list(tmp_path.rglob("*")) == []

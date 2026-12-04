@@ -284,3 +284,51 @@ def test_main_exit_codes(env, capsys):
     bad = Runner(conf, nginx_t_rc=1)
     assert readdress.main(L, bad, HOST, conf_path=conf, chown=lambda p: None) == 2
     assert "nginx -t failed" in capsys.readouterr().err
+
+
+# ------------------------------------------------ the data-disk guard (R22)
+
+
+@pytest.fixture(autouse=True)
+def _unguarded(request, monkeypatch):
+    """The older tests run on a plain tmp dir: they pass require_marker=False like firstboot."""
+    if request.node.name.startswith("test_guard"):
+        return
+    real = readdress.run
+
+    def run(*a, **kw):
+        kw.setdefault("require_marker", False)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(readdress, "run", run)
+
+
+def _tree(L):
+    return sorted(str(p) for p in L.DATA.parent.parent.rglob("*")) if L.DATA.exists() else []
+
+
+@pytest.mark.parametrize("mounted,marker", [(False, False), (False, True), (True, False)])
+def test_guard_refuses_unless_mounted_and_marked(env, mounted, marker, capsys, tmp_path):
+    L, conf, chowned = env
+    if marker:
+        L.MARKER.parent.mkdir(parents=True, exist_ok=True)
+        L.MARKER.write_text("autohotfix-data v1 x\n")
+    before = sorted(str(p) for p in tmp_path.rglob("*"))
+    rn = Runner(conf)
+    rc = readdress.main(
+        L, rn, HOST, conf_path=conf, chown=chowned.append, ismount=lambda p: mounted
+    )
+    out = capsys.readouterr()
+    assert rc == 0 and out.err == ""
+    assert len(out.out.strip().splitlines()) == 1 and "not ready" in out.out
+    assert rn.calls == [] and chowned == []
+    assert sorted(str(p) for p in tmp_path.rglob("*")) == before  # no mkdir, no lock file
+
+
+def test_guard_passes_when_mounted_and_marked(env):
+    L, conf, chowned = env
+    L.MARKER.parent.mkdir(parents=True, exist_ok=True)
+    L.MARKER.write_text("autohotfix-data v1 x\n")
+    got = readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=chowned.append,
+                        ismount=lambda p: True)  # fmt: skip
+    assert got == "issued"

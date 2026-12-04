@@ -33,25 +33,35 @@ find /opt/autohotfix -name __pycache__ -prune -exec rm -rf {} +
 chown -R root:root /opt/autohotfix
 find /opt/autohotfix -type d -exec chmod 755 {} +
 find /opt/autohotfix -type f -exec chmod 644 {} +
-# python3 -I ignores PYTHONPATH, so the wrapper puts the app on sys.path itself.
+# python3 -I ignores PYTHONPATH, so the wrapper puts the app on sys.path itself; crond sets no PATH,
+# so it names python3 by absolute path.
+python3 -m compileall -q /opt/autohotfix
 cat > /usr/bin/autohotfix <<'WRAP'
 #!/bin/sh
-exec python3 -I -c 'import runpy, sys; sys.path.insert(0, "/opt/autohotfix"); runpy.run_module("autohotfix", run_name="__main__", alter_sys=True)' "$@"
+exec /usr/bin/python3 -I -c 'import runpy, sys; sys.path.insert(0, "/opt/autohotfix"); runpy.run_module("autohotfix", run_name="__main__", alter_sys=True)' "$@"
 WRAP
 chmod 755 /usr/bin/autohotfix
 
-# --- the overlay: init table, services, crontabs, network, hostname ---
-cp -a "$STAGE/rootfs/." /
+# --- the overlay: file by file, owner and mode set here (git carries neither); / and /etc are
+# never touched ---
+O="$STAGE/rootfs"
+install -D -o root -g root -m 755 "$O/etc/init.d/autohotfix-firstboot" /etc/init.d/autohotfix-firstboot
+install -D -o root -g root -m 755 "$O/etc/init.d/autohotfix-board" /etc/init.d/autohotfix-board
+install -D -o root -g root -m 755 "$O/etc/init.d/autohotfix-guest-agents" /etc/init.d/autohotfix-guest-agents
+install -D -o root -g root -m 755 "$O/etc/udhcpc/post-bound/autohotfix" /etc/udhcpc/post-bound/autohotfix
+install -D -o root -g root -m 755 "$O/etc/udhcpc/post-renew/autohotfix" /etc/udhcpc/post-renew/autohotfix
+# busybox crond reads a crontab only when ROOT owns it (DAEMON_UID 0), whatever user it runs as
+install -D -o root -g root -m 600 "$O/etc/crontabs/autohotfix" /etc/crontabs/autohotfix
+install -D -o root -g root -m 600 "$O/etc/crontabs/root" /etc/crontabs/root
+install -D -o root -g root -m 644 "$O/etc/inittab" /etc/inittab
+install -D -o root -g root -m 644 "$O/etc/network/interfaces" /etc/network/interfaces
+install -D -o root -g root -m 644 "$O/etc/hostname" /etc/hostname
+install -D -o root -g root -m 644 "$O/etc/motd" /etc/motd
+# From here on paths are relative to /etc ON PURPOSE: the leak gate allowlists only the image's own
+# /etc files, and this script also edits Alpine's (fstab, nginx, extlinux).
 cd /etc
 # the data disk line is appended (fstab already holds the root line the builder wrote)
-grep -q 'LABEL=ahf-data' fstab || grep -v '^#' fstab.autohotfix >> fstab
-rm -f fstab.autohotfix
-chmod 755 init.d/autohotfix-firstboot init.d/autohotfix-board init.d/autohotfix-guest-agents
-chmod 755 udhcpc/post-bound/autohotfix
-# git carries no owner: crond refuses a crontab with the wrong owner or loose mode
-chown root:root crontabs/root
-chown autohotfix:autohotfix crontabs/autohotfix
-chmod 600 crontabs/root crontabs/autohotfix
+grep -q 'LABEL=ahf-data' fstab || grep -v '^#' "$O/etc/fstab.autohotfix" >> fstab
 # Alpine's nginx welcome site must not answer on 80/443 next to ours
 rm -f nginx/http.d/default.conf
 
@@ -68,15 +78,22 @@ rc-update add autohotfix-guest-agents default
 rc-update del sshd default 2>/dev/null || true
 rc-update del sshd boot 2>/dev/null || true
 
-# --- bootloader: no menu, both consoles ---
+# --- bootloader: a hidden menu that boots after 1 s, both consoles, and a master password so the
+# kernel line cannot be edited (update-extlinux writes NOESCAPE 1 + MENU MASTER PASSWD). The hash
+# is a fixed SHA-512 crypt of a random secret that was generated once and discarded: nobody can
+# type it, and it is not a credential. a timeout of 0 would wait forever at the menu. ---
+HASH='$6$QBqaqcvJaYVnKPov$K0t1TwwezJk3anHGbicCmxgsg9eEEqwLPmy8Vxh5igztakmSzRJc9zV.mljdtXUa8DdFPfI2Ekb3KPsXrpM011'
 if [ -f update-extlinux.conf ]; then
-	sed -i -e '/^timeout=/d' -e '/^default_kernel_opts=/d' update-extlinux.conf
+	sed -i -e '/^timeout=/d' -e '/^hidden=/d' -e '/^password=/d' -e '/^default_kernel_opts=/d' update-extlinux.conf
 fi
 {
-	echo 'timeout=0'
+	echo 'timeout=1'
+	echo 'hidden=1'
 	echo 'default_kernel_opts="console=tty1 console=ttyS0,115200 quiet"'
+	echo "password='$HASH'"
 } >> update-extlinux.conf
+chmod 600 update-extlinux.conf
 update-extlinux
 
 # --- no login at all: root has no password and the inittab has no getty ---
-passwd -l root
+passwd -l root || true # already locked is fine

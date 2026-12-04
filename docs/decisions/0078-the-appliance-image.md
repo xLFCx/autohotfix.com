@@ -105,7 +105,9 @@ choices 2026-12-04:
      stop timeout). They run root helpers with fixed arguments.
    - ⛔ Honest limit, stated in the README: anyone with the hypervisor console can reach root
      through the bootloader. Console access is treated as owning the VM. The bootloader menu
-     timeout is 0.
+     is hidden and boots after 1 second, and a master password (a fixed crypt hash of a secret
+     that was generated once and discarded) stops anyone editing the kernel line from the menu
+     (amended 2026-12-04: a timeout of 0 waits forever at the syslinux menu).
 8. **Jobs and OS patching.** The crontab of user `autohotfix`: `*/5 * * * *` sample,
    `*/15 * * * *` notify, `7,22,37,52 * * * *` run (offset from sample). Each job exits 0 and logs
    no failure before onboarding has given it something to do. The board's openrc unit has
@@ -127,6 +129,10 @@ choices 2026-12-04:
    pinned script commit and sha256 are kept in a private build cache so a release rebuilds after
    Alpine's repository moves on. Nothing is pip-installed; the leak gate runs over every file the
    build adds.
+   - The command `/usr/bin/autohotfix` is `exec /usr/bin/python3 -I -c '...'` that puts
+     `/opt/autohotfix` on `sys.path` and runs the package's `__main__` through `runpy`: `-I` ignores
+     `PYTHONPATH`, so a `PYTHONPATH` wrapper cannot import the package, and cron sets no `PATH`
+     (amended 2026-12-04).
 10. **Release signing.** `SHA256SUMS` is signed with an ed25519 OpenSSH key:
     `ssh-keygen -Y sign -n autohotfix-release -f <key> SHA256SUMS`, and checked with
     `ssh-keygen -Y verify -f allowed_signers -I release@autohotfix.com -n autohotfix-release -s

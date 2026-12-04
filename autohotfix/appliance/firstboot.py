@@ -368,7 +368,7 @@ def _setup(L, lr, dev, hostname, chown, conf_path) -> None:
     _tree(L, chown)
     _state(L)
     try:
-        readdress.run(L, lr, hostname, conf_path=conf_path, chown=chown)
+        readdress.run(L, lr, hostname, conf_path=conf_path, chown=chown, require_marker=False)
     except readdress.ReaddressProblem as e:
         raise SetupProblem(f"TLS setup failed: {e.reason}") from None
     _own_tree(L, chown)
@@ -386,7 +386,7 @@ def _adopt(L, lr, hostname, chown, conf_path) -> None:
         _file(lock, 0o600)
         chown(lock)
     try:
-        readdress.run(L, lr, hostname, conf_path=conf_path, chown=chown)
+        readdress.run(L, lr, hostname, conf_path=conf_path, chown=chown, require_marker=False)
     except readdress.ReaddressProblem as e:
         # the data disk is fine: the board may start; a later lease or the console retries.
         # The console shows the warning (R15); the next success clears it.
