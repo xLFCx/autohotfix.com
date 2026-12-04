@@ -1,0 +1,177 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+# 0078 The appliance image
+
+Status: accepted (op 2026-12-04) · Area: H. Self-protection
+
+## Decision
+
+autohotfix ships as a downloadable Alpine VM image (qcow2 and OVA). A person who has never spoken to
+us imports it, boots it, reads a console screen, opens `https://<address>/` in a browser, claims the
+board with a code shown on that screen, and walks into the existing Setup steps with no shell, no
+SSH and no docs. User data lives on a second virtual disk that survives a system-disk swap.
+
+## Why
+
+Today autohotfix is a Python package that only someone with a shell and patience can stand up. Op
+choices 2026-12-04:
+
+- Audience: an outsider who downloads the image and sets up the auto-updater themselves, not the
+  op's own Proxmox.
+- First-boot password: **B, a claim code** on the console; the password is set in the browser.
+- Addressing: **B, DHCP by default plus a console menu** for a static address.
+- Build: **A, Alpine's `alpine-make-vm-image` in a throwaway build VM**, content-reproducible with a
+  manifest.
+- OS patching: **A**, a nightly `apk upgrade` with restart and verify ships in this slice.
+- Data disk: **A**, user data on a second virtual disk.
+- Lab VMs approved: a disposable build VM and a qcow2 import-test VM on forge, tag `autohotfix-lab`,
+  firewalled like CT 134.
+- OVA import: tested by the op on their own machine from a checklist.
+- Console screen, [R] reset, no shell, openrc services, job cadence and a small stdlib-only image
+  were played back and approved ("go ahead").
+
+## Rules
+
+1. **The claim.** While no admin password exists, every board page on a FRONT request is the claim
+   page: the claim code plus a new password twice. The password rules are 0067 r1's.
+   - The code is 8 symbols from Crockford base32 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`, shown as
+     `XXXX-XXXX`. Input is normalised before comparing: upper-case, `-` and spaces removed, `O` read
+     as `0`, `I` and `L` read as `1`. About 40 bits; no expiry.
+   - It is stored only as the password-style scrypt line in `secrets/board-claim` (0600, owned by the
+     service user, 0044 file rules). The plaintext exists only on the console and in
+     `/run/autohotfix-console/claim` (root, 0600, tmpfs). It is never in a log, argv, environment,
+     URL or any page.
+   - ⛔ The code is made by the console program, not by first boot: the first time the console
+     gathers its state with no password and no code in `/run`, it makes one. First boot still
+     writes the data-disk marker last (r5).
+   - A claim writes the password through `auth.write_password`, removes the code file, fsyncs both,
+     starts a session and lands on Setup. A code works once. A code from before a reset is refused
+     and counted.
+   - Failed claims use their own throttle channel `claim`: 5 failures within 15 minutes, then 60
+     seconds, as 0067 r3. It never touches the `front` or `tunnel` counters.
+   - ⛔ The claim page exists only on front requests (0077 r3's marker; headers never decide it). On
+     the loopback tunnel the no-password page stays, reworded to point at the console. An unreadable
+     password file is "cannot tell", never "no password": it never opens the claim page.
+2. **Sessions follow the password.** Every session made before the password was written, changed or
+   removed ends, and a session lasts only as long as the password it was made under. [R] (r7)
+   therefore ends all live sessions. Sessions stay in memory (0067 r4); the board learns of a
+   change from the password file itself, not from a signal a local process could forge.
+3. **Certificate names follow the file.** The board re-reads the certificate's SAN names and
+   addresses when `board-tls.crt` changes, with no restart (this amends 0077 r3, which read them
+   once). The names still come only from the certificate. An address change (r6) re-issues the
+   certificate with `tls-init --replace`, rewrites the nginx config, runs `nginx -t`, reloads nginx
+   and redraws the console with the new fingerprint. A global (non-link-local) IPv6 address from
+   SLAAC goes into the certificate and onto the console.
+4. **The data disk.** Disk 1 is the system (Alpine and `/opt/autohotfix`), replaced on upgrade. Disk
+   2 is data: ext4, label `ahf-data`, mounted at `/var/lib/autohotfix` (owner `autohotfix`, 0750). It
+   holds `state.db`, `config/` (0700), `keys/` (0700), `secrets/` (0700), `known_hosts` (0600),
+   `appliance/` (status files, 0750) and the marker `.autohotfix-data`.
+   - Decided at boot, in this order:
+     - no disk 2: stop at a console message;
+     - no filesystem at all: format and run first boot (r5);
+     - label `ahf-data` and a marker: adopt it (no `init`, no new TLS, no new claim code when a
+       password exists);
+     - label `ahf-data`, no marker, and nothing but `lost+found` and partial autohotfix files:
+       first boot was interrupted; resume it;
+     - anything else, including a file that is not autohotfix's: foreign; stop at a console message
+       and touch nothing.
+   - The README documents "upgrade = attach your old data disk to the new VM".
+5. **First boot.** With no human input: DHCP, format disk 2 (r4), `init`, TLS key and certificate
+   (`board tls-init`), the nginx config (`board nginx-conf`), services up. The marker
+   `autohotfix-data v1 <state-id>` is written LAST, after `init` and TLS; the claim code is made by
+   the console (r1), not by first boot. Each step is idempotent so a power loss before the marker
+   resumes on the next boot. Time sync is on by default.
+6. **Network and address change.** ifupdown-ng's interfaces file and the resolver file,
+   written by a root helper. DHCP is the default; the [N] menu sets DHCP or a static IPv4 (address
+   and prefix, gateway, up to two DNS servers) and opens by itself when no lease arrives within
+   about 60 seconds of boot.
+   - A static setting that cannot work is refused with a one-line reason and nothing is written:
+     a gateway outside the prefix, a network or broadcast address as the host, or prefix /0 or /32
+     with a gateway.
+   - A lease or setting change triggers r3. A lease that arrives while the menu is open is shown
+     under the menu; leaving the menu applies nothing. Hostname `autohotfix`. Static IPv6 is out of
+     scope.
+   - Example address in code, tests and docs: `192.0.2.50`.
+7. **The console.** One stdlib program draws plain text on tty1 and the first serial port,
+   respawned from the init table (inittab). There is no login prompt, getty, shell or sshd. Ctrl-C, Ctrl-Z
+   and Ctrl-\ do nothing; if the program dies it is respawned, never replaced by a shell.
+   - It shows the URL, the certificate SHA-256, the claim line (gone once claimed), the network
+     mode and the patch status, and redraws when any of them changes.
+   - Actions: [N] network (r6), [R] reset admin password (removes the password, ends every
+     session, makes a new claim code), [P] power off (a clean shutdown; the board gets its full
+     stop timeout). They run root helpers with fixed arguments.
+   - ⛔ Honest limit, stated in the README: anyone with the hypervisor console can reach root
+     through the bootloader. Console access is treated as owning the VM. The bootloader menu
+     timeout is 0.
+8. **Jobs and OS patching.** The crontab of user `autohotfix`: `*/5 * * * *` sample,
+   `*/15 * * * *` notify, `7,22,37,52 * * * *` run (offset from sample). Each job exits 0 and logs
+   no failure before onboarding has given it something to do. The board's openrc unit has
+   `retry="TERM/150/KILL/5"` (above `board serve`'s 120 s wait).
+   - The root crontab runs the patch job at `40 3 * * *` local: `apk update && apk upgrade`; when
+     anything changed it runs `nginx -t`, and only if that passes reloads nginx and restarts the
+     board, then verifies HTTPS `/` through the front. It takes the lock `run` takes, so it never
+     runs during an engine pass.
+   - If `nginx -t` fails, nginx is not reloaded, the board keeps running, and the status is
+     `failed` with the first error line of `nginx -t`, shown on the console and on the board.
+     Any failure is shown, never silent, and repeats each night (at most once per 23 h) until a run
+     succeeds. A kernel update sets "reboot needed" on the console and the board; the appliance
+     never reboots itself.
+9. **Image build and manifest.** `alpine-make-vm-image` in a disposable Alpine build VM (tag
+   `autohotfix-lab`, in: SSH from forge only; out: DNS and public 80/443 only). The image is BIOS
+   and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF and a `.mf`). `manifest.json`
+   records the Alpine release, every package with its version and apk checksum, and the SHA-256 of
+   every file we add. Two builds compare by manifest, not by bytes. The exact `.apk` files and the
+   pinned script commit and sha256 are kept in a private build cache so a release rebuilds after
+   Alpine's repository moves on. Nothing is pip-installed; the leak gate runs over every file the
+   build adds.
+10. **Release signing.** `SHA256SUMS` is signed with an ed25519 OpenSSH key:
+    `ssh-keygen -Y sign -n autohotfix-release -f <key> SHA256SUMS`, and checked with
+    `ssh-keygen -Y verify -f allowed_signers -I release@autohotfix.com -n autohotfix-release -s
+    SHA256SUMS.sig < SHA256SUMS` then `sha256sum -c SHA256SUMS`. The `allowed_signers` line is in
+    the README. The private key stays in the private operator directory (0600). Signing is a separate
+    command run after the boot test passes; the build never signs. Publishing stays with the op.
+
+## Non-goals
+
+Self-update and A/B swap of the app (OS packages ARE patched, r8) and the encrypted appliance
+backup; Hyper-V; board forms for VMware or Hyper-V connections; byte-identical images; cloud-init
+or OVF-property configuration; static IPv6 (SLAAC is accepted and shown); mDNS or `.local`
+announcement; UEFI boot; CI and GitHub publishing; ACME or uploaded certificates; more than one
+admin.
+
+## Anti-goals
+
+- Any default credential, key, known_hosts or fleet detail inside the image.
+- A login prompt, shell, getty or sshd on the appliance.
+- The claim page on plain HTTP or on the tunnel listener.
+- A claim code that works twice, survives a claim, or appears in a log, argv, environment, URL, page
+  (other than the console) or on disk in clear.
+- Unthrottled claim guessing, or a locked claim that locks the tunnel login.
+- An unsigned or unchecksummed release file, or a manifest that does not match its image.
+- The appliance phoning home.
+- Building the image as root on forge's own filesystem (nbd, loop, chroot).
+
+## Alternatives
+
+- **A password on the console.** A secret on a screen anyone can photograph, and a default in all but
+  name. Rejected by the op in favour of a one-use claim code.
+- **DHCP only.** A person on a network without DHCP cannot reach the board. Rejected.
+- **cloud-init or OVF properties for the address.** Hypervisor-bound and not understood by a first
+  time importer. Rejected.
+- **A byte-identical build (hand-assembled, fixed UUIDs).** Strongest trust, most custom boot code.
+  Deferred to a later upgrade of A.
+- **Packer on Proxmox.** Slow, hypervisor-bound, least reproducible. Rejected.
+
+## Tests
+
+- Claim: input normalised (`7kq4 m2xd`, `7KQ4M2XD`, `7KQ4-M2XO` accepted); a code from before a
+  reset refused and counted; a second claim fails; claim failures never touch `front` or `tunnel`;
+  not offered on the tunnel; an unreadable password file never opens it.
+- Sessions: a session made before a password change is refused after it.
+- Certificate names: a re-issued certificate is honoured without a restart.
+- Data disk: resume after an interrupted first boot; a label without a marker plus a foreign file is
+  foreign; a used data disk under a fresh system disk keeps password, certificate and state.
+- Network: an unworkable static setting is refused with nothing written; a late lease while the menu
+  is open applies nothing.
+- Patch: `nginx -t` failing means no reload and a `failed` status with the first error line.
+- Image: the QEMU boot test on forge (user-mode networking only) and the real-nginx lab test run
+  against the booted image; the OVA checklist is run by the op.

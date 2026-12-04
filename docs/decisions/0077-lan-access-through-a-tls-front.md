@@ -24,8 +24,9 @@ when the address changes are the next slice.
    [--days 3650] [--replace]` and `board tls-show --secrets-dir D`.
    - Files: `<secrets-dir>/board-tls.key` mode 0600 and `<secrets-dir>/board-tls.crt` mode 0644.
      `tls-init` refuses (exit 2, `already exists: use --replace`) when either exists. `--replace`
-     first renames the old pair to `board-tls.key.bak.<YYYYMMDDTHHMMSSZ>` and
-     `board-tls.crt.bak.<YYYYMMDDTHHMMSSZ>`, mode 0600.
+     writes and verifies the new pair first, and only then renames the old pair to
+     `board-tls.key.bak.<YYYYMMDDTHHMMSSZ>` and `board-tls.crt.bak.<YYYYMMDDTHHMMSSZ>`, mode 0600
+     (a failure before that point leaves the old pair untouched).
    - Names: `--name` given, else the hostname (and `<hostname>.local` when it has no dot).
      Addresses: `--ip` given, else every global IPv4 of the machine (`ip -j -4 addr`, read as
      discover's `own_subnets` reads it).
@@ -68,6 +69,9 @@ when the address changes are the next slice.
      header, query or body can set it, and `X-Forwarded-*` is never read anywhere. Trust follows
      who can open a file, not a header any local process can forge.
    - On a front request the scheme is `https`.
+   - (amended 2026-12-04, op, 0078 r3: the board re-reads the certificate's names when the file
+     changes, so a re-issued certificate takes effect without a restart and sessions survive. The
+     names still come only from the certificate, never from a header.)
 4. **Host and Origin on the front.** Only front requests change; the tunnel is byte-identical to
    today.
    - `_host_ok` accepts a certificate DNS name or address, with an optional `:port`, IPv6 in
