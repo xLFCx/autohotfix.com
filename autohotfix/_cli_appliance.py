@@ -2,15 +2,16 @@
 # Copyright (C) 2026 GIGDATA LLC
 """`appliance ...` subcommands for the Alpine image (decision 0078 r8).
 
-Today: `appliance job sample|notify|run`. Later tasks add more groups: register each with one
+Today: `appliance job sample|notify|run`, `appliance readdress`. Later tasks add more groups: register each with one
 `_GROUPS` entry (name -> (add_parser, run)) and the dispatcher below needs no other change.
 """
 
 from __future__ import annotations
 
 import argparse
+import socket
 
-from autohotfix.appliance import jobs, layout
+from autohotfix.appliance import jobs, layout, readdress
 from autohotfix.localrun import SubprocessRunner
 
 
@@ -23,7 +24,15 @@ def _run_job(a: argparse.Namespace) -> int:
     return jobs.main(a.job_name, layout, SubprocessRunner())
 
 
-_GROUPS = {"job": (_add_job, _run_job)}
+def _add_readdress(sub, parser_class) -> None:
+    sub.add_parser("readdress", help="re-issue the TLS certificate when the address changed")
+
+
+def _run_readdress(a: argparse.Namespace) -> int:
+    return readdress.main(layout, SubprocessRunner(), socket.gethostname())
+
+
+_GROUPS = {"job": (_add_job, _run_job), "readdress": (_add_readdress, _run_readdress)}
 
 
 def add_parsers(sub, parser_class) -> None:
