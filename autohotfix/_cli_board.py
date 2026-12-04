@@ -83,6 +83,13 @@ def add_parsers(sub, parser_class) -> None:
         "--secrets-dir (decision 0077)",
     )
 
+    sv.add_argument(
+        "--appliance-status",
+        type=Path,
+        help="the appliance image's patch status file; the board shows a notice strip from it "
+        "(decision 0078); not given on every other install",
+    )
+
     ti = bsub.add_parser("tls-init", help="make the board's self-signed TLS key and certificate")
     ti.add_argument("--secrets-dir", required=True, type=Path)
     ti.add_argument("--name", action="append", default=[], help="a DNS name (repeatable)")
@@ -298,6 +305,7 @@ def _serve(a) -> int:
         auth.Sessions(clock),
         importer=importer,
         front_names=names,
+        appliance_status=a.appliance_status,
     )
     wsgi = app.make_app(ctx)
     try:

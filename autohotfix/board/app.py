@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hmac
 import importlib
+import json
 import re
 import sqlite3
 import sys
@@ -146,6 +147,8 @@ class BoardCtx:
     # the certificate's SAN names and addresses (0077 r3): a tuple, or a callable that re-reads
     # them from the certificate file and raises CertProblem when it cannot (0078 r3)
     front_names: tuple[str, ...] | Callable[[], tuple[str, ...]] = ()
+    # the appliance image's patch status file (0078 r8); None on every other install: no strip
+    appliance_status: Path | None = None
 
 
 def _match(path: str) -> dict[str, str] | None:
@@ -554,10 +557,38 @@ def _respond(ctx: BoardCtx, environ: dict) -> _Resp:
         return _Resp(500, html.page("Internal error", "<p>internal error</p>", None))
 
 
+def _appliance_notice(path: Path | None) -> str:
+    """The strip for the last OS patch (0078 r8): "" unless it failed or a reboot is needed.
+    Read per request (a tiny file); anything unreadable or malformed shows nothing."""
+    if path is None:
+        return ""
+    try:
+        doc = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(doc, dict):
+        return ""
+    lines = []
+    if doc.get("outcome") == "failed":
+        at, why = doc.get("at"), doc.get("reason")
+        if isinstance(at, str) and isinstance(why, str):
+            lines.append(f"Appliance OS update failed {at}: {why}")
+    if doc.get("reboot_needed") is True:
+        lines.append(
+            "Appliance needs a reboot for a kernel update (use [P] on the console, then start the VM)."
+        )
+    return "".join(f'<p class="notice" role="alert">{html.esc(t)}</p>' for t in lines)
+
+
 def make_app(ctx: BoardCtx) -> Callable:
     def app(environ, start_response):
         with html.redacting(_redact.paths_only(ctx)):  # also the cannot-tell and 500 pages
             resp = _respond(ctx, environ)
+        if ctx.appliance_status is not None and resp.ctype.startswith("text/html"):
+            strip = _appliance_notice(ctx.appliance_status)
+            body = resp.body.decode("utf-8", "replace")
+            if strip and "<main>" in body:
+                resp.body = body.replace("<main>", "<main>" + strip, 1).encode("utf-8")
         headers = [("Content-Type", resp.ctype), ("Content-Length", str(len(resp.body)))]
         start_response(
             f"{resp.status} {_REASONS.get(resp.status, 'Error')}", headers + HEADERS + resp.extra

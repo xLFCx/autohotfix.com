@@ -3,7 +3,7 @@
 """`appliance ...` subcommands for the Alpine image (decision 0078 r8).
 
 Today: `appliance job sample|notify|run`, `appliance readdress`, `appliance firstboot`,
-`appliance console --tty PATH`. Later tasks add more groups: register each with one
+`appliance console --tty PATH`, `appliance patch`. Later tasks add more groups: register each with one
 `_GROUPS` entry (name -> (add_parser, run)) and the dispatcher below needs no other change.
 """
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse
 import socket
 
-from autohotfix.appliance import console, firstboot, jobs, layout, readdress
+from autohotfix.appliance import console, firstboot, jobs, layout, patch, readdress
 from autohotfix.localrun import SubprocessRunner
 
 
@@ -50,11 +50,20 @@ def _run_console(a: argparse.Namespace) -> int:
     return console.main(a.tty, layout, SubprocessRunner())
 
 
+def _add_patch(sub, parser_class) -> None:
+    sub.add_parser("patch", help="the nightly OS update: apk upgrade, restart, verify (root cron)")
+
+
+def _run_patch(a: argparse.Namespace) -> int:
+    return patch.main(layout, SubprocessRunner())
+
+
 _GROUPS = {
     "job": (_add_job, _run_job),
     "readdress": (_add_readdress, _run_readdress),
     "firstboot": (_add_firstboot, _run_firstboot),
     "console": (_add_console, _run_console),
+    "patch": (_add_patch, _run_patch),
 }
 
 
