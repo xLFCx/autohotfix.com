@@ -139,7 +139,8 @@ def test_firstboot_service():
     assert body.startswith("#!/sbin/openrc-run")
     assert re.search(r"need\b.*localmount.*net|need\b.*net.*localmount", body)
     before = re.search(r"^\s*before\b(.*)$", body, re.MULTILINE).group(1).split()
-    assert before == ["autohotfix-board"]  # nginx is started BY firstboot (R21)
+    # nginx's config names files on the data disk: it must not start before firstboot mounts it
+    assert before == ["nginx", "autohotfix-board"]  # R21b
     assert "/usr/bin/autohotfix appliance firstboot" in body
 
 

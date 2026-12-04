@@ -62,6 +62,9 @@ _ENTER = ("\r", "\n")
 _ERASE = ("\x7f", "\x08")
 
 
+NOT_READY_MSG = "Network saved; setup finishes after a restart ([P], then start the VM)."
+
+
 @dataclass(frozen=True)
 class Status:
     version: str
@@ -656,6 +659,7 @@ class Console:
             "unchanged": "Network applied; certificate unchanged",
             "issued": "Network applied; new certificate issued",
             "repaired": "Network applied; web server settings repaired",
+            readdress.NOT_READY: NOT_READY_MSG,
         }.get(outcome, f"Network applied; {outcome}")
         self.refresh()
 

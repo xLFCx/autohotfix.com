@@ -332,3 +332,30 @@ def test_guard_passes_when_mounted_and_marked(env):
     got = readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=chowned.append,
                         ismount=lambda p: True)  # fmt: skip
     assert got == "issued"
+
+
+# ------------------------------------------------ first boot runs before nginx (R21b)
+
+
+def test_start_nginx_false_leaves_a_stopped_nginx_stopped_and_writes_no_stamp(env):
+    L, conf, _ = env
+    rn = Runner(conf, running=False)
+    got = readdress.run(L, rn, HOST, conf_path=conf, chown=lambda p: None, start_nginx=False)
+    assert got == readdress.PENDING
+    assert ["nginx", "-t"] in rn.calls  # the new config was still checked
+    assert ["rc-service", "nginx", "start"] not in rn.calls
+    assert ["nginx", "-s", "reload"] not in rn.calls
+    assert not (L.STATUS_DIR / readdress.STAMP_NAME).exists()
+    # the next run (a lease, the console) finishes it: reload/start and the stamp
+    rn2 = Runner(conf, running=True)
+    assert _go(env, rn2) == "repaired"
+    assert ["nginx", "-s", "reload"] in rn2.calls
+    assert (L.STATUS_DIR / readdress.STAMP_NAME).exists()
+
+
+def test_start_nginx_false_still_reloads_a_running_nginx_and_stamps(env):
+    L, conf, _ = env
+    rn = Runner(conf, running=True)
+    got = readdress.run(L, rn, HOST, conf_path=conf, chown=lambda p: None, start_nginx=False)
+    assert got == "issued" and ["nginx", "-s", "reload"] in rn.calls
+    assert (L.STATUS_DIR / readdress.STAMP_NAME).exists()

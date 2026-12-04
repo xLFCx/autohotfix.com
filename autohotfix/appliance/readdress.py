@@ -37,6 +37,7 @@ DAYS = 3650
 _NGINX_TIMEOUT_S = 60.0
 LOCK_TIMEOUT_S = 120.0
 STAMP_NAME = "readdress.json"
+PENDING = "pending: nginx is not running; its service starts it"
 NOT_READY = "not ready: the data disk is not mounted and set up yet"
 
 
@@ -142,20 +143,26 @@ def run(
     lock_timeout_s: float = LOCK_TIMEOUT_S,
     require_marker: bool = True,
     ismount: Callable[[str], bool] = os.path.ismount,
+    start_nginx: bool = True,
 ) -> str:
     """ "unchanged", "issued" (new certificate) or "repaired" (certificate fine, nginx side redone);
     ReaddressProblem otherwise. The whole run holds an exclusive lock (R13).
 
     R22: unless `require_marker` is False (first boot, which writes the marker last), nothing
     happens, and nothing is written, until DATA is a mount point and holds the marker: a lease
-    that arrives before the data disk is mounted must not make a certificate on the system disk."""
+    that arrives before the data disk is mounted must not make a certificate on the system disk.
+
+    R21b: with `start_nginx=False` (first boot, which runs BEFORE nginx's own service) a stopped
+    nginx is left stopped: the new config is still `nginx -t` checked, and the run returns PENDING
+    WITHOUT writing the stamp (the stamp means "nginx accepted and reloaded", R13), so the next run
+    (a lease, the console) reloads and stamps. A running nginx is reloaded and stamped as usual."""
     if require_marker and not (ismount(str(L.DATA)) and Path(L.MARKER).is_file()):
         return NOT_READY
     with _locked(Path(L.RUN_LOCK), lock_timeout_s):
-        return _run(L, lr, hostname, Path(conf_path), chown, now)
+        return _run(L, lr, hostname, Path(conf_path), chown, now, start_nginx)
 
 
-def _run(L, lr, hostname, conf: Path, chown, now) -> str:
+def _run(L, lr, hostname, conf: Path, chown, now, start_nginx: bool = True) -> str:
     secrets_dir = Path(L.SECRETS)
     stamp = Path(L.STATUS_DIR) / STAMP_NAME
     try:
@@ -204,6 +211,8 @@ def _run(L, lr, hostname, conf: Path, chown, now) -> str:
         raise ReaddressProblem(f"nginx -t failed: {_first_line(r.stderr or r.stdout)}")
     if _nginx(lr, ["rc-service", "nginx", "status"]).rc == 0:
         r = _nginx(lr, ["nginx", "-s", "reload"])
+    elif not start_nginx:
+        return PENDING
     else:
         r = _nginx(lr, ["rc-service", "nginx", "start"])
     if r.rc != 0 or r.timed_out:

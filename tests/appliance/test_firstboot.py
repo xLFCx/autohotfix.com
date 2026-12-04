@@ -597,9 +597,9 @@ def test_firstboot_calls_readdress_without_the_marker_guard(w, monkeypatch):
     real = firstboot.readdress.run
 
     def spy(*a, **kw):
-        seen.append(kw.get("require_marker"))
+        seen.append((kw.get("require_marker"), kw.get("start_nginx")))
         return real(*a, **kw)
 
     monkeypatch.setattr(firstboot.readdress, "run", spy)
     assert w.go(_blank(w)) == 0
-    assert seen == [False]
+    assert seen == [(False, False)]  # R22 and R21b

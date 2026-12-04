@@ -368,7 +368,7 @@ class Harness:
         self.readdressed += 1
         if self.readdress_err:
             raise self.readdress_err
-        return "issued"
+        return getattr(self, "readdress_outcome", "issued")
 
     def _run(self):
         try:
@@ -703,3 +703,13 @@ def test_eof_sleeps_before_returning(tree):
     finally:
         os.close(slave)
     assert slept and slept[-1] >= 1.0
+
+
+def test_menu_network_saved_before_the_data_disk_is_ready(tree):
+    with Harness(tree, [_ok()]) as h:
+        h.readdress_outcome = readdress.NOT_READY
+        h.expect("[P] power off")
+        h.send("N")
+        h.expect("[Esc] back")
+        h.send("d")
+        h.expect("Network saved; setup finishes after a restart ([P], then start the VM).")
