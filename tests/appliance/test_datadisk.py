@@ -126,7 +126,34 @@ def test_ours_incomplete_only_allowed_names(tmp_path):
     c = _tree(tmp_path / "d", "lost+found/", "state.db", "state.db-wal", "state.db-shm",
               "config/state-id", "keys/", "secrets/board-tls.key", "secrets/board-tls.crt",
               "known_hosts", "appliance/engine.lock", "appliance/readdress.json")  # fmt: skip
+    (c / "known_hosts").write_bytes(b"")  # firstboot makes it empty; anything in it is a user's
     assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "ours-incomplete"
+
+
+def test_ours_incomplete_rollback_journal_allowed(tmp_path):
+    c = _tree(tmp_path / "d", "lost+found/", "state.db", "state.db-journal")
+    assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "ours-incomplete"
+
+
+def test_nonempty_known_hosts_is_foreign(tmp_path):
+    c = _tree(tmp_path / "d", "lost+found/", "known_hosts")  # _tree writes b"x"
+    assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "foreign"
+
+
+def test_probe_mount_failure_line(tmp_path):
+    class M(Machine):
+        def run(self, argv, *a, **k):
+            if argv[0] == "mount":
+                self.calls.append(list(argv))
+                from autohotfix.target._ssh_common import Result
+
+                return Result(32, b"", b"wrong fs type")
+            return super().run(argv, *a, **k)
+
+    m = M([Disk("vdb", content=tmp_path, sig=ahf_sig())])
+    with pytest.raises(DiskProblem) as e:
+        datadisk.classify(m, "/dev/vdb", None, read_edges=m.edges)
+    assert e.value.reason.endswith("if this disk was just being set up, attach a new empty disk")
 
 
 def test_ours_incomplete_just_lost_and_found(tmp_path):

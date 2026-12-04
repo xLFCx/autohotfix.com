@@ -42,8 +42,8 @@ MARKER_NAME = ".autohotfix-data"
 MARKER_TMP_PREFIX = ".autohotfix-data.new-"
 MARKER_RE = re.compile(r"autohotfix-data v1 st_[0-9a-f]{32}\n?")
 ALLOWED = frozenset(
-    {"lost+found", "state.db", "state.db-wal", "state.db-shm", "config", "keys", "secrets",
-     "known_hosts", "appliance"}
+    {"lost+found", "state.db", "state.db-wal", "state.db-shm", "state.db-journal", "config",
+     "keys", "secrets", "known_hosts", "appliance"}
 )  # fmt: skip
 EDGE_BYTES = 1 << 20
 _TIMEOUT_S = 60.0
@@ -171,7 +171,10 @@ def _probe_mount(lr: LocalRunner, dev: str, look: Callable[[Path], Kind]) -> Kin
         argv = ["mount", "-t", "ext4", "-o", "ro,noload,nodev,nosuid,noexec", dev, str(d)]
         r = lr.run(argv, timeout=_TIMEOUT_S)
         if r.rc != 0 or r.timed_out:
-            raise DiskProblem(f"cannot look inside {dev} (read-only mount failed)")
+            raise DiskProblem(
+                f"cannot look inside {dev} (read-only mount failed); "
+                "if this disk was just being set up, attach a new empty disk"
+            )
         try:
             return look(d)
         finally:
@@ -204,10 +207,10 @@ _NESTED: dict[str, Callable[[str], bool]] = {
         n in ("engine.lock", "readdress.json") or n.startswith(".readdress.json.new-")
     ),
 }
-_FILES = {"state.db", "state.db-wal", "state.db-shm", "known_hosts"}
+_FILES = {"state.db", "state.db-wal", "state.db-shm", "state.db-journal", "known_hosts"}
 
 
-def _only_ours(root: Path) -> bool:
+def only_ours(root: Path) -> bool:
     """True when `root` holds nothing but what an interrupted first boot leaves behind."""
     with os.scandir(root) as it:
         entries = list(it)
@@ -222,6 +225,8 @@ def _only_ours(root: Path) -> bool:
             return False
         if e.name in _FILES:
             ok = e.is_file(follow_symlinks=False)
+            if ok and e.name == "known_hosts":  # firstboot makes it empty: content is a user's
+                ok = e.stat(follow_symlinks=False).st_size == 0
         else:
             nested = _NESTED.get(e.name)
             ok = e.is_dir(follow_symlinks=False) and (
@@ -240,7 +245,7 @@ def look(root: Path) -> Kind:
         try:
             st = os.lstat(m)
         except FileNotFoundError:
-            return "ours-incomplete" if _only_ours(root) else "foreign"
+            return "ours-incomplete" if only_ours(root) else "foreign"
         if not stat.S_ISREG(st.st_mode):
             return "foreign"
         fd = os.open(m, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)

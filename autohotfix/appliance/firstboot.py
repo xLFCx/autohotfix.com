@@ -20,25 +20,30 @@ No claim code is made here (ruling R2): the console makes it. Running it twice c
 from __future__ import annotations
 
 import grp
+import json
 import os
 import pwd
+import sqlite3
 import stat
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import quote
 
 from autohotfix.appliance import datadisk, readdress
 from autohotfix.appliance.datadisk import DiskProblem
 from autohotfix.localrun import LocalRunner
 from autohotfix.state import pairing
 from autohotfix.state.check import check_state
+from autohotfix.state.init import KIND as KIND_INIT
 from autohotfix.state.init import InitRefused, init_state
 
-__all__ = ["BOARD_USER", "NGINX_GROUP", "STOP_NAME", "SetupProblem", "main", "run"]
+__all__ = ["BOARD_USER", "NGINX_GROUP", "STOP_NAME", "WARN_NAME", "SetupProblem", "main", "run"]
 
 BOARD_USER = readdress.BOARD_USER
 NGINX_GROUP = "nginx"
 STOP_NAME = "stop.txt"
+WARN_NAME = "warn.txt"
 MOUNT_OPTS = "nodev,nosuid,noexec"
 NO_DISK = "no data disk: attach a second, empty disk for autohotfix data and restart"
 _TIMEOUT_S = 60.0
@@ -114,7 +119,7 @@ def _file(p: Path, mode: int) -> None:
         os.close(fd)
 
 
-# ---------------------------------------------------------------- stop file
+# ---------------------------------------------------------------- console files
 
 
 def _stop_path(L) -> Path:
@@ -135,6 +140,19 @@ def _stop(L, reason: str, rc: int) -> int:
     return rc
 
 
+def _warn(L, reason: str) -> None:
+    """A one-line warning that does not stop anything (R15): CONSOLE_RUN/warn.txt, root 0600."""
+    line = " ".join(str(reason).split())
+    sys.stderr.write(f"firstboot: {line}\n")
+    try:
+        d = Path(L.CONSOLE_RUN)
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+        _write_atomic(d / WARN_NAME, line + "\n", 0o600)
+    except OSError as e:
+        sys.stderr.write(f"firstboot: cannot write {WARN_NAME}: {e.strerror}\n")
+
+
 # ---------------------------------------------------------------- steps
 
 
@@ -148,7 +166,7 @@ def run_dir(L, chown) -> None:
 
 
 def _mount_data(lr: LocalRunner, dev: str, L) -> None:
-    """`dev` mounted at DATA (by label, as the fstab line does), verified through lsblk."""
+    """`dev` itself (never a label another disk could carry) mounted at DATA, verified."""
     data = Path(L.DATA)
     mp = datadisk.mountpoint(lr, dev)
     if mp == str(data):
@@ -158,7 +176,7 @@ def _mount_data(lr: LocalRunner, dev: str, L) -> None:
     data.mkdir(parents=True, exist_ok=True)
     if os.path.ismount(data):
         raise DiskProblem(f"something else is mounted at {data}")
-    argv = ["mount", "-t", "ext4", "-o", MOUNT_OPTS, f"LABEL={datadisk.LABEL}", str(data)]
+    argv = ["mount", "-t", "ext4", "-o", MOUNT_OPTS, dev, str(data)]
     r = lr.run(argv, timeout=_TIMEOUT_S)
     if r.rc != 0 or r.timed_out:
         raise DiskProblem(f"cannot mount the data disk at {data}")
@@ -175,6 +193,93 @@ def _tree(L, chown) -> None:
     for p in (L.KNOWN_HOSTS, L.ENGINE_LOCK):
         _file(Path(p), 0o600)
         chown(Path(p))
+
+
+_SIDES = ("-wal", "-shm", "-journal")
+
+
+def _unprovable(dev: str, what: str) -> DiskProblem:
+    return DiskProblem(
+        f"disk {dev}: an earlier first boot stopped part-way and left {what}; nothing was "
+        "changed. To start over, attach a new empty disk"
+    )
+
+
+def _read_db(state: Path) -> tuple[list[str], bool] | None:
+    """(state_init ids, any row outside Store's own schema_migrations) of `state`, read without
+    creating or changing a file; None when it is not a readable SQLite DB. With no WAL content
+    the main file is read `immutable` (no -wal/-shm made); with WAL content a plain read-only
+    open (the WAL may hold the rows)."""
+    wal = state.with_name(state.name + "-wal")
+    has_wal = os.path.lexists(wal) and os.lstat(wal).st_size > 0
+    q = "mode=ro" if has_wal else "mode=ro&immutable=1"
+    try:
+        con = sqlite3.connect(f"file:{quote(str(state.resolve()))}?{q}", uri=True)
+        try:
+            tables = [
+                r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
+            ]
+            rows = any(
+                con.execute(f'SELECT 1 FROM "{t}" LIMIT 1').fetchone() is not None
+                for t in tables
+                if t not in ("schema_migrations", "ledger") and not t.startswith("sqlite_")
+            )
+            ids: list[str] = []
+            if "ledger" in tables:
+                for kind, payload in con.execute("SELECT kind, payload FROM ledger"):
+                    if kind != KIND_INIT:
+                        rows = True
+                    else:
+                        try:
+                            ids.append(str(json.loads(payload).get("state_id")))
+                        except (ValueError, TypeError, AttributeError):
+                            ids.append("")
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return ids, rows
+
+
+def _leftovers(L, dev: str) -> None:
+    """R14: before anything is written to an ours-incomplete disk, decide what init left. A
+    paired state.db is kept (resume); init's own leftovers are removed so init runs again,
+    ONLY when provably init's (0 bytes, or no ledger row and no data); anything else stops."""
+    data, state, cfg = Path(L.DATA), Path(L.STATE), Path(L.CONFIG)
+    sides = [state.with_name(state.name + s) for s in _SIDES]
+    id_file = cfg / pairing.ID_FILE
+    try:
+        sid = pairing.dir_id(cfg) if os.path.lexists(cfg) else None
+    except pairing.PairingError:
+        raise _unprovable(dev, "a config/state-id it cannot read") from None
+    if not os.path.lexists(state):
+        if sid is not None or any(os.path.lexists(p) for p in sides):
+            raise _unprovable(dev, "state DB files without the state DB")
+        return
+    st = os.lstat(state)
+    if not stat.S_ISREG(st.st_mode):
+        raise _unprovable(dev, "a state.db that is not a file")
+    if st.st_size:
+        got = _read_db(state)
+        if got is None:
+            raise _unprovable(dev, "a state.db that is not a readable database")
+        ids, rows = got
+        if rows:
+            raise _unprovable(dev, "a state DB that holds data")
+        if ids:
+            if sid is not None and ids == [sid]:
+                return  # init finished: resume on it (check_state confirms in _state)
+            raise _unprovable(dev, "a state DB paired with another config dir")
+    # provably init's own leftovers (no marker, nothing user-made: re-checked on the live mount)
+    if not datadisk.only_ours(data):
+        raise _unprovable(dev, "files that are not autohotfix's")
+    for p in (*sides, state):
+        if os.path.lexists(p):
+            os.unlink(p)
+    if sid is not None:
+        os.unlink(id_file)
+        _fsync_dir(cfg)
+    _fsync_dir(data)
 
 
 def _state(L) -> None:
@@ -235,7 +340,8 @@ def _marker(L, chown) -> None:
     _fsync_dir(data)
 
 
-def _setup(L, lr, hostname, chown, conf_path) -> None:
+def _setup(L, lr, dev, hostname, chown, conf_path) -> None:
+    _leftovers(L, dev)  # first: nothing is written before this decision
     _tree(L, chown)
     _state(L)
     try:
@@ -259,8 +365,11 @@ def _adopt(L, lr, hostname, chown, conf_path) -> None:
     try:
         readdress.run(L, lr, hostname, conf_path=conf_path, chown=chown)
     except readdress.ReaddressProblem as e:
-        # the data disk is fine: the board may start; a later lease or the console retries
-        sys.stderr.write(f"firstboot: readdress: {e.reason}\n")
+        # the data disk is fine: the board may start; a later lease or the console retries.
+        # The console shows the warning (R15); the next success clears it.
+        _warn(L, f"the address change did not finish: {e.reason}")
+        return
+    (Path(L.CONSOLE_RUN) / WARN_NAME).unlink(missing_ok=True)
 
 
 def run(
@@ -292,16 +401,22 @@ def run(
         _mount_data(lr, dev, L)
     except DiskProblem as e:
         return _stop(L, e.reason, 3)
+    except OSError as e:  # never leave the console without a reason
+        return _stop(L, f"cannot read the disks: {e.strerror or type(e).__name__}", 3)
     try:
         if kind == "ours":
             _adopt(L, lr, hostname, chown, conf_path)
         else:
-            _setup(L, lr, hostname, chown, conf_path)
+            _setup(L, lr, dev, hostname, chown, conf_path)
+    except DiskProblem as e:
+        return _stop(L, e.reason, 3)
     except SetupProblem as e:
         return _stop(L, e.reason, 2)
     except (OSError, LookupError, pairing.PairingError) as e:
         return _stop(L, f"first boot failed: {type(e).__name__}: {e}", 2)
     _stop_path(L).unlink(missing_ok=True)
+    if kind != "ours":
+        (Path(L.CONSOLE_RUN) / WARN_NAME).unlink(missing_ok=True)
     return 0
 
 

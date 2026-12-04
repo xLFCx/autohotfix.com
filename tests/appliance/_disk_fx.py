@@ -28,6 +28,7 @@ class Disk:
     mountpoint: str | None = None
     edges: bytes = b"\0" * 4096
     blkid_rc: int | None = None  # force an rc (8 ambivalent, 4 error)
+    blkid_timeout: bool = False
 
 
 def ahf_sig() -> dict:
@@ -41,8 +42,10 @@ def _ip(v4):
 
 
 class Machine:
-    def __init__(self, disks: list[Disk], root: str = "vda", v4: str = V4, nginx_t_rc: int = 0):
+    def __init__(self, disks: list[Disk], root: str = "vda", v4: str = V4, nginx_t_rc: int = 0,
+                 lsblk_fail: str | None = None):  # fmt: skip
         self.disks = {d.name: d for d in disks}
+        self.lsblk_fail = lsblk_fail  # "rc" or "timeout"
         self.root = root
         self.calls: list[list[str]] = []
         self.out4, self.out6 = _ip(v4)
@@ -88,9 +91,15 @@ class Machine:
         if argv[0] == "openssl":
             return self.real.run(argv, stdin, timeout, env, pass_fds)
         if argv[0] == "lsblk":
+            if self.lsblk_fail == "rc":
+                return Result(1, b"", b"lsblk: failed")
+            if self.lsblk_fail == "timeout":
+                return Result(124, b"", b"", timed_out=True)
             return Result(0, json.dumps({"blockdevices": self._lsblk(argv)}).encode(), b"")
         if argv[:4] == ["blkid", "-p", "-o", "export"]:
             d = self.disks[Path(argv[4]).name]
+            if d.blkid_timeout:
+                return Result(2, b"", b"", timed_out=True)
             if d.blkid_rc is not None:
                 return Result(d.blkid_rc, b"", b"")
             if d.sig is None:
@@ -107,10 +116,8 @@ class Machine:
         if argv[0] == "mount":
             assert argv[:4] == ["mount", "-t", "ext4", "-o"], argv
             src, target = argv[5], argv[6]
-            hits = [d for d in self.disks.values()
-                    if d.sig and src == f"LABEL={d.sig.get('LABEL')}"]  # fmt: skip
-            assert len(hits) == 1, f"mount {src}"
-            d = hits[0]
+            d = self.disks[Path(src).name]
+            assert src == f"/dev/{d.name}" and d.sig, f"mount {src}"
             assert d.content is not None and str(d.content) == target, (target, d.content)
             d.mountpoint = target
             return Result(0, b"", b"")
