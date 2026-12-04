@@ -1,0 +1,586 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The console screen and its menus (decision 0078 r7)."""
+
+from __future__ import annotations
+
+import json
+import os
+import pty
+import re
+import select
+import signal
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from autohotfix import cli
+from autohotfix.appliance import console, layout, net, readdress
+from autohotfix.board import auth
+from autohotfix.target._ssh_common import Result
+
+V4 = "192.0.2.50"
+V6 = "2001:db8::50"
+FP = "SHA256:" + ":".join(f"{i:02X}" for i in range(32))
+CODE = "7KQ4-M2XD"
+
+
+def _status(**kw) -> console.Status:
+    base = {
+        "version": "0.9.1",
+        "url": f"https://{V4}/",
+        "fingerprint": FP,
+        "claim": CODE,
+        "net_mode": "dhcp",
+        "iface": "eth0",
+        "addresses": (V4,),
+        "stop": None,
+        "notices": (),
+        "jobs": "Jobs: waiting for setup",
+        "os_updates": "OS updates: not run yet",
+    }
+    base.update(kw)
+    return console.Status(**base)
+
+
+GOLDEN_UNCLAIMED = """\
+ autohotfix 0.9.1 - appliance
+
+ Open in a browser:   https://192.0.2.50/
+ Certificate SHA-256: 00:01:02:03:04:05:06:07:08:09:0A:0B:0C:0D:0E:0F
+                      10:11:12:13:14:15:16:17:18:19:1A:1B:1C:1D:1E:1F
+ Claim code:          7KQ4-M2XD   (one use; gone once claimed)
+
+ Network: DHCP (eth0)  192.0.2.50
+ Jobs: waiting for setup
+ OS updates: not run yet
+
+ [N] network settings    [R] reset admin password    [P] power off
+"""
+
+
+def _plain(screen: str) -> str:
+    return screen.replace(console.CLEAR, "").replace("\r\n", "\n")
+
+
+def test_render_golden_unclaimed():
+    out = console.render(_status())
+    assert out.startswith(console.CLEAR)
+    assert _plain(out) == GOLDEN_UNCLAIMED
+    lines = _plain(out).splitlines()
+    assert len(lines) <= 24 and max(len(x) for x in lines) <= 80
+
+
+def test_render_claimed_has_no_claim_line():
+    text = _plain(console.render(_status(claim=None)))
+    assert "Claim code" not in text and "Open in a browser:   https://192.0.2.50/" in text
+
+
+def test_render_stop_reason():
+    reason = "no data disk: attach a second, empty disk for autohotfix data and restart"
+    text = _plain(console.render(_status(stop=reason, url=None, fingerprint=None, claim=None)))
+    assert "Open in a browser" not in text and "Certificate" not in text
+    assert "no data disk: attach a second, empty disk" in text
+    assert text.rstrip().endswith("[P] power off")
+    assert "[N]" not in text and "[R]" not in text
+    assert max(len(x) for x in text.splitlines()) <= 80
+
+
+def test_render_notices():
+    long = "x" * 200
+    s = _status(notices=("OS update failed: nginx: [emerg] bad", "reboot needed", long))
+    text = _plain(console.render(s))
+    assert " ! OS update failed: nginx: [emerg] bad" in text
+    assert " ! reboot needed" in text
+    lines = text.splitlines()
+    assert max(len(x) for x in lines) <= 80 and len(lines) <= 24
+    many = _status(notices=tuple(f"n{i}" for i in range(30)))
+    assert len(_plain(console.render(many)).splitlines()) <= 24
+
+
+def _write(p: Path, doc) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(doc if isinstance(doc, str) else json.dumps(doc))
+
+
+AT = "2026-12-04T03:40:00Z"
+
+
+def test_render_jobs_and_os_lines(tmp_path):
+    L = layout.under(tmp_path)
+    sd = Path(L.STATUS_DIR)
+    assert console.jobs_line(L) == ("Jobs: not run yet", ())
+    _write(sd / "job-sample.json", {"outcome": "waiting", "reason": "not set up yet"})
+    assert console.jobs_line(L)[0] == "Jobs: waiting for setup"
+    _write(sd / "job-sample.json", {"outcome": "passed", "rc": 0, "at": AT})
+    _write(sd / "job-notify.json", {"outcome": "passed", "rc": 0, "at": "2026-12-04T03:30:00Z"})
+    assert console.jobs_line(L) == (f"Jobs: ok {AT}", ())
+    _write(sd / "job-run.json", {"outcome": "failed", "rc": 1, "at": AT})
+    line, notices = console.jobs_line(L)
+    assert line == f"Jobs: run failed {AT}" and notices == ("run job failed: exit 1",)
+    _write(sd / "job-run.json", "{not json")
+    line, notices = console.jobs_line(L)
+    assert line == f"Jobs: ok {AT}" and notices == ("job-run.json unreadable",)
+
+    assert console.os_line(L) == ("OS updates: not run yet", ())
+    _write(sd / "patch.json", {"outcome": "ok", "at": AT, "changed": [], "reboot_needed": False})
+    assert console.os_line(L) == (f"OS updates: ok {AT}", ())
+    _write(
+        sd / "patch.json",
+        {"outcome": "failed", "at": AT, "reason": "nginx -t: [emerg] x", "reboot_needed": True},
+    )
+    line, notices = console.os_line(L)
+    assert line == f"OS updates: failed {AT}"
+    assert notices == ("OS update failed: nginx -t: [emerg] x", console.REBOOT_NOTICE)
+    _write(sd / "patch.json", "[]")
+    assert console.os_line(L) == ("OS updates: not run yet", ("patch.json unreadable",))
+
+    text = _plain(console.render(_status(jobs=f"Jobs: ok {AT}", os_updates=f"OS updates: ok {AT}")))
+    assert f"\n Jobs: ok {AT}\n OS updates: ok {AT}\n" in text
+
+
+def test_signals_ignored():
+    saved = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTSTP, signal.SIGQUIT)}
+    try:
+        console.setup_signals()
+        for s in saved:
+            assert signal.getsignal(s) is signal.SIG_IGN
+    finally:
+        for s, h in saved.items():
+            signal.signal(s, h)
+
+
+# ---------------------------------------------------------------- gather
+
+
+def _ipjson(v4=(), v6=()):
+    def one(fam, a, pl):
+        return {
+            "ifname": "eth0",
+            "addr_info": [{"family": fam, "local": a, "prefixlen": pl, "scope": "global"}],
+        }
+
+    return (
+        json.dumps([one("inet", a, 24) for a in v4]).encode(),
+        json.dumps([one("inet6", a, 64) for a in v6]).encode(),
+    )
+
+
+class FakeLR:
+    def __init__(self, v4=(V4,), v6=(), codes=("7KQ4-M2XD", "AAAA-BBBB"), reset_rc=0):
+        self.out4, self.out6 = _ipjson(v4, v6)
+        self.codes = list(codes)
+        self.reset_rc = reset_rc
+        self.calls: list[list[str]] = []
+
+    def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
+        self.calls.append(list(argv))
+        if argv[:3] == ["ip", "-j", "-4"]:
+            return Result(0, self.out4, b"")
+        if argv[:3] == ["ip", "-j", "-6"]:
+            return Result(0, self.out6, b"")
+        if "claim-reset" in argv:
+            if self.reset_rc:
+                return Result(self.reset_rc, b"", b"autohotfix: cannot reset the board claim\n")
+            return Result(0, f"claim {self.codes.pop(0)}\n".encode(), b"")
+        return Result(0, b"", b"")
+
+    def resets(self):
+        return [c for c in self.calls if "claim-reset" in c]
+
+
+@pytest.fixture
+def tree(tmp_path):
+    L = layout.under(tmp_path)
+    Path(L.SECRETS).mkdir(parents=True, mode=0o700)
+    Path(L.MARKER).write_text("autohotfix-data v1 x\n")
+    etc = tmp_path / "etc"
+    (etc / "network").mkdir(parents=True)
+    (etc / "network/interfaces").write_text("auto eth0\niface eth0 inet dhcp\n")
+    return L, etc
+
+
+def test_claim_reset_argv_runs_as_board_user(tree):
+    L, _ = tree
+    assert console.claim_reset_argv(L) == [
+        "su-exec",
+        "autohotfix",
+        "autohotfix",
+        "board",
+        "claim-reset",
+        "--secrets-dir",
+        str(L.SECRETS),
+    ]
+    assert readdress.BOARD_USER == "autohotfix"
+
+
+def test_claim_code_survives_respawn(tree):
+    L, etc = tree
+    lr = FakeLR()
+    s1 = console.gather(L, lr, hostname="autohotfix", etc=etc)
+    assert s1.claim == CODE and s1.url == f"https://{V4}/" and s1.net_mode == "dhcp"
+    f = Path(L.CONSOLE_RUN) / "claim"
+    assert f.read_text().strip() == CODE
+    assert (f.stat().st_mode & 0o777) == 0o600
+    assert (Path(L.CONSOLE_RUN).stat().st_mode & 0o777) == 0o700
+    # a respawned console reads the same code; no second reset
+    s2 = console.gather(L, lr, hostname="autohotfix", etc=etc)
+    assert s2.claim == CODE and len(lr.resets()) == 1
+    assert lr.resets()[0] == console.claim_reset_argv(L)
+
+
+def test_claimed_has_no_claim_and_no_reset(tree):
+    L, etc = tree
+    (Path(L.SECRETS) / auth.PASSWORD_FILE).write_text("x")
+    lr = FakeLR()
+    assert console.gather(L, lr, hostname="autohotfix", etc=etc).claim is None
+    assert lr.resets() == []
+
+
+def test_no_claim_before_first_boot_finished(tree):
+    L, etc = tree
+    Path(L.MARKER).unlink()
+    lr = FakeLR()
+    s = console.gather(L, lr, hostname="autohotfix", etc=etc)
+    assert s.claim is None and lr.resets() == []
+    assert any("setting up" in n for n in s.notices)
+
+
+def test_stop_and_warn_files(tree):
+    L, etc = tree
+    d = Path(L.CONSOLE_RUN)
+    d.mkdir(parents=True, mode=0o700)
+    (d / "warn.txt").write_text("certificate not re-issued: nginx -t failed\n")
+    s = console.gather(L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert "certificate not re-issued: nginx -t failed" in s.notices and s.stop is None
+    (d / "stop.txt").write_text("no data disk: attach one\n")
+    lr = FakeLR()
+    s = console.gather(L, lr, hostname="autohotfix", etc=etc)
+    assert s.stop == "no data disk: attach one" and s.claim is None and lr.resets() == []
+
+
+def test_url_falls_back_to_v6_then_hostname(tree):
+    L, etc = tree
+    s = console.gather(L, FakeLR(v4=(), v6=(V6,)), hostname="autohotfix", etc=etc)
+    assert s.url == f"https://[{V6}]/" and s.addresses == (V6,)
+    s = console.gather(L, FakeLR(v4=(), v6=()), hostname="autohotfix", etc=etc)
+    assert s.url == "https://autohotfix/" and s.addresses == ()
+
+
+def test_claim_reset_failure_is_a_notice_and_retried_later(tree):
+    L, etc = tree
+    lr = FakeLR(reset_rc=2)
+    memo: dict = {}
+    t = [100.0]
+    s = console.gather(L, lr, hostname="autohotfix", etc=etc, memo=memo, now=lambda: t[0])
+    assert s.claim is None and any("claim code" in n for n in s.notices)
+    console.gather(L, lr, hostname="autohotfix", etc=etc, memo=memo, now=lambda: t[0])
+    assert len(lr.resets()) == 1  # not every poll
+    t[0] += 31
+    console.gather(L, lr, hostname="autohotfix", etc=etc, memo=memo, now=lambda: t[0])
+    assert len(lr.resets()) == 2
+
+
+# ---------------------------------------------------------------- R9: claim-reset refuses root
+
+
+def test_claim_reset_refuses_root(tmp_path, capsys, monkeypatch):
+    from autohotfix import _cli_board
+
+    d = tmp_path / "secrets"
+    d.mkdir(mode=0o700)
+    monkeypatch.setattr(_cli_board, "_getuid", lambda: 0)
+    code = cli.main(["board", "claim-reset", "--secrets-dir", str(d)])
+    out = capsys.readouterr()
+    assert code == 2 and out.out == ""
+    assert out.err == "autohotfix: claim-reset must run as the board user, not root\n"
+    assert list(d.iterdir()) == []
+
+
+# ---------------------------------------------------------------- the loop, through a pty
+
+
+class Clock:
+    """monotonic() jumps by `step` on every call after the first `hold` calls."""
+
+    def __init__(self, step=0.0):
+        self.t = 1000.0
+        self.step = step
+
+    def monotonic(self):
+        self.t += self.step
+        return self.t
+
+
+class Harness:
+    def __init__(self, tree, statuses, clock=None, apply_err=None, readdress_err=None):
+        self.L, self.etc = tree
+        self.statuses = list(statuses)
+        self.lr = FakeLR()
+        self.applied: list = []
+        self.readdressed = 0
+        self.apply_err = apply_err
+        self.readdress_err = readdress_err
+        self.master, self.slave = pty.openpty()
+        self.buf = ""
+        self.clock = clock or Clock()
+        self.gathers = 0
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.result: list = []
+
+    def gather(self, L, lr, **kw):
+        self.gathers += 1
+        s = self.statuses[0]
+        if isinstance(s, Exception):
+            self.statuses.pop(0)
+            raise s
+        if len(self.statuses) > 1:
+            self.statuses.pop(0)
+        return s
+
+    def apply(self, mode, lr, etc=None):
+        if self.apply_err:
+            raise self.apply_err
+        self.applied.append(mode)
+
+    def readdress(self, L, lr, hostname):
+        self.readdressed += 1
+        if self.readdress_err:
+            raise self.readdress_err
+        return "issued"
+
+    def _run(self):
+        try:
+            console.loop(
+                self.slave,
+                self.L,
+                self.lr,
+                self.clock,
+                gather_fn=self.gather,
+                apply_fn=self.apply,
+                readdress_fn=self.readdress,
+                hostname="autohotfix",
+                etc=self.etc,
+                poll_s=0.05,
+            )
+            self.result.append("returned")
+        except BaseException as e:  # noqa: BLE001 - reported by __exit__
+            self.result.append(e)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        os.close(self.master)
+        self.thread.join(timeout=5)
+        os.close(self.slave)
+        assert not self.thread.is_alive(), "console loop did not end on EOF"
+        assert self.result == ["returned"], self.result
+
+    def send(self, data: str) -> None:
+        os.write(self.master, data.encode())
+
+    def expect(self, text: str, timeout: float = 5.0) -> str:
+        """Read until `text` appears after the last expect; bounded."""
+        deadline = time.monotonic() + timeout
+        while text not in self.buf:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise AssertionError(f"{text!r} not seen; got tail {self.buf[-600:]!r}")
+            r, _, _ = select.select([self.master], [], [], min(left, 0.2))
+            if r:
+                try:
+                    self.buf += os.read(self.master, 65536).decode(errors="replace")
+                except OSError:
+                    break
+        i = self.buf.index(text) + len(text)
+        seen, self.buf = self.buf[:i], self.buf[i:]
+        return seen
+
+    def settle(self, s: float = 0.3) -> str:
+        deadline = time.monotonic() + s
+        while time.monotonic() < deadline:
+            r, _, _ = select.select([self.master], [], [], 0.05)
+            if r:
+                self.buf += os.read(self.master, 65536).decode(errors="replace")
+        return self.buf
+
+
+def _until(cond, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < deadline, "condition not met in time"
+        time.sleep(0.02)
+
+
+def _ok(**kw):
+    return _status(**kw)
+
+
+def test_menu_static_flow_applies_and_readdresses(tree):
+    with Harness(tree, [_ok()]) as h:
+        h.expect("[P] power off")
+        h.send("N")
+        h.expect("[Esc] back")
+        h.send("s")
+        h.expect("Address/prefix")
+        h.send("192.0.2.300/24\r")
+        h.expect("Gateway")
+        h.send("192.0.2.1\r")
+        h.expect("DNS")
+        h.send("192.0.2.1\r")
+        h.expect("not an IPv4 address: address")  # check_static's reason, re-asked
+        h.expect("Address/prefix")
+        h.send("\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f")
+        h.send("192.0.2.50/24\r")
+        h.expect("Gateway")
+        h.send("\r")  # keep the previous answer
+        h.expect("DNS")
+        h.send("\r")
+        h.expect("Network applied; new certificate issued")
+        h.expect("[P] power off")
+        assert h.applied == [net.Static("192.0.2.50", 24, "192.0.2.1", ("192.0.2.1",))]
+        assert h.readdressed == 1
+
+
+def test_menu_dhcp_and_problems_return_to_main(tree):
+    with Harness(tree, [_ok()], apply_err=net.NetProblem("could not bring eth0 up")) as h:
+        h.expect("[P] power off")
+        h.send("n")
+        h.expect("[Esc] back")
+        h.send("d")
+        h.expect("Network not changed: could not bring eth0 up")
+        h.expect("[P] power off")
+        assert h.readdressed == 0
+    err = readdress.ReaddressProblem("nginx -t failed")
+    with Harness(tree, [_ok()], readdress_err=err) as h:
+        h.expect("[P] power off")
+        h.send("n")
+        h.expect("[Esc] back")
+        h.send("D")
+        h.expect("certificate not updated")
+        h.expect("[P] power off")
+        assert h.applied == ["dhcp"]
+
+
+def test_menu_auto_opens_without_address(tree):
+    no_addr = _ok(addresses=(), url="https://autohotfix/")
+    with Harness(tree, [no_addr], clock=Clock(step=31.0)) as h:
+        h.expect("Network settings")
+        h.expect("[Esc] back")
+        h.send("\x1b")
+        h.expect("[P] power off")
+        assert h.applied == []
+    # with an address it never opens by itself
+    with Harness(tree, [_ok()], clock=Clock(step=31.0)) as h:
+        h.expect("[P] power off")
+        assert "Network settings" not in h.settle(0.5)
+
+
+def test_late_lease_while_menu_open(tree):
+    no_addr = _ok(addresses=(), url="https://autohotfix/")
+    statuses = [no_addr] * 3 + [_ok()]
+    with Harness(tree, statuses, clock=Clock(step=31.0)) as h:
+        h.expect("Network settings")
+        h.expect("192.0.2.50")  # shown under the open menu
+        h.send("\x1b")
+        h.expect("[P] power off")
+        assert h.applied == [] and h.readdressed == 0
+
+
+def test_reset_requires_y(tree):
+    with Harness(tree, [_ok()]) as h:
+        h.expect("[P] power off")
+        h.send("r")
+        h.expect("Reset the admin password? This logs out everyone. [y/N]")
+        h.send("n")
+        h.expect("[P] power off")
+        assert h.lr.resets() == []
+        h.send("R")
+        h.expect("[y/N]")
+        h.send("y")
+        h.expect("Admin password removed")
+        assert h.lr.resets() == [console.claim_reset_argv(h.L)]
+        assert (Path(h.L.CONSOLE_RUN) / "claim").read_text().strip() == "7KQ4-M2XD"
+
+
+def test_power_off_requires_y(tree):
+    with Harness(tree, [_ok()]) as h:
+        h.expect("[P] power off")
+        h.send("p")
+        h.expect("Power off? [y/N]")
+        h.send("\r")
+        h.expect("[P] power off")
+        assert ["poweroff"] not in h.lr.calls
+        h.send("P")
+        h.expect("[y/N]")
+        h.send("Y")
+        h.expect("Powering off")
+        _until(lambda: ["poweroff"] in h.lr.calls)
+
+
+def test_stop_screen_only_power_off(tree):
+    stop = _ok(stop="no data disk: attach one", url=None, fingerprint=None, claim=None)
+    with Harness(tree, [stop], clock=Clock(step=31.0)) as h:
+        h.expect("no data disk: attach one")
+        h.send("n")
+        h.send("r")
+        out = h.settle(0.4)
+        assert "Network settings" not in out and "Reset the admin" not in out
+
+
+def test_redraws_when_status_changes(tree):
+    with Harness(tree, [_ok(claim=CODE), _ok(claim=CODE), _ok(claim=None)]) as h:
+        h.expect(CODE)
+        h.expect("[P] power off")
+        h.settle(0.4)
+        assert "Claim code" not in h.buf.rsplit(console.CLEAR, 1)[-1]
+
+
+def test_error_in_loop_is_one_line_and_keeps_running(tree):
+    with Harness(tree, [RuntimeError("boom"), _ok()]) as h:
+        h.expect("console error: RuntimeError: boom")
+        h.expect("[P] power off")
+        h.send("p")
+        h.expect("Power off? [y/N]")
+
+
+def test_error_inside_a_flow_returns_to_main(tree):
+    with Harness(tree, [_ok()], apply_err=RuntimeError("disk gone")) as h:
+        h.expect("[P] power off")
+        h.send("n")
+        h.expect("[Esc] back")
+        h.send("d")
+        h.expect("console error: RuntimeError: disk gone")
+        h.send("p")
+        h.expect("Power off? [y/N]")
+
+
+def test_ctrl_c_does_nothing(tree):
+    with Harness(tree, [_ok()]) as h:
+        h.expect("[P] power off")
+        h.send("\x03\x1a\x1c")
+        h.send("p")
+        h.expect("Power off? [y/N]")
+        assert h.thread.is_alive()
+
+
+def test_cli_registers_console(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_main(tty, L, lr):
+        seen["tty"] = tty
+        return 0
+
+    monkeypatch.setattr(console, "main", fake_main)
+    assert cli.main(["appliance", "console", "--tty", str(tmp_path / "tty1")]) == 0
+    assert seen["tty"] == str(tmp_path / "tty1")
+
+
+def test_no_test_address_outside_documentation_ranges():
+    src = Path(__file__).read_text() + Path(console.__file__).read_text()
+    for ip in re.findall(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", src):
+        assert ip.startswith(("192.0.2.", "198.51.100.")), ip

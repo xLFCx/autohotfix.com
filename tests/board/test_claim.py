@@ -17,6 +17,14 @@ PW = "correct-horse-battery-example"
 CODE = "7KQ4-M2X0"
 
 
+@pytest.fixture(autouse=True)
+def _as_board_user(monkeypatch):
+    """claim-reset refuses uid 0 (R9); these tests stand in for the board user."""
+    from autohotfix import _cli_board
+
+    monkeypatch.setattr(_cli_board, "_getuid", lambda: 1000)
+
+
 @pytest.fixture
 def sdir(tmp_path):
     d = tmp_path / "secrets"

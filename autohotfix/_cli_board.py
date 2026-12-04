@@ -393,11 +393,17 @@ def _nginx_conf(a) -> int:
     return 0
 
 
+_getuid = os.getuid  # a seam for tests
+
+
 def _claim_reset(a) -> int:
     """`board claim-reset` (0078 r1): the password file goes, a new claim code is stored hashed,
-    and the code is printed once, as `claim XXXX-XXXX`, on stdout only. Exit 2, one fixed line."""
+    and the code is printed once, as `claim XXXX-XXXX`, on stdout only. Exit 2, one fixed line.
+    Refuses root (R9): board-claim must belong to the board user; the console runs it via su-exec."""
     from autohotfix.board import claim
 
+    if _getuid() == 0:
+        return _refuse("claim-reset must run as the board user, not root")
     try:
         try:
             os.unlink(Path(a.secrets_dir) / auth.PASSWORD_FILE)
