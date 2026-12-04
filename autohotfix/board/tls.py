@@ -82,7 +82,7 @@ def default_names(hostname: str) -> list[str]:
     return [hostname] if "." in hostname else [hostname, f"{hostname}.local"]
 
 
-def _global_v6(lr: LocalRunner) -> list[str]:
+def global_v6(lr: LocalRunner) -> list[str]:
     """Global IPv6 addresses from `ip -j -6 addr`: scope global, not deprecated or tentative."""
     try:
         r = lr.run(["ip", "-j", "-6", "addr"], timeout=10.0)
@@ -117,7 +117,7 @@ def default_ips(lr: LocalRunner, v6: bool = False) -> list[str]:
         if str(ip) not in out:
             out.append(str(ip))
     if v6:
-        out += [a for a in _global_v6(lr) if a not in out]
+        out += [a for a in global_v6(lr) if a not in out]
     return out
 
 
