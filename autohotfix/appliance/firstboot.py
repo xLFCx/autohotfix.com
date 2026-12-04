@@ -23,9 +23,11 @@ import grp
 import json
 import os
 import pwd
+import shutil
 import sqlite3
 import stat
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
@@ -205,40 +207,59 @@ def _unprovable(dev: str, what: str) -> DiskProblem:
     )
 
 
-def _read_db(state: Path) -> tuple[list[str], bool] | None:
-    """(state_init ids, any row outside Store's own schema_migrations) of `state`, read without
-    creating or changing a file; None when it is not a readable SQLite DB. With no WAL content
-    the main file is read `immutable` (no -wal/-shm made); with WAL content a plain read-only
-    open (the WAL may hold the rows)."""
-    wal = state.with_name(state.name + "-wal")
-    has_wal = os.path.lexists(wal) and os.lstat(wal).st_size > 0
-    q = "mode=ro" if has_wal else "mode=ro&immutable=1"
-    try:
-        con = sqlite3.connect(f"file:{quote(str(state.resolve()))}?{q}", uri=True)
-        try:
-            tables = [
-                r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
-            ]
-            rows = any(
-                con.execute(f'SELECT 1 FROM "{t}" LIMIT 1').fetchone() is not None
-                for t in tables
-                if t not in ("schema_migrations", "ledger") and not t.startswith("sqlite_")
-            )
-            ids: list[str] = []
-            if "ledger" in tables:
-                for kind, payload in con.execute("SELECT kind, payload FROM ledger"):
-                    if kind != KIND_INIT:
-                        rows = True
-                    else:
-                        try:
-                            ids.append(str(json.loads(payload).get("state_id")))
-                        except (ValueError, TypeError, AttributeError):
-                            ids.append("")
-        finally:
-            con.close()
-    except sqlite3.Error:
+COPY_PREFIX = "autohotfix-dbcopy-"
+COPY_MAX_BYTES = 64 << 20  # init's own DB is a few hundred KiB: anything bigger is not init's
+
+
+def _read_db(state: Path, tmp_parent: Path) -> tuple[list[str], bool] | None:
+    """(state_init ids, any row other than Store's schema_migrations and the state_init row) of
+    `state`; None when it is not a readable SQLite DB (or too big to be init's). The DB on the
+    disk is NEVER opened by SQLite (a read-only open of a WAL DB still writes `-shm`): state.db
+    and its -wal / -journal (never -shm) are copied into a private 0700 dir under `tmp_parent`
+    (tmpfs /run), the copy is read, and the dir is removed."""
+    names = [state.name + s for s in ("", "-wal", "-journal")]
+    srcs = [state.with_name(n) for n in names]
+    present = [p for p in srcs if os.path.lexists(p)]
+    for p in present:
+        if not stat.S_ISREG(os.lstat(p).st_mode):
+            return None
+    if sum(os.lstat(p).st_size for p in present) > COPY_MAX_BYTES:
         return None
-    return ids, rows
+    tmp_parent.mkdir(parents=True, exist_ok=True)
+    d = Path(tempfile.mkdtemp(prefix=COPY_PREFIX, dir=tmp_parent))  # 0700
+    try:
+        for p in present:
+            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            with os.fdopen(fd, "rb") as src, open(d / p.name, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+        try:
+            con = sqlite3.connect(f"file:{quote(str(d / state.name))}", uri=True)
+            try:
+                tables = [
+                    r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                ]
+                rows = any(
+                    con.execute(f'SELECT 1 FROM "{t}" LIMIT 1').fetchone() is not None
+                    for t in tables
+                    if t not in ("schema_migrations", "ledger") and not t.startswith("sqlite_")
+                )
+                ids: list[str] = []
+                if "ledger" in tables:
+                    for kind, payload in con.execute("SELECT kind, payload FROM ledger"):
+                        if kind != KIND_INIT:
+                            rows = True
+                        else:
+                            try:
+                                ids.append(str(json.loads(payload).get("state_id")))
+                            except (ValueError, TypeError, AttributeError):
+                                ids.append("")
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return None
+        return ids, rows
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def _leftovers(L, dev: str) -> None:
@@ -260,7 +281,7 @@ def _leftovers(L, dev: str) -> None:
     if not stat.S_ISREG(st.st_mode):
         raise _unprovable(dev, "a state.db that is not a file")
     if st.st_size:
-        got = _read_db(state)
+        got = _read_db(state, Path(L.RUN).parent)
         if got is None:
             raise _unprovable(dev, "a state.db that is not a readable database")
         ids, rows = got
@@ -273,12 +294,14 @@ def _leftovers(L, dev: str) -> None:
     # provably init's own leftovers (no marker, nothing user-made: re-checked on the live mount)
     if not datadisk.only_ours(data):
         raise _unprovable(dev, "files that are not autohotfix's")
-    for p in (*sides, state):
-        if os.path.lexists(p):
-            os.unlink(p)
+    # the id FIRST: a power cut after it leaves an id-less DB, which the next boot still proves
+    # to be init's; a DB gone with the id still there would strand the disk
     if sid is not None:
         os.unlink(id_file)
         _fsync_dir(cfg)
+    for p in (*sides, state):
+        if os.path.lexists(p):
+            os.unlink(p)
     _fsync_dir(data)
 
 

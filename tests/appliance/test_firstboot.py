@@ -6,6 +6,7 @@ interrupted first boot, adopt our disk, stop at anything else with nothing touch
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import stat
 from datetime import UTC, datetime
@@ -342,6 +343,84 @@ def _dq_user_secret(w):
     _leftover(w, "zero")
     w.L.SECRETS.mkdir(mode=0o700)
     (w.L.SECRETS / "smtp-password").write_text("x")
+
+
+def _wal_crash_copy(w, tmp_path, mutate):
+    """A real init DB (WAL mode) changed by `mutate` with checkpoints off, copied to the disk
+    WHILE the connection is open: state.db + a non-empty -wal and NO -shm, as a power cut leaves
+    it. config/state-id names that DB."""
+    src = tmp_path / "src"
+    src.mkdir()
+    init_state(src / "state.db", "firstboot", src / "cfg")
+    con = sqlite3.connect(src / "state.db")
+    try:
+        con.execute("PRAGMA wal_autocheckpoint = 0")
+        mutate(con)
+        con.commit()
+        (w.L.DATA / "lost+found").mkdir(mode=0o700)
+        shutil.copyfile(src / "state.db", w.L.STATE)
+        shutil.copyfile(src / "state.db-wal", w.L.DATA / "state.db-wal")
+    finally:
+        con.close()
+    assert (w.L.DATA / "state.db-wal").stat().st_size > 0
+    assert not (w.L.DATA / "state.db-shm").exists()
+    w.L.CONFIG.mkdir(mode=0o700)
+    pairing.write_dir_id(w.L.CONFIG, pairing.dir_id(src / "cfg"))
+
+
+def _copies_left(w):
+    run_parent = w.L.RUN.parent
+    return [p for p in run_parent.iterdir() if p.name.startswith("autohotfix-dbcopy-")]
+
+
+def test_wal_db_with_other_rows_stops_untouched_no_shm(w, tmp_path):
+    def other_row(con):
+        con.execute(
+            "INSERT INTO ledger (at, kind, host_id, payload) VALUES ('x', 'config_bootstrap', NULL, '{}')"
+        )
+
+    _wal_crash_copy(w, tmp_path, other_row)
+    before = w.snapshot()
+    m = _ahf(w)
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before, mounted=True)
+    assert not (w.L.DATA / "state.db-shm").exists()
+    assert "holds data" in w.stop() and w.stop().rstrip("\n").endswith("attach a new empty disk")
+    assert _copies_left(w) == []
+
+
+def test_wal_db_with_only_init_rows_paired_resumes(w, tmp_path):
+    _wal_crash_copy(w, tmp_path, lambda con: con.execute("PRAGMA user_version = 7"))
+    sid = pairing.dir_id(w.L.CONFIG)
+    m = _ahf(w)
+    assert w.go(m) == 0
+    assert w.inits == []  # paired: no second init
+    assert w.L.MARKER.read_text() == f"autohotfix-data v1 {sid}\n"
+    assert _copies_left(w) == []
+
+
+def test_leftover_removal_unlinks_state_id_first(w, monkeypatch):
+    _leftover(w, "no-row+wal+id")
+    events = []
+    real_unlink, real_fsync = os.unlink, firstboot._fsync_dir
+    monkeypatch.setattr(
+        firstboot.os,
+        "unlink",
+        lambda p, *a, **k: (events.append(("unlink", str(p))), real_unlink(p, *a, **k))[1],
+    )
+    monkeypatch.setattr(
+        firstboot,
+        "_fsync_dir",
+        lambda d: (events.append(("fsync", str(d))), real_fsync(d))[1],
+    )
+    assert w.go(_ahf(w)) == 0
+    # only the data disk's own files (rmtree of the private copy unlinks relative names)
+    events = [(k, Path(n).name) for k, n in events if n.startswith(str(w.L.DATA))]
+    i_id = events.index(("unlink", "state-id"))
+    i_cfg = events.index(("fsync", "config"))
+    i_db = events.index(("unlink", "state.db"))
+    i_wal = events.index(("unlink", "state.db-wal"))
+    assert i_id < i_cfg < i_db and i_cfg < i_wal
 
 
 @pytest.mark.parametrize("make", [_dq_extra_config, _dq_user_key, _dq_known_hosts, _dq_user_secret])
