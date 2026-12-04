@@ -185,6 +185,9 @@ def os_line(L) -> tuple[str, tuple[str, ...]]:
     elif outcome == "failed":
         line = f"OS updates: failed {_at(doc)}"
         notices.append(f"OS update failed: {_reason(doc)}")
+        la = doc.get("last_attempt")
+        if isinstance(la, dict) and la.get("outcome") == "did_not_run":
+            notices.append(f"OS update did not run later ({_at(la)}): {_reason(la)}")
     elif outcome == "did_not_run":
         line = f"OS updates: did not run {_at(doc)}"
         notices.append(f"OS update did not run: {_reason(doc)}")

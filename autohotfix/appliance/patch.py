@@ -17,6 +17,7 @@ import os
 import re
 import socket
 import ssl
+import sys
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -55,7 +56,6 @@ def _read(path: Path) -> dict:
 def _write(L, doc: dict) -> None:
     """Atomic (temp + fsync + rename), 0644 (the board and console read it as other users)."""
     d = Path(L.STATUS_DIR)
-    d.mkdir(parents=True, exist_ok=True)
     final, tmp = d / NAME, d / f".{NAME}.tmp{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
     try:
@@ -72,7 +72,8 @@ def _write(L, doc: dict) -> None:
 
 
 class _Out:
-    """Writes patch.json for one run; carries `reboot_needed` over from the previous one."""
+    """Writes patch.json for one run. Carries over from the previous file: `reboot_needed` (until
+    the boot id changes) and `pending` (an apk upgrade whose restart chain has not verified)."""
 
     def __init__(self, L) -> None:
         self.L = L
@@ -81,22 +82,49 @@ class _Out:
         self.carried = bool(self.prev.get("reboot_needed")) and (
             self.prev.get("boot_id") == self.boot
         )
+        self.pending = bool(self.prev.get("pending"))
 
-    def finish(self, outcome: str, reason: str, changed: list[str], kernel: bool, rc: int) -> int:
+    def must_check(self) -> bool:
+        """R18: pending packages or a previous run that did not pass force the restart chain."""
+        return self.pending or (bool(self.prev) and self.prev.get("outcome") != "passed")
+
+    def _put(self, doc: dict) -> bool:
+        if not Path(self.L.STATUS_DIR).is_dir():
+            print(f"autohotfix patch: {self.L.STATUS_DIR} is missing; nothing recorded",
+                  file=sys.stderr)  # fmt: skip
+            return False
+        _write(self.L, doc)
+        return True
+
+    def finish(
+        self, outcome: str, reason: str, changed: list[str], kernel: bool, rc: int,
+        pending: bool | None = None,
+    ) -> int:  # fmt: skip
+        now = utc_now_iso()
+        pend = self.pending if pending is None else pending
+        reboot = kernel or self.carried
         if outcome == "did_not_run" and self.prev.get("outcome") == "failed":
-            return rc  # a failure stays visible until a run passes
-        _write(
-            self.L,
-            {
+            doc = dict(self.prev)  # the failure stays, with the newer attempt beside it
+            doc["last_attempt"] = {"outcome": outcome, "reason": reason, "at": now}
+            doc["changed"] = list(dict.fromkeys([*self.prev.get("changed", []), *changed]))
+            doc["reboot_needed"] = reboot
+            doc["pending"] = pend
+            doc["boot_id"] = self.boot
+        else:
+            doc = {
                 "outcome": outcome,
                 "reason": reason,
-                "at": utc_now_iso(),
+                "at": now,
                 "changed": changed,
-                "reboot_needed": kernel or self.carried,
+                "reboot_needed": reboot,
+                "pending": pend,
                 "boot_id": self.boot,
-            },
-        )
-        return rc
+            }
+        return rc if self._put(doc) else 2
+
+
+def _timed(res, limit: float) -> str:
+    return f"timed out after {limit:.0f} s: " if getattr(res, "timed_out", False) else ""
 
 
 def _last_line(res) -> str:
@@ -200,44 +228,65 @@ def run(L, lr, clock, fetch=https_fetch) -> int:
         return out.finish("did_not_run", "engine pass running", [], False, 2)
     try:
         return _patch(L, lr, clock, fetch, out)
+    except Exception as e:  # noqa: BLE001 - never leave a stale "passed" behind
+        return out.finish("failed", f"internal error: {type(e).__name__}", [], False, 1)
     finally:
         os.close(fd)
 
 
 def _patch(L, lr, clock, fetch, out: _Out) -> int:
-    def fail(reason, changed=(), kernel=False):
-        return out.finish("failed", reason, list(changed), kernel, 1)
+    changed: list[str] = []
+    kernel = False
 
-    res = lr.run(["apk", "update"], timeout=300.0)
+    def fail(reason):
+        return out.finish("failed", reason, changed, kernel, 1)
+
+    def step(argv, limit):
+        res = lr.run(argv, timeout=limit)
+        return res, _timed(res, limit)
+
+    res, t = step(["apk", "update"], 300.0)
     if res.rc != 0:
-        return fail(f"apk update: {_last_line(res)}")
-    sim = lr.run(["apk", "upgrade", "--simulate"], timeout=300.0)
+        return fail(f"apk update: {t}{_last_line(res)}")
+    sim, t = step(["apk", "upgrade", "--simulate"], 300.0)
     if sim.rc != 0:
-        return fail(f"apk upgrade --simulate: {_last_line(sim)}")
+        return fail(f"apk upgrade --simulate: {t}{_last_line(sim)}")
     changed = _changes(sim.stdout or b"")
-    if not changed:
-        return out.finish("passed", "nothing to upgrade", [], False, 0)
+    upgraded = bool(changed)
     kernel = any(_is_kernel(n) for n in changed)
-    res = lr.run(["apk", "upgrade"], timeout=APK_TIMEOUT_S)
-    if res.rc != 0:
-        return fail(f"apk upgrade: {_last_line(res)}", changed)
+    if changed:
+        res, t = step(["apk", "upgrade"], APK_TIMEOUT_S)
+        if res.rc != 0:
+            return fail(f"apk upgrade: {t}{_last_line(res)}")
+        # packages are on disk now; until the restart chain verifies, say so (a crash keeps it)
+        out.pending = True
+        out.finish("failed", "restart and verify not finished", changed, kernel, 1, True)
+    elif not out.must_check():
+        return out.finish("passed", "nothing to upgrade", [], False, 0)
+    elif out.prev.get("pending"):
+        changed = list(out.prev.get("changed", []))
     try:
         with readdress._locked(Path(L.RUN_LOCK), RUN_LOCK_WAIT_S):
-            t = lr.run(["nginx", "-t"], timeout=60.0)
+            t, tt = step(["nginx", "-t"], 60.0)
             if t.rc != 0:
-                return fail(f"nginx -t: {_first_line(t)}", changed, kernel)
-            r = lr.run(["rc-service", "nginx", "restart"], timeout=120.0)
+                return fail(f"nginx -t: {tt}{_first_line(t)}")
+            r, tt = step(["rc-service", "nginx", "restart"], 120.0)
             if r.rc != 0:
-                return fail(f"nginx restart: {_last_line(r)}", changed, kernel)
+                s2, _ = step(["rc-service", "nginx", "start"], 120.0)
+                if s2.rc != 0:
+                    return fail(f"nginx restart: {tt}{_last_line(r)}; nginx is stopped")
     except readdress.ReaddressProblem:
         return out.finish("did_not_run", "address change running", changed, kernel, 2)
-    b = lr.run(["rc-service", "autohotfix-board", "restart"], timeout=300.0)
+    b, tt = step(["rc-service", "autohotfix-board", "restart"], 300.0)
     if b.rc != 0:
-        return fail(f"board restart: {_last_line(b)}", changed, kernel)
+        return fail(f"board restart: {tt}{_last_line(b)}")
     why = _verify(L, clock, fetch)
     if why is not None:
-        return fail(why, changed, kernel)
-    return out.finish("passed", f"upgraded {len(changed)} package(s)", changed, kernel, 0)
+        return fail(why)
+    reason = f"upgraded {len(changed)} package(s)" if upgraded else (
+        "nothing to upgrade; services restarted and verified"
+    )  # fmt: skip
+    return out.finish("passed", reason, changed, kernel, 0, False)
 
 
 def main(L, lr) -> int:

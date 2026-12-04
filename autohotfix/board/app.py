@@ -572,7 +572,15 @@ def _appliance_notice(path: Path | None) -> str:
     if doc.get("outcome") == "failed":
         at, why = doc.get("at"), doc.get("reason")
         if isinstance(at, str) and isinstance(why, str):
-            lines.append(f"Appliance OS update failed {at}: {why}")
+            line = f"Appliance OS update failed {at}: {why}"
+            la = doc.get("last_attempt")
+            if (
+                isinstance(la, dict)
+                and isinstance(la.get("at"), str)
+                and isinstance(la.get("reason"), str)
+            ):
+                line += f" (a later attempt did not run {la['at']}: {la['reason']})"
+            lines.append(line)
     if doc.get("reboot_needed") is True:
         lines.append(
             "Appliance needs a reboot for a kernel update (use [P] on the console, then start the VM)."
@@ -584,11 +592,11 @@ def make_app(ctx: BoardCtx) -> Callable:
     def app(environ, start_response):
         with html.redacting(_redact.paths_only(ctx)):  # also the cannot-tell and 500 pages
             resp = _respond(ctx, environ)
-        if ctx.appliance_status is not None and resp.ctype.startswith("text/html"):
-            strip = _appliance_notice(ctx.appliance_status)
-            body = resp.body.decode("utf-8", "replace")
-            if strip and "<main>" in body:
-                resp.body = body.replace("<main>", "<main>" + strip, 1).encode("utf-8")
+            if ctx.appliance_status is not None and resp.ctype.startswith("text/html"):
+                strip = _appliance_notice(ctx.appliance_status)  # redacted like the page (0068 r7)
+                body = resp.body.decode("utf-8", "replace")
+                if strip and "<main>" in body:
+                    resp.body = body.replace("<main>", "<main>" + strip, 1).encode("utf-8")
         headers = [("Content-Type", resp.ctype), ("Content-Length", str(len(resp.body)))]
         start_response(
             f"{resp.status} {_REASONS.get(resp.status, 'Error')}", headers + HEADERS + resp.extra

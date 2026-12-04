@@ -96,3 +96,23 @@ def test_notice_on_login_page_too(tmp_path):
     p = _put(tmp_path, {"outcome": "failed", "reason": "r", "at": "t"})
     c = Client(_ctx(tmp_path, p))
     assert "Appliance OS update failed" in c.call("GET", "/login")["body"]
+
+
+def test_notice_mentions_later_did_not_run(tmp_path):
+    doc = {
+        "outcome": "failed",
+        "reason": "verify: status 502",
+        "at": "T1",
+        "last_attempt": {"outcome": "did_not_run", "reason": "engine pass running", "at": "T2"},
+    }
+    body = _page(_ctx(tmp_path, _put(tmp_path, doc)))
+    assert "Appliance OS update failed T1: verify: status 502" in body
+    assert "did not run T2: engine pass running" in body
+
+
+def test_notice_goes_through_redaction(tmp_path):
+    secret = str(tmp_path / "secrets" / "board-password")
+    p = _put(tmp_path, {"outcome": "failed", "reason": f"cannot read {secret}", "at": "t"})
+    body = _page(_ctx(tmp_path, p))
+    assert "Appliance OS update failed" in body
+    assert secret not in body

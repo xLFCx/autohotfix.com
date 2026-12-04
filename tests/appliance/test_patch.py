@@ -245,14 +245,135 @@ def test_nginx_steps_hold_run_lock(L):
     assert probe == {"held": True}
 
 
-def test_failed_status_survives_a_did_not_run(L):
-    go(L, Runner(fail={"apk upgrade": b"boom\n"}))
+def test_did_not_run_keeps_failed_and_adds_last_attempt(L):
+    go(
+        L,
+        Runner(sim=b"(1/1) Upgrading linux-lts (1-r0 -> 2-r0)\n", fail={"apk upgrade": b"boom\n"}),
+    )
+    first = status(L)
     L.ENGINE_LOCK.unlink()
     rc, _ = go(L)
-    assert rc == 2 and status(L)["outcome"] == "failed"
+    assert rc == 2
+    d = status(L)
+    assert d["outcome"] == "failed" and d["reason"] == first["reason"] and d["at"] == first["at"]
+    assert d["reboot_needed"] is True
+    la = d["last_attempt"]
+    assert la["outcome"] == "did_not_run" and la["reason"] == "not set up yet" and la["at"]
     L.ENGINE_LOCK.write_bytes(b"")
     go(L, Runner(sim=b""))
+    d = status(L)
+    assert d["outcome"] == "passed" and "last_attempt" not in d
+
+
+def test_pending_after_busy_readdress_lock_restarts_next_night(L):
+    L.RUN_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(L.RUN_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        go(L)
+    finally:
+        os.close(fd)
+    assert status(L)["pending"] is True
+    rc, lr = go(L, Runner(sim=b""))
+    assert rc == 0
+    assert lr.calls == [
+        "apk update",
+        "apk upgrade --simulate",
+        "nginx -t",
+        "rc-service nginx restart",
+        "rc-service autohotfix-board restart",
+    ]
+    d = status(L)
+    assert d["outcome"] == "passed" and d["pending"] is False
+
+
+def test_nginx_t_failure_is_not_forgotten_by_a_quiet_night(L):
+    bad = Runner(fail={"nginx -t": b"nginx: [emerg] bad\n"})
+    go(L, bad)
+    assert status(L)["pending"] is True
+    rc, lr = go(L, Runner(sim=b"", fail={"nginx -t": b"nginx: [emerg] bad\n"}))
+    assert rc == 1 and status(L)["outcome"] == "failed" and "nginx -t" in lr.calls
+    rc, _ = go(L, Runner(sim=b""))
+    assert rc == 0 and status(L)["outcome"] == "passed"
+
+
+def test_failed_verify_is_rechecked_next_night(L):
+    go(L, fetch=lambda h: (502, FP))
+    seen = []
+    rc, lr = go(L, Runner(sim=b""), fetch=lambda h: (seen.append(h), (200, FP))[1])
+    assert rc == 0 and seen and "rc-service autohotfix-board restart" in lr.calls
     assert status(L)["outcome"] == "passed"
+
+
+def test_quiet_night_after_pass_does_nothing(L):
+    go(L)
+    _rc, lr = go(L, Runner(sim=b""))
+    assert lr.calls == ["apk update", "apk upgrade --simulate"]
+    assert status(L)["outcome"] == "passed"
+
+
+def test_nginx_restart_failure_tries_start(L):
+    rc, lr = go(
+        L, Runner(fail={"rc-service nginx restart": b"busy\n", "rc-service nginx start": b"no\n"})
+    )
+    assert rc == 1
+    assert "rc-service nginx start" in lr.calls
+    assert not any("autohotfix-board" in c for c in lr.calls)
+    d = status(L)
+    assert d["outcome"] == "failed" and "nginx is stopped" in d["reason"]
+    assert d["pending"] is True
+
+
+def test_nginx_restart_failure_start_recovers(L):
+    rc, lr = go(L, Runner(fail={"rc-service nginx restart": b"busy\n"}))
+    assert rc == 0 and "rc-service autohotfix-board restart" in lr.calls
+
+
+def test_board_restart_failure(L):
+    rc, _lr = go(L, Runner(fail={"rc-service autohotfix-board restart": b"stuck\n"}))
+    assert rc == 1
+    d = status(L)
+    assert d["outcome"] == "failed" and d["reason"] == "board restart: stuck"
+    assert d["pending"] is True
+
+
+def test_apk_failure_keeps_kernel_flag(L):
+    sim = b"(1/1) Upgrading linux-virt (1-r0 -> 2-r0)\n"
+    go(L, Runner(sim=sim, fail={"apk upgrade": b"boom\n"}))
+    assert status(L)["reboot_needed"] is True
+
+
+def test_timeout_reason(L):
+    class R(Runner):
+        def run(self, argv, *a, **k):
+            if argv == ["apk", "update"]:
+                return Result(124, b"", b"", timed_out=True)
+            return super().run(argv, *a, **k)
+
+    rc, _ = go(L, R())
+    assert rc == 1 and status(L)["reason"].startswith("apk update: timed out after 300 s")
+
+
+def test_missing_status_dir_is_not_created(L, capsys):
+    import shutil
+
+    shutil.rmtree(L.STATUS_DIR)
+    rc, lr = go(L)
+    assert rc == 2 and lr.calls == [] and not L.STATUS_DIR.exists()
+    assert capsys.readouterr().err.strip() != ""
+
+
+def test_internal_error_never_leaves_stale_passed(L):
+    go(L, Runner(sim=b""))
+    assert status(L)["outcome"] == "passed"
+
+    class R(Runner):
+        def run(self, argv, *a, **k):
+            raise RuntimeError("secret detail")
+
+    rc, _ = go(L, R())
+    d = status(L)
+    assert rc == 1 and d["outcome"] == "failed" and d["reason"] == "internal error: RuntimeError"
 
 
 def test_cli_registers_patch():

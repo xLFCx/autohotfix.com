@@ -134,6 +134,22 @@ def test_render_jobs_and_os_lines(tmp_path):
     line, notices = console.os_line(L)
     assert line == f"OS updates: failed {AT}"
     assert notices == ("OS update failed: nginx -t: [emerg] x", console.REBOOT_NOTICE)
+    _write(
+        sd / "patch.json",
+        {
+            "outcome": "failed",
+            "at": AT,
+            "reason": "nginx -t: x",
+            "reboot_needed": False,
+            "last_attempt": {"outcome": "did_not_run", "reason": "engine pass running", "at": "T2"},
+        },
+    )
+    line, notices = console.os_line(L)
+    assert line == f"OS updates: failed {AT}"
+    assert notices == (
+        "OS update failed: nginx -t: x",
+        "OS update did not run later (T2): engine pass running",
+    )
     _write(sd / "patch.json", {"outcome": "passed", "at": AT, "reboot_needed": False})
     assert console.os_line(L) == (f"OS updates: ok {AT}", ())  # R16
     _write(sd / "patch.json", "[]")
