@@ -1,0 +1,491 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""tools/release.py: manifest, SHA256SUMS, sign, verify and compare (decision 0078 r9 r10).
+
+Nothing here builds an image: a fake image root, a fake apk cache and fake release files stand in
+for what image/build.sh produces. Keys are throwaway ed25519 keys made in tmp_path.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import re
+import shutil
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from tools import release
+
+REPO = Path(__file__).resolve().parents[2]
+BUILD_SH = REPO / "image" / "build.sh"
+VER = "1.2.3"
+NEEDS_SSH_KEYGEN = pytest.mark.skipif(
+    shutil.which("ssh-keygen") is None, reason="ssh-keygen is not installed"
+)
+
+
+def ip(*parts: str) -> str:
+    # Built at runtime so no private-IP literal sits in a tracked file.
+    return ".".join(parts)
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+# --- a fake build: overlay, app, image root, apk cache, release files ---
+
+
+def make_build(tmp_path: Path, *, ovf_text: str | None = None) -> dict[str, Path]:
+    src = tmp_path / "src"
+    overlay = src / "image" / "rootfs"
+    (overlay / "etc" / "init.d").mkdir(parents=True)
+    (overlay / "etc" / "init.d" / "autohotfix-board").write_text("#!/sbin/openrc-run\n")
+    (overlay / "etc" / "hostname").write_text("autohotfix\n")
+    (overlay / "etc" / "fstab.autohotfix").write_text(
+        "# appended\nLABEL=ahf-data /var/lib/autohotfix ext4 noauto,nofail 0 0\n"
+    )
+    app = src / "autohotfix"
+    (app / "sub").mkdir(parents=True)
+    (app / "__init__.py").write_text("X = 1\n")
+    (app / "sub" / "__init__.py").write_text("")
+    (app / "__pycache__").mkdir()
+    (app / "__pycache__" / "junk.cpython-312.pyc").write_bytes(b"\0local")
+    (src / "LICENSE").write_text("AGPL\n")
+    packages = src / "image" / "packages.txt"
+    packages.write_text("# comment\nalpine-base=3.24.0-r0\npython3\n")
+
+    root = tmp_path / "mnt"
+    (root / "etc" / "init.d").mkdir(parents=True)
+    (root / "etc" / "init.d" / "autohotfix-board").write_text("#!/sbin/openrc-run\n")
+    (root / "etc" / "init.d" / "sshd-not-ours").write_text("x\n")
+    (root / "etc" / "hostname").write_text("autohotfix\n")
+    (root / "etc" / "fstab").write_text(
+        "UUID=abc / ext4 rw 0 1\nLABEL=ahf-data /var/lib/autohotfix ext4 noauto,nofail 0 0\n"
+    )
+    opt = root / "opt" / "autohotfix"
+    (opt / "autohotfix" / "sub").mkdir(parents=True)
+    (opt / "autohotfix" / "__pycache__").mkdir()
+    (opt / "autohotfix" / "__init__.py").write_text("X = 1\n")
+    (opt / "autohotfix" / "sub" / "__init__.py").write_text("")
+    (opt / "autohotfix" / "__pycache__" / "__init__.cpython-312.pyc").write_bytes(b"\0pyc")
+    (opt / "LICENSE").write_text("AGPL\n")
+    (root / "usr" / "bin").mkdir(parents=True)
+    (root / "usr" / "bin" / "autohotfix").write_text("#!/bin/sh\nexec python3\n")
+    db = root / "lib" / "apk" / "db"
+    db.mkdir(parents=True)
+    (db / "installed").write_text(
+        "C:Q1aaa=\nP:alpine-base\nV:3.24.0-r0\nA:x86_64\n\n"
+        "C:Q1bbb=\nP:python3\nV:3.12.9-r1\nA:x86_64\n\n"
+        "C:Q1ccc=\nP:musl\nV:1.2.5-r10\nA:x86_64\n\n"
+    )
+
+    cache = tmp_path / "apkcache"
+    cache.mkdir()
+    for n in ("alpine-base-3.24.0-r0", "python3-3.12.9-r1", "musl-1.2.5-r10"):
+        (cache / f"{n}.0a1b2c3d.apk").write_bytes(n.encode())
+    (cache / "APKINDEX.0a1b2c3d.tar.gz").write_bytes(b"idx")
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / f"autohotfix-{VER}-system.qcow2").write_bytes(b"system")
+    (out / f"autohotfix-{VER}-data.qcow2").write_bytes(b"data")
+    write_ova(out / f"autohotfix-{VER}.ova", ovf_text or render_test_ovf())
+    return {
+        "out": out,
+        "overlay": overlay,
+        "app": app,
+        "root": root,
+        "cache": cache,
+        "packages": packages,
+    }
+
+
+def render_test_ovf() -> str:
+    tmpl = (REPO / "image" / "ova" / "autohotfix.ovf.in").read_text()
+    return release.render_ovf(tmpl, VER, 2 << 30, 8 << 30, 123456, 4567)
+
+
+def write_ova(path: Path, ovf_text: str) -> None:
+    members = release.ova_members(VER)
+    with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as tar:
+        for name in members:
+            data = ovf_text.encode() if name.endswith(".ovf") else name.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+
+def manifest_args(b: dict[str, Path], out: Path | None = None) -> list[str]:
+    return [
+        "manifest",
+        str(out or b["out"]),
+        "--alpine-branch",
+        "v3.24",
+        "--packages",
+        str(b["packages"]),
+        "--overlay",
+        str(b["overlay"]),
+        "--app",
+        str(b["app"]),
+        "--image-root",
+        str(b["root"]),
+        "--apk-cache",
+        str(b["cache"]),
+    ]
+
+
+@pytest.fixture
+def nodeny(monkeypatch):
+    monkeypatch.setenv("AUTOHOTFIX_LEAK_NO_DENYLIST", "1")
+    monkeypatch.delenv("AUTOHOTFIX_DENYLIST", raising=False)
+
+
+# --- manifest ---
+
+
+def test_manifest_deterministic(tmp_path):
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+    first = (b["out"] / "manifest.json").read_bytes()
+    assert release.main(manifest_args(b)) == 0
+    assert (b["out"] / "manifest.json").read_bytes() == first
+    m = json.loads(first)
+    assert first.decode() == json.dumps(m, sort_keys=True, indent=2) + "\n"
+    assert set(m) == {"version", "alpine_branch", "packages", "added_files", "release_files"}
+    assert m["version"] == VER and m["alpine_branch"] == "v3.24"
+    assert m["packages"] == sorted(m["packages"], key=lambda p: p["name"])
+    assert {p["name"]: p["version"] for p in m["packages"]} == {
+        "alpine-base": "3.24.0-r0",
+        "python3": "3.12.9-r1",
+        "musl": "1.2.5-r10",
+    }
+    base = next(p for p in m["packages"] if p["name"] == "alpine-base")
+    assert base["apk_sha256"] == sha(b"alpine-base-3.24.0-r0")
+    paths = [f["path"] for f in m["added_files"]]
+    assert paths == sorted(paths)
+    assert set(paths) == {
+        "/etc/init.d/autohotfix-board",
+        "/etc/hostname",
+        "/opt/autohotfix/LICENSE",
+        "/opt/autohotfix/autohotfix/__init__.py",
+        "/opt/autohotfix/autohotfix/sub/__init__.py",
+        "/opt/autohotfix/autohotfix/__pycache__/__init__.cpython-312.pyc",  # R24
+        "/usr/bin/autohotfix",
+    }
+    assert [r["name"] for r in m["release_files"]] == sorted(release.release_names(VER))
+    for r in m["release_files"]:
+        data = (b["out"] / r["name"]).read_bytes()
+        assert r["sha256"] == sha(data) and r["size"] == len(data)
+    assert "time" not in first.decode().lower()
+
+
+def test_manifest_refuses_a_pin_mismatch(tmp_path):
+    b = make_build(tmp_path)
+    b["packages"].write_text("alpine-base=3.24.0-r1\n")
+    assert release.main(manifest_args(b)) == 1
+    assert not (b["out"] / "manifest.json").exists()
+
+
+def test_manifest_refuses_overlay_that_differs_from_the_image(tmp_path):
+    b = make_build(tmp_path)
+    (b["root"] / "etc" / "hostname").write_text("other\n")
+    assert release.main(manifest_args(b)) == 1
+    assert not (b["out"] / "manifest.json").exists()
+
+
+def test_manifest_refuses_app_file_not_in_source(tmp_path):
+    b = make_build(tmp_path)
+    (b["root"] / "opt" / "autohotfix" / "autohotfix" / "planted.py").write_text("x\n")
+    assert release.main(manifest_args(b)) == 1
+
+
+def test_manifest_missing_apk_is_did_not_run(tmp_path):
+    b = make_build(tmp_path)
+    (b["cache"] / "musl-1.2.5-r10.0a1b2c3d.apk").unlink()
+    assert release.main(manifest_args(b)) == 2
+    assert not (b["out"] / "manifest.json").exists()
+
+
+def test_manifest_refuses_placeholder_or_bad_version(tmp_path):
+    b = make_build(tmp_path)
+    for f in b["out"].iterdir():
+        f.rename(f.with_name(f.name.replace(VER, "1.2")))
+    assert release.main(manifest_args(b)) == 2
+
+
+def test_version_regex():
+    for good in ("0.0.1", "1.2.3", "10.20.30"):
+        assert release.VERSION_RE.fullmatch(good)
+    for bad in ("1.2", "1.2.3-rc1", "v1.2.3", "1.2.3\n", "../1.2.3"):
+        assert not release.VERSION_RE.fullmatch(bad)
+
+
+# --- sums ---
+
+
+def test_sums_lists_release_files_and_manifest_sorted(tmp_path, nodeny):
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+    (b["out"] / f"autohotfix-{VER}-system-patchtest.qcow2").write_bytes(b"test only")
+    assert release.main(["sums", str(b["out"])]) == 0
+    rows = (b["out"] / "SHA256SUMS").read_text().splitlines()
+    names = [r.split("  ", 1)[1] for r in rows]
+    assert names == sorted([*release.release_names(VER), "manifest.json"])
+    for r in rows:
+        h, n = r.split("  ", 1)
+        assert h == sha((b["out"] / n).read_bytes())
+    assert "patchtest" not in "\n".join(rows)
+
+
+def test_sums_refuses_leaky_ovf(tmp_path, nodeny):
+    leaky = render_test_ovf().replace(
+        "<Annotation>", f"<Annotation>built on {ip('10', '1', '2', '3')} "
+    )
+    assert leaky != render_test_ovf()
+    b = make_build(tmp_path, ovf_text=leaky)
+    assert release.main(manifest_args(b)) == 0
+    assert release.main(["sums", str(b["out"])]) == 1
+    assert not (b["out"] / "SHA256SUMS").exists()
+
+
+def test_sums_refuses_release_file_changed_after_manifest(tmp_path, nodeny):
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+    (b["out"] / f"autohotfix-{VER}-data.qcow2").write_bytes(b"other")
+    assert release.main(["sums", str(b["out"])]) == 1
+    assert not (b["out"] / "SHA256SUMS").exists()
+
+
+def test_sums_without_denylist_is_did_not_run(tmp_path, monkeypatch):
+    monkeypatch.delenv("AUTOHOTFIX_LEAK_NO_DENYLIST", raising=False)
+    monkeypatch.setenv("AUTOHOTFIX_DENYLIST", str(tmp_path / "missing.txt"))
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+    assert release.main(["sums", str(b["out"])]) == 2
+    assert not (b["out"] / "SHA256SUMS").exists()
+
+
+def test_sums_denylist_entry_is_refused(tmp_path, monkeypatch):
+    dl = tmp_path / "dl.txt"
+    dl.write_text("# private\nsecret-lab-name\n")
+    monkeypatch.setenv("AUTOHOTFIX_DENYLIST", str(dl))
+    monkeypatch.delenv("AUTOHOTFIX_LEAK_NO_DENYLIST", raising=False)
+    b = make_build(
+        tmp_path, ovf_text=render_test_ovf().replace("<Annotation>", "<Annotation>secret-lab-name ")
+    )
+    assert release.main(manifest_args(b)) == 0
+    assert release.main(["sums", str(b["out"])]) == 1
+
+
+# --- sign and verify (real ssh-keygen, throwaway keys) ---
+
+
+def keypair(tmp_path: Path, name: str = "k") -> tuple[Path, Path]:
+    key = tmp_path / name
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(key)],
+        check=True,
+        stdin=subprocess.DEVNULL,
+    )
+    pub = key.with_suffix(".pub").read_text().split()
+    signers = tmp_path / f"{name}.allowed_signers"
+    signers.write_text(
+        f'release@autohotfix.com namespaces="autohotfix-release" {pub[0]} {pub[1]}\n'
+    )
+    return key, signers
+
+
+def signed_release(tmp_path: Path) -> tuple[dict[str, Path], Path]:
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+    assert release.main(["sums", str(b["out"])]) == 0
+    key, signers = keypair(tmp_path)
+    assert release.main(["sign", str(b["out"]), "--key", str(key)]) == 0
+    assert (b["out"] / "SHA256SUMS.sig").read_text().startswith("-----BEGIN SSH SIGNATURE-----")
+    return b, signers
+
+
+@NEEDS_SSH_KEYGEN
+def test_sums_and_verify_roundtrip(tmp_path, nodeny, capsys):
+    b, signers = signed_release(tmp_path)
+    assert release.main(["verify", str(b["out"]), "--allowed-signers", str(signers)]) == 0
+    assert "OK" in capsys.readouterr().out
+
+
+def test_sign_runs_exactly_the_documented_argv(tmp_path, monkeypatch):
+    (tmp_path / "SHA256SUMS").write_text("x  y\n")
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen["argv"], seen["cwd"] = argv, kw.get("cwd")
+        assert "shell" not in kw or kw["shell"] is False
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(release.subprocess, "run", fake_run)
+    monkeypatch.setattr(release.shutil, "which", lambda _n: "/usr/bin/ssh-keygen")
+    assert release.main(["sign", str(tmp_path), "--key", "K"]) == 0
+    assert seen["argv"] == [
+        "ssh-keygen", "-Y", "sign", "-n", "autohotfix-release", "-f", "K", "SHA256SUMS",
+    ]  # fmt: skip
+    assert Path(seen["cwd"]) == tmp_path
+
+
+@NEEDS_SSH_KEYGEN
+def test_verify_detects_tampered_file(tmp_path, nodeny, capsys):
+    b, signers = signed_release(tmp_path)
+    name = f"autohotfix-{VER}-system.qcow2"
+    (b["out"] / name).write_bytes(b"tampered")
+    assert release.main(["verify", str(b["out"]), "--allowed-signers", str(signers)]) == 1
+    assert name in capsys.readouterr().out
+
+
+@NEEDS_SSH_KEYGEN
+def test_verify_detects_tampered_sums(tmp_path, nodeny):
+    b, signers = signed_release(tmp_path)
+    sums = b["out"] / "SHA256SUMS"
+    sums.write_text(sums.read_text().replace("manifest.json", "manifest.jsom"))
+    assert release.main(["verify", str(b["out"]), "--allowed-signers", str(signers)]) == 1
+
+
+@NEEDS_SSH_KEYGEN
+def test_verify_wrong_namespace_fails(tmp_path, nodeny):
+    b, signers = signed_release(tmp_path)
+    key = tmp_path / "k"
+    (b["out"] / "SHA256SUMS.sig").unlink()
+    subprocess.run(
+        ["ssh-keygen", "-Y", "sign", "-n", "other-namespace", "-f", str(key), "SHA256SUMS"],
+        cwd=b["out"],
+        check=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+    )
+    assert release.main(["verify", str(b["out"]), "--allowed-signers", str(signers)]) == 1
+
+
+@NEEDS_SSH_KEYGEN
+def test_verify_wrong_key_fails(tmp_path, nodeny):
+    b, _signers = signed_release(tmp_path)
+    _key2, signers2 = keypair(tmp_path, "other")
+    assert release.main(["verify", str(b["out"]), "--allowed-signers", str(signers2)]) == 1
+
+
+@NEEDS_SSH_KEYGEN
+def test_verify_missing_sig_or_signers_is_did_not_run(tmp_path, nodeny):
+    b, signers = signed_release(tmp_path)
+    assert release.main(["verify", str(b["out"]), "--allowed-signers", str(tmp_path / "no")]) == 2
+    (b["out"] / "SHA256SUMS.sig").unlink()
+    assert release.main(["verify", str(b["out"]), "--allowed-signers", str(signers)]) == 2
+
+
+def test_verify_without_ssh_keygen_is_did_not_run(tmp_path, monkeypatch):
+    for n in ("SHA256SUMS", "SHA256SUMS.sig", "signers"):
+        (tmp_path / n).write_text("x\n")
+    monkeypatch.setattr(release.shutil, "which", lambda _n: None)
+    assert (
+        release.main(["verify", str(tmp_path), "--allowed-signers", str(tmp_path / "signers")]) == 2
+    )
+
+
+# --- compare ---
+
+
+def test_compare_ignores_release_bytes(tmp_path, capsys):
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+    a = tmp_path / "a.json"
+    shutil.copy(b["out"] / "manifest.json", a)
+    (b["out"] / f"autohotfix-{VER}-system.qcow2").write_bytes(b"rebuilt, other bytes")
+    assert release.main(manifest_args(b)) == 0
+    c = b["out"] / "manifest.json"
+    assert a.read_bytes() != c.read_bytes()
+    assert release.main(["compare", str(a), str(c)]) == 0
+    (b["root"] / "usr" / "bin" / "autohotfix").write_text("#!/bin/sh\nother\n")
+    assert release.main(manifest_args(b)) == 0
+    capsys.readouterr()
+    assert release.main(["compare", str(a), str(c)]) == 1
+    out = capsys.readouterr().out
+    assert "/usr/bin/autohotfix" in out
+    assert "/etc/hostname" not in out
+
+
+def test_compare_names_a_package_difference(tmp_path, capsys):
+    m = {"version": VER, "alpine_branch": "v3.24", "added_files": [], "release_files": []}
+    a, c = tmp_path / "a.json", tmp_path / "c.json"
+    pk = {"name": "musl", "version": "1.2.5-r10", "apk_sha256": "0" * 64}
+    a.write_text(json.dumps({**m, "packages": [pk]}))
+    c.write_text(json.dumps({**m, "packages": [{**pk, "version": "1.2.5-r11"}]}))
+    assert release.main(["compare", str(a), str(c)]) == 1
+    out = capsys.readouterr().out
+    assert "1.2.5-r10" in out and "1.2.5-r11" in out
+
+
+def test_compare_unreadable_is_did_not_run(tmp_path):
+    assert release.main(["compare", str(tmp_path / "x"), str(tmp_path / "y")]) == 2
+
+
+# --- build.sh, statically (it runs only as root on the disposable build VM) ---
+
+
+def build_sh() -> str:
+    return BUILD_SH.read_text()
+
+
+def code(s: str) -> str:
+    """build.sh without comments."""
+    return "\n".join(ln for ln in s.splitlines() if not ln.lstrip().startswith("#"))
+
+
+def test_build_sh_refuses_bad_tool_hash():
+    r = subprocess.run(["sh", "-n", str(BUILD_SH)], check=False, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    s = code(build_sh())
+    check = re.search(r"sha256sum -c", s)
+    assert check, "the tool's sha256 is checked"
+    assert "ALPINE_MAKE_VM_IMAGE_SHA256" in s[: check.end() + 200]
+    first_exec = s.index('"$TOOL"')
+    chmod = s.index("chmod")
+    assert check.start() < chmod and check.start() < first_exec
+    # the fetch names the pinned commit, never a branch
+    assert re.search(r"alpine-make-vm-image/\$\{?ALPINE_MAKE_VM_IMAGE_COMMIT\}?/", s)
+    assert "/master/" not in s
+
+
+def test_build_sh_guards():
+    s = code(build_sh())
+    assert s.startswith("#!/bin/sh") or build_sh().startswith("#!/bin/sh")
+    assert "set -eu" in s
+    assert re.search(r'id -u\)?"?\s*-ne?\s*0|"\$\(id -u\)" != 0|id -u\)" -ne 0', s)
+    assert "PLACEHOLDER" in s
+    assert "^[0-9]+\\.[0-9]+\\.[0-9]+$" in s
+    assert "--fs-skel-dir" not in s and "-S " not in s.replace("set -", "")  # R24
+    assert "--script-chroot" in s
+    assert "--write-pins" in s and "--patchtest" in s
+    assert re.search(r"trap .*cleanup", s)
+    assert "qemu-nbd --read-only" in s and "qemu-nbd --disconnect" in s
+    assert "denylisted text found in" in s
+    assert "subformat=streamOptimized" in s
+    assert "qemu-img create -f qcow2" in s and "8G" in s
+    assert "--image-size 2G" in s and "--image-format qcow2" in s
+
+
+def test_build_sh_never_prints_denylist_lines():
+    s = code(build_sh())
+    seg = s[s.index("deny_check") :]
+    seg = seg[: seg.index("\n}") + 2]
+    assert "grep -rlF" in seg or "grep -rFl" in seg or "grep -rliF" in seg or "grep -rFil" in seg
+    assert "cat " not in seg
+
+
+def test_setup_sh_compileall_checked_hash():
+    s = (REPO / "image" / "setup.sh").read_text()
+    assert "python3 -m compileall -q --invalidation-mode checked-hash /opt/autohotfix" in s
+
+
+def test_gitignore_has_image_out():
+    assert "/image/out/" in (REPO / ".gitignore").read_text().splitlines()

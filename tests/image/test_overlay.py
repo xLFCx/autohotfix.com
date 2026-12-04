@@ -313,7 +313,8 @@ def test_hooks_cover_renew_and_wait_for_the_data_disk():
 def test_wrapper_uses_absolute_python_and_setup_is_robust():
     s = (IMAGE / "setup.sh").read_text()
     assert "exec /usr/bin/python3 -I -c " in s  # crond sets no PATH
-    assert "python3 -m compileall -q /opt/autohotfix" in s
+    # R24: checked-hash .pyc files carry no mtime, so two builds compare equal in the manifest
+    assert "python3 -m compileall -q --invalidation-mode checked-hash /opt/autohotfix" in s
     assert re.search(r"passwd -l root.*\|\| true", s)
     assert "relative" in "\n".join(s.split("\ncd /etc")[0].splitlines()[-3:]).lower()
 

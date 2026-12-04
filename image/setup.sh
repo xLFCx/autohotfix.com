@@ -33,9 +33,11 @@ find /opt/autohotfix -name __pycache__ -prune -exec rm -rf {} +
 chown -R root:root /opt/autohotfix
 find /opt/autohotfix -type d -exec chmod 755 {} +
 find /opt/autohotfix -type f -exec chmod 644 {} +
+# checked-hash .pyc files hold the source hash, not its mtime: two builds give the same bytes,
+# so the manifest can list them (R24)
+python3 -m compileall -q --invalidation-mode checked-hash /opt/autohotfix
 # python3 -I ignores PYTHONPATH, so the wrapper puts the app on sys.path itself; crond sets no PATH,
 # so it names python3 by absolute path.
-python3 -m compileall -q /opt/autohotfix
 cat > /usr/bin/autohotfix <<'WRAP'
 #!/bin/sh
 exec /usr/bin/python3 -I -c 'import runpy, sys; sys.path.insert(0, "/opt/autohotfix"); runpy.run_module("autohotfix", run_name="__main__", alter_sys=True)' "$@"
