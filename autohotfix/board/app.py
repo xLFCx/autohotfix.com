@@ -466,7 +466,7 @@ def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
     clear = f"{LOGIN_COOKIE}=; Max-Age=0; {COOKIE_FLAGS}"
     if session is None:  # cannot happen after the checks above; the password is set either way
         return _redirect("/login", clear)
-    return _redirect("/", f"{SESSION_COOKIE}={session}; {COOKIE_FLAGS}", clear)
+    return _redirect("/setup", f"{SESSION_COOKIE}={session}; {COOKIE_FLAGS}", clear)  # 0078 r1
 
 
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:

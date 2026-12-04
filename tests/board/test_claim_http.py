@@ -57,7 +57,7 @@ def test_claim_success_then_logged_in_and_claim_gone(tmp_path):
     ctx = _ctx(tmp_path)
     c = FrontClient(ctx, origin=ORIGIN)
     r = _claim(c, code="7kq4 m2xo")
-    assert r["status"] == 303 and dict(r["headers"])["Location"] == "/"
+    assert r["status"] == 303 and dict(r["headers"])["Location"] == "/setup"
     assert ctx.sessions.get(c.cookies["ahf_session"]) is not None
     assert "ahf_login" not in c.cookies
     assert not (ctx.secrets_dir / claim.CLAIM_FILE).exists()
