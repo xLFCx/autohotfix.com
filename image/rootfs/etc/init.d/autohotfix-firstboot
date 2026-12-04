@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+# Find, check and (only when blank) set up the data disk (decision 0078 r4, r5).
+
+description="autohotfix: data disk and first boot"
+
+depend() {
+	need localmount net
+	before nginx autohotfix-board crond
+}
+
+start() {
+	ebegin "autohotfix first boot"
+	/usr/bin/autohotfix appliance firstboot
+	eend $?
+}

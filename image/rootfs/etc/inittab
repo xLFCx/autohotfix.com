@@ -1,0 +1,13 @@
+# /etc/inittab: busybox init (decision 0078 r7). No getty, no login, no shell: the console program
+# is respawned here and nothing else ever owns a terminal.
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+
+tty1::respawn:/usr/bin/autohotfix appliance console --tty /dev/tty1
+ttyS0::respawn:/usr/bin/autohotfix appliance console --tty /dev/ttyS0
+
+# Ctrl-Alt-Del does nothing.
+::ctrlaltdel:/bin/true
+
+::shutdown:/sbin/openrc shutdown

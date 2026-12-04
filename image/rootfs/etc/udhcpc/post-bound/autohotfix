@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+# A lease arrived or changed: re-issue the certificate if the address moved (decision 0078 r3, r6).
+# readdress takes its own lock and may wait up to 120 s, so it runs in the background and never
+# holds udhcpc up; its output goes to syslog.
+(/usr/bin/autohotfix appliance readdress 2>&1 | logger -t autohotfix-readdress) </dev/null >/dev/null 2>&1 &
+exit 0

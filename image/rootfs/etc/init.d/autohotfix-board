@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+# The board, on loopback and on the unix socket nginx fronts (decision 0078 r8, 0077 r5).
+# The import forms reach the board only through the TLS front (no tunnel-only import switch).
+
+description="autohotfix board"
+supervisor=supervise-daemon
+respawn_delay=3
+respawn_max=0
+command="/usr/bin/autohotfix"
+command_args="board serve --config-dir /var/lib/autohotfix/config --state /var/lib/autohotfix/state.db --secrets-dir /var/lib/autohotfix/secrets --front-socket /run/autohotfix/board.sock --keys-dir /var/lib/autohotfix/keys --known-hosts /var/lib/autohotfix/known_hosts --appliance-status /var/lib/autohotfix/appliance/patch.json"
+command_user="autohotfix:autohotfix"
+# board serve waits up to 120 s for a running engine pass; give it 150 s before KILL.
+retry="TERM/150/KILL/5"
+
+depend() {
+	need autohotfix-firstboot
+	after nginx
+}
+
+start_pre() {
+	if [ ! -f /var/lib/autohotfix/.autohotfix-data ]; then
+		eerror "the data disk is not set up (no first-boot marker); see the console"
+		return 1
+	fi
+}

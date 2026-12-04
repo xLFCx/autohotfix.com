@@ -1,0 +1,18 @@
+# Packages for the image (decision 0078 r9), one per line. Task 14's first build rewrites each line
+# as name=version (the exact version it resolved) and corrects any name Alpine does not have.
+alpine-base
+linux-virt
+python3
+nginx
+openssl
+openssh-client
+sqlite
+e2fsprogs
+util-linux-misc
+lsblk
+blkid
+chrony
+qemu-guest-agent
+open-vm-tools
+ifupdown-ng
+su-exec
