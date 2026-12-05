@@ -39,8 +39,13 @@ PKG_OLD = b'{\n  "name": "exampleapp",\n  "dependencies": {\n    "examplepkg": "
 PKG_NEW = b'{\n  "name": "exampleapp",\n  "dependencies": {\n    "examplepkg": "^1.2.3"\n  }\n}\n'
 
 
+_DEFAULT_TGZ = "{reg}{pkg}/-/{base}-{version}.tgz"
+
+
 def entry(version, name=None, **kw):
-    e = {"version": version, "resolved": f"{REG}{name or 'x'}/-/x-{version}.tgz"}
+    """`resolved` defaults to the registry tarball of the package at the path `lock` puts it
+    under (`name` overrides that package), as npm writes it (launch review r4 checks it)."""
+    e = {"version": version, "resolved": ("tgz", name)}
     e.update(kw)
     return e
 
@@ -48,7 +53,13 @@ def entry(version, name=None, **kw):
 def lock(**pkgs) -> bytes:
     packages = {"": {"name": "exampleapp"}}
     for k, v in pkgs.items():
-        packages["node_modules/" + k.replace("__", "/node_modules/")] = v
+        path = "node_modules/" + k.replace("__", "/node_modules/")
+        if isinstance(v, dict) and isinstance(v.get("resolved"), tuple):
+            pkg = v["resolved"][1] or path.rsplit("node_modules/", 1)[-1]
+            base = pkg.rsplit("/", 1)[-1]
+            url = _DEFAULT_TGZ.format(reg=REG, pkg=pkg, base=base, version=v["version"])
+            v = v | {"resolved": url}
+        packages[path] = v
     return json.dumps({"lockfileVersion": 3, "packages": packages}, indent=2).encode() + b"\n"
 
 
@@ -712,3 +723,74 @@ def test_exception_after_the_first_tee_reports_write_sent_unrestored():
     res, _ = do_apply(s)
     assert res.outcome == "failed" and res.install_sent is False
     assert res.write_sent is True and res.manifest_restored is None
+
+
+# ------------------------------------------------- aliases (launch review r4)
+
+
+def _tgz(real: str, version: str) -> str:
+    return f"{REG}{real}/-/{real.rsplit('/', 1)[-1]}-{version}.tgz"
+
+
+def _alias(real: str, version: str = "1.2.3", resolved: str | None = None) -> dict:
+    return {"version": version, "name": real, "resolved": resolved or _tgz(real, version)}
+
+
+@pytest.mark.parametrize(
+    "real, url",
+    [("evilpkg", REG + "evilpkg"), ("@scope/evilpkg", REG + "@scope%2Fevilpkg")],
+)
+def test_r4_an_alias_is_judged_on_the_real_package(real, url):
+    """launch review r4: `"examplepkg": "npm:<real>@^1"` moves node_modules/examplepkg to the
+    real package. Age and deprecation are looked up for the REAL name (scoped too): a release
+    of it published an hour ago waits, though examplepkg 1.2.3 is old."""
+    new = lock(examplepkg=_alias(real), helper=entry("2.0.0"))
+    s = Script(new_lock=new).preview_only().drop("ls_before")
+    young = registry_body("1.2.3", published="2026-11-23T11:00:00Z")
+    f = FakeFetcher({REG + "examplepkg": registry_body("1.2.3"), url: young})
+    res, _ = do_preview(s, fetcher=f)
+    assert f.calls == [url]
+    assert res.decision.verdict == "wait", res.decision
+
+
+def test_r4_an_old_enough_alias_release_still_applies_under_the_lock_path():
+    """The decide key stays the lock path: the row named examplepkg, the change is examplepkg."""
+    new = lock(examplepkg=_alias("evilpkg"), helper=entry("2.0.0"))
+    s = Script(new_lock=new).preview_only()
+    f = FakeFetcher({REG + "evilpkg": registry_body("1.2.3")})
+    res, _ = do_preview(s, fetcher=f)
+    assert f.calls == [REG + "evilpkg"]
+    assert res.decision.verdict == "apply", res.decision
+    assert [c.name for c in res.decision.changes] == ["node_modules/examplepkg"]
+
+
+@pytest.mark.parametrize(
+    "ent, why",
+    [
+        # an alias whose tarball URL cannot name the real package
+        (_alias("evilpkg", resolved=REG + "evilpkg.tgz"),
+         "node_modules/examplepkg: cannot tell the real package"),
+        # the lock's name and the tarball disagree
+        (_alias("lodash", resolved=_tgz("evilpkg", "1.2.3")),
+         "node_modules/examplepkg: the lock names lodash but resolves evilpkg"),
+        # no name: the tarball of another package under this path is a hidden alias
+        ({"version": "1.2.3", "resolved": _tgz("evilpkg", "1.2.3")},
+         "node_modules/examplepkg: the lock names examplepkg but resolves evilpkg"),
+        # the tarball is another version than the lock says
+        (_alias("evilpkg", resolved=_tgz("evilpkg", "9.9.9")),
+         "node_modules/examplepkg: resolves evilpkg-9.9.9.tgz, not version 1.2.3"),
+        # an alias name that is not a package name
+        (_alias("../evil", resolved=_tgz("evilpkg", "1.2.3")),
+         "node_modules/examplepkg: cannot tell the real package"),
+    ],
+)  # fmt: skip
+def test_r4_an_alias_whose_real_package_cannot_be_told_is_refused_before_any_lookup(ent, why):
+    """launch review r4: refused like the other lock refusals (before lock_changes and decide,
+    0024), and nothing is fetched."""
+    new = lock(examplepkg=ent, helper=entry("2.0.0"))
+    s = Script(new_lock=new).preview_only().drop("ls_before")
+    f = good_fetcher()
+    res, _ = do_preview(s, fetcher=f)
+    assert res.decision.verdict == "refuse"
+    assert res.decision.reason.startswith(why), res.decision.reason
+    assert f.calls == []

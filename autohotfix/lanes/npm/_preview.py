@@ -26,6 +26,7 @@ from autohotfix.lanes.npm._manifest import (
     lock_changes,
     lock_refusal,
     read_lock,
+    real_package,
     sync_package_json,
 )
 from autohotfix.lanes.npm._probe import (
@@ -35,7 +36,6 @@ from autohotfix.lanes.npm._probe import (
     lock_path,
     mktemp,
     owner_home,
-    package_name,
     ran,
     read,
     rm_tmp,
@@ -60,12 +60,14 @@ class _Plan:
     baseline: tuple[str, ...]
 
 
-def _facts(fetcher: Fetcher, changes: tuple[Change, ...]) -> dict:
-    """Looked up by package name, then renamed to the lock path decide judges."""
+def _facts(fetcher: Fetcher, changes: tuple[Change, ...], new: dict[str, LockEntry]) -> dict:
+    """Looked up by the REAL package name (an alias's `name`, launch review r4; `lock_refusal`
+    already refused an entry whose real package cannot be told), then renamed to the lock path
+    decide judges."""
     facts: dict[tuple[str, str], ReleaseInfo | LookupFailed] = {}
     for c in changes:
         try:
-            info = npm_release(fetcher, package_name(c.name), c.new)
+            info = npm_release(fetcher, real_package(c.name, new[c.name]), c.new)
             facts[(c.name, c.new)] = replace(info, name=c.name)
         except LookupFailed as e:
             facts[(c.name, c.new)] = LookupFailed(c.name, c.new, e.reason)
@@ -133,7 +135,7 @@ def _resolve(
     lane.before = _before(old, changes, removed)
     shown = [f"{c.name} {c.old} -> {c.new}" for c in changes] + [f"{p} removed" for p in removed]
     lane.step("plan", True, ", ".join(shown) or "-")
-    facts = _facts(fetcher, changes)
+    facts = _facts(fetcher, changes, new)
     failed = sorted(f"{k[0]}@{k[1]}" for k, v in facts.items() if isinstance(v, LookupFailed))
     lane.step("registry", not failed, "lookup failed: " + ", ".join(failed) if failed else "ok")
     decision = decide(prow, changes, facts, now, min_age_h, waivers, scheme=NPM)

@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from autohotfix.engine.decide import Change
 from autohotfix.lanes.pins import PinSyncRefused
@@ -159,10 +159,63 @@ def _origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def _tarball(resolved: str) -> tuple[str, str] | None:
+    """(package name, file) of a registry tarball URL `<registry><name>/-/<file>.tgz` (a scoped
+    name may be written `@scope%2fname`), else None."""
+    if not resolved.startswith(_REGISTRY):
+        return None
+    u = urlsplit(resolved)
+    if u.query or u.fragment:
+        return None
+    rest = resolved[len(_REGISTRY) :]
+    name, sep, file = rest.partition("/-/")
+    if not sep or not file.endswith(".tgz") or "/" in file:
+        return None
+    name = unquote(name)
+    try:
+        npm_package_name(name)
+    except ValueError:
+        return None
+    return name, file
+
+
+def real_package(path: str, entry: LockEntry) -> str:
+    """The package a lock path really holds: an alias (`"x": "npm:<real>@<range>"`) has the
+    real name in the entry's `name`; otherwise the path's last segment. Launch review r4: the
+    registry facts are looked up for THIS name. Call it only on an entry `lock_refusal`
+    passed (`alias_refusal` is None)."""
+    return entry.name if entry.name is not None else path.rsplit("node_modules/", 1)[-1]
+
+
+def alias_refusal(path: str, entry: LockEntry) -> str | None:
+    """Launch review r4: a reason when the real package of an entry cannot be told, or its
+    tarball is another package or version than the lock says. An entry with a `name` (an
+    alias) must resolve to a registry tarball of exactly that name and version; an entry
+    without one must not resolve to another package's tarball (a hidden alias)."""
+    real = real_package(path, entry)
+    try:
+        npm_package_name(real)
+    except ValueError:
+        return f"{path}: cannot tell the real package (name {entry.name!r})"
+    tgz = _tarball(entry.resolved or "")
+    if tgz is None:
+        if entry.name is not None:
+            return f"{path}: cannot tell the real package ({entry.resolved} is no registry tarball)"
+        return None
+    got, file = tgz
+    if got != real:
+        return f"{path}: the lock names {real} but resolves {got}"
+    want = f"{real.rsplit('/', 1)[-1]}-{entry.version}.tgz"
+    if file != want:
+        return f"{path}: resolves {file}, not version {entry.version}"
+    return None
+
+
 def lock_refusal(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> str | None:
     """A reason when an added or changed entry is a link, has no `resolved` (final review
     I2c), resolves outside the registry, or resolves from another origin (scheme + host)
-    than the old entry at the same path (I2b)."""
+    than the old entry at the same path (I2b), or its real package cannot be told (an
+    alias, launch review r4: `alias_refusal`)."""
     for path in _touched(old, new):
         entry = new[path]
         if entry.link:
@@ -176,4 +229,6 @@ def lock_refusal(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> 
             a, b = _origin(was.resolved), _origin(entry.resolved)
             if a != b:
                 return f"{path} changes origin ({a} -> {b})"
+        if (why := alias_refusal(path, entry)) is not None:
+            return why
     return None

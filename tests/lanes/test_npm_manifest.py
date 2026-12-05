@@ -8,9 +8,11 @@ from autohotfix.engine.decide import Change
 from autohotfix.lanes.npm._manifest import (
     LockEntry,
     LockError,
+    alias_refusal,
     lock_changes,
     lock_refusal,
     read_lock,
+    real_package,
     sync_package_json,
 )
 from autohotfix.lanes.pins import PinSyncRefused
@@ -234,3 +236,42 @@ def test_read_lock_keeps_an_alias_name():
     assert got["node_modules/a-cjs"].name == "left-pad-example"
     assert got["node_modules/a-cjs"] == LockEntry("1.0.0", None, False)
     assert read_lock(lock({"node_modules/a": ent("1.0.0")}))["node_modules/a"].name is None
+
+
+@pytest.mark.parametrize(
+    "entry, real",
+    [
+        (LockEntry("1.0.0", REG + "a/-/a-1.0.0.tgz", False), "a"),
+        (LockEntry("4.1.0", REG + "evil/-/evil-4.1.0.tgz", False, "evil"), "evil"),
+        (LockEntry("1.0.0", REG + "@s/p/-/p-1.0.0.tgz", False, "@s/p"), "@s/p"),
+        (LockEntry("1.0.0", REG + "@s%2fp/-/p-1.0.0.tgz", False, "@s/p"), "@s/p"),
+        (LockEntry("1.0.0", REG + "a.tgz", False), "a"),  # no alias, no tarball shape: as before
+    ],
+)
+def test_r4_real_package_of_an_entry(entry, real):
+    """launch review r4: the registry facts are looked up for the alias's real package."""
+    assert alias_refusal("node_modules/a", entry) is None
+    assert real_package("node_modules/a", entry) == real
+
+
+@pytest.mark.parametrize(
+    "entry, why",
+    [
+        (LockEntry("1.0.0", REG + "evil.tgz", False, "evil"), "cannot tell the real package"),
+        (LockEntry("1.0.0", REG + "evil/-/evil-1.0.0.tgz?x=1", False, "evil"),
+         "cannot tell the real package"),
+        (LockEntry("1.0.0", REG + "evil/-/evil-1.0.0.tgz", False, "lodash"),
+         "the lock names lodash but resolves evil"),
+        (LockEntry("1.0.0", REG + "evil/-/evil-1.0.0.tgz", False), "the lock names a but resolves evil"),
+        (LockEntry("1.0.0", REG + "@s/p/-/p-2.0.0.tgz", False, "@s/p"), "resolves p-2.0.0.tgz"),
+        (LockEntry("1.0.0", REG + "evil/-/evil-1.0.0.tgz", False, "Bad Name"),
+         "cannot tell the real package"),
+    ],
+)  # fmt: skip
+def test_r4_alias_refusals(entry, why):
+    """launch review r4: refused (before any lookup) when the real package cannot be told, or
+    the tarball is another package or version."""
+    got = alias_refusal("node_modules/a", entry)
+    assert got is not None and got.startswith("node_modules/a: ") and why in got, got
+    old = {"node_modules/a": LockEntry("0.9.0", REG + "a/-/a-0.9.0.tgz", False)}
+    assert lock_refusal(old, {"node_modules/a": entry}) == got
