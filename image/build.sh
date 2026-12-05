@@ -67,7 +67,7 @@ printf '%s\n' "$ALPINE_MAKE_VM_IMAGE_SHA256" | grep -Eqx '[0-9a-f]{64}' || die "
 
 # Host tools are installed by the operator beforehand (alpine-make-vm-image removes the ones it
 # installs itself when it exits): apk add git qemu-img python3 e2fsprogs [alpine-sdk for --patchtest]
-need="git qemu-img qemu-nbd python3 sha256sum wget tar mount umount modprobe"
+need="git qemu-img qemu-nbd python3 sha256sum wget tar mount umount modprobe mountpoint"
 [ "$PATCHTEST" = 1 ] && need="$need abuild abuild-keygen"
 for t in $need; do
 	command -v "$t" >/dev/null 2>&1 || die "missing host tool: $t"
@@ -238,10 +238,18 @@ deny_check() {
 	# POSITIVE CONTROL: the first pattern, written to a 0600 file in a 0700 dir, must be reported by
 	# the very same grep, or the scan below proves nothing.
 	ctl=$WORK/deny.ctl
-	(umask 077 && mkdir "$ctl" && sed -n '1p' "$pat" >"$ctl/probe")
-	if [ "$(grep -lFi -f "$pat" "$ctl/probe" 2>/dev/null || true)" != "$ctl/probe" ]; then
+	rm -rf "$ctl"
+	if ! (umask 077 && mkdir "$ctl" && sed -n '1p' "$pat" >"$ctl/probe"); then
 		rm -rf "$ctl" "$pat"
-		die "the denylist check did not run (positive control failed)"
+		die "the denylist check did not run (positive control setup failed)"
+	fi
+	set +e
+	got=$(grep -lFi -f "$pat" "$ctl/probe" 2>"$WORK/deny.ctl.err")
+	set -e
+	if [ "$got" != "$ctl/probe" ]; then
+		why=$(sed -n '1p' "$WORK/deny.ctl.err")
+		rm -rf "$ctl" "$pat"
+		die "the denylist check did not run (positive control failed${why:+: $why})"
 	fi
 	rm -rf "$ctl"
 	dirs=
@@ -251,11 +259,13 @@ deny_check() {
 	# image) or a link out of the tree is never opened. Decision: a MATCH is a non-empty deny.found
 	# (grep -l lists it); an ERROR is a non-empty deny.err (grep or find said something). find's own
 	# exit status is not used: with -exec {} + it is non-zero whenever any grep batch found nothing,
-	# which is the normal clean case. Neither => pass; the positive control proved grep matches.
+	# which is the normal clean case, and busybox folds every grep status above 1 (a killed grep
+	# too) into the same 1 with no stderr. So each batch runs under sh -c, which writes "grep exit N"
+	# to stderr for any status above 1. Neither => pass; the positive control proved grep matches.
 	: >"$WORK/deny.err"
 	set +e
 	# shellcheck disable=SC2086 # $dirs is a list of fixed names
-	(cd "$MNT" && find $dirs -type f -exec grep -lFi -f "$pat" {} +) >"$WORK/deny.found" 2>"$WORK/deny.err"
+	(cd "$MNT" && find $dirs -type f -exec sh -c 'grep -lFi -f "$0" "$@"; rc=$?; [ "$rc" -le 1 ] || echo "grep exit $rc" >&2' "$pat" {} +) >"$WORK/deny.found" 2>"$WORK/deny.err"
 	set -e
 	rm -f "$pat"
 	if [ -s "$WORK/deny.err" ]; then

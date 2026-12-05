@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -529,7 +530,8 @@ def test_build_sh_never_prints_denylist_lines():
 
 def test_deny_check_scans_regular_files_and_fails_closed():
     seg = deny_check_body()
-    assert "find $dirs -type f -exec grep -lFi -f" in seg
+    assert "find $dirs -type f -exec sh -c 'grep -lFi -f" in seg
+    assert '"$rc" -le 1' in seg and "positive control setup failed" in seg
     assert "grep -r" not in seg and "grep -rl" not in seg
     assert not re.search(r"find\s+-L|\s-L\s|-follow", seg)
     assert "2>" in seg and "deny.err" in seg and "-s " in seg
@@ -541,6 +543,7 @@ def test_deny_check_scans_regular_files_and_fails_closed():
 def test_build_sh_t13_minors():
     s = code(build_sh())
     assert "mountpoint -q" in s and "was kept" in s
+    assert re.search(r'^need="[^"]*\bmountpoint\b', s, re.MULTILINE)
     assert "| tar -x" not in s and "git archive of HEAD failed" in s
     pt = s[s.index("make_patchtest() {") :]
     assert pt.index("rm -f /etc/apk/cache") < pt.index("abuild")
@@ -563,6 +566,51 @@ def test_deny_scan_pipeline_ignores_symlinks_and_finds_regular_files(tmp_path):
     )  # fmt: skip
     assert r.stdout.split() == ["etc/hit"]
     assert r.stderr == ""
+    assert r.returncode in (0, 1)
+
+
+def _scan_line() -> str:
+    m = re.search(r"\(cd \"\$MNT\" && (find \$dirs .*? \{\} \+)\)", build_sh())
+    assert m, "the scan line is in build.sh"
+    return m.group(1)
+
+
+@pytest.mark.parametrize("fake", ["exit 2", "kill -9 $$"])
+def test_deny_scan_grep_failure_writes_stderr(tmp_path, fake):
+    """A grep that fails (status above 1, or killed) must leave stderr non-empty: did-not-run."""
+    img, bindir = tmp_path / "img", tmp_path / "bin"
+    (img / "etc").mkdir(parents=True)
+    (img / "etc" / "f").write_text("nothing\n")
+    bindir.mkdir()
+    (bindir / "grep").write_text(f"#!/bin/sh\n{fake}\n")
+    (bindir / "grep").chmod(0o755)
+    pat = tmp_path / "pat"
+    pat.write_text("SecretWord\n")
+    script = f'cd "$1" && dirs=etc && pat="$2" && {_scan_line()}'
+    r = subprocess.run(
+        ["sh", "-c", script, "sh", str(img), str(pat)],
+        check=False, capture_output=True, text=True,
+        env={**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"},
+    )  # fmt: skip
+    assert "grep exit" in r.stderr
+    assert r.stdout == ""
+
+
+def test_deny_scan_real_line_clean_and_hit(tmp_path):
+    img = tmp_path / "img"
+    (img / "etc").mkdir(parents=True)
+    (img / "etc" / "f").write_text("nothing\n")
+    pat = tmp_path / "pat"
+    pat.write_text("SecretWord\n")
+    script = f'cd "$1" && dirs=etc && pat="$2" && {_scan_line()}'
+    run = lambda: subprocess.run(
+        ["sh", "-c", script, "sh", str(img), str(pat)], check=False, capture_output=True, text=True
+    )
+    r = run()
+    assert (r.stdout, r.stderr) == ("", "")
+    (img / "etc" / "g").write_text("a secretword\n")
+    r = run()
+    assert r.stdout.split() == ["etc/g"] and r.stderr == ""
 
 
 def test_sign_resolves_relative_key(tmp_path, monkeypatch):
