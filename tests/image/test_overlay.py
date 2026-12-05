@@ -86,11 +86,9 @@ def test_alpine_env_has_the_three_keys():
         "ALPINE_MAKE_VM_IMAGE_SHA256",
     }
     assert re.fullmatch(r"v3\.\d+", kv["ALPINE_BRANCH"])
-    # placeholders until Task 14 pins them: build.sh refuses anything that is not a real pin
-    assert not re.fullmatch(r"[0-9a-f]{40}", kv["ALPINE_MAKE_VM_IMAGE_COMMIT"])
-    assert not re.fullmatch(r"[0-9a-f]{64}", kv["ALPINE_MAKE_VM_IMAGE_SHA256"])
-    assert "PLACEHOLDER" in kv["ALPINE_MAKE_VM_IMAGE_COMMIT"]
-    assert "PLACEHOLDER" in kv["ALPINE_MAKE_VM_IMAGE_SHA256"]
+    # pinned by Task 14's first real build (alpine-make-vm-image v0.13.4)
+    assert re.fullmatch(r"[0-9a-f]{40}", kv["ALPINE_MAKE_VM_IMAGE_COMMIT"])
+    assert re.fullmatch(r"[0-9a-f]{64}", kv["ALPINE_MAKE_VM_IMAGE_SHA256"])
 
 
 def board_args() -> list[str]:
