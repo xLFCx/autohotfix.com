@@ -40,7 +40,8 @@ VERIFY_S = 60.0
 VERIFY_PAUSE_S = 2.0
 APK_TIMEOUT_S = 1800.0
 NAME = "patch.json"
-_CHANGE = re.compile(r"^\(\d+/\d+\)\s+(Upgrading|Installing)\s+(\S+)")
+# apk right-aligns the index to the width of the total: "( 1/12)", "(  7/100)" (launch review r5).
+_CHANGE = re.compile(r"^\(\s*\d+/\d+\)\s+(Upgrading|Installing)\s+(\S+)")
 _NOT_KERNEL = ("linux-pam", "linux-headers")
 
 
