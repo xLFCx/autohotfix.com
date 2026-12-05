@@ -178,7 +178,9 @@ choices 2026-12-04:
      a plain DNS name or address, else `localhost`.
    - (amended 2026-12-05, launch review r5) The changed packages are read from `apk upgrade
      --simulate` with any padding in apk's counter (`( 1/12)`, `(  7/100)`), so a kernel among 10
-     or more changes still sets "reboot needed".
+     or more changes still sets "reboot needed". Every apk-tools 3 change verb counts (Installing,
+     Upgrading, Downgrading, Replacing, Reinstalling, Purging): a kernel change of any kind sets
+     it. `Updating pinning` and a skipped line are not changes (G1 fix round 1).
 9. **Image build and manifest.** `alpine-make-vm-image` in a disposable Alpine build VM (tag
    `autohotfix-lab`, in: SSH from forge only; out: DNS and public 80/443 only). The image is BIOS
    and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF and a `.mf`). `manifest.json`

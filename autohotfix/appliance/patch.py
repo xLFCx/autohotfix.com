@@ -41,7 +41,10 @@ VERIFY_PAUSE_S = 2.0
 APK_TIMEOUT_S = 1800.0
 NAME = "patch.json"
 # apk right-aligns the index to the width of the total: "( 1/12)", "(  7/100)" (launch review r5).
-_CHANGE = re.compile(r"^\(\s*\d+/\d+\)\s+(Upgrading|Installing)\s+(\S+)")
+# The verbs are apk-tools 3.0.11's change lines (read from libapk.so.3.0.0); `Updating pinning`
+# changes no installed file and a "[APK unavailable, skipped]" line did not run, so neither counts.
+_VERBS = ("Installing", "Upgrading", "Downgrading", "Replacing", "Reinstalling", "Purging")
+_CHANGE = re.compile(r"^\(\s*\d+/\d+\)\s+(" + "|".join(_VERBS) + r")\s+(\S+)")
 _NOT_KERNEL = ("linux-pam", "linux-headers")
 
 
