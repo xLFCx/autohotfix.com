@@ -168,9 +168,14 @@ The best fix is to give the appliance its old address back. Otherwise, on Setup 
 **Host access**, either re-key each host (the board logs in once with the login you give it,
 like an import, see [Importing hosts from the board](#importing-hosts-from-the-board)), or put the
 line shown there for the host into its `authorized_keys` by hand, in place of the line commented
-`autohotfix-<id>`. A host that reaches the appliance through NAT sees the NAT address, not the
-appliance's own: the appliance cannot tell that address apart, so such a host may be named even
-though it still works; re-key it once to record the address it sees.
+`autohotfix-<id>`.
+
+A host that reaches the appliance through NAT sees, and its line allows, the NAT address, which is
+never one of the appliance's own. The import and the re-key record both addresses, so such a host
+is shown on Setup as `through NAT: not checked` and is never named in the banner, the console line
+or the alert: the appliance cannot see the address the host sees. If the NAT address changes, the
+host's runs fail (did not run); re-key it then. A host imported before this was recorded is
+checked the plain way until it is re-keyed once.
 
 ### What the appliance never does
 
@@ -1181,17 +1186,24 @@ proposal instead: approve it on the Proposals page.
 
 **Host access: re-key a host, forget a host key.** Setup has a **Host access** section (unmasked
 view only) when the import is on or a host is cut off. It lists each host, the address its key
-line allows and the host key types pinned for it, and, for a host cut off by an address change,
-the exact line to paste into its `authorized_keys` by hand.
+line allows (or `through NAT: not checked`) and the host key types pinned for it, and, for every
+imported host, the exact line to paste into its `authorized_keys` by hand (for a host cut off by
+an address change, one per address the appliance has now).
 
 - **Re-key** (`POST /act/rekey`) re-imports one configured host. Pick the host, give the login
   (password or private key, as for an import) and tick the confirmation. The board logs in as the
   host's configured user and finds the host's own line, commented `autohotfix-<id>`. It adds the
   same key for the appliance's current address, proves it with a fresh login, and only then removes
   the old line. No other line is touched. It is refused, naming the reason and changing nothing,
-  when the line is missing, when there is more than one, or when it holds another key. A host whose
-  line already allows the current address is left unchanged. Each attempt writes a `host_rekeyed`
-  or `host_rekey_failed` row with `by`, `reason` and `"via": "board"`.
+  when there is more than one such line, when it holds another key, or when it holds a control
+  character (a Windows line ending, for example); the refusal quotes the line to put there. A
+  host whose line already allows the current address is left unchanged, and one that already has
+  both the old and the new line (an earlier re-key that stopped) is finished: the new line is
+  proven and the old one removed. When the line is missing (a rebuilt host), the re-key is
+  refused with the line to paste, unless you first used Forget host key and now choose the host's
+  new fingerprint in the same form: then the line is installed, like an import, and the key is
+  pinned. Each attempt writes a `host_rekeyed` row (with `installed` and `resumed`) or a
+  `host_rekey_failed` row, with `by`, `reason` and `"via": "board"`.
 - **Forget host key for <address>** (`POST /act/forget_host_key`) is for a host that was rebuilt,
   so its SSH host key changed and every run refuses it. It removes that address's lines from the
   board's known_hosts, all key types, and nothing else (a line shared with another host is refused).

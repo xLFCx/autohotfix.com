@@ -87,3 +87,20 @@ def test_sent_once_then_repeats_only_after_23h(store, own, clock):
     assert due(T0 + timedelta(hours=1)) == []
     assert due(T0 + timedelta(hours=22, minutes=59)) == []
     assert [x.event for x in due(T0 + timedelta(hours=23))] == ["alert"]
+
+
+def test_ip_without_json_is_one_default_source_failed_not_a_high_alert(store, monkeypatch):
+    """M6: an `ip` that cannot answer -j is "cannot tell": source_failed/appliance_address at
+    default priority (0061: a failure is an alert, never silence; repeats only by 0063's 23 h),
+    never the high per-host alert."""
+    from autohotfix.target.runner import Result
+
+    class LR:
+        def run(self, argv, **kw):
+            return Result(0, b"2: eth0    inet 192.0.2.5/24 scope global eth0\n", b"")
+
+    monkeypatch.setattr(al, "OWN_ADDRESSES", lambda: access.own_addresses(LR()))
+    _imported(store)
+    got = _open(store)
+    assert KEY not in got
+    assert got["source_failed/appliance_address"].priority == "default"

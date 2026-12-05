@@ -228,11 +228,14 @@ def jobs_line(L) -> tuple[str, tuple[str, ...]]:
     return "Jobs: not run yet", tuple(notices)
 
 
-# One line within 80 columns (`! ` + 40 + three 10-character ids and their commas): the hosts refuse
-# this appliance's key because its address changed since they were imported (launch review B3).
+# One line, cut to the 80 drawn columns by `_screen` (M7): the hosts refuse this appliance's key
+# because its address changed since they were imported (launch review B3).
 CUT_OFF = "address changed; re-key on board Setup: {ids}"
 CUT_OFF_UNKNOWN = "cannot tell whether imported hosts accept this key"
 MAX_IDS = 3
+# an imported host's id (importer.keys.IMPORT_ID_RE, kept equal by a test; the console imports no
+# importer code): anything else in `cut_off` is "cannot tell", never drawn (fix round 1, M1)
+IMPORT_ID_RE = re.compile(r"\Ah_[0-9a-f]{8}\Z")
 
 
 def access_line(L) -> str | None:
@@ -250,7 +253,8 @@ def access_line(L) -> str | None:
     if not isinstance(doc, dict) or "cut_off" not in doc:
         return None
     ids = doc["cut_off"]
-    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+    if not isinstance(ids, list) or not all(isinstance(i, str) and IMPORT_ID_RE.fullmatch(i)
+                                            for i in ids):  # fmt: skip
         return CUT_OFF_UNKNOWN
     if not ids:
         return None

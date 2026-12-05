@@ -196,6 +196,12 @@ def test_keep_the_address_before_importing_and_the_recovery() -> None:
     assert "! address changed; re-key on board Setup: <host ids>" in up
     assert "autohotfix: address changed, key refused by <host id>" in up
     assert "Host access" in up and "NAT" in up
+    # fix round 1, I1: a NAT host is shown, never named; no claim that a re-key clears it
+    assert "`through NAT: not checked`" in up and "never named in the banner" in up
+    assert "re-key it once to record" not in up
+    flat0 = " ".join(README.split())
+    assert "for every imported host, the exact line to paste" in flat0
+    assert "then the line is installed, like an import" in flat0
     flat = " ".join(README.split())
     assert "**Forget host key for <address>** (`POST /act/forget_host_key`)" in flat
     assert "**Re-key** (`POST /act/rekey`)" in flat

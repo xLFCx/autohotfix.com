@@ -1011,3 +1011,20 @@ def test_console_never_opens_the_state_db(tree, monkeypatch):
     _write(Path(L.STATUS_DIR) / "job-notify.json", {"outcome": "passed", "cut_off": ["h_00000001"]})
     s = console.gather(L, FakeLR(), hostname="autohotfix", etc=etc)
     assert s.notices[0].endswith("h_00000001")
+
+
+@pytest.mark.parametrize("bad", ["web1", "h_0000000", "H_0000000A", "h_00000001 ", "../x"])
+def test_a_cut_off_id_not_of_the_import_shape_is_cannot_tell(tree, bad):
+    """M1: the board user writes job-notify.json; an id that is not an import id is not drawn."""
+    L, _ = tree
+    _write(
+        Path(L.STATUS_DIR) / "job-notify.json",
+        {"outcome": "passed", "cut_off": ["h_00000001", bad]},
+    )
+    assert console.access_line(L) == console.CUT_OFF_UNKNOWN
+
+
+def test_console_id_shape_is_the_importers():
+    from autohotfix.importer.keys import IMPORT_ID_RE
+
+    assert console.IMPORT_ID_RE.pattern == IMPORT_ID_RE.pattern

@@ -233,7 +233,7 @@ def test_nat_host_is_not_named_cut_off_after_a_rekey(imported):
     w = imported
     w.lr.prefsrc = "203.0.113.9"  # the appliance's own address; the host sees NEW_FROM
     assert _go(w).changed
-    cfg = load_config(sorted(w.world.cfg.glob("v*.json"))[-1])
+    cfg = load_config(w.world.cfg / "v1.json")
     s = Store(w.world.state)
     try:
         assert access.mismatched(cfg, s, frozenset({"203.0.113.9"})) == []
