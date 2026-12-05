@@ -201,7 +201,9 @@ class _Browser:
     def login(self, wait_s: float = LIMIT_WAIT_S):
         """One login. The front's nginx allows a few POSTs to /login per client per minute (decision
         0077 r6) and every lab request comes from one address, so a 429 is waited out and the login
-        tried again with a fresh form: the answer checked is always the board's, never the limit's."""
+        tried again with a fresh form: the answer checked is always the board's, never the limit's.
+        A 429 from the board's own lockout is waited out the same way, so this lab does not prove the
+        limit or the lockout: their unit tests do (tests/board)."""
         deadline = time.monotonic() + wait_s
         while True:
             assert self.go("GET", "/login")[0] == 200
@@ -386,8 +388,9 @@ def test_image_front_over_https(tmp_path):
         st, h, _ = b.go("GET", "/")
         assert st == 303 and h["Location"] == "/login", name
         bad = _Browser(port, sni, f"{name}:{port}", IMG_FP, addr, IMG_PW + "-wrong")
-        st, _, _ = bad.login()
-        assert st != 303 and SESSION_COOKIE not in bad.jar, name
+        st, _, body = bad.login()
+        # the board's own refusal (200 + the form again), never a limit or an error page
+        assert st == 200 and "wrong password" in body and SESSION_COOKIE not in bad.jar, name
         st, h, _ = b.login()
         assert st == 303 and h["Location"] == "/" and SESSION_COOKIE in b.jar, name
         st, _, page = b.go("GET", "/")

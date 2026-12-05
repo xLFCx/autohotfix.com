@@ -333,7 +333,8 @@ def _guest_file(disk: Path, path: str, scratch: Path) -> str | None:
             whole_disk = f.read(2) == _EXT4_MAGIC
         if not whole_disk:
             pt = subprocess.run(["sfdisk", "--json", str(raw)], capture_output=True, text=True,
-                                timeout=30, check=True)  # fmt: skip
+                                timeout=30, check=False)  # fmt: skip
+            assert pt.returncode == 0, pt.stderr
             parts = json.loads(pt.stdout)["partitiontable"]["partitions"]
             offset = parts[0]["start"] * 512
         r = subprocess.run(["debugfs", "-R", f"cat {path}", f"{raw}?offset={offset}"],
