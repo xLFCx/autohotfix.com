@@ -44,10 +44,8 @@ from tests.lab.test_tls_front_lab import PW, _Browser
 IMAGE_DIR = os.environ.get("AUTOHOTFIX_LAB_IMAGE", "")
 QEMU = "qemu-system-x86_64"
 
-pytestmark = pytest.mark.skipif(
-    not IMAGE_DIR or shutil.which(QEMU) is None or not os.path.exists("/dev/kvm"),
-    reason="AUTOHOTFIX_LAB_IMAGE not set, or no qemu-system-x86_64 / KVM on this machine",
-)
+_LAB_OFF = not IMAGE_DIR or shutil.which(QEMU) is None or not os.path.exists("/dev/kvm")
+_LAB_REASON = "AUTOHOTFIX_LAB_IMAGE not set, or no qemu-system-x86_64 / KVM on this machine"
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -95,6 +93,7 @@ class VM:
         self.proc: subprocess.Popen | None = None
         self.sock: socket.socket | None = None
         self.started = 0.0
+        self.qemu = QEMU
 
     def argv(self) -> list[str]:
         p = self.ports
@@ -108,7 +107,7 @@ class VM:
         if self.data is not None:
             drives += ["-drive", f"if=virtio,format=qcow2,file={self.data}"]
         return [
-            QEMU, "-enable-kvm", "-m", "2048", "-nographic",
+            self.qemu, "-enable-kvm", "-m", "2048", "-nographic",
             "-serial", f"unix:{self.serial_path},server,nowait",
             "-monitor", f"unix:{self.monitor_path},server,nowait",
             *drives,
@@ -116,15 +115,25 @@ class VM:
             "-device", "virtio-net,netdev=n",
         ]  # fmt: skip
 
-    def start(self) -> VM:
+    def start(self, socket_wait_s: float = 20.0) -> VM:
+        """Start QEMU and connect to its serial socket. Any failure after the Popen kills QEMU's
+        whole process group before raising, so a VM that did not come up never outlives the test
+        (the caller also registers the VM before calling this: belt and braces)."""
         for p in (self.serial_path, self.monitor_path):
             with contextlib.suppress(FileNotFoundError):
                 p.unlink()
         with self.log.open("w") as log:
             self.proc = subprocess.Popen(self.argv(), stdin=subprocess.DEVNULL, stdout=log,
                                          stderr=subprocess.STDOUT, start_new_session=True)  # fmt: skip
+        try:
+            return self._connect(socket_wait_s)
+        except BaseException:
+            self.kill()
+            raise
+
+    def _connect(self, socket_wait_s: float) -> VM:
         self.started = time.monotonic()
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + socket_wait_s
         while True:
             assert self.proc.poll() is None, f"qemu exited: {self.log.read_text()[-2000:]}"
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -190,19 +199,6 @@ class VM:
         for ch in keys:
             self.sock.sendall(ch.encode("latin-1"))
             time.sleep(pause)
-
-    def monitor(self, cmd: str) -> str:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as m:
-            m.settimeout(10)
-            m.connect(str(self.monitor_path))
-            out = b""
-            while not out.endswith(b"(qemu) "):
-                out += m.recv(4096)
-            m.sendall(cmd.encode() + b"\n")
-            out = b""
-            while not out.rstrip().endswith(b"(qemu)"):
-                out += m.recv(4096)
-            return out.decode(errors="replace")
 
     def wait_exit(self, timeout: float) -> int:
         assert self.proc is not None
@@ -321,7 +317,9 @@ class Lab:
         self.dir = d
         self.ports = {k: _free_port() for k in ("https", "http", "ssh", "static")}
         assert len(set(self.ports.values())) == 4
-        self.system = _copy(_image("system"), d / "system.qcow2")
+        src = _image("system")
+        self.version = src.name[len("autohotfix-") : -len("-system.qcow2")]
+        self.system = _copy(src, d / "system.qcow2")
         self.data = _copy(_image("data"), d / "data.qcow2")
         self.vms: list[VM] = []
         self.vm: VM | None = None
@@ -332,8 +330,9 @@ class Lab:
     def boot(self, system: Path, data: Path | None) -> VM:
         if self.vm is not None:
             self.vm.kill()
-        self.vm = VM(self.dir, system, data, self.ports).start()
-        self.vms.append(self.vm)
+        self.vm = VM(self.dir, system, data, self.ports)
+        self.vms.append(self.vm)  # registered BEFORE start: teardown kills it whatever happens
+        self.vm.start()
         return self.vm
 
     def browser(self, fp: str | None = None, port: str = "https", host: str = GUEST) -> _Browser:
@@ -350,6 +349,8 @@ class Lab:
 
 @pytest.fixture(scope="module")
 def lab(tmp_path_factory):
+    if _LAB_OFF:
+        pytest.skip(_LAB_REASON)
     d = tmp_path_factory.mktemp("img")
     if len(os.fsencode(d / "ttyS0")) > 100:
         pytest.skip("tmp path too long for a unix socket: set a shorter --basetemp")
@@ -374,7 +375,7 @@ def test_console_shows_url_fingerprint_code(lab):
     assert screen_url(s) == f"https://{GUEST}/"
     lab.fp, lab.code = screen_fp(s), screen_code(s)
     assert f"Network: DHCP (eth0)  {GUEST}" in s
-    assert "autohotfix 0.0.0" not in s, "the console shows no real version"
+    assert f"autohotfix {lab.version} - appliance" in s, "the console shows the release version"
     assert console.FOOTER in s
     _boot_log_clean(lab.vm)
 
@@ -521,14 +522,18 @@ def test_static_address_reissues_cert(lab):
 
 
 def test_no_shell_no_sshd(lab):
-    with socket.create_connection(("127.0.0.1", lab.ports["ssh"]), timeout=10) as c:
-        c.settimeout(10)
-        try:
-            got = c.recv(64)
-        except (ConnectionResetError, TimeoutError):
-            got = b""
-    assert not got.startswith(b"SSH-"), "something answers on port 22"
-    assert got == b"", got
+    # refused, EOF or reset: QEMU's forward accepts and then closes when the guest refuses. A
+    # timeout means something accepted and stayed silent, which is a failure too.
+    try:
+        with socket.create_connection(("127.0.0.1", lab.ports["ssh"]), timeout=10) as c:
+            c.settimeout(10)
+            try:
+                got = c.recv(64)
+            except ConnectionResetError:
+                got = b""
+    except ConnectionRefusedError:
+        got = b""
+    assert got == b"", f"something answers on port 22: {got!r}"
     vm = lab.vm
     before, mark = vm.clears(), len(vm.text())
     for keys in ("\x03", "\x1a", "\x1c", "exit\r"):
@@ -628,5 +633,38 @@ def test_patch_job_with_local_repo(lab):
     assert st == 200 and css
     st, _, page = b.go("GET", "/")
     assert st == 200 and 'class="notice"' not in page
-    assert "! " not in s, "no notice on the console"
+    notices = [ln for ln in s.splitlines() if ln.startswith(" ! ")]  # render(): " " + "! <n>"
+    assert notices == [], notices
     lab.poweroff()
+
+
+def test_vm_that_fails_to_start_leaves_no_process(tmp_path):
+    """T15 review: QEMU runs but its serial socket never appears; start() must raise AND kill the
+    whole process group (QEMU and anything it forked). Boots nothing: a fake qemu that sleeps."""
+    pids = tmp_path / "pids"
+    fake = tmp_path / "fake-qemu"
+    fake.write_text(f"#!/bin/sh\nsleep 300 &\necho $$ $! > {pids}\nwait\n")
+    fake.chmod(0o755)
+    vm = VM(
+        tmp_path, tmp_path / "s.qcow2", None, {k: 1 for k in ("https", "http", "ssh", "static")}
+    )
+    vm.qemu = str(fake)
+    with pytest.raises(AssertionError, match="serial socket did not appear"):
+        vm.start(socket_wait_s=1.0)
+    assert vm.proc is not None and vm.proc.poll() is not None, "qemu still runs"
+    deadline = time.monotonic() + 5
+    while not pids.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    for pid in map(int, pids.read_text().split()):
+        deadline = time.monotonic() + 5
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(pid), f"process {pid} survived"
+
+
+def _alive(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] != "Z"
