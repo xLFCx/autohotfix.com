@@ -207,12 +207,23 @@ def alias_refusal(path: str, entry: LockEntry) -> str | None:
     """Launch review r4 (and G1 fix round 1): a reason unless the entry resolves to exactly the
     canonical registry tarball of its real package and version (`_canonical`), with or without
     a `name`. npm writes no other shape for a registry package, so anything else (a query, a
-    dot segment, an encoded byte, another package or version) is refused."""
+    dot segment, an encoded byte, another package or version) is refused.
+
+    The canonical URL is built from the entry's own `version`, so that `version` must be SemVer
+    and hold none of `/ ? # %` first (p27 G5): `1.0.0/../../evil/-/evil-1.0.0` would otherwise
+    make a path-traversing URL "canonical"."""
     real = real_package(path, entry)
     try:
         npm_package_name(real)
     except ValueError:
         return f"{path}: cannot tell the real package (name {entry.name!r})"
+    v = entry.version
+    if not isinstance(v, str) or any(c in v for c in "/?#%"):
+        return f"{path}: version {v!r} is not a SemVer version"
+    try:
+        SemVer.parse(v)
+    except InvalidVersion:
+        return f"{path}: version {v!r} is not a SemVer version"
     if (entry.resolved or "") in _canonical(real, entry.version):
         return None
     tgz = _tarball(entry.resolved or "")
