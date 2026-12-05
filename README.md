@@ -43,6 +43,8 @@ for example `0.1.0`):
   other QEMU hosts.
 - `autohotfix-V.ova`: the same two disks packed for VMware and VirtualBox.
 - `manifest.json`: what is in the release.
+- `THIRD-PARTY.txt`: every Alpine package in the image with its version and license, and where
+  Alpine's sources for them are (the aports tree and the distfiles mirror).
 - `SHA256SUMS` and `SHA256SUMS.sig`: the checksums and the release signature.
 
 You need either the two qcow2 files or the OVA, not both.

@@ -86,8 +86,9 @@ def make_build(tmp_path: Path, *, ovf_text: str | None = None) -> dict[str, Path
     db.mkdir(parents=True)
     (db / "installed").write_text(
         "C:Q1aaa=\nP:alpine-base\nV:3.24.0-r0\nA:x86_64\n\n"
-        "C:Q1bbb=\nP:python3\nV:3.12.9-r1\nA:x86_64\nF:usr/bin\nR:python3\nZ:Q1x=\n\n"
-        "C:Q1ccc=\nP:musl\nV:1.2.5-r10\nA:x86_64\nF:lib\nR:libc.musl-x86_64.so.1\nZ:Q1y=\n\n"
+        "C:Q1bbb=\nP:python3\nV:3.12.9-r1\nA:x86_64\nL:PSF-2.0\nF:usr/bin\nR:python3\nZ:Q1x=\n\n"
+        "C:Q1ccc=\nP:musl\nV:1.2.5-r10\nA:x86_64\nL:MIT\nF:lib\nR:libc.musl-x86_64.so.1\n"
+        "Z:Q1y=\n\n"
     )
 
     cache = tmp_path / "apkcache"
@@ -323,7 +324,7 @@ def test_sums_lists_release_files_and_manifest_sorted(tmp_path, nodeny):
     assert release.main(["sums", str(b["out"])]) == 0
     rows = (b["out"] / "SHA256SUMS").read_text().splitlines()
     names = [r.split("  ", 1)[1] for r in rows]
-    assert names == sorted([*release.release_names(VER), "manifest.json"])
+    assert names == sorted([*release.release_names(VER), "manifest.json", "THIRD-PARTY.txt"])
     for r in rows:
         h, n = r.split("  ", 1)
         assert h == sha((b["out"] / n).read_bytes())
@@ -871,3 +872,34 @@ def test_build_sh_static_denylist_rule():
     assert '"${AUTOHOTFIX_LEAK_NO_DENYLIST:-}" = 1' in seg
     assert 'die "the denylist is not readable' in seg
     assert seg.index('[ ! -r "$DENY" ]') < seg.index("AUTOHOTFIX_LEAK_NO_DENYLIST")
+
+
+# --- the third-party notice (p27 G5 I, launch review r8) ---
+
+
+def test_manifest_writes_the_third_party_notice_from_the_apk_database(tmp_path):
+    """Every package of the image with its version and its apk `L:` license (unknown when the
+    package names none), the release's own license, and where the sources are at that branch."""
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+    text = (b["out"] / release.THIRD_PARTY).read_text()
+    rows = [ln.split() for ln in text.splitlines() if ln.startswith("  ") and "://" not in ln]
+    assert rows == [
+        ["alpine-base", "3.24.0-r0", "(no", "license", "recorded)"],
+        ["musl", "1.2.5-r10", "MIT"],
+        ["python3", "3.12.9-r1", "PSF-2.0"],
+    ]
+    assert "https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.24-stable" in text
+    assert "https://distfiles.alpinelinux.org/distfiles/v3.24/" in text
+    assert "AGPL-3.0-only" in text and f"autohotfix {VER}" in text
+    first = (b["out"] / release.THIRD_PARTY).read_bytes()
+    assert release.main(manifest_args(b)) == 0
+    assert (b["out"] / release.THIRD_PARTY).read_bytes() == first  # deterministic
+
+
+def test_sums_needs_the_third_party_notice(tmp_path, nodeny):
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+    (b["out"] / release.THIRD_PARTY).unlink()
+    assert release.main(["sums", str(b["out"])]) == 2
+    assert not (b["out"] / "SHA256SUMS").exists()

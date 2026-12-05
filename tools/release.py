@@ -9,13 +9,15 @@ Usage: python -m tools.release <command> ...
       (.ovf first, then .mf, system, data) as autohotfix-<V>.ova. Called by image/build.sh.
   manifest <outdir> --alpine-branch B --packages packages.txt --overlay image/rootfs
            --app autohotfix --image-root MNT --apk-cache DIR
-      Writes <outdir>/manifest.json from the built image mounted read-only at MNT. Refuses a pin
+      Writes <outdir>/manifest.json and <outdir>/THIRD-PARTY.txt (every package with its version
+      and apk license, and where Alpine's sources are) from the built image mounted read-only at
+      MNT. Refuses a pin
       that does not match, an overlay or app file that differs from the source, a package
       with files but no .apk in the cache, or one with no C: checksum. A package with no files
       and no cached .apk (an apk v3 metapackage) gets apk_sha256 null (R26). Sorted keys, sorted lists, no timestamps.
   sums <outdir>
       Leak-gates manifest.json and the OVA's .ovf, checks the release files against the
-      manifest, then writes SHA256SUMS (the release files and manifest.json).
+      manifest, then writes SHA256SUMS (the release files, manifest.json, THIRD-PARTY.txt).
   sign <outdir> --key K
       ssh-keygen -Y sign -n autohotfix-release -f K SHA256SUMS (a separate step; builds never sign).
   verify <outdir> --allowed-signers F
@@ -49,6 +51,7 @@ PRINCIPAL = "release@autohotfix.com"
 SUMS = "SHA256SUMS"
 SIG = "SHA256SUMS.sig"
 MANIFEST = "manifest.json"
+THIRD_PARTY = "THIRD-PARTY.txt"
 PLACEHOLDERS = (
     "@VERSION@",
     "@SYSTEM_SIZE@",
@@ -224,6 +227,7 @@ def _installed(root: Path) -> dict[str, dict]:
                 "version": fields["V"],
                 "checksum": fields["C"],
                 "has_files": any(ln.startswith("R:") for ln in lines),
+                "license": fields.get("L") or None,
             }
     if not out:
         raise DidNotRun(f"{db} lists no packages")
@@ -365,13 +369,56 @@ def build_manifest(a: argparse.Namespace) -> dict:
     }
 
 
+def _source_urls(branch: str) -> tuple[str, str]:
+    """The Alpine aports tree and the distfiles mirror for the branch the image was built from."""
+    if branch == "edge":
+        return (
+            "https://gitlab.alpinelinux.org/alpine/aports/-/tree/master",
+            "https://distfiles.alpinelinux.org/distfiles/edge/",
+        )
+    return (
+        f"https://gitlab.alpinelinux.org/alpine/aports/-/tree/{branch[1:]}-stable",
+        f"https://distfiles.alpinelinux.org/distfiles/{branch}/",
+    )
+
+
+def third_party_text(version: str, branch: str, installed: dict[str, dict]) -> bytes:
+    """THIRD-PARTY.txt (p27 G5 I, launch review r8): every package of the image, its version and
+    the license its apk records (the `L:` line), with where the sources are. Deterministic."""
+    aports, distfiles = _source_urls(branch)
+    rows = [
+        f"  {n} {i['version']} {i.get('license') or '(no license recorded)'}"
+        for n, i in sorted(installed.items())
+    ]
+    text = [
+        f"autohotfix {version}: third-party software in the appliance image",
+        "",
+        "autohotfix itself is AGPL-3.0-only (LICENSE in /opt/autohotfix and in its source).",
+        f"The image is Alpine Linux {branch}. Each package below is the Alpine build of the named",
+        "version, under the license its package records (package version license):",
+        "",
+        *rows,
+        "",
+        "The build recipes and patches of every package are in Alpine's aports tree:",
+        f"  {aports}",
+        "The upstream source archives Alpine built from are mirrored at:",
+        f"  {distfiles}",
+        "",
+    ]
+    return "\n".join(text).encode()
+
+
 def dump_manifest(m: dict) -> bytes:
     return (json.dumps(m, sort_keys=True, indent=2) + "\n").encode()
 
 
 def cmd_manifest(a: argparse.Namespace) -> int:
     m = build_manifest(a)
+    installed = _installed(Path(a.image_root))
+    notice = third_party_text(m["version"], m["alpine_branch"], installed)
+    _write_atomic(Path(a.outdir) / THIRD_PARTY, notice)
     _write_atomic(Path(a.outdir) / MANIFEST, dump_manifest(m))
+    print(f"wrote {Path(a.outdir) / THIRD_PARTY}")
     print(f"wrote {Path(a.outdir) / MANIFEST}")
     return 0
 
@@ -415,13 +462,13 @@ def cmd_sums(a: argparse.Namespace) -> int:
     version = m.get("version")
     if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
         raise DidNotRun("manifest.json has no valid version")
-    names = sorted([*release_names(version), MANIFEST])
+    names = sorted([*release_names(version), MANIFEST, THIRD_PARTY])
     for n in names:
         if not (outdir / n).is_file():
             raise DidNotRun(f"missing {outdir / n}")
 
     deny = _denylist()
-    hits = leak_gate.scan([outdir / MANIFEST], deny, names=False)
+    hits = leak_gate.scan([outdir / MANIFEST, outdir / THIRD_PARTY], deny, names=False)
     ova = outdir / f"autohotfix-{version}.ova"
     ovf_name = ova_members(version)[0]
     try:
