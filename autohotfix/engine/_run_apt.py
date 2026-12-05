@@ -25,11 +25,13 @@ read (`AptFns.mode`, `apt.mode.read_mode`); `apt.enabled: false` forces watch mo
 read. A mode that cannot be read is one did_not_run row (0021): no index refresh, no plan,
 never install mode. In WATCH mode the plan runs as above (the index refresh is its only
 write), then nothing is admissible: auto, risky and reboot_work candidates are `apt_watch`
-rows whose why carries the label (`security update; ...` / the fixed regular why), so
+rows (whys: unattended-upgrades will install this / the fixed regular why), so
 nothing reaches `place()`, the apply or the rollback, `_risky` (hypervisor, nets) is never
 read, an open needs-human result changes nothing (ruling R8), and the reboot plan is handed
 no packages (ruling R7: it would install them; `HostPlan.apt_mode`). refused, wait and
-needs_you rows map as in install mode, which is unchanged.
+needs_you rows map as in install mode, which is unchanged. In both modes `label_rows`
+(ruling R9) puts each package row's label at the front of its why, after every status
+rewrite (`_run_host`), so the stored summary keeps it.
 
 The changes themselves (the apply_now batch, then the window row): `_run_apt_change`.
 """
@@ -37,7 +39,7 @@ The changes themselves (the apply_now batch, then the window row): `_run_apt_cha
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from autohotfix.apt.apply import apply_apt
@@ -66,7 +68,9 @@ CONFIG_OFF = "apt installs off in config"
 WATCH_WHY = "unattended-upgrades will install this"
 REGULAR_WHY = "regular update; unattended-upgrades on this host is not set to install it"
 _LABEL = {"security": "security update", "regular": "regular update",
-          "unknown": "security: unknown"}  # fmt: skip
+          "unknown": "security update (unconfirmed)"}  # fmt: skip
+_LABELS = tuple(f"{v}; " for v in _LABEL.values())
+_REGULAR_TAIL = REGULAR_WHY.removeprefix("regular update; ")
 _WATCHED = ("auto", "risky", "reboot_work")  # would-be installs; reboot_work: ruling R7
 
 
@@ -175,11 +179,36 @@ def _mode(ctx, host: Host, runner) -> AptMode | RowPlan:
 
 
 def _watch_why(host: Host, a: AptRow) -> str:
-    """decision 0080 r2, r3: the label, then who (does not) install it."""
-    lab = _LABEL.get(a.security, _LABEL["unknown"])  # fail toward telling
+    """decision 0080 r3: who (does not) install it; `label_rows` puts the label in front."""
     if not host.apt.enabled:
-        return f"{lab}; {CONFIG_OFF}"
-    return REGULAR_WHY if a.security == "regular" else f"{lab}; {WATCH_WHY}"
+        return CONFIG_OFF
+    return _REGULAR_TAIL if a.security == "regular" else WATCH_WHY
+
+
+def _label_of(names: list[str], seen: dict[str, str]) -> str:
+    """A change set is security when any member is, else unconfirmed when any member's label
+    is unknown, else regular (fail toward telling)."""
+    got = {seen.get(n, "unknown") for n in names}
+    for k in ("security", "unknown"):
+        if k in got:
+            return _LABEL[k]
+    return _LABEL["regular"]
+
+
+def label_rows(apt: AptPlan | None, rows: list[RowPlan]) -> list[RowPlan]:
+    """Ruling R9 (decision 0080 r2): every apt PACKAGE row of the host's finished rows, in
+    both modes, starts its why with its label (`security update; `, `regular update; `,
+    `security update (unconfirmed); `), so a stored summary row keeps it whatever status
+    `place()` or a change gave it. Host-level rows (no name) get none. Idempotent."""
+    if apt is None:
+        return rows
+    seen = {a.up.qualified: a.security for a in apt.rows}
+    out = []
+    for r in rows:
+        if r.tree == APT and r.name and not r.why.startswith(_LABELS):
+            r = replace(r, why=f"{_label_of(r.name.split(), seen)}; {r.why}")
+        out.append(r)
+    return out
 
 
 def _final(host: str, a: AptRow) -> RowPlan:

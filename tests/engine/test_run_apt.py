@@ -32,6 +32,7 @@ NET = {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1", "guest_
 BUSY = "apt is busy (another package manager is running)"
 INSTALL = AptMode(False, "unattended-upgrades not installed", None, None)  # decision 0080 r1
 WATCH = AptMode(True, "unattended-upgrades on", None, None)
+UNCONFIRMED = "security update (unconfirmed); "  # the label of an unlabelled row (R9)
 
 
 @pytest.fixture
@@ -384,7 +385,9 @@ def test_final_row_statuses_from_the_plan(mk):
         ("examplephase", "wait"),
         ("exampleunk", "needs_you"),
     ]
-    assert _row(rep, "examplephase").why == "phased update not offered to this host yet"
+    assert (
+        _row(rep, "examplephase").why == f"{UNCONFIRMED}phased update not offered to this host yet"
+    )
     assert _row(rep, "examplehold").installed is None
     assert all(r.why for r in rep.rows)
     assert rep.outcome == "passed" and exit_code(rep) == 0
@@ -456,7 +459,7 @@ def test_pulls_in_row_is_needs_you_with_its_why(mk):
     why = "upgrading examplepkg also upgrades linux-image-amd64 (reboot_work)"
     rep = env.run(apt=FakeApt([AptRow(_up("examplepkg"), "pulls_in", why)]).fns())
     r = _row(rep, "examplepkg")
-    assert (r.status, r.why) == ("needs_you", why) and exit_code(rep) == 0
+    assert (r.status, r.why) == ("needs_you", UNCONFIRMED + why) and exit_code(rep) == 0
 
 
 # --- I1: a risky apt change verifies the services its packages ship (decision 0019) ---
@@ -575,7 +578,7 @@ def test_r2_a_row_taken_out_of_the_batch_is_needs_you_and_the_rest_apply(mk):
     apt = FakeApt([AptRow(_up("curl"), "pulls_in", why), _auto("examplepkg")])
     rep = env.run(apt=apt.fns())
     assert _apt_rows(rep) == [("curl", "needs_you"), ("examplepkg", "apply_now")]
-    assert _row(rep, "curl").why == why
+    assert _row(rep, "curl").why == UNCONFIRMED + why
     assert [names for names, _ in apt.applied] == [("examplepkg",)]
 
 
@@ -865,17 +868,50 @@ GOLDEN = [
 ]  # fmt: skip
 
 
+_LABELS = {  # ruling R9: the label each package row of `_labelled()` must carry
+    "examplelib": "security update", "examplepkg": "regular update",
+    "examplesvc": "security update", "nginx nginx-common": "regular update",
+    "linux-image-amd64": "security update", "exampleexcl": "regular update",
+    "exampledock": "security update", "examplehold": "security update",
+    "examplenew": "regular update", "examplephase": "security update",
+    "exampleunk": "security update (unconfirmed)", "examplepull": "security update",
+}  # fmt: skip
+
+
 def test_install_mode_unchanged(mk):
     """decision 0080 (non-goal: install mode changes in no way): the same plan gives exactly
-    the rows, whys, changes and reboot hand-off it gave before watch mode existed (golden
-    captured from the code before the change)."""
+    the rows, changes and reboot hand-off it gave before watch mode existed (golden captured
+    from the code before the change); ruling R9: the ONLY difference is the label in front
+    of each apt package row's why, whatever status place() or the change gave it."""
     env = mk(_apt_doc(hv="none"))
     apt = FakeApt(_labelled())
     rep = env.run(apt=apt.fns())
-    assert _golden_rows(rep) == GOLDEN
+    got = _golden_rows(rep)
+    stripped = []
+    for row in got:
+        tree, name, why = row[0], row[1], row[5]
+        if tree == "apt" and name:
+            prefix = f"{_LABELS[name]}; "
+            assert why.startswith(prefix), (name, why)
+            row = (*row[:5], why.removeprefix(prefix), row[6])
+        stripped.append(row)
+    assert stripped == GOLDEN
     assert [n for n, _ in apt.applied] == [("examplelib", "examplepkg"), ("examplesvc",)]
     assert len(env.rows("change_apt")) == 2 and len(env.rows("apt_index_refresh")) == 1
     assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_host_level_apt_rows_carry_no_label(mk):
+    """ruling R9: a host-level apt row (did_not_run, the cadence wait) has no label."""
+    env = mk(_apt_doc())
+    rep = env.run(apt=FakeApt([_auto("examplelib")]).fns())
+    assert _row(rep, "examplelib").why.startswith("security update (unconfirmed); ")
+    later = env.run(apt=FakeApt([_auto("examplelib")]).fns(), now=lambda: NOW + timedelta(hours=1))
+    (wait,) = [r for r in later.rows if r.tree == "apt"]
+    assert wait.status == "wait" and wait.why.startswith("apt runs every 3 h")
+    env2 = mk(_apt_doc())
+    busy = env2.run(apt=FakeApt([_auto("examplelib")], raises=AptBusy("lock")).fns())
+    assert [r.why for r in busy.rows if r.tree == "apt"] == [BUSY]
 
 
 def _never(*a, **k):
@@ -960,7 +996,7 @@ def test_watch_mode_plan_apt_admits_nothing(mk):
 def test_label_in_why(mk, monkeypatch):
     """decision 0080 r2, r3: a watch row's why carries its label: a security update says
     unattended-upgrades will install it; a regular one gives the fixed regular why; an
-    unlabelled one is `security: unknown` (fail toward telling)."""
+    unlabelled one is `security update (unconfirmed)` (fail toward telling, ruling R9)."""
     env = mk(_apt_doc(hv="none"))
     rows = [*_labelled(), _auto("exampleunlabelled")]  # security "unknown" by default
     rep, _ = _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
@@ -971,8 +1007,8 @@ def test_label_in_why(mk, monkeypatch):
     assert _row(rep, "linux-image-amd64").why == sec
     assert _row(rep, "examplepkg").why == reg and _row(rep, "nginx").why == reg
     unk = _row(rep, "exampleunlabelled").why
-    assert unk == "security: unknown; unattended-upgrades will install this"
-    assert _row(rep, "exampleexcl").why == "excluded by config"  # final rows as before
+    assert unk == "security update (unconfirmed); unattended-upgrades will install this"
+    assert _row(rep, "exampleexcl").why == "regular update; excluded by config"  # R9
 
 
 def test_unknown_mode_installs_nothing(mk):
