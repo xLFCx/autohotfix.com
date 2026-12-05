@@ -81,3 +81,47 @@ def test_own_addresses_v4_and_global_v6():
 def test_own_addresses_unreadable_is_cannot_read():
     with pytest.raises(access.CannotRead):
         access.own_addresses(_LR(rc=1))
+
+
+# ------------------------------------------------ fix round 1 (P27-2) I1: NAT
+
+
+def _imp2(s, host, frm, app, kind=access.IMPORTED):
+    p = {"host": host, "addr": "192.0.2.10", "from_addr": frm}
+    s.ledger_append(kind, host, p if app is ... else p | {"appliance_addr": app})
+
+
+def test_nat_rows_are_never_named_and_show_through_nat(store):
+    """I1: from_addr != appliance_addr means the host sees the appliance through NAT: the
+    appliance cannot tell whether it still works, so it is not named cut off."""
+    _imp2(store, H1, "198.51.100.7", "203.0.113.9")  # NAT
+    _imp2(store, H2, "192.0.2.5", "192.0.2.5")  # direct, address gone
+    _imp2(store, H3, "192.0.2.6", ...)  # legacy row: today's check
+    got = access.mismatched(_cfg(H1, H2, H3), store, {"192.0.2.99"})
+    assert [m.host for m in got] == [H2, H3]
+    rows = access.recorded(store)
+    assert access.state(rows[H1], {"192.0.2.99"}) == "nat"
+    assert access.state(rows[H2], {"192.0.2.5"}) == "ok"
+    assert access.state(rows[H2], {"192.0.2.99"}) == "cut"
+
+
+def test_a_bad_appliance_addr_is_control_unreadable(store):
+    _imp2(store, H1, "192.0.2.5", 7)
+    with pytest.raises(ControlUnreadable):
+        access.recorded(store)
+
+
+def test_route_source_reads_prefsrc():
+    class R:
+        def __init__(self, out, rc=0):
+            self.out, self.rc, self.argv = out, rc, None
+
+        def run(self, argv, **kw):
+            self.argv = argv
+            return Result(self.rc, self.out, b"")
+
+    r = R(b'[{"dst":"192.0.2.10","dev":"eth0","prefsrc":"192.0.2.7","flags":[]}]')
+    assert access.route_source(r, "192.0.2.10") == "192.0.2.7"
+    assert r.argv == ["ip", "-j", "route", "get", "192.0.2.10"]
+    for bad in (R(b"", 1), R(b"not json"), R(b"[]"), R(b'[{"prefsrc":"x"}]')):
+        assert access.route_source(bad, "192.0.2.10") is None

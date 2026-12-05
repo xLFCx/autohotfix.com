@@ -77,9 +77,13 @@ class LocalFake:
     def __init__(self, verify_uid="0\n"):
         self.calls: list[LocalCall] = []
         self.verify_uid = verify_uid
+        self.prefsrc: str | None = None  # None: no NAT, the address the host sees (CONN)
 
     def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
         self.calls.append(LocalCall(list(argv), stdin, timeout, env, pass_fds))
+        if argv[:4] == ["ip", "-j", "route", "get"]:  # the appliance's own source address (I1)
+            src = self.prefsrc or CONN.split()[0]
+            return Result(0, f'[{{"dst":"{argv[4]}","prefsrc":"{src}"}}]'.encode(), b"")
         if argv[0] == "ssh-keyscan":
             a = argv[-1]
             b64 = base64.b64encode(HOSTS[a]).decode()

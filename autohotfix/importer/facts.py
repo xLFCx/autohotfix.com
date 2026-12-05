@@ -33,6 +33,8 @@ class ImportFacts:
     os: str
     from_addr: str
     macs: frozenset[str]
+    # the appliance's own source address towards the host (fix round 1, I1); None: not read
+    appliance_addr: str | None = None
 
 
 class SessionRunner(Runner, Protocol):

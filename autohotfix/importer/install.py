@@ -224,7 +224,13 @@ def inspect(runner: Runner, user: str, comment: str) -> list[str]:
         raise ImportRefused("rekey", "the connection failed while reading authorized_keys",
                             True) from None  # fmt: skip
     if _ok(r, "autohotfix-inspect: done", "autohotfix-inspect: none"):
-        return [ln for ln in _lines(r.stdout)[:-1] if ln.split()[-1:] == [comment]]
+        # split on \n ONLY, as sshd does: str.splitlines() would drop a CRLF line's \r (and split
+        # on \x0b \x0c \x1c-\x1e \x85), so the line read would not be the line in the file and
+        # the exact-line remove would miss it (fix round 1, I2). Any other control character
+        # stays in the line, which then fails `_check_line` and is refused.
+        text = r.stdout.decode("utf-8", "replace")
+        lines = text.split("\n")[:-1]  # the output ends with the marker line and its \n
+        return [ln for ln in lines[:-1] if ln.split()[-1:] == [comment]]
     if why := _refusal(r, user):
         raise ImportRefused("rekey", f"{why}; nothing was changed")
     raise ImportRefused("rekey", f"authorized_keys could not be read ({_how(r)})", True)

@@ -18,7 +18,7 @@ from tests.importer.test_install import USER
 from tests.test_cli_import import HOSTS, SECRET, Session, _hk, world  # noqa: F401
 
 A, B = "192.0.2.5", "192.0.2.6"
-BASE_KEYS = {"host", "addr", "user", "uid", "os", "key_sha256", "from_addr"}
+BASE_KEYS = {"host", "addr", "user", "uid", "os", "key_sha256", "from_addr", "appliance_addr"}  # I1
 
 
 class ListSink:

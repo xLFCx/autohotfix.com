@@ -138,3 +138,105 @@ def test_rekey_refuses_without_the_appliance_key(imported):
     with pytest.raises(ImportRefused) as e:
         _go(w)
     assert "no usable key" in e.value.why and e.value.did_not_run
+
+
+# ------------------------------------------------ fix round 1 (P27-2): I2 control chars, M2, I3, I1
+
+
+@pytest.mark.parametrize("sep", ["\r", "\x0c", "\x0b", "\x1c", "\x1e", "\x85"])
+def test_a_line_with_a_control_character_is_refused_and_kept(imported, sep):
+    """I2: `str.splitlines()` used to drop the \\r of a CRLF line (and split on \\x0b \\x0c
+    \\x1c-\\x1e \\x85), so the remove of that exact line was "absent" yet the board said done and
+    the old line stayed active. Now the line is read as it is and refused, nothing changed."""
+    w = imported
+    body = (_line(w, OLD_FROM) + sep + "\n").encode()
+    w.sess.ak.write_bytes(body)
+    with pytest.raises(ImportRefused) as e:
+        _go(w)
+    assert e.value.step == "rekey" and "nothing was changed" in e.value.why
+    assert "control character" in e.value.why
+    assert w.sess.ak.read_bytes() == body
+    assert _ledger(w.world.state, rekey.REKEYED) == []
+
+
+def test_old_line_absent_at_remove_is_not_reported_removed(imported, monkeypatch):
+    """I2: remove() answering "absent" is old_removed false with a note, never "removed"."""
+    from autohotfix.importer import install
+
+    w = imported
+    real = install.remove
+    old = _line(w, OLD_FROM)
+    monkeypatch.setattr(
+        install, "remove", lambda s, u, ln: "absent" if ln == old else real(s, u, ln)
+    )
+    got = _go(w)
+    assert got.changed and not got.old_removed and "was not there" in got.note
+    (row,) = _ledger(w.world.state, rekey.REKEYED)
+    assert row.payload["old_removed"] is False
+
+
+def test_a_half_done_rekey_resumes_at_the_remove(imported):
+    """M2: {old, exactly the new line} (an earlier re-key added the new line and stopped) is not
+    "ambiguous": the next re-key proves the new line and removes the old one."""
+    w = imported
+    w.sess.ak.write_text(f"{OTHER}\n{_line(w, OLD_FROM)}\n{_line(w, NEW_FROM)}\n")
+    got = _go(w)
+    assert got.changed and got.old_removed
+    assert w.sess.ak.read_text() == f"{OTHER}\n{_line(w, NEW_FROM)}\n"
+    (row,) = _ledger(w.world.state, rekey.REKEYED)
+    assert row.payload["resumed"] is True
+
+
+def test_missing_line_refusal_shows_the_line_to_paste(imported):
+    """I3: with no line and no confirmed fingerprint the refusal quotes the exact line."""
+    w = imported
+    w.sess.ak.write_text(f"{OTHER}\n")
+    with pytest.raises(ImportRefused) as e:
+        _go(w)
+    assert _line(w, NEW_FROM) in e.value.why and "nothing was changed" in e.value.why
+    assert w.sess.ak.read_text() == f"{OTHER}\n"
+
+
+def test_rebuilt_host_forget_then_rekey_with_fingerprint_installs_the_line(imported):
+    """I3 (r6 case: reinstalled host, its line gone): after Forget host key, a re-key that
+    carries the confirmed fingerprint installs the same id/key with the current from=."""
+    w = imported
+    w.sess.ak.write_text(f"{OTHER}\n")
+    assert known_hosts.forget(w.world.kh, A) == 1
+    got = _go(w, wanted=fingerprint(HOSTS[A]))
+    assert got.changed and got.installed
+    assert w.sess.ak.read_text() == f"{OTHER}\n{_line(w, NEW_FROM)}\n"
+    (row,) = _ledger(w.world.state, rekey.REKEYED)
+    assert row.payload["installed"] is True and row.payload["old_from_addr"] is None
+    assert len(known_hosts.pinned(w.world.kh, A)) == 1
+
+
+def test_rekey_records_the_appliances_own_source_address(imported):
+    """I1: the row records `appliance_addr` (ip route get <host>: prefsrc) beside from_addr."""
+    w = imported
+    w.lr.prefsrc = "203.0.113.9"  # the host sees NEW_FROM: NAT
+    _go(w)
+    (row,) = _ledger(w.world.state, rekey.REKEYED)
+    assert (row.payload["from_addr"], row.payload["appliance_addr"]) == (NEW_FROM, "203.0.113.9")
+
+
+def test_import_records_the_appliances_own_source_address(imported):
+    (row,) = _ledger(imported.world.state, "host_imported")
+    assert row.payload["appliance_addr"] == OLD_FROM == row.payload["from_addr"]
+
+
+def test_nat_host_is_not_named_cut_off_after_a_rekey(imported):
+    """I1, the reviewer's PoC: a host that sees the appliance through NAT recorded the NAT
+    address and stayed "cut off" forever, a re-key recording the NAT address again."""
+    from autohotfix.importer import access
+
+    w = imported
+    w.lr.prefsrc = "203.0.113.9"  # the appliance's own address; the host sees NEW_FROM
+    assert _go(w).changed
+    cfg = load_config(sorted(w.world.cfg.glob("v*.json"))[-1])
+    s = Store(w.world.state)
+    try:
+        assert access.mismatched(cfg, s, frozenset({"203.0.113.9"})) == []
+        assert access.state(access.recorded(s)[w.host.id], {"203.0.113.9"}) == "nat"
+    finally:
+        s.close()

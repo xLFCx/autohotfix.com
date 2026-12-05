@@ -18,6 +18,7 @@ reports the installed-but-unwritten hosts and propagates.
 
 from __future__ import annotations
 
+import dataclasses
 import shutil
 import tempfile
 import threading
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 
 from autohotfix.config.write import config_dir_versions
-from autohotfix.importer import ImportRefused, facts, undo, write
+from autohotfix.importer import ImportRefused, access, facts, undo, write
 from autohotfix.importer.flow import install_key
 from autohotfix.importer.session import pin_host_key
 from autohotfix.state.store import Store
@@ -144,6 +145,7 @@ def one(a, lr, store, cred, addr, wanted, batch: list[dict], work: Path, cur: di
     try:
         with make_session(lr, addr, a.user, cred, kh_tmp) as session:
             got = facts.read(session)
+            got = dataclasses.replace(got, appliance_addr=access.route_source(lr, addr))  # I1
             facts.privilege(session, a.user, got.uid)
             hid = write.draw_host_id(store, a.config_dir, [d["id"] for d in batch])
             cur.update(addr=addr, hid=hid)

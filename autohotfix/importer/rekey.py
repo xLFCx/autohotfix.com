@@ -13,18 +13,27 @@ It uses the person's one-time credential, like an import. In order:
    ``pin_host_key`` (discovery record AND a fresh strict re-scan) and is remembered after the
    verify. A fingerprint sent while a key is pinned is refused (forget it first).
 3. Login, the facts (``from_addr`` as the host sees the appliance now).
-4. ``install.inspect`` reads the lines commented ``autohotfix-<id>``: exactly one, of the
-   appliance's shape and holding the appliance's key for that id, or refused with nothing
-   changed ("missing" / "ambiguous" / "another key or options").
+4. ``install.inspect`` reads the lines commented ``autohotfix-<id>`` exactly as they are (split
+   on \n only). A line holding any other control character (a CRLF line's \r, \x0c, ...) is
+   refused with nothing changed: the exact-line remove could not match it (fix round 1, I2).
+   Then exactly one line, of the appliance's shape and holding the appliance's key for that id,
+   or refused with nothing changed ("another key or options" / "ambiguous"). Two exceptions:
+   - {the old line, exactly the new line} is an earlier re-key that stopped after its add: it
+     RESUMES at the verify and the remove (M2).
+   - No line at all (a rebuilt host, r6): refused with the exact line to paste, UNLESS this same
+     re-key carries the person's confirmed host-key fingerprint (the key was forgotten and is
+     pinned by this action): then the line is INSTALLED (same id and key, current from=) and
+     proven like an import (I3).
 5. Already the new line: nothing is written (idempotent), the verify still runs.
 6. Otherwise the new line is APPENDED (``install.add``), proven by a fresh ssh with the key only
    (``install.verify``), and only then is the old line removed (``install.remove``: that exact
    line, every other line kept). A failed add or verify removes the new line again; a failed
-   remove leaves both lines (the old one only allows the old address) and says so.
+   remove, or an old line no longer there, is ``old_removed`` false with a note.
 
-No other line is ever touched. ``host_rekeyed`` {host, addr, user, from_addr, old_from_addr,
-key_sha256, changed, old_removed} or ``host_rekey_failed`` {host, addr, step, why} is appended,
-with the board's by/reason/via merged last.
+No other line is ever touched. ``host_rekeyed`` {host, addr, user, from_addr, appliance_addr,
+old_from_addr, key_sha256, changed, old_removed, installed, resumed} or ``host_rekey_failed``
+{host, addr, step, why} is appended, with the board's by/reason/via merged last.
+``appliance_addr`` (``access.route_source``, None when unreadable) tells NAT apart (I1).
 """
 
 from __future__ import annotations
@@ -37,7 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from autohotfix.config.addr import canonical
-from autohotfix.importer import ImportRefused, facts, install, keys, known_hosts
+from autohotfix.importer import ImportRefused, access, facts, install, keys, known_hosts
 from autohotfix.importer.flow import _pinned
 from autohotfix.importer.session import pin_host_key
 from autohotfix.state.store import Store
@@ -52,8 +61,9 @@ FAILED = "host_rekey_failed"
 class Rekeyed:
     host: str
     changed: bool  # False: the line already allowed the new address
-    old_removed: bool  # False: both lines remain (the remove failed)
+    old_removed: bool  # False: the old line may remain (the remove failed or found nothing)
     note: str = ""
+    installed: bool = False  # True: there was no line; it was installed (I3)
 
 
 def _refuse(why: str, did_not_run: bool = False, after_write: bool = False) -> ImportRefused:
@@ -82,18 +92,48 @@ def _pin(lr, store: Store, kh: Path, addr: str, wanted: str | None, tmp: Path) -
     return _pinned(tmp)
 
 
-def _one(found: list[str], pub: keys.PubKey, host_id: str, user: str) -> str:
+def _control(line: str) -> bool:
+    return any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in line)
+
+
+def _plan(found: list[str], new: str, pub: keys.PubKey, host_id: str, user: str,
+          confirmed: bool) -> tuple[str | None, str]:  # fmt: skip
+    """(the old line or None, the mode: same / replace / resume / install); refusals change
+    nothing."""
     comment = f"autohotfix-{host_id}"
+    if any(_control(ln) for ln in found):
+        raise _refuse(f"an authorized_keys line of user {user} commented {comment} holds a "
+                      "control character (a Windows line ending, for example); nothing was "
+                      f"changed; replace it by hand with this one line: {new}")  # fmt: skip
     if not found:
+        if confirmed:
+            return None, "install"
         raise _refuse(f"no authorized_keys line of user {user} is commented {comment}; nothing "
-                      "was changed; paste the line shown on Setup by hand")  # fmt: skip
+                      f"was changed; put this one line in its authorized_keys: {new} (or, for a "
+                      "rebuilt host: Forget host key, then re-key choosing its new fingerprint, "
+                      "which installs it)")  # fmt: skip
+    ours = [ln for ln in found if install.line_key(ln) == pub.line]
+    if len(found) == 2 and len(ours) == 2 and new in found and found[0] != found[1]:
+        return next(ln for ln in found if ln != new), "resume"
     if len(found) > 1:
         raise _refuse(f"{len(found)} authorized_keys lines of user {user} are commented "
                       f"{comment}; nothing was changed; keep one of them by hand")  # fmt: skip
-    if install.line_key(found[0]) != pub.line:
+    if not ours:
         raise _refuse(f"the authorized_keys line commented {comment} holds another key or other "
                       "options than the appliance installed; nothing was changed")  # fmt: skip
-    return found[0]
+    return found[0], ("same" if found[0] == new else "replace")
+
+
+def _remove_old(session, user: str, old: str) -> tuple[bool, str]:
+    try:
+        word = install.remove(session, user, old)
+    except ImportRefused as e:
+        return False, (f"the old line could not be removed ({e.why}); it allows only the old "
+                       "address: remove it by hand")  # fmt: skip
+    if word != "removed":
+        return False, ("the old line was not there any more when it was to be removed: check "
+                       "the host's authorized_keys by hand")  # fmt: skip
+    return True, ""
 
 
 def _undo_new(session, user: str, new: str, e: ImportRefused) -> ImportRefused:
@@ -154,28 +194,25 @@ def _rekey(lr, store, host, cred, wanted, keys_dir, kh, make_session) -> tuple[R
                 new = install.authorized_line(got.from_addr, pub.line)
             except ValueError:
                 raise _refuse("the appliance address is not an IP address") from None
-            old = _one(install.inspect(session, user, f"autohotfix-{host.id}"), pub, host.id, user)
-            changed = old != new
-            if changed:
+            found = install.inspect(session, user, f"autohotfix-{host.id}")
+            old, mode = _plan(found, new, pub, host.id, user, remember is not None)
+            key = key_file(keys_dir, host.id)
+            if mode in ("replace", "install"):
                 install.add(session, user, new)  # raises before or after a write
                 try:
-                    install.verify(lr, addr, user, key_file(keys_dir, host.id), tmp, got.uid)
+                    install.verify(lr, addr, user, key, tmp, got.uid)
                     if remember:
                         known_hosts.remember(kh, addr, remember)
                 except ImportRefused as e:
                     raise _undo_new(session, user, new, e) from None
-                old_removed, note = True, ""
-                try:
-                    install.remove(session, user, old)
-                except ImportRefused as e:
-                    old_removed = False
-                    note = (f"the old line could not be removed ({e.why}); it allows only the "
-                            "old address: remove it by hand")  # fmt: skip
-            else:
-                install.verify(lr, addr, user, key_file(keys_dir, host.id), tmp, got.uid)
+            else:  # same / resume: the new line is already there; prove it, never remove it
+                install.verify(lr, addr, user, key, tmp, got.uid)
                 if remember:
                     known_hosts.remember(kh, addr, remember)
-                old_removed, note = True, ""
+            old_removed, note = True, ""
+            if mode in ("replace", "resume"):
+                old_removed, note = _remove_old(session, user, old)
+            appliance = access.route_source(lr, addr)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     payload = {
@@ -183,9 +220,12 @@ def _rekey(lr, store, host, cred, wanted, keys_dir, kh, make_session) -> tuple[R
         "addr": addr,
         "user": user,
         "from_addr": got.from_addr,
-        "old_from_addr": old.split('"', 2)[1],
+        "appliance_addr": appliance,
+        "old_from_addr": old.split('"', 2)[1] if old else None,
         "key_sha256": pub.sha256,
-        "changed": changed,
-        "old_removed": old_removed,
+        "changed": mode != "same",
+        "old_removed": old_removed if old else None,
+        "installed": mode == "install",
+        "resumed": mode == "resume",
     }
-    return Rekeyed(host.id, changed, old_removed, note), payload
+    return Rekeyed(host.id, mode != "same", old_removed, note, mode == "install"), payload

@@ -12,9 +12,17 @@ records a ``from_addr`` that is not one of this machine's addresses now. A host 
 row (written by hand, keys installed by hand) is never named.
 
 This machine's addresses are its non-loopback, non-link-local IPv4 addresses and its global
-IPv6 addresses (``own_addresses``, the same reads the board certificate uses, 0078 r3). A host
-that sees the appliance through NAT records the NAT address and is named too (README: keep the
-appliance and its hosts on one routed network without NAT).
+IPv6 addresses (``own_addresses``, the same reads the board certificate uses, 0078 r3).
+
+NAT (fix round 1, I1). A host that reaches the appliance through NAT sees, and pins, the NAT
+address, which is never one of the appliance's own. So the import and the re-key also record
+``appliance_addr``: the appliance's own source address towards that host (``route_source``,
+``ip -j route get <host>``: prefsrc). A row whose ``from_addr`` differs from its
+``appliance_addr`` is "through NAT": the appliance cannot see the address the host sees, so it
+is never named cut off (``state`` = ``nat``; Setup says "through NAT: not checked"). A row whose
+two addresses agree is cut off when the appliance no longer has that address. A row without
+``appliance_addr`` (written before this, or when the route could not be read) keeps the plain
+check: ``from_addr`` is none of this machine's addresses.
 
 ``paste_line`` is the exact line a person puts in a host's authorized_keys by hand when the
 board cannot re-key it (same key, same comment, the new address).
@@ -22,6 +30,8 @@ board cannot re-key it (same key, same comment, the new address).
 
 from __future__ import annotations
 
+import ipaddress
+import json
 from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,23 +73,55 @@ def recorded(store: Store) -> dict[str, LedgerRow]:
             raise ControlUnreadable(r.id, f"{r.kind} without host or payload")
         if not isinstance(p.get("from_addr"), str) or not p["from_addr"]:
             raise ControlUnreadable(r.id, f"{r.kind} without from_addr")
+        app = p.get("appliance_addr")
+        if app is not None and (not isinstance(app, str) or not app):
+            raise ControlUnreadable(r.id, f"{r.kind} with a malformed appliance_addr")
         out[r.host_id] = r
     return out
 
 
+def nat(row: LedgerRow) -> bool:
+    """The host sees the appliance through NAT: the two recorded addresses differ."""
+    app = row.payload.get("appliance_addr")
+    return isinstance(app, str) and canonical(app) != canonical(row.payload["from_addr"])
+
+
+def state(row: LedgerRow, own: Collection[str]) -> str:
+    """``nat`` (not checked), ``ok`` or ``cut`` (the appliance no longer has the address)."""
+    if nat(row):
+        return "nat"
+    have = {canonical(a) for a in own}
+    return "ok" if canonical(row.payload["from_addr"]) in have else "cut"
+
+
 def mismatched(cfg: Config, store: Store, own: Collection[str]) -> list[Mismatch]:
     """The live-config hosts whose recorded ``from_addr`` is none of ``own``, in config order."""
-    have = {canonical(a) for a in own}
     rows = recorded(store)
     out = []
     for h in cfg.hosts:
         r = rows.get(h.id)
-        if r is None:
-            continue
-        frm = canonical(r.payload["from_addr"])
-        if frm not in have:
+        if r is not None and state(r, own) == "cut":
+            frm = canonical(r.payload["from_addr"])
             out.append(Mismatch(h.id, getattr(h, "addr", ""), frm, r.at))
     return out
+
+
+def route_source(lr: LocalRunner, addr: str) -> str | None:
+    """This machine's own source address towards ``addr`` (``ip -j route get``: prefsrc),
+    canonical; None when it cannot be read (the row then keeps the plain check)."""
+    try:
+        r = lr.run(["ip", "-j", "route", "get", canonical(addr)], timeout=10.0)
+        if r.rc != 0 or len(r.stdout) > 65536:
+            return None
+        doc = json.loads(r.stdout.decode("utf-8"))
+        src = (
+            doc[0]["prefsrc"]
+            if isinstance(doc, list) and doc and isinstance(doc[0], dict)
+            else None
+        )
+        return canonical(str(ipaddress.ip_address(src))) if isinstance(src, str) else None
+    except Exception:  # noqa: BLE001 - best effort: None keeps today's check
+        return None
 
 
 def own_addresses(lr: LocalRunner) -> frozenset[str]:
