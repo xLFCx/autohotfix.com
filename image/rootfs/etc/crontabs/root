@@ -1,0 +1,2 @@
+# The nightly OS update (decision 0078 r8). Alpine's stock hourly and daily lines are gone.
+40 3 * * * /usr/bin/autohotfix appliance patch

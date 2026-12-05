@@ -57,7 +57,29 @@ ALLOWED_PATH_PREFIXES = (
     "/etc/pve",
     "/etc/kernel/proxmox-boot-uuids",  # proxmox-boot-tool's ESP list (the reboot fallback)
     "/etc/machine-id",  # systemd's machine id (the reboot self-guard)
+    # The downloadable Alpine image's own OS files (0078 r9).
+    "/etc/inittab",
+    "/etc/init.d/autohotfix-",  # a trailing "-" is a file-name prefix, not a directory
+    "/etc/conf.d/autohotfix-",
+    "/etc/crontabs",
+    "/etc/network/interfaces",
+    "/etc/udhcpc",
+    "/etc/hostname",
+    "/etc/fstab",
+    "/etc/apk",
+    "/etc/motd",
+    "/etc/resolv.conf",  # the image's network setup writes it
+    "/run/autohotfix",
 )
+
+
+def _allowed(found: str, prefix: str) -> bool:
+    """A prefix matches itself and anything below it; one ending in "-" is a file-name prefix."""
+    if prefix.endswith("-"):
+        return found.startswith(prefix)
+    return found == prefix or found.startswith(prefix + "/")
+
+
 # A path needs at least one character after the directory, so a bare "/opt/" is not a hit.
 PATH_RE = re.compile(r"(?<![A-Za-z0-9_.~$-])/(?:var/www|opt|etc|root|home)/[^\s'\"`<>)\]},;:]+")
 SVC_RE = re.compile(r"\bsvc-[a-z0-9-]{2,}")
@@ -125,7 +147,7 @@ def _scan_line(text: str, deny: list[str]) -> list[str]:
         found = m.group()
         if ".." in found.split("/"):
             reasons.append("absolute path with a .. component")
-        elif not any(found == a or found.startswith(a + "/") for a in ALLOWED_PATH_PREFIXES):
+        elif not any(_allowed(found, a) for a in ALLOWED_PATH_PREFIXES):
             reasons.append("absolute path outside the appliance's own locations")
     if SVC_RE.search(text):
         reasons.append("service account name (svc-...)")

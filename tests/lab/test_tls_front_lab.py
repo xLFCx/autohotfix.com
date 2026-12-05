@@ -27,6 +27,7 @@ import hashlib
 import http.client
 import os
 import pwd
+import re
 import shutil
 import signal
 import socket
@@ -36,18 +37,31 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import pytest
 
+from autohotfix.board import tls
 from autohotfix.board.app import LOGIN_COOKIE, SESSION_COOKIE
 from autohotfix.state.controls import KILL_CLEAR, KILL_SET
 from tests.engine.test_run import Env, _doc
 from tests.test_board_e2e import _forms
 
-pytestmark = pytest.mark.skipif(
+_LOCAL_NGINX = pytest.mark.skipif(
     os.environ.get("AUTOHOTFIX_LAB_NGINX") != "1" or shutil.which("nginx") is None,
     reason="AUTOHOTFIX_LAB_NGINX=1 not set or nginx not on PATH",
+)
+# Task 15: the same HTTPS assertions against a booted appliance image (test_image_boot_lab.py
+# sets these after claiming it; by hand: the image's forwarded HTTPS URL on this machine, the
+# address the console shows, the console's fingerprint and the admin password).
+IMG_URL = os.environ.get("AUTOHOTFIX_LAB_IMAGE_URL", "")
+IMG_HTTP_URL = os.environ.get("AUTOHOTFIX_LAB_IMAGE_HTTP_URL", "")
+IMG_HOST = os.environ.get("AUTOHOTFIX_LAB_IMAGE_HOST", "")
+IMG_FP = os.environ.get("AUTOHOTFIX_LAB_IMAGE_FP", "")
+IMG_PW = os.environ.get("AUTOHOTFIX_LAB_IMAGE_PASSWORD", "")
+_IMAGE = pytest.mark.skipif(
+    not (IMG_URL and IMG_HOST and IMG_FP and IMG_PW),
+    reason="AUTOHOTFIX_LAB_IMAGE_URL/_HOST/_FP/_PASSWORD not set (no booted image)",
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -126,12 +140,12 @@ class _Pinned(http.client.HTTPSConnection):
     must equal the fingerprint `tls-init` printed, before any request byte is sent; there is
     no CA check (the certificate is self-signed)."""
 
-    def __init__(self, port: int, sni: str | None, fp: str):
+    def __init__(self, port: int, sni: str | None, fp: str, addr: str = IP):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        super().__init__(IP, port, timeout=30, context=ctx)
+        super().__init__(addr, port, timeout=30, context=ctx)
         self._sni, self._fp = sni, fp
 
     def connect(self):
@@ -149,12 +163,14 @@ class _Pinned(http.client.HTTPSConnection):
 class _Browser:
     """One cookie jar over the pinned connection; a POST carries the browser's Origin."""
 
-    def __init__(self, port: int, sni: str | None, host: str, fp: str):
+    def __init__(self, port: int, sni: str | None, host: str, fp: str, addr: str = IP,
+                 pw: str = PW):  # fmt: skip
         self.port, self.sni, self.host, self.fp, self.jar = port, sni, host, fp, {}
+        self.addr, self.pw = addr, pw
 
     def go(self, method: str, path: str, form=None, host: str | None = None):
         host = host or self.host
-        c = _Pinned(self.port, self.sni, self.fp)
+        c = _Pinned(self.port, self.sni, self.fp, self.addr)
         hdrs = {"Host": host}
         if self.jar:
             hdrs["Cookie"] = "; ".join(f"{k}={v}" for k, v in self.jar.items())
@@ -181,7 +197,7 @@ class _Browser:
 
     def login(self):
         assert self.go("GET", "/login")[0] == 200
-        return self.go("POST", "/login", {"csrf": self.jar[LOGIN_COOKIE], "password": PW})
+        return self.go("POST", "/login", {"csrf": self.jar[LOGIN_COOKIE], "password": self.pw})
 
     def act(self, name: str) -> str:
         ((fields, _),) = _forms(self.go("GET", "/")[2], name)
@@ -223,6 +239,7 @@ def _rows(env: Env, kind: str):
     return [r for r in env.rows(kind) if r.payload.get("via") == "board"]
 
 
+@_LOCAL_NGINX
 def test_board_behind_nginx_over_https(tmp_path):
     """0077 r1-r5: the certificate, the generated config under a real nginx, the board on its
     socket; a login and an action over HTTPS pinned to the fingerprint, by name and by IP."""
@@ -327,3 +344,57 @@ def _connects(path: Path) -> bool:
         return False
     finally:
         s.close()
+
+
+@_IMAGE
+def test_image_front_over_https(tmp_path):
+    """Task 15 (closes plan 24's "never ran against real nginx"): the appliance image's own nginx
+    and board. Plain HTTP only redirects; over HTTPS pinned to the console's fingerprint, by the
+    address (no SNI) and by each DNS name the certificate carries (SNI + Host): an unlisted Host
+    is 421, the static CSS answers before any login, `/` asks for a login, a wrong password does
+    not log in, the right one does, and the session reads the home page and logs out."""
+    u = urlsplit(IMG_URL)
+    assert u.scheme == "https" and u.hostname and u.port, IMG_URL
+    addr, port = u.hostname, u.port
+    if IMG_HTTP_URL:
+        h = urlsplit(IMG_HTTP_URL)
+        c = http.client.HTTPConnection(h.hostname, h.port, timeout=30)
+        c.request("GET", "/login", headers={"Host": f"{IMG_HOST}:{h.port}"})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        assert r.status == 301 and r.getheader("Location") == f"https://{IMG_HOST}/login"
+    dns = _cert_dns(tmp_path, addr, port)
+    assert dns, "the appliance certificate carries its host name"
+    for sni, name in [(None, IMG_HOST)] + [(n, n) for n in dns]:
+        b = _Browser(port, sni, f"{name}:{port}", IMG_FP, addr, IMG_PW)
+        assert b.go("GET", "/login", host=f"other.test:{port}")[0] == 421, name
+        st, _, css = b.go("GET", "/static/board.css")
+        assert st == 200 and css, name
+        st, h, _ = b.go("GET", "/")
+        assert st == 303 and h["Location"] == "/login", name
+        bad = _Browser(port, sni, f"{name}:{port}", IMG_FP, addr, IMG_PW + "-wrong")
+        st, _, _ = bad.login()
+        assert st != 303 and SESSION_COOKIE not in bad.jar, name
+        st, h, _ = b.login()
+        assert st == 303 and h["Location"] == "/" and SESSION_COOKIE in b.jar, name
+        st, _, page = b.go("GET", "/")
+        assert st == 200 and "<main>" in page, name
+        m = re.search(r'action="/logout"><input type="hidden" name="csrf" value="([^"]+)"', page)
+        assert m, name
+        st, h, _ = b.go("POST", "/logout", {"csrf": m.group(1)})
+        assert st == 303 and h["Location"] == "/login", name
+        assert b.go("GET", "/")[0] == 303, name
+
+
+def _cert_dns(tmp: Path, addr: str, port: int) -> list[str]:
+    """The DNS names of the served certificate (pinned to IMG_FP before it is read)."""
+    c = _Pinned(port, None, IMG_FP, addr)
+    try:
+        c.connect()
+        der = c.sock.getpeercert(binary_form=True)
+    finally:
+        c.close()
+    p = tmp / "served.crt"
+    p.write_text(ssl.DER_cert_to_PEM_cert(der))
+    return list(tls._read_crt(p).dns)

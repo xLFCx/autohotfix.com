@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The cron job wrapper (decision 0078 r8): waits before config exists, exact argv, engine lock."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import stat
+
+import pytest
+
+from autohotfix import cli
+from autohotfix.appliance import jobs, layout
+from autohotfix.state.init import init_state
+from autohotfix.target._ssh_common import Result
+
+
+class FakeRunner:
+    def __init__(self, rc=0, stderr=b""):
+        self.calls = []
+        self.rc, self.stderr = rc, stderr
+
+    def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
+        self.calls.append(list(argv))
+        return Result(self.rc, b"", self.stderr)
+
+
+@pytest.fixture
+def L(tmp_path):
+    L = layout.under(tmp_path / "root")
+    L.STATUS_DIR.mkdir(parents=True)
+    L.MARKER.write_text("autohotfix-data v1 x\n")
+    init_state(L.STATE, "tester", L.CONFIG)  # a fresh image: state paired, config dir empty
+    return L
+
+
+def status(L, job):
+    return json.loads((L.STATUS_DIR / f"job-{job}.json").read_text())
+
+
+def add_version(L):
+    (L.CONFIG / "v1.json").write_text("{}")
+
+
+def test_under_reroots_every_constant(tmp_path):
+    L = layout.under(tmp_path)
+    assert L.ENGINE_LOCK == tmp_path / "var/lib/autohotfix/appliance/engine.lock"
+    assert L.FRONT_SOCKET == tmp_path / "run/autohotfix/board.sock"
+    assert layout.ENGINE_LOCK == layout.DATA / "appliance/engine.lock"
+    assert layout.CONSOLE_RUN.as_posix() == "/run/autohotfix-console"
+
+
+@pytest.mark.parametrize("job", jobs.JOBS)
+def test_waiting_before_first_import_exit_0_silent(L, job, capsys):
+    lr = FakeRunner()
+    assert jobs.main(job, L, lr) == 0
+    cap = capsys.readouterr()
+    assert cap.err == "" and cap.out == ""
+    assert status(L, job) == {"outcome": "waiting", "reason": "not set up yet"}
+    assert lr.calls == []
+    assert stat.S_IMODE((L.STATUS_DIR / f"job-{job}.json").stat().st_mode) == 0o640
+    assert [p.name for p in L.STATUS_DIR.iterdir()] == [f"job-{job}.json"]  # no temp left
+
+
+def test_missing_config_dir_is_an_error_not_waiting(tmp_path):
+    L = layout.under(tmp_path)
+    L.MARKER.parent.mkdir(parents=True)
+    L.MARKER.write_text("autohotfix-data v1 x\n")
+    lr = FakeRunner()
+    assert jobs.main("sample", L, lr) == 2
+    assert status(L, "sample")["outcome"] == "did_not_run"
+    assert lr.calls == []
+
+
+def test_runs_exact_argv_after_config(L):
+    add_version(L)
+    s, c, k = str(L.STATE), str(L.CONFIG), str(L.KEYS)
+    kh, sec = str(L.KNOWN_HOSTS), str(L.SECRETS)
+    want = {
+        "sample": ["autohotfix", "observe", "sample", "--state", s, "--config-dir", c,
+                   "--keys-dir", k, "--known-hosts", kh],
+        "notify": ["autohotfix", "notify", "send", "--config-dir", c, "--state", s,
+                   "--secrets-dir", sec],
+        "run": ["autohotfix", "run", "--config-dir", c, "--state", s, "--keys-dir", k,
+                "--known-hosts", kh, "--secrets-dir", sec],
+    }  # fmt: skip
+    for job, argv in want.items():
+        lr = FakeRunner()
+        assert jobs.main(job, L, lr) == 0
+        assert lr.calls == [argv]
+        doc = status(L, job)
+        assert doc["outcome"] == "passed" and doc["rc"] == 0 and doc["at"]
+
+
+def test_argv_flags_are_accepted_by_the_real_parser(L):
+    p = cli._parser()
+    for job in jobs.JOBS:
+        p.parse_args(jobs.argv(job, L)[1:])
+
+
+def test_failure_rc_recorded_and_returned(L, capsys):
+    add_version(L)
+    assert jobs.main("notify", L, FakeRunner(rc=1, stderr=b"boom\n")) == 1
+    assert status(L, "notify")["outcome"] == "failed"
+    assert capsys.readouterr().err == "boom\n"
+    assert jobs.main("notify", L, FakeRunner(rc=2)) == 2
+    assert status(L, "notify")["outcome"] == "did_not_run"
+
+
+def test_run_holds_engine_lock(L):
+    add_version(L)
+    L.ENGINE_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(L.ENGINE_LOCK, os.O_RDWR | os.O_CREAT, 0o640)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        lr = FakeRunner()
+        assert jobs.main("run", L, lr, lock_timeout_s=0.2) == 2
+        assert lr.calls == []
+        doc = status(L, "run")
+        assert doc["outcome"] == "did_not_run" and doc["reason"] == "engine lock busy"
+        # only `run` takes the lock
+        assert jobs.main("sample", L, lr, lock_timeout_s=0.2) == 0
+    finally:
+        os.close(fd)
+    assert jobs.main("run", L, lr, lock_timeout_s=0.2) == 0
+
+
+def test_lock_is_held_while_the_command_runs(L):
+    add_version(L)
+    seen = []
+
+    class Probe(FakeRunner):
+        def run(self, argv, **kw):
+            fd = os.open(L.ENGINE_LOCK, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("free")
+            except BlockingIOError:
+                seen.append("held")
+            finally:
+                os.close(fd)
+            return super().run(argv, **kw)
+
+    assert jobs.main("run", L, Probe()) == 0
+    assert seen == ["held"]
+
+
+def test_cli_registered(L, capsys, monkeypatch):
+    monkeypatch.setattr(layout, "CONFIG", L.CONFIG)
+    monkeypatch.setattr(layout, "STATUS_DIR", L.STATUS_DIR)
+    monkeypatch.setattr(layout, "MARKER", L.MARKER)
+    assert cli.main(["appliance", "job", "sample"]) == 0
+    assert status(L, "sample")["outcome"] == "waiting"
+
+
+@pytest.mark.parametrize("job", jobs.JOBS)
+def test_no_marker_exits_0_silently_and_writes_nothing(tmp_path, job, capsys):
+    L = layout.under(tmp_path)  # a data disk that is not mounted: nothing under DATA exists
+    lr = FakeRunner()
+    assert jobs.main(job, L, lr) == 0
+    cap = capsys.readouterr()
+    assert cap.out == "" and cap.err == "" and lr.calls == []
+    assert list(tmp_path.rglob("*")) == []

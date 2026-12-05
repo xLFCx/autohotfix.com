@@ -71,7 +71,11 @@ def _check_login(ctx, environ: dict, stored: str, form: dict, channel: str):
         return app._Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
     if not ctx.sessions.check_login_token(token):
         return app._Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
-    session = ctx.sessions.login(app.check_password(form.get("password", ""), stored), channel)
+    session = ctx.sessions.login(
+        app.check_password(form.get("password", ""), stored),
+        channel,
+        app.password_stamp(stored),
+    )
     if session is None:
         if ctx.sessions.locked(channel):
             return app._Resp(

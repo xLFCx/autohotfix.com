@@ -1,0 +1,4 @@
+# The autohotfix jobs (decision 0078 r8). Each exits 0 until onboarding has given it work.
+*/5 * * * * /usr/bin/autohotfix appliance job sample
+*/15 * * * * /usr/bin/autohotfix appliance job notify
+7,22,37,52 * * * * /usr/bin/autohotfix appliance job run

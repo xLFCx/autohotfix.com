@@ -187,9 +187,40 @@ def login_form(token: str, error: str = "") -> str:
 
 
 def set_password_page() -> str:
+    """The tunnel's no-password page (0067 r1, 0078 r1): it points at the console, never a form."""
     return page(
         "Set a password",
-        "<p>No admin password is set. On this host run <code>autohotfix board passwd</code>, "
-        "then reload this page.</p>",
+        "<p>No admin password is set. On the appliance's console choose [R], or on this host "
+        "run <code>autohotfix board passwd</code>.</p>",
+        None,
+    )
+
+
+def claim_page(token: str, error: str = "") -> str:
+    """The front's claim form (0078 r1): the console's code and a new password twice. Nothing
+    typed is ever echoed back; ``token`` is the one-use pre-login token (the CSRF stand-in)."""
+    err = f'<p class="message" role="status">{esc(error)}</p>' if error else ""
+    pw = 'type="password" required autocomplete="new-password"'
+    return page(
+        "Claim this appliance",
+        f"{err}<p>Type the claim code shown on the appliance's console and choose the admin "
+        "password (at least 12 characters).</p>"
+        f'<form method="post" action="/claim">'
+        f'<input type="hidden" name="token" value="{attr(token)}">'
+        '<label>Claim code <input type="text" name="code" required maxlength="20" '
+        'autocomplete="off" spellcheck="false"></label> '
+        f'<label>New password <input name="password" {pw}></label> '
+        f'<label>Repeat it <input name="password2" {pw}></label> '
+        '<button type="submit">Claim</button></form>',
+        None,
+    )
+
+
+def claim_not_ready_page() -> str:
+    """The front with no password and no claim code yet (0078 r1): no form."""
+    return page(
+        "Not ready",
+        "<p>This appliance is not ready to claim: read the claim code on the appliance's "
+        "console.</p>",
         None,
     )

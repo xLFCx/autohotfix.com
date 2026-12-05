@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hmac
 import importlib
+import json
 import re
 import sqlite3
 import sys
@@ -26,15 +27,23 @@ from urllib.parse import parse_qs
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix._secret import SecretProblem
-from autohotfix.board import _import_body, _redact, html
+from autohotfix.board import _import_body, _redact, claim, html
 from autohotfix.board._guard import _cookies, read
-from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login  # noqa: F401
+from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login
 from autohotfix.board._origin import _host_ok, _origin_ok, front_host_ok
 from autohotfix.board._reasons import _reason, _state_reason
 
 # read by board._login at call time (app.check_password), so tests can patch it here
-from autohotfix.board.auth import Sessions, check_password, read_password, valid_hash  # noqa: F401
+from autohotfix.board.auth import (  # noqa: F401
+    MIN_LEN,
+    Sessions,
+    check_password,
+    password_stamp,
+    read_password,
+    valid_hash,
+)
 from autohotfix.board.serve import FRONT_KEY
+from autohotfix.board.tls import CertProblem
 from autohotfix.config.load import ConfigError
 from autohotfix.config.model import Config
 from autohotfix.config.write import has_version, load_live
@@ -135,7 +144,11 @@ class BoardCtx:
     monotonic: Callable[[], float] = time.monotonic  # the hv_add probe's 90 s clock (0074 r4)
     make_localrunner: Callable = _make_localrunner
     make_session: Callable = _make_session
-    front_names: tuple[str, ...] = ()  # the certificate's SAN names and addresses (0077 r3)
+    # the certificate's SAN names and addresses (0077 r3): a tuple, or a callable that re-reads
+    # them from the certificate file and raises CertProblem when it cannot (0078 r3)
+    front_names: tuple[str, ...] | Callable[[], tuple[str, ...]] = ()
+    # the appliance image's patch status file (0078 r8); None on every other install: no strip
+    appliance_status: Path | None = None
 
 
 def _match(path: str) -> dict[str, str] | None:
@@ -373,10 +386,108 @@ def _post_hv(ctx: BoardCtx, environ: dict, session, path: str) -> _Resp:
         ctx.cert_busy.release()
 
 
+_CLAIM_LOCKED = ("Too many attempts", "<p>Try again in a minute.</p>")
+WRONG_CLAIM = "Wrong or used claim code."
+
+
+def _claim_stored(ctx: BoardCtx) -> tuple[str | None, _Resp | None]:
+    """The stored claim hash, or the 503 page that replaces the form: no code yet is "not
+    ready"; a file the 0044 rules reject, or a malformed hash, is cannot tell (0078 r1)."""
+    try:
+        stored = claim.read_claim(ctx.secrets_dir)
+    except SecretProblem as e:
+        return None, _Resp(503, html.cannot_tell(_reason(e)))
+    if stored is None:
+        return None, _Resp(503, html.claim_not_ready_page())
+    if not valid_hash(stored):
+        return None, _Resp(503, html.cannot_tell("the board claim file is malformed"))
+    return stored, None
+
+
+def _claim_page(ctx: BoardCtx, error: str = "") -> _Resp:
+    token = ctx.sessions.login_token()
+    r = _Resp(200, html.claim_page(token, error))
+    r.extra = [("Set-Cookie", f"{LOGIN_COOKIE}={token}; {COOKIE_FLAGS}")]
+    return r
+
+
+def _unclaimed(ctx: BoardCtx, environ: dict, scheme: str) -> _Resp:
+    """A FRONT request while no password exists (0078 r1): every GET is the claim page; the
+    only POST is `/claim`, under the front's Origin rule."""
+    _, refusal = _claim_stored(ctx)
+    if refusal is not None:
+        return refusal
+    method, path = environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "")
+    if method == "GET":
+        return _claim_page(ctx)
+    if method != "POST":
+        return _Resp(405, html.page("Method not allowed", "<p>No such action.</p>", None))
+    if not _origin_ok(environ, scheme):
+        return _Resp(403, html.page("Forbidden", "<p>Foreign origin.</p>", None))
+    if path != "/claim":
+        return _Resp(404, html.page("Not found", "<p>No such page.</p>", None))
+    form = _form(environ)
+    if form is None:
+        return _Resp(*_bad_form(environ))
+    if ctx.sessions.locked("claim"):  # before scrypt and before the one-use token is spent
+        return _Resp(429, html.page(*_CLAIM_LOCKED, None))
+    if not _HASH_SLOTS.acquire(blocking=False):
+        return _Resp(429, html.page("Busy", "<p>Try again shortly.</p>", None))
+    try:
+        return _check_claim(ctx, environ, form)
+    finally:
+        _HASH_SLOTS.release()
+
+
+def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
+    token = form.get("token")
+    if not _same(token, _cookies(environ).get(LOGIN_COOKIE)) or not ctx.sessions.check_login_token(
+        token
+    ):
+        return _Resp(403, html.page("Forbidden", "<p>Bad or missing claim token.</p>", None))
+    pw = form.get("password", "")
+    if pw != form.get("password2", ""):
+        return _claim_page(ctx, "The two passwords differ.")
+    if len(pw) < MIN_LEN:
+        return _claim_page(ctx, f"The password must be at least {MIN_LEN} characters.")
+    with claim.LOCK:  # check, write and remove as one step: a code works once
+        if read_password(ctx.secrets_dir) is not None:
+            return _Resp(404, html.page("Not found", "<p>No such page.</p>", None))
+        stored, refusal = _claim_stored(ctx)  # read again: a reset may have replaced it
+        if refusal is not None:
+            return refusal
+        if ctx.sessions.locked("claim"):
+            return _Resp(429, html.page(*_CLAIM_LOCKED, None))
+        if not claim.check_claim(form.get("code", ""), stored):
+            ctx.sessions.login(False, "claim")  # counted on the claim channel only
+            if ctx.sessions.locked("claim"):
+                return _Resp(429, html.page(*_CLAIM_LOCKED, None))
+            return _claim_page(ctx, WRONG_CLAIM)
+        if not claim.consume(ctx.secrets_dir, pw):
+            sys.stderr.write(
+                "board: claimed; the directory sync failed, so it may not survive a power cut\n"
+            )
+        else:
+            sys.stderr.write("board: claimed on the front\n")
+    try:  # the stamp of the line consume just wrote, read back (never the plaintext)
+        written = read_password(ctx.secrets_dir)
+    except SecretProblem:
+        written = None
+    session = ctx.sessions.login(True, "claim", password_stamp(written) if written else "")
+    clear = f"{LOGIN_COOKIE}=; Max-Age=0; {COOKIE_FLAGS}"
+    if session is None:  # cannot happen after the checks above; the password is set either way
+        return _redirect("/login", clear)
+    return _redirect("/setup", f"{SESSION_COOKIE}={session}; {COOKIE_FLAGS}", clear)  # 0078 r1
+
+
 def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     front = environ.get(FRONT_KEY) is True  # only the board's own socket handler sets it (0077 r3)
     if front:  # 0077 r4: the certificate's names, and `https`
-        host_ok, scheme = front_host_ok(environ.get("HTTP_HOST"), ctx.front_names), "https"
+        try:
+            names = ctx.front_names() if callable(ctx.front_names) else ctx.front_names
+        except CertProblem:
+            return _Resp(503, html.cannot_tell("the front certificate cannot be read"))
+        host_ok, scheme = front_host_ok(environ.get("HTTP_HOST"), names), "https"
     else:  # the tunnel: as before (0067 r5 r7)
         host_ok, scheme = _host_ok(environ), environ.get("wsgi.url_scheme", "http")
     if not host_ok:
@@ -390,17 +501,19 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         stored = read_password(ctx.secrets_dir)
     except SecretProblem as e:  # 0044 rejected file: cannot tell, never the set-password page
         return _Resp(503, html.cannot_tell(_reason(e)))
-    if stored is None:
-        return _Resp(503, html.set_password_page())
+    if stored is None:  # the claim on the front, the console pointer on the tunnel (0078 r1)
+        return _unclaimed(ctx, environ, scheme) if front else _Resp(503, html.set_password_page())
     if not valid_hash(stored):  # 0021: a corrupt hash is cannot-tell, not a login form
         return _Resp(503, html.cannot_tell("the board password file is malformed"))
+    if path == "/claim" and method == "POST":  # a password exists: there is nothing to claim
+        return _Resp(404, html.page("Not found", "<p>No such page.</p>", None))
     if method == "POST" and not _origin_ok(environ, scheme):
         return _Resp(403, html.page("Forbidden", "<p>Foreign origin.</p>", None))
     if path == "/login" and method == "GET":
         return _login_page(ctx)
     if path == "/login" and method == "POST":
         return _post_login(ctx, environ, stored)
-    session = ctx.sessions.get(_cookies(environ).get(SESSION_COOKIE))
+    session = ctx.sessions.get(_cookies(environ).get(SESSION_COOKIE), password_stamp(stored))
     if session is None:
         return _redirect("/login")
     if method == "POST" and path in ("/act/hv_cert", "/act/hv_add"):  # before the shared parser
@@ -444,10 +557,46 @@ def _respond(ctx: BoardCtx, environ: dict) -> _Resp:
         return _Resp(500, html.page("Internal error", "<p>internal error</p>", None))
 
 
+def _appliance_notice(path: Path | None) -> str:
+    """The strip for the last OS patch (0078 r8): "" unless it failed or a reboot is needed.
+    Read per request (a tiny file); anything unreadable or malformed shows nothing."""
+    if path is None:
+        return ""
+    try:
+        doc = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(doc, dict):
+        return ""
+    lines = []
+    if doc.get("outcome") == "failed":
+        at, why = doc.get("at"), doc.get("reason")
+        if isinstance(at, str) and isinstance(why, str):
+            line = f"Appliance OS update failed {at}: {why}"
+            la = doc.get("last_attempt")
+            if (
+                isinstance(la, dict)
+                and isinstance(la.get("at"), str)
+                and isinstance(la.get("reason"), str)
+            ):
+                line += f" (a later attempt did not run {la['at']}: {la['reason']})"
+            lines.append(line)
+    if doc.get("reboot_needed") is True:
+        lines.append(
+            "Appliance needs a reboot for a kernel update (use [P] on the console, then start the VM)."
+        )
+    return "".join(f'<p class="notice" role="alert">{html.esc(t)}</p>' for t in lines)
+
+
 def make_app(ctx: BoardCtx) -> Callable:
     def app(environ, start_response):
         with html.redacting(_redact.paths_only(ctx)):  # also the cannot-tell and 500 pages
             resp = _respond(ctx, environ)
+            if ctx.appliance_status is not None and resp.ctype.startswith("text/html"):
+                strip = _appliance_notice(ctx.appliance_status)  # redacted like the page (0068 r7)
+                body = resp.body.decode("utf-8", "replace")
+                if strip and "<main>" in body:
+                    resp.body = body.replace("<main>", "<main>" + strip, 1).encode("utf-8")
         headers = [("Content-Type", resp.ctype), ("Content-Length", str(len(resp.body)))]
         start_response(
             f"{resp.status} {_REASONS.get(resp.status, 'Error')}", headers + HEADERS + resp.extra

@@ -1,0 +1,4 @@
+# Appended to /etc/fstab by setup.sh. noauto: first boot classifies the disk before anything mounts
+# it (a foreign disk must never be mounted by boot) and mounts the device itself; nofail: a blank
+# disk has no label yet and boot must still reach first boot.
+LABEL=ahf-data /var/lib/autohotfix ext4 nodev,nosuid,noexec,noauto,nofail 0 0

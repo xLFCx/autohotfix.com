@@ -1,0 +1,494 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The nightly OS patch job (decision 0078 r8, R11, R13, R16). No real apk, nginx or socket."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import stat
+
+import pytest
+
+from autohotfix.appliance import layout, patch
+from autohotfix.board import tls
+from autohotfix.target._ssh_common import Result
+
+FP = "SHA256:" + ":".join(["AB"] * 32)
+SIM = (
+    b"(1/3) Upgrading nginx (1.26.2-r0 -> 1.26.3-r0)\n"
+    b"(2/3) Upgrading musl (1.2.5-r0 -> 1.2.5-r1)\n"
+    b"(3/3) Installing libfoo (1.0-r0)\n"
+)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+        self.slept: list[float] = []
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+
+class Runner:
+    def __init__(self, sim=SIM, fail=None):
+        self.sim, self.fail, self.calls, self.timeouts = sim, fail or {}, [], {}
+
+    def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
+        key = " ".join(argv)
+        self.calls.append(key)
+        self.timeouts[key] = timeout
+        if key in self.fail:
+            return Result(1, b"", self.fail[key])
+        if key == "apk upgrade --simulate":
+            return Result(0, self.sim, b"")
+        return Result(0, b"", b"")
+
+
+@pytest.fixture
+def L(tmp_path, monkeypatch):
+    L = layout.under(tmp_path)
+    L.STATUS_DIR.mkdir(parents=True)
+    L.ENGINE_LOCK.write_bytes(b"")
+    monkeypatch.setattr(
+        tls, "read_cert", lambda d: tls.CertInfo(FP, ("ahf.lan", "x.lan"), ("192.0.2.5",), "n")
+    )
+    monkeypatch.setattr(patch, "_boot_id", lambda: "boot-1")
+    monkeypatch.setattr(patch, "RUN_LOCK_WAIT_S", 0.3)  # the readdress lock waits in real time
+    return L
+
+
+def good_fetch(host):
+    return 200, FP
+
+
+def status(L):
+    return json.loads((L.STATUS_DIR / "patch.json").read_text())
+
+
+def go(L, lr=None, fetch=good_fetch, clock=None):
+    lr = lr or Runner()
+    return patch.run(L, lr, clock or Clock(), fetch=fetch), lr
+
+
+def test_nothing_to_upgrade(L):
+    rc, lr = go(L, Runner(sim=b""))
+    assert rc == 0
+    assert lr.calls == ["apk update", "apk upgrade --simulate"]
+    d = status(L)
+    assert d["outcome"] == "passed" and d["reason"] == "nothing to upgrade"
+    assert d["changed"] == [] and d["reboot_needed"] is False and d["at"]
+    st = (L.STATUS_DIR / "patch.json").stat()
+    assert stat.S_IMODE(st.st_mode) == 0o644
+    assert sorted(p.name for p in L.STATUS_DIR.iterdir()) == ["engine.lock", "patch.json"]
+
+
+def test_upgrade_restarts_and_verifies(L):
+    seen = []
+    rc, lr = go(L, fetch=lambda h: (seen.append(h), (200, FP))[1])
+    assert rc == 0
+    assert lr.calls == [
+        "apk update",
+        "apk upgrade --simulate",
+        "apk upgrade",
+        "nginx -t",
+        "rc-service nginx restart",
+        "rc-service autohotfix-board restart",
+    ]
+    assert lr.timeouts["apk upgrade"] >= 1800
+    assert seen == ["ahf.lan"]
+    d = status(L)
+    assert d["outcome"] == "passed" and d["changed"] == ["nginx", "musl", "libfoo"]
+    assert d["reboot_needed"] is False
+
+
+def test_apk_upgrade_failure(L):
+    rc, lr = go(L, Runner(fail={"apk upgrade": b"ERROR: x\nERROR: disk full\n"}))
+    assert rc == 1
+    assert "nginx -t" not in lr.calls
+    d = status(L)
+    assert d["outcome"] == "failed" and "disk full" in d["reason"]
+
+
+def test_simulate_failure_is_failed(L):
+    rc, lr = go(L, Runner(fail={"apk upgrade --simulate": b"ERROR: unable to select\n"}))
+    assert rc == 1 and "unable to select" in status(L)["reason"]
+    assert "apk upgrade" not in lr.calls
+
+
+def test_nginx_t_reason_skips_syntax_ok(L):
+    """nginx -t prints "syntax is ok" first even when it then fails (T15 boot)."""
+    err = (
+        b"nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\n"
+        b'nginx: [emerg] open() "/run/nginx/nginx.pid" failed (2: No such file or directory)\n'
+        b"nginx: configuration file /etc/nginx/nginx.conf test failed\n"
+    )
+    rc, _ = go(L, Runner(fail={"nginx -t": err}))
+    assert rc == 1
+    assert status(L)["reason"] == (
+        'nginx -t: nginx: [emerg] open() "/run/nginx/nginx.pid" failed (2: No such file or directory)'
+    )
+
+
+def test_apk_update_failure(L):
+    rc, _ = go(L, Runner(fail={"apk update": b"fetch failed\n"}))
+    assert rc == 1 and status(L)["outcome"] == "failed"
+
+
+def test_nginx_t_fails_no_reload(L):
+    lr = Runner(fail={"nginx -t": b'nginx: [emerg] unknown directive "x"\nnginx: test failed\n'})
+    rc, lr = go(L, lr)
+    assert rc == 1
+    assert "rc-service nginx restart" not in lr.calls
+    assert not any("autohotfix-board" in c for c in lr.calls)
+    d = status(L)
+    assert d["outcome"] == "failed"
+    assert d["reason"] == 'nginx -t: nginx: [emerg] unknown directive "x"'
+
+
+def test_verify_fails_marks_failed(L):
+    clock = Clock()
+    rc, _ = go(L, fetch=lambda h: (200, "SHA256:other"), clock=clock)
+    assert rc == 1
+    d = status(L)
+    assert d["outcome"] == "failed" and d["reason"].startswith("verify")
+    assert 60 <= clock.t < 90 and clock.slept
+
+
+def test_verify_retries_until_up(L):
+    n = []
+
+    def fetch(h):
+        n.append(1)
+        if len(n) < 3:
+            raise OSError("refused")
+        return 200, FP
+
+    rc, _ = go(L, fetch=fetch)
+    assert rc == 0 and len(n) == 3
+
+
+def test_verify_non_200_fails(L):
+    rc, _ = go(L, fetch=lambda h: (502, FP))
+    assert rc == 1 and status(L)["outcome"] == "failed"
+
+
+def test_kernel_change_sets_reboot_needed(L):
+    sim = SIM + b"(4/4) Upgrading linux-virt (6.6.1-r0 -> 6.6.2-r0)\n"
+    rc, _ = go(L, Runner(sim=sim))
+    assert rc == 0
+    assert status(L)["reboot_needed"] is True
+
+
+def test_non_kernel_linux_packages_do_not_flag(L):
+    sim = b"(1/1) Upgrading linux-pam (1.6.0-r0 -> 1.6.1-r0)\n"
+    go(L, Runner(sim=sim))
+    assert status(L)["reboot_needed"] is False
+
+
+def test_reboot_needed_survives_a_quiet_night_until_reboot(L, monkeypatch):
+    go(L, Runner(sim=b"(1/1) Upgrading linux-lts (1-r0 -> 2-r0)\n"))
+    go(L, Runner(sim=b""))
+    assert status(L)["reboot_needed"] is True
+    monkeypatch.setattr(patch, "_boot_id", lambda: "boot-2")
+    go(L, Runner(sim=b""))
+    assert status(L)["reboot_needed"] is False
+
+
+def test_waits_for_engine_lock_then_did_not_run(L):
+    fd = os.open(L.ENGINE_LOCK, os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        clock = Clock()
+        rc, lr = go(L, clock=clock)
+    finally:
+        os.close(fd)
+    assert rc == 2 and lr.calls == []
+    assert clock.t >= 1800
+    d = status(L)
+    assert d["outcome"] == "did_not_run" and d["reason"] == "engine pass running"
+
+
+def test_engine_lock_missing_is_not_created(L):
+    L.ENGINE_LOCK.unlink()
+    rc, lr = go(L)
+    assert rc == 2 and lr.calls == []
+    assert not L.ENGINE_LOCK.exists()
+    d = status(L)
+    assert d["outcome"] == "did_not_run" and d["reason"] == "not set up yet"
+
+
+def test_readdress_lock_busy_is_did_not_run_after_upgrade(L):
+    L.RUN_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(L.RUN_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        rc, lr = go(L)
+    finally:
+        os.close(fd)
+    assert rc == 2
+    assert "nginx -t" not in lr.calls and "apk upgrade" in lr.calls
+    d = status(L)
+    assert d["outcome"] == "did_not_run" and d["reason"] == "address change running"
+    assert d["changed"] == ["nginx", "musl", "libfoo"]
+
+
+def test_nginx_steps_hold_run_lock(L):
+    probe = {}
+
+    class R(Runner):
+        def run(self, argv, *a, **k):
+            if argv == ["nginx", "-t"]:
+                fd = os.open(L.RUN_LOCK, os.O_RDWR)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    probe["held"] = False
+                except BlockingIOError:
+                    probe["held"] = True
+                finally:
+                    os.close(fd)
+            return super().run(argv, *a, **k)
+
+    go(L, R())
+    assert probe == {"held": True}
+
+
+def test_did_not_run_keeps_failed_and_adds_last_attempt(L):
+    go(
+        L,
+        Runner(sim=b"(1/1) Upgrading linux-lts (1-r0 -> 2-r0)\n", fail={"apk upgrade": b"boom\n"}),
+    )
+    first = status(L)
+    L.ENGINE_LOCK.unlink()
+    rc, _ = go(L)
+    assert rc == 2
+    d = status(L)
+    assert d["outcome"] == "failed" and d["reason"] == first["reason"] and d["at"] == first["at"]
+    assert d["reboot_needed"] is True
+    la = d["last_attempt"]
+    assert la["outcome"] == "did_not_run" and la["reason"] == "not set up yet" and la["at"]
+    L.ENGINE_LOCK.write_bytes(b"")
+    go(L, Runner(sim=b""))
+    d = status(L)
+    assert d["outcome"] == "passed" and "last_attempt" not in d
+
+
+def test_pending_after_busy_readdress_lock_restarts_next_night(L):
+    L.RUN_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(L.RUN_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        go(L)
+    finally:
+        os.close(fd)
+    assert status(L)["pending"] is True
+    rc, lr = go(L, Runner(sim=b""))
+    assert rc == 0
+    assert lr.calls == [
+        "apk update",
+        "apk upgrade --simulate",
+        "nginx -t",
+        "rc-service nginx restart",
+        "rc-service autohotfix-board restart",
+    ]
+    d = status(L)
+    assert d["outcome"] == "passed" and d["pending"] is False
+
+
+def test_nginx_t_failure_is_not_forgotten_by_a_quiet_night(L):
+    bad = Runner(fail={"nginx -t": b"nginx: [emerg] bad\n"})
+    go(L, bad)
+    assert status(L)["pending"] is True
+    rc, lr = go(L, Runner(sim=b"", fail={"nginx -t": b"nginx: [emerg] bad\n"}))
+    assert rc == 1 and status(L)["outcome"] == "failed" and "nginx -t" in lr.calls
+    rc, _ = go(L, Runner(sim=b""))
+    assert rc == 0 and status(L)["outcome"] == "passed"
+
+
+def test_failed_verify_is_rechecked_next_night(L):
+    go(L, fetch=lambda h: (502, FP))
+    seen = []
+    rc, lr = go(L, Runner(sim=b""), fetch=lambda h: (seen.append(h), (200, FP))[1])
+    assert rc == 0 and seen and "rc-service autohotfix-board restart" in lr.calls
+    assert status(L)["outcome"] == "passed"
+
+
+def test_quiet_night_after_pass_does_nothing(L):
+    go(L)
+    seen = []
+    _rc, lr = go(L, Runner(sim=b""), fetch=lambda h: (seen.append(h), (200, FP))[1])
+    assert lr.calls == ["apk update", "apk upgrade --simulate"]  # verify only, no restarts
+    assert seen == ["ahf.lan"]
+    assert status(L)["outcome"] == "passed"
+
+
+def test_quiet_night_verify_fails_then_chain_next_night(L):
+    go(L)
+    rc, lr = go(L, Runner(sim=b""), fetch=lambda h: (502, FP))
+    assert rc == 1 and lr.calls == ["apk update", "apk upgrade --simulate"]
+    d = status(L)
+    assert d["outcome"] == "failed" and d["reason"].startswith("verify: status 502")
+    rc, lr = go(L, Runner(sim=b""))
+    assert rc == 0 and "rc-service autohotfix-board restart" in lr.calls
+    assert status(L)["outcome"] == "passed"
+
+
+def test_no_previous_file_nothing_to_upgrade_still_verifies(L):
+    seen = []
+    rc, _ = go(L, Runner(sim=b""), fetch=lambda h: (seen.append(h), (502, FP))[1])
+    assert seen and rc == 1 and status(L)["outcome"] == "failed"
+
+
+def test_crash_keeps_kernel_flag_and_changed(L):
+    class R(Runner):
+        def run(self, argv, *a, **k):
+            if argv == ["nginx", "-t"]:
+                raise RuntimeError("x")
+            return super().run(argv, *a, **k)
+
+    rc, _ = go(L, R(sim=SIM + b"(4/4) Upgrading linux-virt (1-r0 -> 2-r0)\n"))
+    d = status(L)
+    assert rc == 1 and d["reason"] == "internal error: RuntimeError"
+    assert d["reboot_needed"] is True and "linux-virt" in d["changed"] and d["pending"] is True
+
+
+@pytest.mark.parametrize("bad", ["x", 5, {"a": 1}])
+def test_malformed_previous_changed_does_not_crash(L, bad):
+    def put(doc):
+        (L.STATUS_DIR / "patch.json").write_text(json.dumps(doc))
+
+    put({"outcome": "failed", "reason": "r", "at": "t", "changed": bad})  # engine-busy path
+    L.ENGINE_LOCK.unlink()
+    rc, _ = go(L)
+    assert rc == 2 and status(L)["outcome"] == "failed" and status(L)["changed"] == []
+    L.ENGINE_LOCK.write_bytes(b"")
+    put({"outcome": "failed", "reason": "r", "at": "t", "pending": True, "changed": bad})
+    rc, _ = go(L, Runner(sim=b""))  # pending path
+    assert rc == 0 and status(L)["outcome"] == "passed"
+
+
+def test_nginx_restart_failure_tries_start(L):
+    rc, lr = go(
+        L, Runner(fail={"rc-service nginx restart": b"busy\n", "rc-service nginx start": b"no\n"})
+    )
+    assert rc == 1
+    assert "rc-service nginx start" in lr.calls
+    assert not any("autohotfix-board" in c for c in lr.calls)
+    d = status(L)
+    assert d["outcome"] == "failed" and "nginx is stopped" in d["reason"]
+    assert d["pending"] is True
+
+
+def test_nginx_restart_failure_start_recovers(L):
+    rc, lr = go(L, Runner(fail={"rc-service nginx restart": b"busy\n"}))
+    assert rc == 0 and "rc-service autohotfix-board restart" in lr.calls
+
+
+def test_board_restart_failure(L):
+    rc, _lr = go(L, Runner(fail={"rc-service autohotfix-board restart": b"stuck\n"}))
+    assert rc == 1
+    d = status(L)
+    assert d["outcome"] == "failed" and d["reason"] == "board restart: stuck"
+    assert d["pending"] is True
+
+
+def test_apk_failure_keeps_kernel_flag(L):
+    sim = b"(1/1) Upgrading linux-virt (1-r0 -> 2-r0)\n"
+    go(L, Runner(sim=sim, fail={"apk upgrade": b"boom\n"}))
+    assert status(L)["reboot_needed"] is True
+
+
+def test_timeout_reason(L):
+    class R(Runner):
+        def run(self, argv, *a, **k):
+            if argv == ["apk", "update"]:
+                return Result(124, b"", b"", timed_out=True)
+            return super().run(argv, *a, **k)
+
+    rc, _ = go(L, R())
+    assert rc == 1 and status(L)["reason"].startswith("apk update: timed out after 300 s")
+
+
+def test_missing_status_dir_is_not_created(L, capsys):
+    import shutil
+
+    shutil.rmtree(L.STATUS_DIR)
+    rc, lr = go(L)
+    assert rc == 2 and lr.calls == [] and not L.STATUS_DIR.exists()
+    assert capsys.readouterr().err.strip() != ""
+
+
+def test_internal_error_never_leaves_stale_passed(L):
+    go(L, Runner(sim=b""))
+    assert status(L)["outcome"] == "passed"
+
+    class R(Runner):
+        def run(self, argv, *a, **k):
+            raise RuntimeError("secret detail")
+
+    rc, _ = go(L, R())
+    d = status(L)
+    assert rc == 1 and d["outcome"] == "failed" and d["reason"] == "internal error: RuntimeError"
+
+
+def test_cli_registers_patch():
+    from autohotfix import cli
+
+    a = cli._parser().parse_args(["appliance", "patch"])
+    assert a.appliance_cmd == "patch"
+
+
+# ------------------------------------- final review M1: the temp file cannot be redirected
+
+
+def test_planted_symlink_at_a_temp_name_cannot_redirect_the_write(L, tmp_path, monkeypatch):
+    """STATUS_DIR is board-owned. root's patch.json temp name is random and created
+    O_CREAT|O_EXCL|O_NOFOLLOW, mode set through the descriptor: a symlink planted at the old
+    predictable name (or any name) is neither written through nor chmodded."""
+    victim = tmp_path / "victim"
+    victim.write_text("root file\n")
+    os.chmod(victim, 0o600)
+    planted = L.STATUS_DIR / f".patch.json.tmp{os.getpid()}"
+    os.symlink(victim, planted)
+    chmods: list = []
+    real_chmod = os.chmod
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: (chmods.append(a), real_chmod(*a, **k)))
+    patch._write(L, {"outcome": "passed"})
+    assert status(L) == {"outcome": "passed"}
+    assert victim.read_text() == "root file\n" and (victim.stat().st_mode & 0o777) == 0o600
+    assert chmods == []  # never a chmod by path
+    assert planted.is_symlink()  # left alone
+    assert (os.stat(L.STATUS_DIR / "patch.json").st_mode & 0o777) == 0o644
+    names = {p.name for p in L.STATUS_DIR.iterdir() if "patch.json" in p.name}
+    assert names == {"patch.json", planted.name}  # no temp left behind
+
+
+def test_write_uses_a_random_temp_name(L, monkeypatch):
+    seen: list[str] = []
+    real_open = os.open
+
+    def spy(path, flags, *a, **k):
+        seen.append((str(path), flags))
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(os, "open", spy)
+    patch._write(L, {"outcome": "passed"})
+    patch._write(L, {"outcome": "passed"})
+    tmps = [(p, f) for p, f in seen if ".patch.json." in p]
+    assert len(tmps) == 2 and tmps[0][0] != tmps[1][0]
+    for _p, f in tmps:
+        assert f & os.O_EXCL and f & os.O_NOFOLLOW and f & os.O_CREAT
+
+
+def test_previous_status_is_not_read_through_a_symlink(L, tmp_path):
+    """root reads the previous patch.json in the board-owned STATUS_DIR without following a link."""
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"outcome": "failed", "pending": True, "reboot_needed": True}))
+    os.symlink(other, L.STATUS_DIR / "patch.json")
+    assert patch._read(L.STATUS_DIR / "patch.json") == {}

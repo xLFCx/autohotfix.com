@@ -1,6 +1,6 @@
 [project]
 name = "autohotfix"
-version = "0.0.1"
+version = "0.1.0"
 description = "Automatic, tested dependency patching for servers"
 requires-python = ">=3.12"
 license = "AGPL-3.0-only"

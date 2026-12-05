@@ -32,7 +32,7 @@ ABSOLUTE = timedelta(hours=12)
 FAILS = 5
 WINDOW = timedelta(minutes=15)
 LOCKOUT = timedelta(seconds=60)
-CHANNELS = ("front", "tunnel")  # one failure window each (0077 r6)
+CHANNELS = ("front", "tunnel", "claim")  # one failure window each (0077 r6, 0078 r1)
 MAX_LOGIN_TOKENS = 1000
 _N, _R, _P, _SALT, _DK = 16384, 8, 1, 16, 32
 _PREFIX = f"scrypt${_N}${_R}${_P}$"
@@ -93,6 +93,12 @@ def read_password(secrets_dir: Path) -> str | None:
     return read_secret_file(path)
 
 
+def password_stamp(stored: str) -> str:
+    """A short stamp of the stored password line (0078 r2): a session holds the stamp of the line
+    it was made under and ends when the line changes. It is a hash of the line, never the line."""
+    return hashlib.sha256(stored.encode("utf-8")).hexdigest()[:16]
+
+
 def write_password(secrets_dir: Path, pw: str) -> bool:
     """Atomically write the hash 0600 (temp name, fsync, rename). PasswordTooShort under MIN_LEN.
 
@@ -101,8 +107,15 @@ def write_password(secrets_dir: Path, pw: str) -> bool:
     """
     if len(pw) < MIN_LEN:
         raise PasswordTooShort(f"password must be at least {MIN_LEN} characters (decision 0067)")
-    d = Path(secrets_dir)
-    tmp = d / f".{PASSWORD_FILE}.{secrets.token_hex(8)}.tmp"
+    return _write_secret_line(Path(secrets_dir) / PASSWORD_FILE, hash_password(pw))
+
+
+def _write_secret_line(path: Path, line: str) -> bool:
+    """Write one line to `path` 0600 through a temp name, fsync and an atomic rename, then fsync
+    the directory. Returns that directory sync's result (False: written, but it may not survive a
+    power cut). Shared by the password and the claim code (0067 r1, 0078 r1, 0044)."""
+    d, name = path.parent, path.name
+    tmp = d / f".{name}.{secrets.token_hex(8)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         try:
@@ -111,17 +124,17 @@ def write_password(secrets_dir: Path, pw: str) -> bool:
             os.close(fd)
             raise
         with os.fdopen(fd, "w", encoding="ascii") as f:
-            f.write(hash_password(pw) + "\n")
+            f.write(line + "\n")
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, d / PASSWORD_FILE)
+        os.replace(tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
-    try:  # after the rename the password is live: a failure here is a warning, not a refusal
+    try:  # after the rename the line is live: a failure here is a warning, not a refusal
         dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(dfd)
@@ -140,6 +153,7 @@ class Session:
     last: datetime
     message: str | None = field(default=None, repr=False)
     pending_cert: tuple[str, bytes] | None = field(default=None, repr=False)  # 0074 r2
+    stamp: str = field(default="", repr=False)  # password_stamp of the line it was made under
 
 
 class Sessions:
@@ -174,7 +188,7 @@ class Sessions:
         with self._lock:
             return self._is_locked(self._clock(), channel)
 
-    def login(self, pw_ok: bool, channel: str = "tunnel") -> str | None:
+    def login(self, pw_ok: bool, channel: str = "tunnel", stamp: str = "") -> str | None:
         """A new session token, or None (wrong password, or locked: even the right one).
 
         Failures are counted and throttled per channel, `front` or `tunnel` (0077 r6, amending
@@ -188,19 +202,21 @@ class Sessions:
             if not pw_ok:
                 fails = [t for t in self._fail_log[channel] if now - t < WINDOW] + [now]
                 self._fail_log[channel] = fails
+                what = "claim failed" if channel == "claim" else "login failed"
                 where = " on the front" if channel == "front" else ""
-                sys.stderr.write(f"board: login failed{where} ({len(fails)} in window)\n")
+                sys.stderr.write(f"board: {what}{where} ({len(fails)} in window)\n")
                 if len(fails) >= FAILS:
                     self._locked_until[channel] = now + LOCKOUT
                 return None
             self._fail_log[channel] = []
             self._locked_until[channel] = None
-            s = Session(secrets.token_urlsafe(32), secrets.token_urlsafe(32), now, now)
+            s = Session(secrets.token_urlsafe(32), secrets.token_urlsafe(32), now, now, stamp=stamp)
             self._sessions[s.token] = s
             return s.token
 
-    def get(self, token: str | None) -> Session | None:
-        """The live session (idle time refreshed), or None; an expired one is deleted."""
+    def get(self, token: str | None, stamp: str | None = None) -> Session | None:
+        """The live session (idle time refreshed), or None; an expired one is deleted. With
+        `stamp`, a session made under another password line is deleted too (0078 r2)."""
         if not isinstance(token, str):
             return None
         with self._lock:
@@ -209,6 +225,11 @@ class Sessions:
                 return None
             now = self._clock()
             if now - s.created >= ABSOLUTE or now - s.last >= IDLE:
+                del self._sessions[token]
+                return None
+            if stamp is not None and not hmac.compare_digest(
+                s.stamp.encode("ascii", "replace"), stamp.encode("ascii", "replace")
+            ):
                 del self._sessions[token]
                 return None
             s.last = now

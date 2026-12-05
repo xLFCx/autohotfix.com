@@ -1,0 +1,605 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""First boot (decision 0078 r4, r5; rulings R2, R11): format only a blank disk, resume an
+interrupted first boot, adopt our disk, stop at anything else with nothing touched."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sqlite3
+import stat
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from autohotfix import cli
+from autohotfix.appliance import firstboot, layout
+from autohotfix.board import tls
+from autohotfix.state import pairing
+from autohotfix.state.check import check_state
+from autohotfix.state.init import init_state
+from tests.appliance._disk_fx import Disk, Machine, ahf_sig
+
+HOST = "autohotfix"
+
+
+class World:
+    def __init__(self, tmp_path, monkeypatch):
+        self.L = layout.under(tmp_path / "root")
+        self.L.DATA.mkdir(parents=True)
+        self.conf = tmp_path / "root/etc/nginx/http.d/autohotfix.conf"
+        self.conf.parent.mkdir(parents=True)
+        self.chowned: list[tuple[Path, str, str]] = []
+        self.inits: list[Path] = []
+
+        def counting_init(state, by, cfg):
+            self.inits.append(Path(state))
+            return init_state(state, by, cfg)
+
+        monkeypatch.setattr(firstboot, "init_state", counting_init)
+
+    def chown(self, path, user=firstboot.BOARD_USER, group=firstboot.BOARD_USER):
+        self.chowned.append((Path(path), user, group))
+
+    def go(self, m: Machine) -> int:
+        return firstboot.run(self.L, m, HOST, conf_path=self.conf, chown=self.chown,
+                             probe_mount=m.probe, read_edges=m.edges)  # fmt: skip
+
+    def stop(self) -> str:
+        return (self.L.CONSOLE_RUN / "stop.txt").read_text()
+
+    def snapshot(self):
+        out = {}
+        for top, dirs, files in os.walk(self.L.DATA):
+            for n in [*dirs, *files]:
+                p = Path(top) / n
+                st = os.lstat(p)
+                body = p.read_bytes() if stat.S_ISREG(st.st_mode) else None
+                out[str(p)] = (st.st_mode, st.st_mtime_ns, st.st_size, body)
+        out["<conf>"] = self.conf.read_bytes() if self.conf.exists() else None
+        return out
+
+
+@pytest.fixture
+def w(tmp_path, monkeypatch):
+    return World(tmp_path, monkeypatch)
+
+
+def _blank(w):
+    return Machine([Disk("vdb", content=w.L.DATA)])
+
+
+def _mode(p):
+    return stat.S_IMODE(os.lstat(p).st_mode)
+
+
+def _assert_untouched(w, m, before, *, mounted=False):
+    """Nothing on the disk changed. `mounted`: the decision needed the disk mounted (R14 reads
+    the state DB through SQLite, WAL included) — still no file written, renamed or removed."""
+    assert not m.cmds("mkfs.ext4"), "a non-blank disk was formatted"
+    if not mounted:
+        assert not m.cmds("mount"), "a stopped disk was mounted read-write"
+    assert w.inits == []
+    assert w.snapshot() == before
+
+
+# ------------------------------------------------------------------ blank
+
+
+def test_blank_formats_and_sets_up_marker_last(w):
+    m = _blank(w)
+    assert w.go(m) == 0
+    L = w.L
+    # call order: classify (blkid) -> mkfs -> mount by label -> TLS (openssl, nginx)
+    firsts = [c[0] for c in m.calls]
+    assert firsts.index("blkid") < firsts.index("mkfs.ext4") < firsts.index("mount")
+    assert firsts.index("mount") < firsts.index("openssl") < firsts.index("nginx")
+    assert m.cmds("mkfs.ext4") == [["mkfs.ext4", "-L", "ahf-data", "-m", "1", "/dev/vdb"]]
+    assert m.cmds("mount") == [["mount", "-t", "ext4", "-o", "nodev,nosuid,noexec",
+                                "/dev/vdb", str(L.DATA)]]  # fmt: skip
+    assert w.inits == [L.STATE]
+    assert check_state(L.STATE, L.CONFIG) == ""
+    sid = pairing.dir_id(L.CONFIG)
+    assert L.MARKER.read_text() == f"autohotfix-data v1 {sid}\n"
+    # modes per layout (0078 r4, R11)
+    assert _mode(L.DATA) == 0o750
+    for p in (L.CONFIG, L.KEYS, L.SECRETS):
+        assert _mode(p) == 0o700
+    assert _mode(L.STATUS_DIR) == 0o750
+    assert _mode(L.KNOWN_HOSTS) == 0o600 and _mode(L.ENGINE_LOCK) == 0o600
+    assert _mode(L.RUN) == 0o2750
+    assert (L.RUN, "autohotfix", "nginx") in w.chowned
+    # everything under DATA (but lost+found) given to autohotfix
+    owned = {p for p, u, g in w.chowned if (u, g) == ("autohotfix", "autohotfix")}
+    for top, dirs, files in os.walk(L.DATA):
+        if Path(top) == L.DATA:
+            dirs.remove("lost+found")
+        for n in [*dirs, *files]:
+            if Path(top) / n != L.MARKER:
+                assert Path(top) / n in owned, f"{n} not chowned"
+    assert L.DATA in owned
+    # the marker is chowned under its temp name, before the rename makes it visible
+    assert any(p.name.startswith(".autohotfix-data.new-") for p in owned)
+    # TLS made, no claim code (R2)
+    assert tls.read_cert(L.SECRETS).ips == ("192.0.2.50",)
+    assert not any("claim-reset" in c for c in m.calls)
+    assert not (L.SECRETS / "board-claim").exists()
+    # the marker is the newest file of all
+    mt = os.lstat(L.MARKER).st_mtime_ns
+    for top, _dirs, files in os.walk(L.DATA):
+        for n in files:
+            assert os.lstat(Path(top) / n).st_mtime_ns <= mt, n
+    assert not (L.CONSOLE_RUN / "stop.txt").exists()
+
+
+# ------------------------------------------------------------------ ours
+
+
+def _make_ours(w):
+    m = _blank(w)
+    assert w.go(m) == 0
+    w.inits.clear()
+    w.chowned.clear()
+    return m
+
+
+def test_ours_adopted_no_init_no_new_claim(w, tmp_path):
+    _make_ours(w)
+    before_crt = (w.L.SECRETS / tls.CRT_NAME).read_bytes()
+    # the disk moved to a new VM: not mounted yet, a new address
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), edges=b"\x01")], v4="192.0.2.77")
+    assert w.go(m) == 0
+    assert not m.cmds("mkfs.ext4")
+    assert m.cmds("mount") == [["mount", "-t", "ext4", "-o", "nodev,nosuid,noexec",
+                                "/dev/vdb", str(w.L.DATA)]]  # fmt: skip
+    assert w.inits == []
+    assert not any("claim-reset" in c for c in m.calls)
+    assert tls.read_cert(w.L.SECRETS).ips == ("192.0.2.77",)  # readdress ran
+    assert (w.L.SECRETS / tls.CRT_NAME).read_bytes() != before_crt
+    assert _mode(w.L.RUN) == 0o2750
+
+
+def test_second_run_is_noop(w):
+    _make_ours(w)
+    before = w.snapshot()
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), mountpoint=str(w.L.DATA))])
+    assert w.go(m) == 0
+    assert w.snapshot() == before
+    assert not m.cmds("mkfs.ext4") and not m.cmds("mount") and not m.cmds("openssl")
+    assert not m.cmds("nginx")
+    assert w.inits == []
+
+
+def test_ours_readdress_failure_still_adopts(w, capsys):
+    _make_ours(w)
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), mountpoint=str(w.L.DATA))],
+                v4="192.0.2.77", nginx_t_rc=1)  # fmt: skip
+    assert w.go(m) == 0
+    assert "nginx -t failed" in capsys.readouterr().err
+    assert not (w.L.CONSOLE_RUN / "stop.txt").exists()
+    # R15: a console-visible one-line warning, cleared by the next success
+    warn = (w.L.CONSOLE_RUN / "warn.txt").read_text()
+    assert warn.endswith("\n") and warn.count("\n") == 1 and "nginx -t failed" in warn
+    assert _mode(w.L.CONSOLE_RUN / "warn.txt") == 0o600
+    m2 = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), mountpoint=str(w.L.DATA))],
+                 v4="192.0.2.77")  # fmt: skip
+    assert w.go(m2) == 0
+    assert not (w.L.CONSOLE_RUN / "warn.txt").exists()
+
+
+# ------------------------------------------------------------------ interrupted first boot
+
+
+def _interrupted(w, *, with_tls=True):
+    """What a power loss after init (and TLS) but before the marker leaves on the disk."""
+    L = w.L
+    (L.DATA / "lost+found").mkdir(mode=0o700)
+    init_state(L.STATE, "firstboot", L.CONFIG)
+    for d in (L.KEYS, L.SECRETS, L.STATUS_DIR):
+        d.mkdir(mode=0o700)
+    if with_tls:
+        tls.init(L.SECRETS, ["autohotfix"], ["192.0.2.50"], 30, False, Machine([]).real,
+                 datetime.now(UTC))  # fmt: skip
+    (L.DATA / ".autohotfix-data.new-123").write_text("autohotfix-data v1 st_")
+
+
+def test_resume_after_interrupted_first_boot(w):
+    _interrupted(w)
+    sid = pairing.dir_id(w.L.CONFIG)
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), edges=b"\x01")])
+    assert w.go(m) == 0
+    assert not m.cmds("mkfs.ext4")
+    assert w.inits == []  # state.db pairs: no second init
+    assert w.L.MARKER.read_text() == f"autohotfix-data v1 {sid}\n"
+    assert not list(w.L.DATA.glob(".autohotfix-data.new-*"))
+    assert _mode(w.L.SECRETS) == 0o700 and _mode(w.L.ENGINE_LOCK) == 0o600
+
+
+def test_resume_before_init_runs_init(w):
+    (w.L.DATA / "lost+found").mkdir(mode=0o700)
+    w.L.CONFIG.mkdir(mode=0o700)
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), edges=b"\x01")])
+    assert w.go(m) == 0
+    assert w.inits == [w.L.STATE] and w.L.MARKER.exists()
+
+
+def _ahf(w):
+    return Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), edges=b"\x01")])
+
+
+def _empty_ledger_db(p, *, table=True):
+    con = sqlite3.connect(p)
+    if table:
+        con.execute("CREATE TABLE ledger (id INTEGER PRIMARY KEY, kind TEXT, payload TEXT)")
+    else:
+        con.execute("CREATE TABLE other (x)")
+    con.commit()
+    con.close()
+
+
+def _leftover(w, shape):
+    """What a power cut inside init leaves (R14)."""
+    L = w.L
+    (L.DATA / "lost+found").mkdir(mode=0o700)
+    if shape == "zero":
+        L.STATE.write_bytes(b"")
+    elif shape == "zero+journal":
+        L.STATE.write_bytes(b"")
+        (L.DATA / "state.db-journal").write_bytes(b"")
+    elif shape == "zero+id":
+        L.STATE.write_bytes(b"")
+        L.CONFIG.mkdir(mode=0o700)
+        pairing.write_dir_id(L.CONFIG, pairing.new_id())
+    elif shape == "no-row+wal+id":
+        _empty_ledger_db(L.STATE)
+        (L.DATA / "state.db-wal").write_bytes(b"")
+        (L.DATA / "state.db-shm").write_bytes(b"")
+        L.CONFIG.mkdir(mode=0o700)
+        pairing.write_dir_id(L.CONFIG, pairing.new_id())
+    elif shape == "no-ledger":
+        _empty_ledger_db(L.STATE, table=False)
+    else:
+        raise AssertionError(shape)
+
+
+@pytest.mark.parametrize("shape", ["zero", "zero+journal", "zero+id", "no-row+wal+id", "no-ledger"])
+def test_power_cut_inside_init_resumes(w, shape):
+    _leftover(w, shape)
+    m = _ahf(w)
+    assert w.go(m) == 0
+    assert not m.cmds("mkfs.ext4")
+    assert w.inits == [w.L.STATE]
+    assert check_state(w.L.STATE, w.L.CONFIG) == ""
+    assert not (w.L.DATA / "state.db-journal").exists()
+    assert w.L.MARKER.read_text() == f"autohotfix-data v1 {pairing.dir_id(w.L.CONFIG)}\n"
+
+
+def _dq_row_unpaired(w):  # a state_init row, but config/state-id names another DB
+    L = w.L
+    (L.DATA / "lost+found").mkdir(mode=0o700)
+    init_state(L.STATE, "firstboot", L.CONFIG)
+    os.unlink(L.CONFIG / "state-id")
+    pairing.write_dir_id(L.CONFIG, pairing.new_id())
+
+
+def _dq_other_rows(w):  # ledger rows of another kind: someone used this DB
+    L = w.L
+    (L.DATA / "lost+found").mkdir(mode=0o700)
+    _empty_ledger_db(L.STATE)
+    con = sqlite3.connect(L.STATE)
+    con.execute("INSERT INTO ledger (kind, payload) VALUES ('config_bootstrap', '{}')")
+    con.commit()
+    con.close()
+
+
+def _dq_garbage(w):  # not a database at all
+    (w.L.DATA / "lost+found").mkdir(mode=0o700)
+    w.L.STATE.write_bytes(b"my thesis, chapter 1\n")
+
+
+def _dq_id_without_db(w):  # config/state-id, no state.db: not what init leaves
+    (w.L.DATA / "lost+found").mkdir(mode=0o700)
+    w.L.CONFIG.mkdir(mode=0o700)
+    pairing.write_dir_id(w.L.CONFIG, pairing.new_id())
+
+
+def _dq_wal_without_db(w):
+    (w.L.DATA / "lost+found").mkdir(mode=0o700)
+    (w.L.DATA / "state.db-wal").write_bytes(b"x")
+
+
+@pytest.mark.parametrize(
+    "make", [_dq_row_unpaired, _dq_other_rows, _dq_garbage, _dq_id_without_db, _dq_wal_without_db]
+)
+def test_unprovable_leftovers_stop_untouched(w, make):
+    make(w)
+    before = w.snapshot()
+    m = _ahf(w)
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before, mounted=True)
+    line = w.stop()
+    assert line.count("\n") == 1 and line.rstrip("\n").endswith("attach a new empty disk")
+
+
+def _dq_extra_config(w):
+    _leftover(w, "zero+id")
+    (w.L.CONFIG / "v1.json").write_text("{}")
+
+
+def _dq_user_key(w):
+    _leftover(w, "zero")
+    w.L.KEYS.mkdir(mode=0o700)
+    (w.L.KEYS / "id_ed25519").write_text("a user key\n")
+
+
+def _dq_known_hosts(w):
+    _leftover(w, "zero")
+    w.L.KNOWN_HOSTS.write_text("host1 ssh-ed25519 AAAA\n")
+
+
+def _dq_user_secret(w):
+    _leftover(w, "zero")
+    w.L.SECRETS.mkdir(mode=0o700)
+    (w.L.SECRETS / "smtp-password").write_text("x")
+
+
+def _wal_crash_copy(w, tmp_path, mutate):
+    """A real init DB (WAL mode) changed by `mutate` with checkpoints off, copied to the disk
+    WHILE the connection is open: state.db + a non-empty -wal and NO -shm, as a power cut leaves
+    it. config/state-id names that DB."""
+    src = tmp_path / "src"
+    src.mkdir()
+    init_state(src / "state.db", "firstboot", src / "cfg")
+    con = sqlite3.connect(src / "state.db")
+    try:
+        con.execute("PRAGMA wal_autocheckpoint = 0")
+        mutate(con)
+        con.commit()
+        (w.L.DATA / "lost+found").mkdir(mode=0o700)
+        shutil.copyfile(src / "state.db", w.L.STATE)
+        shutil.copyfile(src / "state.db-wal", w.L.DATA / "state.db-wal")
+    finally:
+        con.close()
+    assert (w.L.DATA / "state.db-wal").stat().st_size > 0
+    assert not (w.L.DATA / "state.db-shm").exists()
+    w.L.CONFIG.mkdir(mode=0o700)
+    pairing.write_dir_id(w.L.CONFIG, pairing.dir_id(src / "cfg"))
+
+
+def _copies_left(w):
+    run_parent = w.L.RUN.parent
+    return [p for p in run_parent.iterdir() if p.name.startswith("autohotfix-dbcopy-")]
+
+
+def test_wal_db_with_other_rows_stops_untouched_no_shm(w, tmp_path):
+    def other_row(con):
+        con.execute(
+            "INSERT INTO ledger (at, kind, host_id, payload) VALUES ('x', 'config_bootstrap', NULL, '{}')"
+        )
+
+    _wal_crash_copy(w, tmp_path, other_row)
+    before = w.snapshot()
+    m = _ahf(w)
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before, mounted=True)
+    assert not (w.L.DATA / "state.db-shm").exists()
+    assert "holds data" in w.stop() and w.stop().rstrip("\n").endswith("attach a new empty disk")
+    assert _copies_left(w) == []
+
+
+def test_wal_db_with_only_init_rows_paired_resumes(w, tmp_path):
+    _wal_crash_copy(w, tmp_path, lambda con: con.execute("PRAGMA user_version = 7"))
+    sid = pairing.dir_id(w.L.CONFIG)
+    m = _ahf(w)
+    assert w.go(m) == 0
+    assert w.inits == []  # paired: no second init
+    assert w.L.MARKER.read_text() == f"autohotfix-data v1 {sid}\n"
+    assert _copies_left(w) == []
+
+
+def test_leftover_removal_unlinks_state_id_first(w, monkeypatch):
+    _leftover(w, "no-row+wal+id")
+    events = []
+    real_unlink, real_fsync = os.unlink, firstboot._fsync_dir
+    monkeypatch.setattr(
+        firstboot.os,
+        "unlink",
+        lambda p, *a, **k: (events.append(("unlink", str(p))), real_unlink(p, *a, **k))[1],
+    )
+    monkeypatch.setattr(
+        firstboot,
+        "_fsync_dir",
+        lambda d: (events.append(("fsync", str(d))), real_fsync(d))[1],
+    )
+    assert w.go(_ahf(w)) == 0
+    # only the data disk's own files (rmtree of the private copy unlinks relative names)
+    events = [(k, Path(n).name) for k, n in events if n.startswith(str(w.L.DATA))]
+    i_id = events.index(("unlink", "state-id"))
+    i_cfg = events.index(("fsync", "config"))
+    i_db = events.index(("unlink", "state.db"))
+    i_wal = events.index(("unlink", "state.db-wal"))
+    assert i_id < i_cfg < i_db and i_cfg < i_wal
+
+
+@pytest.mark.parametrize("make", [_dq_extra_config, _dq_user_key, _dq_known_hosts, _dq_user_secret])
+def test_leftovers_beside_user_files_stop_untouched(w, make):
+    make(w)
+    before = w.snapshot()
+    m = _ahf(w)
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before)
+
+
+# ------------------------------------------------------------------ stop, touch nothing
+
+
+def test_label_without_marker_and_foreign_file_is_foreign(w):
+    _interrupted(w)
+    (w.L.DATA / "family-photos").mkdir()
+    (w.L.DATA / "family-photos/2019.jpg").write_bytes(b"\xff\xd8")
+    before = w.snapshot()
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), edges=b"\x01")])
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before)
+    assert w.stop() == (
+        "disk /dev/vdb holds data that is not autohotfix's: nothing was changed. "
+        "Attach an empty disk or an autohotfix data disk\n"
+    )
+
+
+def test_partition_table_is_foreign_never_formatted(w):
+    before = w.snapshot()
+    m = Machine([Disk("vdb", sig={"PTTYPE": "gpt"},
+                      children=[{"name": "vdb1", "type": "part"}])])  # fmt: skip
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before)
+    assert "/dev/vdb holds data that is not autohotfix's" in w.stop()
+
+
+@pytest.mark.parametrize(
+    "disk",
+    [
+        Disk("vdb", sig={"TYPE": "ntfs", "LABEL": "Data"}),
+        Disk("vdb", sig={"TYPE": "ext4", "LABEL": "ahf-data2"}),
+        Disk("vdb", edges=b"\0\0\x07"),  # no signature, not empty
+        Disk("vdb", blkid_rc=8),
+        Disk("vdb", sig={"TYPE": "LVM2_member"}),
+        Disk("vdb", sig={"TYPE": "crypto_LUKS"}),
+        Disk("vdb", sig={"TYPE": "zfs_member", "LABEL": "tank"}),
+        Disk("vdb", children=[{"name": "vdb1", "type": "part"}]),  # partitions, no PTTYPE seen
+    ],
+)
+def test_other_foreign_disks_never_formatted(w, disk):
+    before = w.snapshot()
+    m = Machine([disk])
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before)
+
+
+@pytest.mark.parametrize("kind", ["ours", "ours-incomplete"])
+def test_ours_and_incomplete_never_formatted(w, kind):
+    if kind == "ours":
+        _make_ours(w)
+    else:
+        _interrupted(w)
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), edges=b"\x01")])
+    assert w.go(m) == 0
+    assert not m.cmds("mkfs.ext4")
+
+
+def test_unreadable_disk_stops(w):
+    before = w.snapshot()
+    m = Machine([Disk("vdb", blkid_rc=4)])
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before)
+    assert w.stop() == "cannot read /dev/vdb (blkid failed)\n"
+
+
+def test_blkid_timeout_stops(w):
+    before = w.snapshot()
+    m = Machine([Disk("vdb", blkid_timeout=True)])
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before)
+    assert w.stop() == "cannot read /dev/vdb (blkid failed)\n"
+
+
+@pytest.mark.parametrize("how", ["rc", "timeout"])
+def test_lsblk_failure_stops(w, how):
+    before = w.snapshot()
+    m = Machine([Disk("vdb")], lsblk_fail=how)
+    assert w.go(m) == 3
+    _assert_untouched(w, m, before)
+    assert "lsblk" in w.stop()
+
+
+def test_edge_read_error_stops(w):
+    before = w.snapshot()
+    m = Machine([Disk("vdb")])
+
+    def bad(dev):
+        raise OSError(5, "Input/output error")
+
+    rc = firstboot.run(w.L, m, HOST, conf_path=w.conf, chown=w.chown, probe_mount=m.probe,
+                       read_edges=bad)  # fmt: skip
+    assert rc == 3
+    _assert_untouched(w, m, before)
+    assert w.stop() == "cannot read /dev/vdb: Input/output error\n"
+
+
+def test_unexpected_oserror_in_disk_step_stops_with_reason(w):
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig())])
+
+    def probe(dev, look):
+        raise PermissionError(13, "Permission denied")
+
+    rc = firstboot.run(w.L, m, HOST, conf_path=w.conf, chown=w.chown, probe_mount=probe,
+                       read_edges=m.edges)  # fmt: skip
+    assert rc == 3
+    assert "Permission denied" in w.stop()
+    assert not m.cmds("mkfs.ext4") and not m.cmds("mount")
+
+
+def test_absent_disk_stops_with_reason(w):
+    m = Machine([])
+    assert w.go(m) == 3
+    assert w.stop() == firstboot.NO_DISK + "\n"
+    assert "\n" not in firstboot.NO_DISK
+    assert _mode(w.L.CONSOLE_RUN) == 0o700 and _mode(w.L.CONSOLE_RUN / "stop.txt") == 0o600
+    assert not m.cmds("mkfs.ext4") and not m.cmds("mount")
+    assert _mode(w.L.RUN) == 0o2750  # RUN is made on every boot
+
+
+def test_two_extra_disks_stops(w):
+    m = Machine([Disk("vdb"), Disk("vdc")])
+    assert w.go(m) == 3
+    assert w.stop() == "more than one extra disk: attach only the autohotfix data disk\n"
+    assert not m.cmds("blkid") and not m.cmds("mkfs.ext4") and not m.cmds("mount")
+
+
+def test_disk_mounted_elsewhere_stops(w, tmp_path):
+    _make_ours(w)
+    m = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), mountpoint=str(w.L.DATA))])
+    m.disks["vdb"].mountpoint = str(tmp_path / "elsewhere")
+    (tmp_path / "elsewhere").symlink_to(w.L.DATA)  # same content, other mount point
+    assert w.go(m) == 3
+    assert "is mounted at" in w.stop()
+
+
+def test_stop_file_cleared_after_success(w):
+    assert w.go(Machine([])) == 3
+    assert w.go(_blank(w)) == 0
+    assert not (w.L.CONSOLE_RUN / "stop.txt").exists()
+
+
+def test_setup_failure_no_marker_then_resumes(w):
+    m = Machine([Disk("vdb", content=w.L.DATA)], nginx_t_rc=1)
+    assert w.go(m) == 2
+    assert not w.L.MARKER.exists()
+    assert w.stop().startswith("TLS setup failed: nginx -t failed")
+    m2 = Machine([Disk("vdb", content=w.L.DATA, sig=ahf_sig(), mountpoint=str(w.L.DATA))])
+    assert w.go(m2) == 0
+    assert not m2.cmds("mkfs.ext4") and w.inits == [w.L.STATE]
+    assert w.L.MARKER.exists()
+
+
+def test_cli_firstboot_registered(monkeypatch):
+    seen = []
+    monkeypatch.setattr(firstboot, "main", lambda L, lr, host: seen.append((L, host)) or 7)
+    assert cli.main(["appliance", "firstboot"]) == 7
+    assert seen and seen[0][0] is layout
+
+
+def test_firstboot_calls_readdress_without_the_marker_guard(w, monkeypatch):
+    """The marker is written LAST, so firstboot's own readdress must skip the guard (R22)."""
+    seen = []
+    real = firstboot.readdress.run
+
+    def spy(*a, **kw):
+        seen.append((kw.get("require_marker"), kw.get("start_nginx")))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(firstboot.readdress, "run", spy)
+    assert w.go(_blank(w)) == 0
+    assert seen == [(False, False)]  # R22 and R21b

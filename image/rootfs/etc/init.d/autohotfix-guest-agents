@@ -1,0 +1,40 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+# Starts the hypervisor's guest agent only on that hypervisor. Alpine's own qemu-guest-agent and
+# open-vm-tools scripts are left untouched and are NOT in any runlevel; this one starts the right
+# one by the DMI vendor and stops it again. qemu-ga needs the virtio-serial channel (Proxmox:
+# "QEMU Guest Agent" on); without it qemu-ga cannot start, so it is not tried (no red service).
+
+description="autohotfix: guest agent for the hypervisor we run on"
+
+depend() {
+	need localmount
+	after autohotfix-firstboot
+}
+
+_agent() {
+	local vendor
+	vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
+	case "$vendor" in
+		QEMU*) [ -e /dev/virtio-ports/org.qemu.guest_agent.0 ] && echo qemu-guest-agent ;;
+		VMware*) echo open-vm-tools ;;
+	esac
+}
+
+start() {
+	local agent
+	agent=$(_agent)
+	[ -n "$agent" ] || return 0
+	# an agent is a convenience: a failure to start is a warning, never a failed boot
+	rc-service --ifstopped "$agent" start || ewarn "$agent did not start"
+	return 0
+}
+
+stop() {
+	local agent
+	agent=$(_agent)
+	[ -n "$agent" ] || return 0
+	rc-service --ifstarted "$agent" stop || ewarn "$agent did not stop"
+	return 0
+}

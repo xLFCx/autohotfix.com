@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`board passwd`, `board serve`, `board tls-init` and `board tls-show` (decisions 0067 r1, 0044,
-0077 r1).
+"""`board passwd`, `board claim-reset`, `board serve`, `board tls-init` and `board tls-show`
+(decisions 0067 r1, 0044, 0077 r1, 0078 r1).
 
 `board serve` runs the board (pages, and the seven actions of 0069) on a loopback address
 (see `board/serve.py`), and with `--front-socket` also on a unix socket for the nginx TLS front
@@ -57,6 +57,11 @@ def add_parsers(sub, parser_class) -> None:
         action="store_true",
         help="read the password from stdin until end of input, not a terminal",
     )
+    cr = bsub.add_parser(
+        "claim-reset",
+        help="remove the admin password and make a new claim code (decision 0078); prints it",
+    )
+    cr.add_argument("--secrets-dir", required=True, type=Path)
     sv = bsub.add_parser("serve", help="serve the board on loopback (pages and actions)")
     sv.add_argument("--config-dir", required=True, type=Path)
     sv.add_argument("--state", required=True, type=Path)
@@ -76,6 +81,13 @@ def add_parsers(sub, parser_class) -> None:
         type=Path,
         help="also serve on this unix socket for the nginx TLS front; needs board-tls.crt in "
         "--secrets-dir (decision 0077)",
+    )
+
+    sv.add_argument(
+        "--appliance-status",
+        type=Path,
+        help="the appliance image's patch status file; the board shows a notice strip from it "
+        "(decision 0078); not given on every other install",
     )
 
     ti = bsub.add_parser("tls-init", help="make the board's self-signed TLS key and certificate")
@@ -232,15 +244,16 @@ def _front_checks(a):
     a refusal text."""
     from autohotfix.board import serve, tls
 
+    watch = tls.CertWatch(a.secrets_dir)
     try:
-        cert = tls.read_cert(a.secrets_dir)
+        watch.names()
     except tls.CertProblem as e:
         return None, e.reason
     try:
         serve.check_front_path(a.front_socket)
     except ValueError as e:
         return None, str(e)
-    return cert.dns + cert.ips, None
+    return watch.names, None
 
 
 class _Front:
@@ -275,7 +288,7 @@ def _serve(a) -> int:
         return _refuse(str(e))
     if not 0 <= a.port <= 65535:
         return _refuse("the port must be 0-65535")
-    names: tuple[str, ...] = ()
+    names = ()
     if a.front_socket is not None:
         names, why = _front_checks(a)
         if why is not None:
@@ -292,6 +305,7 @@ def _serve(a) -> int:
         auth.Sessions(clock),
         importer=importer,
         front_names=names,
+        appliance_status=a.appliance_status,
     )
     wsgi = app.make_app(ctx)
     try:
@@ -310,7 +324,7 @@ def _serve(a) -> int:
     sys.stderr.write(f"board: serving on {a.listen}:{server.server_port}\n")
     if front is not None:
         front.thread.start()
-        sys.stderr.write(f"board: front socket ready ({len(names)} names)\n")
+        sys.stderr.write(f"board: front socket ready ({len(names())} names)\n")
     previous = _sigterm_as_interrupt()
     try:
         server.serve_forever()
@@ -387,7 +401,33 @@ def _nginx_conf(a) -> int:
     return 0
 
 
+_getuid = os.getuid  # a seam for tests
+
+
+def _claim_reset(a) -> int:
+    """`board claim-reset` (0078 r1): the password file goes, a new claim code is stored hashed,
+    and the code is printed once, as `claim XXXX-XXXX`, on stdout only. Exit 2, one fixed line.
+    Refuses root (R9): board-claim must belong to the board user; the console runs it via su-exec."""
+    from autohotfix.board import claim
+
+    if _getuid() == 0:
+        return _refuse("claim-reset must run as the board user, not root")
+    try:
+        try:
+            os.unlink(Path(a.secrets_dir) / auth.PASSWORD_FILE)
+        except FileNotFoundError:
+            pass
+        code = claim.new_code()
+        claim.write_claim(a.secrets_dir, code)
+    except (OSError, SecretProblem) as e:
+        return _refuse(f"cannot reset the board claim: {type(e).__name__}")
+    sys.stdout.write(f"claim {code}\n")
+    return 0
+
+
 def run(a) -> int:
+    if a.board == "claim-reset":
+        return _claim_reset(a)
     if a.board == "nginx-conf":
         return _nginx_conf(a)
     if a.board == "serve":

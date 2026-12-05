@@ -14,6 +14,7 @@ every board page needs a logged-in admin session. A session ends after 30 minute
    - It must be at least 12 characters.
    - It is stored as `scrypt$16384$8$1$<salt b64>$<hash b64>` (16-byte salt, 32-byte hash) in `<secrets_dir>/board-admin.scrypt`, under the 0044 file rules (0600, owned by the service user).
    - No default password ships. Until the file exists, the board answers every path with the "set a password" page (HTTP 503).
+   - (amended 2026-12-04, op, 0078 r1: on a front request, while no password exists, every page is the claim page (claim code plus a new password twice); a successful claim writes the password, logs the person in and lands on Setup; on the loopback tunnel it is the set-password page, reworded to point at the console. No default password ships.)
    - (amended 2026-11-29 (plan 14): /static/board.css, public static content, is served even when no password file exists, so the set-password page is styled; every other path still gets the set-password page.)
 2. **Login.**
    - `POST /login` with `password` and the login token.
@@ -29,6 +30,7 @@ every board page needs a logged-in admin session. A session ends after 30 minute
    - A session is kept in memory only.
    - It ends 30 minutes after its last request, 12 hours after login, at `POST /logout`, or when the board restarts.
    - An ended or unknown session gets a redirect to `/login`.
+   - (amended 2026-12-04, op, 0078 r2: every session made before the password was written, changed or removed ends, and a session lasts only as long as the password it was made under.)
    - (amended 2026-11-30, op: when an import ends, the session is refreshed, so a long import does not log the person out (0073 r7).)
 5. **CSRF.**
    - Every POST needs a token equal to its session's token: the pre-login token for `/login`, set as cookie `ahf_login`.

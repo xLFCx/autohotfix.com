@@ -209,6 +209,53 @@ def test_defaults_from_hostname_and_addresses():
     lr.assert_done()
 
 
+def test_default_ips_v6_global_only():
+    v6 = json.dumps(
+        [
+            {"ifname": "lo", "addr_info": [{"family": "inet6", "local": "::1", "prefixlen": 128}]},
+            {
+                "ifname": "eth0",
+                "addr_info": [
+                    {"family": "inet6", "local": "2001:db8::1", "prefixlen": 64, "scope": "link"},
+                    {
+                        "family": "inet6",
+                        "local": "2001:DB8:0::5",
+                        "prefixlen": 64,
+                        "scope": "global",
+                    },
+                    {
+                        "family": "inet6",
+                        "local": "2001:db8::9",
+                        "prefixlen": 64,
+                        "scope": "global",
+                        "deprecated": True,
+                    },
+                    {
+                        "family": "inet6",
+                        "local": "2001:db8::a",
+                        "prefixlen": 64,
+                        "scope": "global",
+                        "tentative": True,
+                    },
+                ],
+            },
+        ]
+    ).encode()
+    lr = FakeLocalRunner(
+        [(_IP_ARGV, Result(0, _IP_ADDR, b"")), (["ip", "-j", "-6", "addr"], Result(0, v6, b""))]
+    )
+    assert tls.default_ips(lr, v6=True) == ["192.0.2.7", "2001:db8::5"]
+    lr.assert_done()
+
+
+def test_default_ips_v6_failure_is_cert_problem():
+    lr = FakeLocalRunner(
+        [(_IP_ARGV, Result(0, _IP_ADDR, b"")), (["ip", "-j", "-6", "addr"], Result(1, b"", b""))]
+    )
+    with pytest.raises(tls.CertProblem):
+        tls.default_ips(lr, v6=True)
+
+
 def test_default_ips_failure_is_cert_problem():
     lr = FakeLocalRunner([(_IP_ARGV, Result(1, b"", b"boom"))])
     with pytest.raises(tls.CertProblem):

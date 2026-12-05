@@ -412,7 +412,7 @@ def test_shutdown_removes_socket(tmp_path, sockdir, monkeypatch, capsys):
     monkeypatch.setattr(serve, "make_server", fake_make)
     assert cli.main(_argv(tmp_path, sock)) == 0
     assert len(results) == 1  # the board app answered over the socket (its Host rules: r4)
-    assert seen[-1].front_names == ("appliance.lan", "192.0.2.7")
+    assert seen[-1].front_names() == ("appliance.lan", "192.0.2.7")
     assert seen[-1].importer is None
     assert loops[-1].closed
     assert not os.path.lexists(sock)
