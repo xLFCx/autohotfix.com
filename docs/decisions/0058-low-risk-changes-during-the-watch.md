@@ -42,6 +42,8 @@ reloads or reboots waits for a person. The rows stay visible as `watch`, with th
      clock. Its clock starts at the first run that can apply it.)
 7. **Status views.** `explain` and status views (0045) show `watch` rows with the same why.
 
+(amended 2026-12-05, launch review B8: the host's board page shows `low_risk_during_watch`, one sentence on what turning it on does, and a button that proposes the other value (0060). The loader's default is unchanged here.)
+
 ## Tests
 
 - A tree with no units and an inventory that agrees is applied.

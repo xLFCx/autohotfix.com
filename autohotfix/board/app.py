@@ -128,6 +128,11 @@ def _make_localrunner():
     return importlib.import_module("autohotfix._cli_import")._make_localrunner()
 
 
+def _start_thread(fn: Callable[[], None]) -> None:
+    """Run a board job (a reboot or a revert, launch review B8) in a daemon thread."""
+    threading.Thread(target=fn, name="board-job", daemon=True).start()
+
+
 def _make_session(lr, addr, user, cred, kh):
     return importlib.import_module("autohotfix._cli_import")._make_session(lr, addr, user, cred, kh)
 
@@ -156,6 +161,9 @@ class BoardCtx:
     # this machine's addresses (launch review B3); None reads them with `ip` (_hostaccess.own)
     own_addresses: Callable[[], frozenset[str]] | None = None
     own_cache: list = field(default_factory=list)  # [monotonic, addresses] (M5, 10 s)
+    # where the Reboot and Revert buttons run the CLI's function (launch review B8); tests run
+    # it inline
+    background: Callable[[Callable[[], None]], None] = _start_thread
 
 
 def _match(path: str) -> dict[str, str] | None:
@@ -293,6 +301,32 @@ def _post_rekey(ctx: BoardCtx, environ: dict, session) -> _Resp:
             c, s, f, now
         ),
     )  # fmt: skip
+
+
+def _post_secret_or_job(ctx: BoardCtx, environ: dict, session, path: str) -> _Resp:
+    """`POST /act/notify_set`, `/act/reboot_now` and `/act/revert` (launch review B8; 0069 as
+    amended 2026-12-05): 404 without the serve flags (body unread), as the import: the secret is
+    entered, and the keys are used, only where the credential forms are offered. Then the setup
+    lock, the secret-form reader (`secret` in a bytearray), CSRF, the handler, the form wiped."""
+    if ctx.importer is None:
+        return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    name = path[5:]
+    if name == "notify_set":
+        mod = importlib.import_module("autohotfix.board._act_notify")
+        return _with_setup_lock(
+            ctx, environ, session, name,
+            lambda e: _import_body.read(e, ("secret",), mod.MAX_BODY),
+            lambda c, s, f, now: mod.handle(c, s, f, now),
+        )  # fmt: skip
+    mod = importlib.import_module("autohotfix.board._act_hostrun")
+    return _with_setup_lock(
+        ctx, environ, session, name,
+        lambda e: _import_body.read(e, (), mod.MAX_BODY),
+        lambda c, s, f, now: mod.handle(c, s, name, f, now),
+    )  # fmt: skip
+
+
+_SECRET_OR_JOB = ("/act/notify_set", "/act/reboot_now", "/act/revert")
 
 
 def _post_discover(ctx: BoardCtx, environ: dict, session) -> _Resp:
@@ -553,6 +587,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         return _post_import(ctx, environ, session)
     if method == "POST" and path == "/act/rekey":  # before the shared parser (B3)
         return _post_rekey(ctx, environ, session)
+    if method == "POST" and path in _SECRET_OR_JOB:  # before the shared parser (B8)
+        return _post_secret_or_job(ctx, environ, session, path)
     if method == "POST" and path == "/act/discover":  # before the shared parser (0076 r2)
         return _post_discover(ctx, environ, session)
     if method == "POST" and path == "/act/inventory":  # before the shared parser (0076 r3)

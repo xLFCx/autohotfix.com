@@ -173,6 +173,9 @@ def _apply(a: argparse.Namespace, start: int) -> tuple[int, dict | str]:
     hv, backend, check = reprove(a, cfg, host, _NET, _make_runner)
     why = f"revert to snapshot {a.snapshot} attempted; verify, then `hold release`"
     hold = {"host": host.id, "tag": p.get("tag"), "reason": why, "by": a.by}
+    via = getattr(a, "via", None)  # the board's Revert button (launch review B8); CLI: none
+    if via is not None:
+        hold["via"] = via
     if not record_hold(lambda: Store(a.state), host.id, hold, _sleep):
         raise Refused("the host hold could not be recorded: nothing reverted (decision 0027)")
     error = None
@@ -183,6 +186,8 @@ def _apply(a: argparse.Namespace, start: int) -> tuple[int, dict | str]:
         error = (e.why if isinstance(e, HvFailed) else type(e).__name__)[:300]  # no secrets
     row = {"host": host.id, "snapshot": a.snapshot, "backend": p.get("backend"), "by": a.by,
            "reason": a.reason, "ok": error is None, "target_check": check}  # fmt: skip
+    if via is not None:
+        row["via"] = via
     code = 0 if error is None else 1
     try:
         store = Store(a.state)
@@ -191,9 +196,10 @@ def _apply(a: argparse.Namespace, start: int) -> tuple[int, dict | str]:
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - reverted (or tried): the hold still holds
-        sys.stderr.write(f"autohotfix: {REVERT} row not recorded: {type(e).__name__}\n")
+        if via is None:  # the board logs the action and its outcome only (0069 r6)
+            sys.stderr.write(f"autohotfix: {REVERT} row not recorded: {type(e).__name__}\n")
         code = 1
-    if error is not None:
+    if error is not None and via is None:
         sys.stderr.write(f"autohotfix: revert to {a.snapshot} failed: {error}; host held\n")
     return code, row | {"hold": why, "loses": f"everything written on {host.id} since {at}"}
 

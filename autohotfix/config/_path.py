@@ -66,7 +66,7 @@ def apply(doc: dict, path: str, value: Any) -> Any:
     cur: Any = doc
     for name, key in segs[:-1]:
         if isinstance(cur, dict) and name in _OPTIONAL_OBJECTS and key is None and name not in cur:
-            cur[name] = {}  # an optional block the config leaves out (decision 0060 r2: apt)
+            cur[name] = {}  # an optional block the config leaves out (`_OPTIONAL_OBJECTS`)
         if not isinstance(cur, dict) or name not in cur:
             raise PathError(f"no such key '{name}'")
         nxt = cur[name]
@@ -94,7 +94,9 @@ def apply(doc: dict, path: str, value: Any) -> Any:
     return old
 
 
-_OPTIONAL_OBJECTS = frozenset({"apt"})
+# optional blocks the config may leave out (decision 0060 r2: apt; as amended 2026-12-05:
+# global, for `global.notify`)
+_OPTIONAL_OBJECTS = frozenset({"apt", "global"})
 _WHOLE = ("hosts", "hypervisors")  # a final `name[<id>]` inserts or replaces a whole element
 
 

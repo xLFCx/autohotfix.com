@@ -46,6 +46,8 @@ config change keeps one path, one audit trail and one stale-version check.
      against r2 (path) and r3 (secret keys) before writing. A failing one is refused (exit 2) and
      stays open.)
 
+(amended 2026-12-05, launch review B8: r2 also allows `global.notify`, the whole channel list (0062). A config with no `global` block gets one when the proposal is applied. The full loader (r1) checks the list, and the secret scan (r3) refuses a channel that carries its secret: a channel's secret stays the `notify-<name>.secret` file (0062 r5). Other `global` paths stay refused. The board's onboarding forms (0069 amendment) make these proposals with the same `person_propose` as `proposals add`, `via: board` in the evidence.)
+
 ## Tests
 
 - Approving a host through add + approve makes `run` include it.

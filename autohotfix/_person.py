@@ -32,11 +32,12 @@ ALLOWED: tuple[re.Pattern, ...] = (
     re.compile(rf"\Ahosts\[{_ID}\]\.units\[{_UNIT}\]\.(?:{'|'.join(_UNIT_KEYS)})\Z"),
     re.compile(rf"\Ahosts\[{_ID}\]\.apt\.(?:{'|'.join(_APT_KEYS)})\Z"),
     re.compile(rf"\Ahypervisors\[{_ID}\]\Z"),
+    re.compile(r"\Aglobal\.notify\Z"),  # 0060 r2 as amended 2026-12-05 (launch review B8)
 )
 SECRET_KEYS = frozenset({"token", "secret", "password", "private_key"})
 _LIMIT = ("hosts[<id>].{" + ",".join(_HOST_KEYS) + "}, hosts[<id>].units[<name>].{"
           + ",".join(_UNIT_KEYS) + "}, hosts[<id>].apt.{" + ",".join(_APT_KEYS)
-          + "} or hypervisors[<id>]")  # fmt: skip
+          + "}, hypervisors[<id>] or global.notify")  # fmt: skip
 
 
 def allowed(path: str) -> bool:
@@ -44,7 +45,8 @@ def allowed(path: str) -> bool:
 
 
 def host_id(path: str) -> str | None:
-    """The host a path belongs to (the store's host_id): `hosts[<id>]...` -> <id>, else None."""
+    """The host a path belongs to (the store's host_id): `hosts[<id>]...` -> <id>, else None
+    (`hypervisors[<id>]`, `global.notify`)."""
     name, key = _path.parse(path)[0]
     return key if name == "hosts" else None
 

@@ -84,8 +84,12 @@ def test_hosts_pause_form_has_four_lengths(tmp_path):
         assert "required" in attrs[n] and attrs[n]["maxlength"] == "200"
         assert attrs[n]["autocomplete"] == "off" and "value" not in attrs[n]
     _, one = render(env, page_hosts.render_one, {"id": "web2"})
-    (f,) = _forms(one)
+    f = _forms(one)[0]  # then the onboarding forms of launch review B8 (page_host_forms)
+    assert f["action"] == "/act/pause_set"
     assert f["fields"]["back"] == "/hosts/web2" and f["fields"]["host"] == "web2"
+
+
+B8 = ("unit_set", "reboot_policy", "watch_set", "reboot_now", "revert")  # page_host_forms
 
 
 def test_hosts_release_forms_follow_state(tmp_path):
@@ -93,9 +97,9 @@ def test_hosts_release_forms_follow_state(tmp_path):
     env = make(tmp_path)
     _seed(env)
     _, one = render(env, page_hosts.render_one, {"id": "web2"})
-    assert _names(one) == ["pause_release"]
+    assert [n for n in _names(one) if n not in B8] == ["pause_release"]
     _, one = render(env, page_hosts.render_one, {"id": "web1"})
-    assert _names(one) == ["pause_set", "hold_release"]
+    assert [n for n in _names(one) if n not in B8] == ["pause_set", "hold_release"]
 
 
 def test_config_pause_has_no_release_form(tmp_path):

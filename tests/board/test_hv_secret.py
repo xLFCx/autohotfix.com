@@ -181,3 +181,17 @@ def test_remove_token_leftovers_missing_or_unreadable_dir_is_zero(tmp_path):
     f = tmp_path / "a-file"
     f.write_bytes(b"x")
     assert _hv_secret.remove_token_leftovers(f) == 0
+
+
+def test_notify_secret_is_written_like_a_token_and_its_leftover_removed(sdir):
+    """Launch review B8 (0062 r5 as amended 2026-12-05): `notify-<name>.secret`, 0600, the
+    exact bytes, readable under the secret-file rules; a killed write's temp file is removed."""
+    path = _hv_secret.write_notify_secret(sdir, "ops", bytearray(b"dummy-notify-secret"))
+    assert path == sdir / "notify-ops.secret"
+    assert oct(os.lstat(path).st_mode & 0o777) == "0o600"
+    from autohotfix._secret import read_secret_file
+
+    assert read_secret_file(path) == "dummy-notify-secret"
+    stray = sdir / ".notify-ops.secret.0123456789abcdef.tmp"
+    stray.write_bytes(b"x")
+    assert _hv_secret.remove_token_leftovers(sdir) == 1 and not stray.exists()

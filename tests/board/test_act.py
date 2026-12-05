@@ -16,7 +16,7 @@ import pytest
 
 from autohotfix import actions, cli
 from autohotfix import approve as approve_mod
-from autohotfix.board import _act, _act_observe, _act_proposals
+from autohotfix.board import _act, _act_observe, _act_onboard, _act_proposals
 from autohotfix.board import app as board_app
 from autohotfix.state import check as state_check
 from autohotfix.state import controls
@@ -110,6 +110,7 @@ def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch
     ]  # fmt: skip
     dispatched = set(_act_proposals.NAMES) | set(_act_observe.NAMES)
     dispatched |= {"forget_host_key"}  # board only: the appliance has no shell (r6)
+    dispatched |= set(_act_onboard.NAMES)  # proposals (0060) and `notify test`: B8
     assert {name for _, name, _, _ in cases} == set(_act.ACTIONS) - dispatched
     for argv, name, fields, done in cases:
         assert cli.main(argv) == 0, argv

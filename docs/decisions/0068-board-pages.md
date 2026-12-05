@@ -49,6 +49,8 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
 
 (amended 2026-12-05, launch review B3 / r6: Home starts with a banner when imported hosts no longer accept the appliance's key after an address change. It names the hosts by id, never an address, and the recovery on Setup. When this machine's addresses cannot be read it says cannot tell. Reading them runs `ip -j addr` locally and contacts no host.)
 
+(amended 2026-12-05, launch review B8: a host's page adds, after its sign-off: Units (each configured unit's pickup, precheck and health, and its form), Reboot (policy, window, their form, and Reboot now with the serve flags), Changes during the watch (the toggle), and Snapshots (what a revert loses, and the Revert form with the serve flags). Configured commands and URLs are shown redacted and are never put back into an input. Every form is a plain POST: no script.)
+
 ## Tests
 
 - Each Home section lists its statuses and nothing else.

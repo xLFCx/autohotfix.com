@@ -99,3 +99,29 @@ def test_refusal_names_rule_for_path_and_secret():
     assert "not a path a person adds" in _person.refusal("hosts[web1].trees", [])
     why = _person.refusal("hypervisors[lab]", {"a": {"token": "s3cr3t"}})
     assert "token" in why and "s3cr3t" not in why
+
+
+NTFY = {"name": "ops", "kind": "ntfy", "url": "https://ntfy.example", "topic": "ahf", "auth": True}
+
+
+def test_global_notify_is_a_person_path_even_without_a_global_block():
+    """decision 0060 r2 as amended 2026-12-05 (launch review B8): `global.notify` (the whole
+    channel list) is a path a person adds; a config with no `global` block gets one."""
+    assert _person.allowed("global.notify")
+    assert _person.check(cfg(), "global.notify", [NTFY]) == ""
+    assert _person.check(cfg(**{"global": {"min_release_age_h": 24}}), "global.notify", []) == ""
+    assert _person.host_id("global.notify") is None
+
+
+@pytest.mark.parametrize("path", ["global", "global.cve", "global.notify[ops]", "global.breaker"])
+def test_other_global_paths_stay_refused(path):
+    got = _person.check(cfg(), path, [])
+    assert got and "not a path a person adds" in got
+
+
+def test_global_notify_refuses_a_secret_and_a_bad_channel():
+    """decision 0060 r3: a channel never carries its secret; r1: the loader checks the list."""
+    got = _person.check(cfg(), "global.notify", [NTFY | {"password": "dummy-not-a-secret"}])
+    assert "password" in got and "dummy-not-a-secret" not in got
+    got = _person.check(cfg(), "global.notify", [NTFY | {"url": "http://ntfy.example"}])
+    assert got.startswith("the config would not load: $.global.notify[0].auth")
