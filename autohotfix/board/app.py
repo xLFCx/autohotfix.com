@@ -62,7 +62,9 @@ CSP = (
 HEADERS = [
     ("Content-Security-Policy", CSP),
     ("X-Content-Type-Options", "nosniff"),
-    ("Referrer-Policy", "no-referrer"),
+    # same-origin, not no-referrer: under no-referrer a browser sends `Origin: null` on the board's
+    # own form POSTs, which r5 refuses (0067 r6, amended 2026-12-04).
+    ("Referrer-Policy", "same-origin"),
     ("Cache-Control", "no-store"),
 ]
 _PARAMS = {"id": HOST_ID_RE, "n": re.compile(r"\A[0-9]{1,12}\Z")}
