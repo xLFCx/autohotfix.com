@@ -58,6 +58,8 @@ the host reports after it, and never started when the way back is not available.
 10. `autohotfix reboot --host <id>` runs the change now; outside the reboot window it needs
     `--outside-window`, recorded with `--by` and `--reason`.
 
+(amended 2026-12-05, launch review B8: r10's command has a board button, Reboot now on the host's page, for an approved host whose `reboot` is not `never`. It calls the command's own function (`_cli_reboot.reboot_one`) with the board's keys, known_hosts and secrets dir, and "outside the reboot window" stands for `--outside-window`. The person's waivers add `via: board`. A host that is not approved, has `reboot: never`, or is outside its window without the choice is refused before anything runs. It runs in the background, since a reboot waits up to 900 s; the outcome replaces the page's message. The host page also proposes `reboot` and the reboot window (0060).)
+
 ## Tests
 
 - Each reason alone raises a row; a Proxmox node and a container take their own paths.

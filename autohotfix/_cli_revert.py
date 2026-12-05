@@ -196,9 +196,10 @@ def _apply(a: argparse.Namespace, start: int) -> tuple[int, dict | str]:
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - reverted (or tried): the hold still holds
-        sys.stderr.write(f"autohotfix: {REVERT} row not recorded: {type(e).__name__}\n")
+        if via is None:  # the board logs the action and its outcome only (0069 r6)
+            sys.stderr.write(f"autohotfix: {REVERT} row not recorded: {type(e).__name__}\n")
         code = 1
-    if error is not None:
+    if error is not None and via is None:
         sys.stderr.write(f"autohotfix: revert to {a.snapshot} failed: {error}; host held\n")
     return code, row | {"hold": why, "loses": f"everything written on {host.id} since {at}"}
 

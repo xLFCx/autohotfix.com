@@ -172,7 +172,7 @@ def test_revert_refusals_write_nothing(rv, setup, confirm, why):
     assert r.backend.reverts == [] and len(r.env.rows()) == n
 
 
-def test_revert_failure_after_the_call_keeps_the_hold(tmp_path, monkeypatch):
+def test_revert_failure_after_the_call_keeps_the_hold(tmp_path, monkeypatch, capfd):
     from autohotfix.hypervisor.base import HvFailed
 
     (tmp_path / "r").mkdir()
@@ -182,6 +182,10 @@ def test_revert_failure_after_the_call_keeps_the_hold(tmp_path, monkeypatch):
     msg = _msg(c, _post(c, "revert", host="web1", snapshot=SNAP, confirm=SNAP, unreachable="no"))
     assert msg == f"revert web1 to {SNAP}: failed; the host stays held: see its rows"
     assert r.env.rows("host_hold") and r.env.rows("snapshot_revert")[0].payload["ok"] is False
+    err = capfd.readouterr().err
+    assert "rollback task failed" not in err  # the CLI's failure line is not the board's log
+    assert err.splitlines()[0] == "board: revert started"
+    assert err.splitlines()[-1] == "board: revert failed"
 
 
 def test_unreachable_target_needs_the_box(tmp_path, monkeypatch):

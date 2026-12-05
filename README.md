@@ -15,6 +15,21 @@ The appliance is a small Alpine Linux virtual machine. You install it from disk 
 everything else in a browser: there is no shell and no SSH on it (decision 0078). It needs 2 vCPU,
 2048 MB of memory and one network card on a network that can reach the hosts it will patch.
 
+What the board cannot do yet (the steps exist only as CLI commands, and the appliance has no
+CLI):
+
+- add a VMware or Hyper-V connection (only Proxmox has a board form);
+- rotate a Proxmox API token (the connection form refuses an id that is already configured);
+- edit a proposal's value, roll the config back, or set a host's `windows.deploy`, `apt` block
+  or `reboot_group`;
+- grant a waiver (`--allow-new`, `--allow-major`, `--waive-age`) or run a single lane;
+- change the board password.
+
+Everything else onboarding needs is on the board: import, inventory, sign-off, each unit's
+pickup, precheck and health, a host's reboot policy and reboot window, Reboot now, the watch
+toggle, the safety net, alert channels with their secrets and a test alert, and snapshot revert
+(see [Finishing onboarding from the board](#finishing-onboarding-from-the-board)).
+
 ### Download the files
 
 Take these files from the release page for the version you want (`V` stands for its version,
@@ -277,7 +292,8 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
 
    It reads services, listeners, Python and Node.js trees under `/srv`, `/opt`, `/var/www` and
    `/home`, web servers, timers and crontabs. It proposes `trees`, `units` (pickup `restart`,
-   ports by the unit's main process, and no precheck: add one with `proposals add`, below),
+   ports by the unit's main process, and no precheck: add one with `proposals add`, below, or
+   the unit form on the host's board page),
    `web` and `os`. With a hypervisor connection configured,
    it also proposes `hypervisor` for the one guest that shares a MAC address with the host,
    with `pre_risky: "snapshot"`, but only when every disk of that guest can take a snapshot.
@@ -316,8 +332,9 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
 **Values only a person chooses: `proposals add`.** Some things are never proposed by the
 appliance: approving a host (`hosts[<id>].approved: true`, without which nothing is patched),
 a hypervisor connection, a host's `hypervisor`, `windows`, `reboot`, `reboot_group` and
-`low_risk_during_watch`, a host's `apt.enabled`, `apt.exclude` and `apt.origins_off`, and a
-unit's `precheck`, `pickup` and `health`. Add each as a
+`low_risk_during_watch`, a host's `apt.enabled`, `apt.exclude` and `apt.origins_off`, a
+unit's `precheck`, `pickup` and `health`, and the alert channels (`global.notify`, the whole
+list; never a channel's secret). Add each as a
 `person` proposal, then approve it like any other:
 
 ```sh
@@ -342,7 +359,7 @@ proposal and the rule, and stays open.
   tree with such a unit is `refused`. Add `hosts[<id>].units[<name>].precheck` (a command that
   fails when the new code would not start), and if needed `.pickup` and `.health`, for each
   unit the host defines; the unit must already be in the config (approve the inventory
-  proposals first).
+  proposals first). On the appliance, use the Units form on the host's board page.
 
 - `--value` is JSON (`--value-file F` reads it from a file). Only the paths above are
   accepted (a unit's `<name>` must be a unit the host already defines); `hypervisors[<id>]`
@@ -492,7 +509,8 @@ ends the watch.
 
 - An imported or otherwise unapproved host defaults to `low_risk_during_watch: true`, so it is
   under watch and its low-risk changes apply. To keep an unapproved host untouched, set it to
-  false: `proposals add --path 'hosts[<id>].low_risk_during_watch' --value false`, then approve.
+  false: `proposals add --path 'hosts[<id>].low_risk_during_watch' --value false`, then approve
+  (or press Turn off on the host's board page, then approve the proposal).
 - An any-hour apt upgrade of a library can leave a running service on the old, deleted copy.
   That service then shows as `watch` (stale-library restart) and is restarted only after
   sign-off.
@@ -634,8 +652,8 @@ deleted library.
   gives the exact commands. A **Proxmox container** (`guest_type: "lxc"`) is restarted
   through the API instead of rebooted; kernel packages inside a container are refused.
 - `host.reboot`: `"never"` refuses; `"ask"` waits for a person to run
-  `autohotfix reboot`; `"allowed"` reboots automatically, only inside the host's reboot
-  window (`windows.reboot`).
+  `autohotfix reboot` (or press Reboot now on the host's board page); `"allowed"` reboots
+  automatically, only inside the host's reboot window (`windows.reboot`).
 - **Groups.** After every host pass, `run` picks ONE reboot group (`host.reboot_group`,
   else the host itself): the one whose reboot row has waited longest, a row waiting 72 h or
   more first. Up to `global.reboot_parallel` hosts of it (default 1) reboot one after
@@ -766,7 +784,9 @@ did not run (a state DB not paired with the config dir, a config that does not l
 notify lock busy).
 
 `autohotfix notify test --config-dir C --state S --secrets-dir D --channel ops-ntfy` sends
-one test message and records it (exit 0 accepted, 1 not, 2 for an unknown channel).
+one test message and records it (exit 0 accepted, 1 not, 2 for an unknown channel). On the
+appliance, add channels, their secrets and the test from the board's Setup page (see
+[Finishing onboarding from the board](#finishing-onboarding-from-the-board)).
 `autohotfix notify status --config-dir C --state S` is read-only: the open alerts with
 their `since`, and per channel the last accepted send per alert.
 
@@ -1007,9 +1027,14 @@ section below:
   `hosts[<id>].approved = true` (the rules of `proposals add`) and changes no config; approve it
   on the Proposals page to make the host approved. It is refused when the host is already
   approved or its approval proposal is already open.
-- **Still CLI-only:** `proposals add` (other than sign-off), editing a proposal's value, config
-  rollback, waivers (`--allow-new`, `--allow-major`, `--waive-age`), `revert` (rollbacks are the
-  engine's own), lane runs, config edits, and the board password.
+- **Onboarding forms.** A host's page and Setup carry the forms of
+  [Finishing onboarding from the board](#finishing-onboarding-from-the-board): each adds a
+  `person` proposal (the rules of `proposals add`), or runs the CLI command's own function
+  (Reboot now, Revert, Send a test alert).
+- **Still CLI-only:** `proposals add` for the paths the board has no form for (a host's
+  `windows.deploy`, `apt` block, `reboot_group`, a `hypervisors[<id>]` other than a new Proxmox
+  connection), editing a proposal's value, config rollback, waivers (`--allow-new`,
+  `--allow-major`, `--waive-age`), lane runs, config edits, and the board password.
   The board never starts a run and changes a config only through an approve.
 
 Every other request is a read: the board opens the state database read-only for pages, and
@@ -1314,6 +1339,47 @@ under [Board](#board)).
 
 Only Proxmox can be added this way. VMware and Hyper-V connections, and changing or removing a
 connection or its token, stay on the CLI.
+
+### Finishing onboarding from the board
+
+The appliance has no CLI, so the board carries every onboarding step that only a person chooses.
+Each form needs who and why, like every board action; a bad field is refused (HTTP 400 naming
+the field, never its value) and writes nothing. The proposal forms change no config: approve
+their proposals on the Proposals page.
+
+- **Units** (a host's page). For each unit in the config: pickup (restart, reload, drain with
+  seconds, graceful with a command, or never), precheck and one health check (URL and expected
+  status), or remove the health check. Empty fields keep the configured value, and the
+  configured command or URL is never put back into the form. A restart or drain needs a
+  precheck (decision 0016): a unit inventory proposed with `restart` and no precheck is
+  completed here. A unit that is only in an open inventory proposal has no form yet: approve
+  that proposal first.
+- **Reboot** (a host's page). `reboot` (allowed, ask, never) and the reboot window
+  (`02:00-04:00`, several separated by commas, or `none`); the window proposal keeps the host's
+  deploy window and time zone. **Reboot now** is `autohotfix reboot` for that host: refused at
+  once for a host that is not approved, has `reboot: never`, or is outside its reboot window
+  without "outside the reboot window: yes". It then runs in the background (a reboot can take
+  up to 15 minutes to come back); the result replaces the message and is in the host's rows,
+  with who, why and `via: board`.
+- **Changes during the watch** (a host's page). Turn `low_risk_during_watch` on or off
+  ([Watch mode](#watch-mode)).
+- **Snapshots** (a host's page). Each snapshot `revert show` accepts, with what reverting loses
+  (everything written on the host since the snapshot). **Revert** is `revert apply`: type the
+  snapshot name to confirm; choose "the host does not answer over SSH: yes" only when it does
+  not (the guest is always re-read first). The host is held before the revert starts; release
+  the hold once you have checked it. Runs in the background, like Reboot now.
+- **Alert channels** (Setup). The configured channels with their secret state (stored, missing,
+  not needed), Send a test alert (`notify test`) and Remove (a `global.notify` proposal without
+  it). Add or replace a channel by name: ntfy, webhook or email with the fields
+  [Alerts](#alerts) lists, and its secret (the token for `auth: yes`, the SMTP password for a
+  user). The channel is a `global.notify` proposal; the secret is stored at once as
+  `notify-<name>.secret` (mode 0600) in the secrets directory, never shown again and never in the
+  proposal, the ledger or the log. Re-entering only the secret of a configured channel replaces
+  it and needs no proposal. One `notify_channel_set` row records who, why, the proposal and
+  whether the secret was written.
+
+Reboot now, Revert and the channel form need the board's credential forms (its HTTPS front, as
+Import). Their buttons do not show without them.
 
 ### Choosing a safety net
 

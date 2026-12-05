@@ -54,6 +54,8 @@ when choosing hosts to import.
 
 (amended 2026-12-05, launch review B3 / r6: `/setup` gains a Host access section when the serve flags are on or a host is cut off. It lists each host's address, the address its key allows and its pinned host key types. For every imported host it shows the exact line to paste by hand (a cut-off host: one per address the appliance has now; otherwise the address its line allows), and a host seen through NAT reads "through NAT: not checked" (fix round 1, I1/I3). This machine's addresses are cached for 10 s (M5). It holds the Re-key form (0073 amendment) and one Forget host key form per pinned address (0069 amendment). It is unmasked only; masked it says "unmask to see host access". `GET /setup` stays read-only and contacts no host: it reads only this machine's addresses (`ip -j addr`).)
 
+(amended 2026-12-05, launch review B8: with the serve flags and a config version, `/setup` has an Alert channels section. Each channel shows its name, its kind and its secret state (stored, missing or not needed), never its target or secret, with Send a test alert and Remove. The add-or-replace form has a secret input that never has a value. Without the flags, `/setup` is unchanged.)
+
 ## Tests
 
 - Masked, no address appears.

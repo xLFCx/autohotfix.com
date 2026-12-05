@@ -36,6 +36,8 @@ Status: accepted (op 2026-11-28) · Area: G. Alerts and visibility
    - `auth: true` (ntfy, webhook) or a `user` (email) needs `<secrets_dir>/notify-<name>.secret`, under the file rules of 0044 and 0050 r4.
    - It is sent as `Authorization: Bearer <secret>` (ntfy, webhook) or as the SMTP password.
    - It never appears in config, ledger, argv, logs, exceptions or output.
+   - (amended 2026-12-05, launch review B8: the board's channel form (0069 amendment) stores the secret it is given as that same file: 0600, the exact bytes, written through a temp name and an atomic rename in the secrets dir, which must be the board's 0700 directory. It is never shown again, and it is never in the proposal, the ledger row (`notify_channel_set` records only whether it was written) or the log. A replaced secret is live at once (the file is not config).)
+
 6. **Transport.**
    - `https` verifies CA and host name against the system trust store. When `tls_fingerprint` is set, the 0050 r5 pin is used instead, before any request byte is sent.
    - `http` is a config `Failure` when `auth` is true.

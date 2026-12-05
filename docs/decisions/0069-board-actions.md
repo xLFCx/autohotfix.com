@@ -46,6 +46,8 @@ the board can run seven control actions with the CLI's own rules. Each one recor
 
 (amended 2026-12-05, launch review B3 / r6: one more action, `forget_host_key`, field `addr` (an IP literal in canonical form, else 400). It has the same gate as every action (Origin, session, CSRF, who/why, the config and writable state, `_LOCK`). It needs the serve flags of 0073 r1 (else refused, nothing written). It removes that address's known_hosts lines (0053 amendment) and writes `host_key_forgotten` {addr, removed, by, reason, via}. No line for the address: refused, nothing written.)
 
+(amended 2026-12-05, launch review B8: more board actions, for a machine with no CLI. Each has the gate every action has (Origin, session, CSRF, who/why, the config and writable state, the writer lock); a bad field is 400 naming it. `unit_set` (`host`, `unit`, `how`, `how_arg`, `check_cmd`, `health_url`, `health_expect`, `health_clear`), `reboot_policy` (`host`, `reboot`, `reboot_window`), `watch_set` (`host`, `watch`) and `notify_remove` (`channel`) each add `person` proposals through `person_propose` (0060). No field starts with `p`. A submit with nothing to change, a unit not in the config, or a path with an open proposal is refused; the values of one submit load together or nothing is written. They write no ledger row: the proposal is the record. `notify_test` (`channel`) is `notify test` (0063 r7). Three more go through the import's router path (the serve flags or 404, the setup lock, the secret-form reader, CSRF): `notify_set` (0062 amendment) and `reboot_now` and `revert`, which run the CLI command's own function in the background (0049, 0027 amendments).)
+
 ## Tests
 
 - Each action writes the same row kind and payload as its CLI command, plus `via`.

@@ -205,3 +205,18 @@ def test_keep_the_address_before_importing_and_the_recovery() -> None:
     flat = " ".join(README.split())
     assert "**Forget host key for <address>** (`POST /act/forget_host_key`)" in flat
     assert "**Re-key** (`POST /act/rekey`)" in flat
+
+
+def test_install_section_says_first_what_the_board_cannot_do() -> None:
+    """Launch review B8: the top of the install section lists what an appliance user still
+    cannot do from the board, and the board no longer calls its onboarding forms CLI-only."""
+    text = _install()
+    head = text[: text.index("### Download the files")]
+    assert "What the board cannot do yet" in head
+    for item in ("VMware or Hyper-V", "rotate a Proxmox API token", "board password"):
+        assert item in head
+    for done in ("pickup, precheck and health", "reboot policy", "Reboot now", "watch",
+                 "alert channels", "snapshot revert"):  # fmt: skip
+        assert done in head
+    assert "`proposals add` (other than sign-off)" not in README
+    assert "### Finishing onboarding from the board" in README
