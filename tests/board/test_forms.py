@@ -71,22 +71,21 @@ def test_home_forms_match_state(tmp_path):
 
 
 def test_hosts_pause_form_has_four_lengths(tmp_path):
-    """0069 r1, 0068 r3: a host with no ledger pause gets a pause form with the four lengths,
-    required by/reason (maxlength 200, no prefill); back is /hosts, and /hosts/<id> on a host page."""
+    """0069 r1, 0068 r3, 0079 r6: a host with no ledger pause gets, on its host page, a pause
+    form with the four lengths, required by/reason (maxlength 200, no prefill) and back
+    /hosts/<id>; the /hosts overview has no form."""
     env = make(tmp_path)
     _, body = render(env, page_hosts.render_list)
-    forms = _forms(body)
-    assert [f["action"] for f in forms] == ["/act/pause_set"] * 2
-    assert forms[0]["options"] == list(actions.PAUSE_FOR)
-    assert forms[0]["fields"]["back"] == "/hosts"
-    attrs = {a["name"]: a for t, a in forms[0]["attrs"] if t == "input"}
-    for n in ("by", "reason"):
-        assert "required" in attrs[n] and attrs[n]["maxlength"] == "200"
-        assert attrs[n]["autocomplete"] == "off" and "value" not in attrs[n]
+    assert _forms(body) == []
     _, one = render(env, page_hosts.render_one, {"id": "web2"})
     f = _forms(one)[0]  # then the onboarding forms of launch review B8 (page_host_forms)
     assert f["action"] == "/act/pause_set"
+    assert f["options"] == list(actions.PAUSE_FOR)
     assert f["fields"]["back"] == "/hosts/web2" and f["fields"]["host"] == "web2"
+    attrs = {a["name"]: a for t, a in f["attrs"] if t == "input"}
+    for n in ("by", "reason"):
+        assert "required" in attrs[n] and attrs[n]["maxlength"] == "200"
+        assert attrs[n]["autocomplete"] == "off" and "value" not in attrs[n]
 
 
 B8 = ("unit_set", "reboot_policy", "watch_set", "reboot_now", "revert")  # page_host_forms
@@ -132,7 +131,7 @@ def test_page_still_has_no_script_tag(tmp_path):
 
 def test_form_round_trip(tmp_path):
     """0069 r1, r2: the fields of a parsed Home form plus by and reason are accepted by
-    POST /act: 303 and a ledger row. Same for the Hosts pause form."""
+    POST /act: 303 and a ledger row. Same for a host page's pause form."""
     env = make(tmp_path)
     c = app_client(env, tmp_path)
     before = len(env.rows())
@@ -141,7 +140,7 @@ def test_form_round_trip(tmp_path):
     assert f["action"] == "/act/kill_set"
     r = c.call("POST", f["action"], {**f["fields"], "by": "alex-example", "reason": "test"})
     assert r["status"] == 303 and len(env.rows()) == before + 1
-    body = c.call("GET", "/hosts")["body"]
+    body = c.call("GET", "/hosts/web1")["body"]
     f = _forms(body)[0]
     assert f["action"] == "/act/pause_set"
     r = c.call(
@@ -166,11 +165,11 @@ def test_no_forms_for_a_host_out_of_the_config(tmp_path):
 
 def test_forms_post_the_real_host_id_when_id_equals_address(tmp_path):
     """0068 r7, 0069 r1: redaction rewrites visible text only. With id == addr == app the
-    hidden host field stays `app`, so the Hosts forms round-trip to 303."""
+    hidden host field stays `app`, so the host page's forms round-trip to 303."""
     env = make(tmp_path, _doc([_host("app", "app", [APP])]))
     env.append("host_hold", "app", {"host": "app", "tag": "t1", "reason": "x"})
     c = app_client(env, tmp_path)
-    forms = _forms(c.call("GET", "/hosts")["body"])
+    forms = _forms(c.call("GET", "/hosts/app")["body"])[:2]  # then the B8 onboarding forms
     assert [f["action"] for f in forms] == ["/act/pause_set", "/act/hold_release"]
     for f in forms:
         assert f["fields"]["host"] == "app"

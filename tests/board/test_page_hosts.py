@@ -1,21 +1,34 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The Hosts pages (decision 0068 r3, r7): ids not addresses, one host's rows, 404."""
+"""The Hosts pages (decisions 0068 r3, r7 and 0079 r6): the overview by id, never an address;
+one host's rows, windows and whys; 404."""
 
 from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import timedelta
+from html.parser import HTMLParser
+from typing import get_args
 
 import pytest
 
 from autohotfix.board import page_hosts
+from autohotfix.engine.schedule import Status
+from autohotfix.observe.hoststat import HostStat, UnitStat
+from autohotfix.state import hoststat
 from autohotfix.state.controls import PAUSE
 from autohotfix.state.holds import HOLD
-from tests.board._pages_env import app_client, make, render
+from autohotfix.views import workers
+from tests.board._pages_env import APP, NOW, app_client, make, render
+from tests.engine.test_run import _doc, _host
 from tests.test_cli_explain import _row, _summary
 
 
 def test_hosts_lists_ids_not_addresses(tmp_path):
-    """decision 0068 r3, r7: one row per host with state, pause, hold, windows, counts and
-    did_not_run whys; no address."""
+    """decisions 0068 r3, r7 and 0079 r6: one overview row per host with its state, pause and
+    hold badges and its counts, no address; the windows (with their time zone), the hold reason
+    and the did_not_run whys are on the host page."""
     env = make(tmp_path)
     env.append(PAUSE, "web1", {"until": "2026-11-29T00:00:00+00:00", "by": "op", "reason": "x"})
     env.append(HOLD, "web2", {"reason": "hold-why"})
@@ -23,9 +36,17 @@ def test_hosts_lists_ids_not_addresses(tmp_path):
                    _row("web1", "examplecore", "did_not_run", "no ssh")])  # fmt: skip
     status, body = render(env, page_hosts.render_list)
     assert status == 200 and "192.0.2" not in body
-    for s in ("web1", "web2", "approved", "2026-11-29T00:00:00+00:00", "hold-why", "UTC",
-              "10:00-14:00", "wait 1", "did_not_run 1", "no ssh"):  # fmt: skip
-        assert s in body
+    _, rows = _overview(body)
+    assert rows["web1"]["did_not_run"] == "1" and rows["web1"]["other"] == "1"
+    assert rows["web1"]["total"] == "2" and rows["web2"]["total"] == "–"
+    assert "approved" in rows["web1"]["badges"] and "held" in rows["web2"]["badges"]
+    assert "paused until 2026-11-29T00:00:00+00:00" in rows["web1"]["badges"]
+    status, one = render(env, page_hosts.render_one, {"id": "web1"})
+    assert status == 200 and "192.0.2" not in one
+    for s in ("approved", "2026-11-29T00:00:00+00:00", "UTC", "10:00-14:00", "no ssh"):
+        assert s in one
+    _, two = render(env, page_hosts.render_one, {"id": "web2"})
+    assert "hold-why" in two and "192.0.2" not in two
 
 
 def test_host_page_unknown_id_404(tmp_path):
@@ -60,3 +81,295 @@ def test_hosts_list_cannot_tell_on_bad_summary(tmp_path, row, outcome):
     for path in ("/", "/hosts", "/hosts/web1"):
         r = c.call("GET", path)
         assert r["status"] == 503 and "cannot tell" in r["body"], path
+
+
+# --- The Hosts overview (decision 0079 r6, amending 0068 r3) ---------------------------------
+
+HEAD = ["host", "kind", *workers.COLUMNS, "total", "load/cores", "CPU", "RAM", "uptime",
+        "kernel", "badges"]  # fmt: skip
+METRICS = ("load/cores", "CPU", "RAM", "uptime", "kernel")
+GIB = 1024**3
+
+
+class _Table(HTMLParser):
+    """The overview table: header texts, and per body row its cells' text and raw HTML."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.head: list[str] = []
+        self.rows: list[list[str]] = []
+        self._cell: list[str] | None = None
+        self._in_body = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tbody":
+            self._in_body = True
+        elif tag == "tr" and self._in_body:
+            self.rows.append([])
+        elif tag in ("td", "th"):
+            self._cell = []
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._cell is not None:
+            text = " ".join("".join(self._cell).split())
+            (self.rows[-1] if self._in_body else self.head).append(text)
+            self._cell = None
+        elif tag == "tbody":
+            self._in_body = False
+
+    def handle_data(self, data):
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def _overview(body: str) -> tuple[list[str], dict[str, dict[str, str]]]:
+    t = _Table()
+    t.feed(body)
+    ids = re.findall(r'<tr><td class="host">.*?href="/hosts/([^"]+)"', body)
+    assert len(ids) == len(t.rows)
+    return t.head, {i: dict(zip(t.head, r, strict=True)) for i, r in zip(ids, t.rows, strict=True)}
+
+
+def _row_html(body: str, host: str) -> str:
+    """The raw HTML of one host's overview row."""
+    for tr in re.findall(r"<tr>.*?</tr>", body, re.DOTALL):
+        if f'href="/hosts/{host}"' in tr:
+            return tr
+    raise AssertionError(f"no row for {host}")
+
+
+def _stat(**kw) -> HostStat:
+    base = {"cpu_busy": 100, "cpu_total": 1000, "mem_total": 4 * GIB, "mem_available": 3 * GIB,
+            "load1": 1.0, "cores": 4, "uptime_s": 3 * 86400 + 7200.0, "kernel": "6.1.0-28-amd64",
+            "distro": "debian 12", "virt": "lxc", "reboot_required": False, "units": (),
+            "missing": ()}  # fmt: skip
+    base.update(kw)
+    return HostStat(**base)
+
+
+def _unit(name="shop.service", **kw) -> UnitStat:
+    base = {"name": name, "kind": "service", "active": "active", "sub": "running",
+            "result": "success", "unit_file": "enabled", "restarts": 0, "memory": None,
+            "since_mono_us": None, "triggered": False, "last_us": None, "next_us": None}  # fmt: skip
+    base.update(kw)
+    return UnitStat(**base)
+
+
+def _sample(env, host, at=NOW - timedelta(minutes=5), cpu=None, **kw):
+    """One good sample of `host` at `at`; with `cpu` (a %), a previous one first so the CPU %
+    is known (0079 r5)."""
+    s = env.store()
+    try:
+        if cpu is not None:
+            hoststat.record(s, host, at - timedelta(minutes=5), _stat(cpu_busy=0, cpu_total=0))
+            kw.update(cpu_busy=round(cpu * 10), cpu_total=1000)
+        hoststat.record(s, host, at, _stat(**kw))
+    finally:
+        s.close()
+
+
+def _fail(env, host, why, at=NOW - timedelta(minutes=1)):
+    s = env.store()
+    try:
+        hoststat.record_failure(s, host, at, why)
+    finally:
+        s.close()
+
+
+def test_overview_header_in_order(tmp_path):
+    """0079 r6: host, kind, the 9 status columns, total, load/cores, CPU, RAM, uptime, kernel,
+    badges."""
+    env = make(tmp_path)
+    _, body = render(env, page_hosts.render_list)
+    assert _overview(body)[0] == HEAD
+
+
+def test_overview_counts_each_status_in_one_column(tmp_path):
+    """0079 r6: every engine status counts in exactly one column, zero is `–`, total is all
+    rows of that host."""
+    env = make(tmp_path)
+    statuses = list(get_args(Status))
+    _summary(env, [_row("web1", f"lib{i}", s, "w") for i, s in enumerate(statuses)]
+             + [_row("web1", "libx", "apply_now", "w")])  # fmt: skip
+    _, body = render(env, page_hosts.render_list)
+    _, rows = _overview(body)
+    web1, web2 = rows["web1"], rows["web2"]
+    expect = {c: 0 for c in workers.COLUMNS}
+    for s in statuses + ["apply_now"]:
+        expect[workers.column_of(s)] += 1
+    for c in workers.COLUMNS:
+        assert web1[c] == str(expect[c]), c
+        assert web2[c] == "–", c
+    assert sum(expect.values()) == len(statuses) + 1
+    assert web1["total"] == str(len(statuses) + 1) and web2["total"] == "–"
+
+
+def test_overview_metrics_and_bars(tmp_path):
+    """0079 r6: CPU and RAM are `<meter>` bars, plain below 80 %, amber from 80 %, red from
+    95 %, with the rounded % beside them; load/cores, uptime, kernel and distro; binary units."""
+    env = make(tmp_path)
+    _sample(env, "web1", cpu=79.9, mem_total=4 * GIB, mem_available=round(0.8 * GIB))  # 80 %
+    _sample(env, "web2", cpu=95, mem_total=4 * GIB, mem_available=3 * GIB, virt="vm")  # 25 %
+    _, body = render(env, page_hosts.render_list)
+    _, rows = _overview(body)
+    one, two = _row_html(body, "web1"), _row_html(body, "web2")
+    meters = re.findall(r'<meter class="lvl-(\w+)" min="0" max="100" value="(\d+)">', one)
+    assert meters == [("ok", "80"), ("amber", "80")]
+    meters = re.findall(r'<meter class="lvl-(\w+)" min="0" max="100" value="(\d+)">', two)
+    assert meters == [("red", "95"), ("ok", "25")]
+    assert rows["web1"]["CPU"].startswith("80%") and rows["web2"]["CPU"].startswith("95%")
+    assert rows["web1"]["RAM"] == "80% 3.2/4.0 GiB"
+    assert rows["web1"]["load/cores"] == "0.25" and rows["web1"]["uptime"] == "3d 2h"
+    assert rows["web1"]["kernel"] == "6.1.0-28-amd64 debian 12"
+    assert rows["web1"]["kind"] == "LXC" and rows["web2"]["kind"] == "VM"
+    assert "style=" not in body and "<script" not in body.lower()
+
+
+def test_first_sample_cpu_is_a_dash(tmp_path):
+    """0079 r5: no previous /proc/stat: CPU is `–`, never 0 %; MemTotal 0 shows RAM `–`."""
+    env = make(tmp_path)
+    _sample(env, "web1", mem_total=0)
+    _, body = render(env, page_hosts.render_list)
+    _, rows = _overview(body)
+    assert rows["web1"]["CPU"] == "–" and rows["web1"]["RAM"] == "–"
+    assert "<meter" not in _row_html(body, "web1")
+    assert rows["web1"]["uptime"] == "3d 2h"  # the rest of the sample is shown
+
+
+@pytest.mark.parametrize(
+    "case, dot, label",
+    [("row_red", "red", "needs_human"),
+     ("grey", "grey", "not sampled: never sampled"),
+     ("worker_failed", "red", "1 failed worker"),
+     ("worker_warning", "amber", "1 warning worker"),
+     ("row_amber", "amber", "needs_you"),
+     ("reboot", "amber", "reboot needed"),
+     ("green", "green", "ok")],
+)  # fmt: skip
+def test_dot_each_branch(tmp_path, case, dot, label):
+    """0079 r6: the dot class per branch of `host_dot`, with its reason as text (visually
+    hidden) for a screen reader."""
+    env = make(tmp_path)
+    for h in ("web1", "web2"):
+        if not (case == "grey" and h == "web1"):
+            _sample(env, h)
+    if case == "row_red":
+        _summary(env, [_row("web1", "lib", "needs_human", "w")])
+    elif case == "row_amber":
+        _summary(env, [_row("web1", "lib", "needs_you", "w")])
+    elif case == "worker_failed":
+        _sample(env, "web1", units=(_unit(active="failed", result="exit-code"),))
+    elif case == "worker_warning":
+        _sample(env, "web1", units=(_unit(active="activating"),))
+        _sample(env, "web1", at=NOW - timedelta(minutes=4), units=(_unit(active="activating"),))
+        _sample(env, "web1", at=NOW - timedelta(minutes=3), units=(_unit(active="activating"),))
+    elif case == "reboot":
+        _sample(env, "web1", reboot_required=True)
+    _, body = render(env, page_hosts.render_list)
+    row = _row_html(body, "web1")
+    m = re.search(
+        r'<span class="dot dot-(\w+)" title="([^"]*)"><span class="vh">([^<]*)</span>', row
+    )
+    assert m is not None, row
+    assert m.group(1) == dot and label in m.group(3) and m.group(2) == m.group(3)
+
+
+def test_dot_label_names_pause_and_hold(tmp_path):
+    """0079 r6: the dot's text includes a pause or a hold."""
+    env = make(tmp_path)
+    env.append(PAUSE, "web1", {"until": "2026-11-29T00:00:00+00:00", "by": "op", "reason": "x"})
+    env.append(HOLD, "web2", {"reason": "hold-why"})
+    _, body = render(env, page_hosts.render_list)
+    assert "paused until 2026-11-29T00:00:00+00:00" in re.search(
+        r'class="vh">([^<]*)<', _row_html(body, "web1")).group(1)  # fmt: skip
+    assert "held" in re.search(r'class="vh">([^<]*)<', _row_html(body, "web2")).group(1)
+
+
+@pytest.mark.parametrize(
+    "setup, reason",
+    [(lambda env: None, "not sampled: never sampled"),
+     (lambda env: _sample(env, "web1", at=NOW - timedelta(minutes=20), cpu=50),
+      "not sampled: stale (last sample 20m ago)"),
+     (lambda env: (_sample(env, "web1", cpu=50), _fail(env, "web1", "unreachable")),
+      "not sampled: unreachable"),
+     (lambda env: (_sample(env, "web1", cpu=50), _fail(env, "web1", "paused")),
+      "not sampled: paused"),
+     (lambda env: (_sample(env, "web1", cpu=50, reboot_required=True),
+                   _fail(env, "web1", "ssh: connect to 192.0.2.10 port 22: refused")),
+      "not sampled: sample failed: ssh: connect to <address of web1> port 22: refused")],
+)  # fmt: skip
+def test_not_sampled_shows_dashes_never_old_numbers(tmp_path, setup, reason):
+    """0079 r4, r6 (review focus 1): a host never sampled, 20 minutes stale or whose last try
+    failed is grey with its reason; every metric cell is `–`, never the kept old numbers; a why
+    outside the fixed words is `sample failed: <why>`, address-redacted."""
+    env = make(tmp_path)
+    setup(env)
+    _, body = render(env, page_hosts.render_list)
+    _, rows = _overview(body)
+    row = _row_html(body, "web1")
+    assert 'class="dot dot-grey"' in row and reason in rows["web1"]["host"]
+    for c in METRICS:
+        assert rows["web1"][c] == "–", c
+    assert "<meter" not in row and "reboot needed" not in row
+    assert "192.0.2" not in body
+
+
+def test_badges(tmp_path):
+    """0079 r6: approved or watch, `paused until <time>`, held, reboot needed (from the sample)
+    and the stale-library services of the newest run."""
+    watch = _host("web2", "192.0.2.11", [APP])
+    watch.update(approved=False, low_risk_during_watch=True)
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP]), watch]))
+    env.append(PAUSE, "web1", {"until": "2026-11-29T00:00:00+00:00", "by": "op", "reason": "x"})
+    env.append(HOLD, "web2", {"reason": "hold-why"})
+    _sample(env, "web1", reboot_required=True)
+    _sample(env, "web2")
+    stale = [{**_row("web1", f"svc{i}.service", "wait", "w"), "tree": "stale"} for i in range(2)]
+    _summary(env, [*stale, {**_row("web2", "svc.service", "wait", "w"), "tree": "stale"},
+                   _row("web1", "examplelib", "wait", "w")])  # fmt: skip
+    _, body = render(env, page_hosts.render_list)
+    _, rows = _overview(body)
+    b1, b2 = rows["web1"]["badges"], rows["web2"]["badges"]
+    assert "approved" in b1 and "paused until 2026-11-29T00:00:00+00:00" in b1
+    assert "reboot needed" in b1 and "stale libraries: 2" in b1 and "held" not in b1
+    assert "watch" in b2 and "held" in b2 and "stale libraries: 1" in b2
+    assert "approved" not in b2 and "reboot needed" not in b2 and "hold-why" not in body
+
+
+def test_overview_only_configured_hosts(tmp_path):
+    """R15: a stored snapshot of a host gone from the config has no row; every configured
+    host has one, with or without a snapshot."""
+    env = make(tmp_path)
+    _sample(env, "gone1")
+    _, body = render(env, page_hosts.render_list)
+    _, rows = _overview(body)
+    assert sorted(rows) == ["web1", "web2"] and "gone1" not in body
+
+
+def test_hosts_list_has_no_forms_host_page_does(tmp_path):
+    """0079 r6, r8: the overview has no action form, one link per host; the pause form is on
+    /hosts/<id>."""
+    env = make(tmp_path)
+    _, body = render(env, page_hosts.render_list)
+    assert "/act/" not in body and 'method="post" action="/act' not in body
+    assert body.count('href="/hosts/web1"') == 1 and body.count('href="/hosts/web2"') == 1
+    _, one = render(env, page_hosts.render_one, {"id": "web1"})
+    assert 'action="/act/pause_set"' in one
+
+
+def test_unreadable_host_status_is_not_sampled_not_an_error(tmp_path, monkeypatch):
+    """0079 r4: a host-status read that fails leaves the overview up, every host grey and
+    `not sampled: host status unreadable`, its counts still shown; never ok."""
+    env = make(tmp_path)
+    _sample(env, "web1", cpu=50)
+    _summary(env, [_row("web1", "examplelib", "apply_now", "w")])
+
+    def boom(store):
+        raise sqlite3.OperationalError("no such table")
+
+    monkeypatch.setattr(hoststat, "latest", boom)
+    status, body = render(env, page_hosts.render_list)
+    _, rows = _overview(body)
+    assert status == 200 and body.count('class="dot dot-grey"') == 2
+    assert "not sampled: host status unreadable" in rows["web1"]["host"]
+    assert rows["web1"]["apply_now"] == "1" and rows["web1"]["CPU"] == "–"

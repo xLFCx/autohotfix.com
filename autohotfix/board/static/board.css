@@ -14,6 +14,7 @@
   --border: #2b3746;
   --field: #5b6b7e; /* a form field's outline: 3.39:1 on --bg (WCAG 1.4.11) */
   --error: #ff8a80;
+  --warn: #f2c14e; /* amber (decision 0079 r6): 10.9:1 on --bg */
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono",
     monospace;
@@ -137,6 +138,61 @@ table.strip td, table.strip th { text-align: center; padding: 0.15rem 0.35rem; }
 .strip .s5 { background: var(--accent); color: var(--on-accent); }
 .strip .uncovered { background: var(--bg); color: var(--muted); }
 .strip .block { outline: 2px solid var(--heading); outline-offset: -2px; font-weight: bold; }
+
+/* Visually hidden, still read by a screen reader. */
+.vh {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* The Hosts overview (decision 0079 r6): dense, numbers in mono and right-aligned. */
+table.hosts { font-size: 0.85rem; white-space: nowrap; }
+table.hosts th, table.hosts td { padding: 0.2rem 0.45rem; vertical-align: middle; }
+table.hosts th { font-family: var(--mono); font-weight: 500; font-size: 0.78rem; color: var(--muted); }
+table.hosts td.num, table.hosts th.num { text-align: right; }
+table.hosts td.num, table.hosts td.bar, table.hosts td.kernel {
+  font-family: var(--mono); font-variant-numeric: tabular-nums;
+}
+table.hosts td.host a { font-family: var(--mono); font-weight: 600; color: var(--heading); text-decoration: none; }
+table.hosts td.host a:hover { color: var(--accent); }
+table.hosts .why { color: var(--muted); font-size: 0.78rem; white-space: normal; }
+table.hosts td.badges { white-space: normal; }
+table.hosts .pct { display: inline-block; min-width: 2.6rem; text-align: right; }
+table.hosts .amount { color: var(--muted); }
+
+.dot {
+  display: inline-block; width: 0.65rem; height: 0.65rem; border-radius: 50%;
+  margin-right: 0.35rem; vertical-align: baseline; background: var(--muted);
+}
+.dot-green { background: var(--accent); }
+.dot-amber { background: var(--warn); }
+.dot-red { background: var(--error); }
+.dot-grey { background: transparent; border: 2px solid var(--muted); }
+
+.badge {
+  display: inline-block; font-family: var(--mono); font-size: 0.72rem; line-height: 1.4;
+  padding: 0 0.35rem; border: 1px solid var(--border); border-radius: var(--radius);
+  color: var(--muted); background: var(--surface); margin: 0.05rem 0.15rem 0.05rem 0;
+}
+.badge.b-kind, .badge.b-distro { color: var(--text); background: var(--raised); }
+.badge.b-ok { color: var(--accent); border-color: var(--accent); }
+.badge.b-info { color: var(--heading); border-color: var(--muted); }
+.badge.b-warn { color: var(--warn); border-color: var(--warn); }
+
+meter {
+  -webkit-appearance: none; appearance: none; width: 4.5rem; height: 0.55rem;
+  vertical-align: middle; background: var(--raised); border: 1px solid var(--border);
+  border-radius: 3px;
+}
+meter::-webkit-meter-bar { background: var(--raised); border: 0; border-radius: 3px; height: 0.55rem; }
+meter::-webkit-meter-optimum-value,
+meter::-webkit-meter-suboptimum-value,
+meter::-webkit-meter-even-less-good-value { background: var(--accent); border-radius: 3px; }
+meter::-moz-meter-bar { background: var(--accent); border-radius: 3px; }
+meter.lvl-amber::-webkit-meter-optimum-value { background: var(--warn); }
+meter.lvl-amber::-moz-meter-bar { background: var(--warn); }
+meter.lvl-red::-webkit-meter-optimum-value { background: var(--error); }
+meter.lvl-red::-moz-meter-bar { background: var(--error); }
 
 @media (max-width: 40rem) {
   header.bar nav form { margin-left: 0; }
