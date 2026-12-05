@@ -208,16 +208,17 @@ def test_session_repr_hides_tokens(sessions):
     assert tok not in str(s)
 
 
-def test_login_token_one_use_and_bounded(sessions):
-    """decision 0067 r5 (pre-login token): one use, at most 1000 remembered."""
+def test_login_token_one_use_and_never_evicted(sessions):
+    """decision 0067 r5 (pre-login token, amended 2026-12-05): one use, and stateless, so later
+    mints never evict an earlier token (launch review r1 MINOR)."""
     t = sessions.login_token()
     assert sessions.check_login_token(t)
     assert not sessions.check_login_token(t)
     assert not sessions.check_login_token("forged") and not sessions.check_login_token(None)
     first = sessions.login_token()
-    for _ in range(1000):
+    for _ in range(1001):
         sessions.login_token()
-    assert not sessions.check_login_token(first)
+    assert sessions.check_login_token(first)
 
 
 def test_no_password_in_any_output(tmp_path, sessions, capsys):

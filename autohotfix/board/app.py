@@ -28,6 +28,7 @@ from urllib.parse import parse_qs
 from autohotfix._ids import HOST_ID_RE
 from autohotfix._secret import SecretProblem
 from autohotfix.board import _import_body, _redact, claim, html
+from autohotfix.board._client import client_of
 from autohotfix.board._guard import _cookies, read
 from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login
 from autohotfix.board._origin import _host_ok, _origin_ok, front_host_ok
@@ -431,17 +432,18 @@ def _unclaimed(ctx: BoardCtx, environ: dict, scheme: str) -> _Resp:
     form = _form(environ)
     if form is None:
         return _Resp(*_bad_form(environ))
-    if ctx.sessions.locked("claim"):  # before scrypt and before the one-use token is spent
+    client = client_of(environ)  # a front request: the per-client claim window (r9 I2)
+    if ctx.sessions.locked("claim", client):  # before scrypt and before the token is spent
         return _Resp(429, html.page(*_CLAIM_LOCKED, None))
     if not _HASH_SLOTS.acquire(blocking=False):
         return _Resp(429, html.page("Busy", "<p>Try again shortly.</p>", None))
     try:
-        return _check_claim(ctx, environ, form)
+        return _check_claim(ctx, environ, form, client)
     finally:
         _HASH_SLOTS.release()
 
 
-def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
+def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str], client: str | None) -> _Resp:
     token = form.get("token")
     if not _same(token, _cookies(environ).get(LOGIN_COOKIE)) or not ctx.sessions.check_login_token(
         token
@@ -458,11 +460,11 @@ def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
         stored, refusal = _claim_stored(ctx)  # read again: a reset may have replaced it
         if refusal is not None:
             return refusal
-        if ctx.sessions.locked("claim"):
+        if ctx.sessions.locked("claim", client):
             return _Resp(429, html.page(*_CLAIM_LOCKED, None))
         if not claim.check_claim(form.get("code", ""), stored):
-            ctx.sessions.login(False, "claim")  # counted on the claim channel only
-            if ctx.sessions.locked("claim"):
+            ctx.sessions.login(False, "claim", client=client)  # claim channel, this client only
+            if ctx.sessions.locked("claim", client):
                 return _Resp(429, html.page(*_CLAIM_LOCKED, None))
             return _claim_page(ctx, WRONG_CLAIM)
         if not claim.consume(ctx.secrets_dir, pw):
@@ -475,7 +477,9 @@ def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
         written = read_password(ctx.secrets_dir)
     except SecretProblem:
         written = None
-    session = ctx.sessions.login(True, "claim", password_stamp(written) if written else "")
+    session = ctx.sessions.login(
+        True, "claim", password_stamp(written) if written else "", client=client
+    )
     clear = f"{LOGIN_COOKIE}=; Max-Age=0; {COOKIE_FLAGS}"
     if session is None:  # cannot happen after the checks above; the password is set either way
         return _redirect("/login", clear)
