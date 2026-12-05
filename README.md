@@ -7,7 +7,7 @@ that the services still work, and rolls back when they don't.
 Scope covers pip and npm dependency updates, apt package updates, restarts of
 services left running on stale libraries, and kernel reboots.
 
-> Status: 0.1.0, the first release. Only the newest release gets fixes; see
+> Status: 0.1.0, the first release, not yet published. Only the newest release gets fixes; see
 > [SECURITY.md](SECURITY.md) for how a fix reaches an appliance.
 
 ## Install the appliance
@@ -223,7 +223,11 @@ need: a new one comes with every release.
   your other root credentials, encrypted when they leave the hypervisor.
 - To restore, attach the copy as the data disk of a VM made from the same release's system disk
   (or a newer one: see [Upgrading](#upgrading)) and boot it: it is adopted like any data disk. Runs
-  made after the copy are not in it; the hosts are as those runs left them.
+  made after the copy are not in it; the hosts are as those runs left them. A restored VM may
+  get a new MAC address and so a new address, and then every imported host refuses its key: keep
+  the address as [Upgrading](#upgrading) says (the old MAC, the DHCP reservation or the same
+  static address), or re-key the hosts on the board (see
+  [When the appliance's address changed](#when-the-appliances-address-changed)).
 
 ### Remove autohotfix from a host
 
@@ -260,7 +264,9 @@ the hypervisor, since the last two cannot be replaced from the board yet.
 
 - It has no shell on the console and no SSH server: there is no way in except the browser.
 - It has no phone-home: no telemetry, no update check against our servers. Its outbound
-  connections, all listed on the board's About page, go to:
+  connections go to the following. The board's About page lists the registries, OSV (while it
+  is on) and the alert channels' host names; it does not list the hosts, hypervisors, the
+  Alpine mirror or NTP:
   - the hosts you import (SSH) and the hypervisors you add (their APIs);
   - the alert channels you configure (each channel's own server);
   - `https://pypi.org` and `https://registry.npmjs.org`, built in: each run asks them about the
@@ -607,7 +613,8 @@ ends the watch.
   skipped and nothing is patched on it until sign-off. To let its low-risk changes apply before
   sign-off, set it to true: `proposals add --path 'hosts[<id>].low_risk_during_watch' --value
   true`, then approve (or press Turn on on the host's board page, then approve the proposal).
-  (Before 0.1.0 the default was `true`; a config that sets the value keeps it.)
+  (Development configs written before this default changed may still say `true`; a config
+  that sets the value keeps it.)
 - An any-hour apt upgrade of a library can leave a running service on the old, deleted copy.
   That service then shows as `watch` (stale-library restart) and is restarted only after
   sign-off.
