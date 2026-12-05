@@ -195,6 +195,29 @@ def _message(ch: Email, send: Send, at: str) -> email.message.EmailMessage | str
     return msg
 
 
+def _split_refused(to: tuple[str, ...], refused: dict) -> tuple[tuple, tuple] | None:
+    """(delivered, refused) config entries, or None when that cannot be told (G1 fix round 1:
+    fail closed). smtplib's refused keys come from parsing the To header, so every config
+    entry must parse to exactly one address, and each refused key must be the address of
+    exactly one entry; an entry like `a,ok@x.com` is two recipients and is never guessed."""
+    one: list[str] = []
+    for entry in to:
+        got = email.utils.getaddresses([entry])
+        if len(got) != 1 or not got[0][1]:
+            return None
+        one.append(got[0][1])
+    gone: set[int] = set()
+    for key in refused:
+        hits = [i for i, a in enumerate(one) if a == key]
+        if len(hits) != 1:
+            return None
+        gone.add(hits[0])
+    return (
+        tuple(e for i, e in enumerate(to) if i not in gone),
+        tuple(e for i, e in enumerate(to) if i in gone),
+    )
+
+
 def _send_email(ch: Email, send: Send, secrets_dir: Path | None, at: str) -> None:
     if ch.user is not None and ch.tls == "none":
         raise SendFailed("a user needs tls 'starttls' or 'tls'")
@@ -221,11 +244,7 @@ def _send_email(ch: Email, send: Send, secrets_dir: Path | None, at: str) -> Non
         refused = smtp.send_message(msg)
         if refused:  # the rest were accepted (all refused raises SMTPRecipientsRefused)
             why = f"recipients refused: {len(refused)}"
-            gone = {str(a) for a in refused}
-            partly = (
-                tuple(a for a in ch.to if email.utils.parseaddr(a)[1] not in gone),
-                tuple(a for a in ch.to if email.utils.parseaddr(a)[1] in gone),
-            )
+            partly = _split_refused(ch.to, refused)
         try:
             smtp.quit()
         except Exception:  # noqa: BLE001, S110 - the message was already accepted or refused

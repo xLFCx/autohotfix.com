@@ -18,7 +18,7 @@ Status: accepted (op 2026-11-28) · Area: G. Alerts and visibility
    - An accepted send appends `notify_sent` `{key, channel, event, title}`.
    - A failed send appends `notify_failed` `{key, channel, event, why}` and is due again on the next pass.
    - The 23 h window counts from the last ACCEPTED alert.
-   - (amended 2026-12-05, launch review r7) A partial email delivery (some recipients refused, the rest accepted) appends `notify_sent` with `why`, `delivered_to` and `refused`, so the window moves and the recipients who got it are not sent the alert again every 15 minutes. The pass lists it under `failed` with the refused addresses (exit 1), and `notify status` shows `refused` on that send. The 23 h repeat goes to every recipient again.
+   - (amended 2026-12-05, launch review r7) A partial email delivery (some recipients refused, the rest accepted) appends `notify_sent` with `why`, `delivered_to` and `refused`, so the window moves and the recipients who got it are not sent the alert again every 15 minutes. The pass lists it under `failed` with the refused addresses (exit 1), and `notify status` shows `refused` on that send. The 23 h repeat goes to every recipient again. When the refused recipients cannot each be matched to exactly one configured address (an address that parses as two recipients, two entries naming the same one), it is a plain failed send instead (G1 fix round 1: fail closed).
 3. **Cap.**
    - At most 20 sends per channel per pass: alerts first (oldest `since` first), then recovered.
    - The rest are `deferred` in the output, never dropped.

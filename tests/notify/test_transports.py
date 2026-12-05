@@ -364,3 +364,26 @@ def test_hypervisor_secret_unchanged():
         timeout=120,
     )
     assert r.returncode == 0, r.stdout[-2000:]
+
+
+@pytest.mark.parametrize(
+    "to, refuse",
+    [
+        # G1 review PoC: a config address with a comma is two SMTP recipients; "a" maps to
+        # no config entry, so who got it cannot be told
+        (("a,ok@mail.example", "c@mail.example"), {"a"}),
+        # one refused key that two config entries name
+        (("b@mail.example", "<b@mail.example>", "c@mail.example"), {"b@mail.example"}),
+    ],
+)
+def test_partly_sent_only_when_every_refused_key_maps_to_one_config_entry(to, refuse):
+    """G1 fix round 1 (launch review r7): PartlySent names config entries, so each refused RCPT
+    key must map to exactly one entry (each entry one address); otherwise it is a plain
+    SendFailed: fail closed, the alert is sent again next pass."""
+    s = Smtp(refuse=frozenset(refuse)).start()
+    try:
+        e = _fail(_email(s.port, to=to))
+        assert type(e) is tr.SendFailed and e.why.startswith("recipients refused: 1"), repr(e)
+        assert e.__cause__ is None and e.__context__ is None
+    finally:
+        s.close()
