@@ -28,7 +28,7 @@ MAC or a guest-agent IP that both sides report is.
    - (amended 2026-11-27, controller ruling in the final review, confirmed by the op 2026-11-27:
      the rule proposed `pre_risky: "none"` when no snapshot was possible, so approving an identity
      match silently allowed risky changes with no net. Was: "`pre_risky` is `snapshot` when every
-     disk's storage is snapshot-capable, else `none` with evidence "snapshot not possible: <why>;
+     disk's storage is snapshot-capable, else `none` with evidence "snapshot not possible: \<why>;
      choose a backup storage".")
 3. **Zero or several.** No proposal; the inventory notes "no guest matched" / "several guests
    match: ...".

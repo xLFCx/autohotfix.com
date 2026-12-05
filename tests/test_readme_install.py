@@ -203,7 +203,7 @@ def test_keep_the_address_before_importing_and_the_recovery() -> None:
     assert "for every imported host, the exact line to paste" in flat0
     assert "then the line is installed, like an import" in flat0
     flat = " ".join(README.split())
-    assert "**Forget host key for <address>** (`POST /act/forget_host_key`)" in flat
+    assert "**Forget host key for `<address>`** (`POST /act/forget_host_key`)" in flat
     assert "**Re-key** (`POST /act/rekey`)" in flat
 
 

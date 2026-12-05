@@ -82,11 +82,11 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      - pin: "the certificate changed since it was read; read it again". The pending
        certificate is dropped.
      - token (a 401 or 403): "the token was refused".
-     - api (any other API failure): "cannot reach the API: <fixed text>".
+     - api (any other API failure): "cannot reach the API: \<fixed text>".
      - deadline: "stopped: the 90-second limit was reached or the board is stopping; nothing
        written".
-     - write: "cannot write the token file: <fixed text>".
-     - proposal: "proposal refused: <text>; the token file was removed".
+     - write: "cannot write the token file: \<fixed text>".
+     - proposal: "proposal refused: \<text>; the token file was removed".
    - **Zero storages.** The connection is still added, and the message says "the token sees no
      storages: check Datastore.Audit".
    - **Time bound.** At most 16 nodes are listed (`MAX_NODES`); with more, the message says
@@ -113,12 +113,12 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      (step `write`) says "the id was taken while the token was checked". The CLI holds no board
      lock, so a window of milliseconds remains. If that re-check cannot read the config or the
      open proposals, the row (step `write`, why = the exception type) says "cannot tell whether
-     the id is free: <type>; nothing written". If `person_propose` raises, the token file is
+     the id is free: \<type>; nothing written". If `person_propose` raises, the token file is
      removed and the row is step `proposal`, why = the exception type.
    - A board killed mid-write (a second Ctrl-C, SIGKILL) can leave the temp file
      `.proxmox-<id>.token.<16 hex>.tmp` holding the secret; `board serve` removes such files at
      start (regular files of its own uid only, links never followed) and logs
-     "board: removed <n> leftover token temp file(s)".
+     "board: removed \<n> leftover token temp file(s)".
 6. **Storage roles.** Shown for information only; choosing per host is a later slice.
    - `snapshot`: the storage type is in the always-capable set of the Proxmox disk check, or
      is file-based ("qcow2 only").
@@ -136,7 +136,7 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      Otherwise `/setup` is byte-identical to slice 1 and both POSTs are 404, body unread.
    - With no config version, both actions are 303 and "not set up yet: import a host first",
      with nothing read and nothing written. A config that cannot be read is 303 and "cannot
-     tell: <why>", with nothing written.
+     tell: \<why>", with nothing written.
    - `hv_add` takes the same non-blocking lock as `import` (0073 r6). A busy lock gives 303
      and "an import or connection check is already running", body unread.
 9. **Ledger.** One row per `hv_add` outcome after validation, a pin mismatch included.
@@ -147,7 +147,7 @@ the proposal is approved, `inventory` proposes each host's guest block by itself
      or `SecretsDirProblem` text, or an exception type name.
    - No URL and no secret in either. CLI payloads are unchanged.
 10. **Setup rows.** The Hypervisors table also lists open `hypervisors[...]` proposals as
-    "proposed (#<p>), approve on Proposals", with the value's own `kind` when it is one of
+    "proposed (#\<p>), approve on Proposals", with the value's own `kind` when it is one of
     proxmox, vmware, hyperv, else "-". Their URL follows `/setup`'s own address rules
     (0072 r3): shown unmasked, hidden with `?mask=1`.
 11. **README.** A section "Adding a Proxmox connection from the board" gives the token role
