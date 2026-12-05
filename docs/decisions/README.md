@@ -83,3 +83,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0076](0076-running-onboarding-steps-from-the-board.md) | Running the onboarding steps from the board | I. Onboarding |
 | [0077](0077-lan-access-through-a-tls-front.md) | LAN access through a TLS front | H. Self-protection |
 | [0078](0078-the-appliance-image.md) | The appliance image | H. Self-protection |
+| [0079](0079-hosts-overview-and-workers.md) | Hosts overview and workers page | G. Alerts and visibility |
