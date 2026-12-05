@@ -84,7 +84,8 @@ def test_decision_0078_records_the_2026_12_05_root_boundary_amendments():
             current = int(m.group(1))
         if "amended 2026-12-05" in ln:
             found.add(current)
-    assert found == {1, 4, 5, 7, 8}  # r1: the per-client claim window (launch review r9 I2)
+    # r1: the per-client claim window (launch review r9 I2); r6: the TLS backup prune (p27 G5 D)
+    assert found == {1, 4, 5, 6, 7, 8}
     for needle in (
         "B4",
         "r9 C1",

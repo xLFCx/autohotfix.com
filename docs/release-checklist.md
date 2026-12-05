@@ -38,7 +38,11 @@ Record the result (host, version, pass or fail per step) in the release notes.
 4. (op) Publish the public key on autohotfix.com, with the one `allowed_signers` line the README
    shows, and confirm the two match.
 5. Download the release as a stranger would and run the README's verify commands.
-6. (op, legal) Confirm the GPL compliance approach for the Alpine packages the image ships
+6. (op) Before the first public release: GitHub private vulnerability reporting is enabled on
+   the repository, the `security@autohotfix.com` mailbox exists and is read, and
+   `https://autohotfix.com/source` (`SOURCE_URL`, linked from every board page) serves this
+   version's source.
+7. (op, legal) Confirm the GPL compliance approach for the Alpine packages the image ships
    (a written offer, or a source mirror for exactly the versions in `THIRD-PARTY.txt`) before
    the first public release. `THIRD-PARTY.txt` points at Alpine's aports tree and distfiles
    mirror; whether that is enough is a legal decision, not a build one.

@@ -107,3 +107,22 @@ def test_offline_wheel_build_imports_cli(tmp_path):
         cwd=tmp_path,
     )
     assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr
+
+
+def test_console_script_resolves_to_the_cli_main():
+    """p27 G5 I: `pip install .` gives an `autohotfix` command: [project.scripts] names a
+    callable that imports, and the build backend is declared (no legacy setup.py fallback)."""
+    import importlib
+
+    from autohotfix import cli
+
+    doc = tomllib.loads(PYPROJECT.read_text())
+    assert doc["build-system"]["build-backend"] == "setuptools.build_meta"
+    assert any(r.startswith("setuptools") for r in doc["build-system"]["requires"])
+    target = doc["project"]["scripts"]["autohotfix"]
+    mod, _, attr = target.partition(":")
+    fn = getattr(importlib.import_module(mod), attr)
+    assert fn is cli.main
+    meta = doc["project"]
+    assert meta["readme"] == "README.md" and (ROOT / meta["readme"]).is_file()
+    assert meta["authors"] and set(meta["urls"]) >= {"Homepage", "Source"}

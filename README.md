@@ -7,7 +7,8 @@ that the services still work, and rolls back when they don't.
 Scope covers pip and npm dependency updates, apt package updates, restarts of
 services left running on stale libraries, and kernel reboots.
 
-> Status: early. The code is being prepared for public release.
+> Status: 0.1.0, the first release. Only the newest release gets fixes; see
+> [SECURITY.md](SECURITY.md) for how a fix reaches an appliance.
 
 ## Install the appliance
 
@@ -27,7 +28,8 @@ CLI):
 - edit a proposal's value, roll the config back, or set a host's `windows.deploy`, `apt` block
   or `reboot_group`;
 - grant a waiver (`--allow-new`, `--allow-major`, `--waive-age`) or run a single lane;
-- change the board password.
+- change the board password while logged in (the claim sets it; console `R` resets it, see
+  [Forgot the password](#forgot-the-password)).
 
 Everything else onboarding needs is on the board: import, inventory, sign-off, each unit's
 pickup, precheck and health, a host's reboot policy and reboot window, Reboot now, the watch
@@ -162,10 +164,16 @@ finish`; press `R` again.
 ### Upgrading
 
 Your data lives on the data disk, which has the label `ahf-data`. To upgrade, power off the
-appliance (`P`), make a new VM from the new release's system disk, and attach your old data disk
-to it instead of the new blank one. On first boot the appliance adopts the data disk: same
-password, same hosts. A disk with another label is treated as foreign and left untouched; the
-console says why it did not use it. Keep the old VM until the new one has shown a good run.
+appliance (`P`) and **copy or snapshot the data disk first** (see
+[Back up the data disk](#back-up-the-data-disk)): the new release may update the database on it
+when it adopts it, and the old release cannot read it afterwards. Then make a new VM from the new
+release's system disk, and attach your old data disk to it instead of the new blank one. On first
+boot the appliance adopts the data disk: same password, same hosts. A disk with another label is
+treated as foreign and left untouched; the console says why it did not use it.
+
+To go back, power off the new VM and start the old VM with the copy (or the snapshot) of the data
+disk you took before the upgrade. Never start the old VM on the disk the new one adopted. Keep the
+old VM and the copy until the new one has shown a good run.
 
 The new VM usually has a new MAC address, so with DHCP it usually gets a new address, and the
 appliance then makes a new certificate with a new fingerprint. Read the address and the
@@ -200,15 +208,72 @@ or the alert: the appliance cannot see the address the host sees. If the NAT add
 host's runs fail (did not run); re-key it then. A host imported before this was recorded is
 checked the plain way until it is re-keyed once.
 
+### Back up the data disk
+
+Everything the appliance knows is on the data disk (`ahf-data`): the config and its history, the
+state database, the board password hash, the SSH private key it logs in to every imported host
+with, the hypervisor tokens and the alert channels' secrets. The system disk holds nothing you
+need: a new one comes with every release.
+
+- Back it up the way your hypervisor backs up any disk: a snapshot or a backup job of the VM, or a
+  copy of the disk with the VM powered off (`P`). A copy taken while the appliance runs may catch
+  the database mid-write.
+- **Treat every copy as a secret.** Whoever has the disk can log in to every imported host as its
+  configured user (with root or `sudo` rights) and read the tokens. Keep copies where you keep
+  your other root credentials, encrypted when they leave the hypervisor.
+- To restore, attach the copy as the data disk of a VM made from the same release's system disk
+  (or a newer one: see [Upgrading](#upgrading)) and boot it: it is adopted like any data disk. Runs
+  made after the copy are not in it; the hosts are as those runs left them.
+
+### Remove autohotfix from a host
+
+The board cannot remove a host yet. To stop autohotfix reaching a host, do it on the host:
+
+1. Remove the line commented `autohotfix-<id>` from `~<user>/.ssh/authorized_keys` of the
+   host's configured user (Setup shows the id per host). From then on the appliance cannot log
+   in, and every run of that host ends `did not run`.
+2. On the board's Setup page, use **Forget host key** for its address, so a new machine that
+   later gets the address is not trusted with the old key.
+3. If you are retiring the whole appliance, do step 1 on every imported host, revoke the
+   hypervisor API tokens in the hypervisor, and delete the data disk and every copy of it.
+
+The host's packages stay as the last run left them; autohotfix leaves nothing else on a host.
+
+### Rotate credentials
+
+- **Board password:** console `R` (see [Forgot the password](#forgot-the-password)), then claim
+  again with a new one. The board has no change-password form yet.
+- **An alert channel's secret:** on Setup, submit the alert channel form for the configured
+  channel with its settings unchanged and only the new secret. It is used from the next send; no
+  approval is needed.
+- **An imported host's SSH key:** not possible on the appliance yet. Re-key keeps the same key,
+  and the host cannot be imported again while it is in the config, which the board cannot remove
+  it from.
+- **A Proxmox API token:** not possible on the appliance yet (the connection form refuses an id
+  that is already configured).
+
+If the data disk or a copy of it may have been exposed: reset the password, rotate the alert
+secrets, and in the meantime remove the hosts' lines (above) and revoke the hypervisor tokens in
+the hypervisor, since the last two cannot be replaced from the board yet.
+
 ### What the appliance never does
 
 - It has no shell on the console and no SSH server: there is no way in except the browser.
 - It has no phone-home: no telemetry, no update check against our servers. Its outbound
-  connections are to the hosts, repositories and notification targets you configure, plus two
-  that come preconfigured with Alpine: the Alpine package mirror (`dl-cdn.alpinelinux.org`, in
-  `/etc/apk/repositories`), which the nightly patch fetches signed packages from, and the public
-  NTP pool (`pool.ntp.org`, chrony's default), which keeps the clock right. It also asks the DHCP
-  server for an address and the DNS servers it is given for names.
+  connections, all listed on the board's About page, go to:
+  - the hosts you import (SSH) and the hypervisors you add (their APIs);
+  - the alert channels you configure (each channel's own server);
+  - `https://pypi.org` and `https://registry.npmjs.org`, built in: each run asks them about the
+    packages it checks for updates (package names and versions in the request URL; no host name
+    or address of yours). They cannot be turned off or replaced;
+  - `https://api.osv.dev` (the vulnerability database, see [Vulnerabilities](#vulnerabilities)):
+    the name and installed version of every package of every tree. It is on by default; turn it
+    off with `"global": {"cve": {"enabled": false}}`, or point `osv_url` at your own mirror;
+  - two that come preconfigured with Alpine: the Alpine package mirror (`dl-cdn.alpinelinux.org`,
+    in `/etc/apk/repositories`), which the nightly patch fetches signed packages from, and the
+    public NTP pool (`pool.ntp.org`, chrony's default), which keeps the clock right.
+
+  It also asks the DHCP server for an address and the DNS servers it is given for names.
 - It does not reboot itself. A restart happens only when you press `P` and start the VM.
 
 ### The bootloader limit
@@ -613,7 +678,7 @@ autohotfix revert show  --state S --config-dir C --host web1 \
 autohotfix revert apply --state S --config-dir C --host web1 \
   --snapshot autohotfix-20261124-0300-1a2b3c4d \
   --confirm autohotfix-20261124-0300-1a2b3c4d --by alice --reason "kernel broke the app" \
-  --secrets-dir D --known-hosts F --key K
+  --secrets-dir D --known-hosts F --keys-dir K
 ```
 
 Everything written on the guest since the snapshot is lost. The host is left held:
@@ -1022,7 +1087,7 @@ section below:
 - **A tag the redactor would change.** A needs-human row whose tag the redactor would change
   shows only the CLI command, with no form.
 - **A skipped ack form.** The CLI command shown beside it may carry a redacted tag. Run
-  `autohotfix explain <row>` to see the real one.
+  `autohotfix explain --config-dir C --state S --host <id>` to see the real one.
 - **A locked database.** A click while the state database is locked waits at most 2 s per lock
   wait and then says "cannot tell: the state database is busy; try again"; nothing is written.
 - **An unreadable proposal.** One open proposal row that cannot be read makes every page and the
@@ -1069,7 +1134,9 @@ section below:
 - **Still CLI-only:** `proposals add` for the paths the board has no form for (a host's
   `windows.deploy`, `apt` block, `reboot_group`, a `hypervisors[<id>]` other than a new Proxmox
   connection), editing a proposal's value, config rollback, waivers (`--allow-new`,
-  `--allow-major`, `--waive-age`), lane runs, config edits, and the board password.
+  `--allow-major`, `--waive-age`), lane runs, config edits, and, on a machine you set up
+  yourself, the board password (`board passwd`; on the appliance the claim sets it and console
+  `R` resets it).
   The board never starts a run and changes a config only through an approve.
 
 Every other request is a read: the board opens the state database read-only for pages, and
@@ -1266,8 +1333,9 @@ an address change, one per address the appliance has now).
   proven and the old one removed. When the line is missing (a rebuilt host), the re-key is
   refused with the line to paste, unless you first used Forget host key and now choose the host's
   new fingerprint in the same form: then the line is installed, like an import (the login user
-  must again be root or have `sudo` with `NOPASSWD: ALL`), and the key is pinned. Each attempt writes a `host_rekeyed` row (with `installed` and `resumed`) or a
-  `host_rekey_failed` row, with `by`, `reason` and `"via": "board"`.
+  must again be root or have `sudo` with `NOPASSWD: ALL`), and the key is pinned. Each attempt
+  writes a `host_rekeyed` row (with `installed` and `resumed`) or a `host_rekey_failed` row, with
+  `by`, `reason` and `"via": "board"`.
 - **Forget host key for <address>** (`POST /act/forget_host_key`) is for a host that was rebuilt,
   so its SSH host key changed and every run refuses it. It removes that address's lines from the
   board's known_hosts, all key types, and nothing else (a line shared with another host is refused).
@@ -1473,6 +1541,18 @@ requires you to offer its source code to the users of that service.
 
 If the AGPL does not work for your organization, GIGDATA LLC offers autohotfix
 under a commercial license. Contact: licensing@autohotfix.com
+
+## Install the CLI
+
+The appliance needs no install. To run autohotfix on a machine of your own (Python 3.12 or newer,
+no dependencies), from a copy of the source:
+
+```sh
+pip install .
+autohotfix --help
+```
+
+`python -m autohotfix --help` works too, without installing, from the source directory.
 
 ## Contributing
 
