@@ -3,15 +3,16 @@
 # Copyright (C) 2026 GIGDATA LLC
 # Runs INSIDE the image's chroot as root (decision 0078 r8, r9): alpine-make-vm-image --script-chroot.
 # Usage: setup.sh [STAGE]   STAGE (default /tmp/ahf-stage) holds rootfs/ (this overlay), app/autohotfix
-#                           (the package) and app/LICENSE, put there by build.sh.
+#                           (the package), app/LICENSE and app/VERSION (the release version, one
+#                           line), put there by build.sh.
 # Never installs a key, a password, a shell login or an ssh server; nothing is downloaded here.
 set -eu
 
 STAGE=${1:-/tmp/ahf-stage}
 UID_GID=901
 
-[ -d "$STAGE/rootfs" ] && [ -d "$STAGE/app/autohotfix" ] && [ -f "$STAGE/app/LICENSE" ] || {
-	echo "setup.sh: $STAGE is missing rootfs/, app/autohotfix or app/LICENSE" >&2
+[ -d "$STAGE/rootfs" ] && [ -d "$STAGE/app/autohotfix" ] && [ -f "$STAGE/app/LICENSE" ] && [ -f "$STAGE/app/VERSION" ] || {
+	echo "setup.sh: $STAGE is missing rootfs/, app/autohotfix, app/LICENSE or app/VERSION" >&2
 	exit 1
 }
 
@@ -30,6 +31,16 @@ mkdir -p /opt/autohotfix
 cp -R "$STAGE/app/autohotfix" /opt/autohotfix/autohotfix
 cp "$STAGE/app/LICENSE" /opt/autohotfix/LICENSE
 find /opt/autohotfix -name __pycache__ -prune -exec rm -rf {} +
+# --- the version (R32): importlib.metadata reads it from this dist-info (the app is not pip-installed),
+# so the console and the board show the release version; tools/release.py accepts exactly these lines
+VERSION=$(cat "$STAGE/app/VERSION")
+printf '%s\n' "$VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || {
+	echo "setup.sh: app/VERSION is not MAJOR.MINOR.PATCH" >&2
+	exit 1
+}
+mkdir -p "/opt/autohotfix/autohotfix-$VERSION.dist-info"
+printf 'Metadata-Version: 2.1\nName: autohotfix\nVersion: %s\n' "$VERSION" >"/opt/autohotfix/autohotfix-$VERSION.dist-info/METADATA"
+# --- end version ---
 chown -R root:root /opt/autohotfix
 find /opt/autohotfix -type d -exec chmod 755 {} +
 find /opt/autohotfix -type f -exec chmod 644 {} +

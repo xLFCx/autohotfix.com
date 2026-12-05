@@ -259,11 +259,22 @@ def _apk_sha256(cache: Path, name: str, version: str, has_files: bool) -> str | 
     return sums.pop()
 
 
+def dist_info_name(version: str) -> str:
+    """The one generated file under /opt/autohotfix (R32): importlib.metadata reads the version
+    from it, so the console and the board show the release's version."""
+    return f"autohotfix-{_version(version)}.dist-info/METADATA"
+
+
+def dist_info_metadata(version: str) -> bytes:
+    """Exactly what image/setup.sh writes into dist_info_name(version)."""
+    return f"Metadata-Version: 2.1\nName: autohotfix\nVersion: {_version(version)}\n".encode()
+
+
 def _files(base: Path) -> list[Path]:
     return sorted(p for p in base.rglob("*") if p.is_file() and not p.is_symlink())
 
 
-def _added_files(root: Path, overlay: Path, app: Path) -> list[dict[str, str]]:
+def _added_files(root: Path, overlay: Path, app: Path, version: str) -> list[dict[str, str]]:
     added: dict[str, str] = {}
     for src in _files(overlay):
         rel = src.relative_to(overlay).as_posix()
@@ -285,14 +296,16 @@ def _added_files(root: Path, overlay: Path, app: Path) -> list[dict[str, str]]:
     if not img_app.is_dir():
         raise Refused(f"/{APP_DIR} is missing from the image")
     license_src = app.parent / "LICENSE"
-    want: dict[str, Path] = {"LICENSE": license_src}
+    want: dict[str, bytes] = {"LICENSE": license_src.read_bytes()}
     for src in _files(app):
         if "__pycache__" in src.relative_to(app).parts:
             continue
-        want[f"{app.name}/{src.relative_to(app).as_posix()}"] = src
-    for rel, src in want.items():
+        want[f"{app.name}/{src.relative_to(app).as_posix()}"] = src.read_bytes()
+    # the generated dist-info (R32): required, and only with exactly the expected three lines
+    want[dist_info_name(version)] = dist_info_metadata(version)
+    for rel, data in want.items():
         img = img_app / rel
-        if not img.is_file() or img.read_bytes() != src.read_bytes():
+        if not img.is_file() or img.is_symlink() or img.read_bytes() != data:
             raise Refused(f"/{APP_DIR}/{rel} in the image differs from the source")
     for img in sorted(img_app.rglob("*")):
         rel = img.relative_to(img_app)
@@ -347,7 +360,7 @@ def build_manifest(a: argparse.Namespace) -> dict:
         "version": version,
         "alpine_branch": a.alpine_branch,
         "packages": packages,
-        "added_files": _added_files(root, overlay, app),
+        "added_files": _added_files(root, overlay, app, version),
         "release_files": release_files,
     }
 

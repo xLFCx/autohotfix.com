@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -76,6 +77,9 @@ def make_build(tmp_path: Path, *, ovf_text: str | None = None) -> dict[str, Path
     (opt / "autohotfix" / "sub" / "__init__.py").write_text("")
     (opt / "autohotfix" / "__pycache__" / "__init__.cpython-312.pyc").write_bytes(b"\0pyc")
     (opt / "LICENSE").write_text("AGPL\n")
+    dist = opt / f"autohotfix-{VER}.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_bytes(release.dist_info_metadata(VER))
     (root / "usr" / "bin").mkdir(parents=True)
     (root / "usr" / "bin" / "autohotfix").write_text("#!/bin/sh\nexec python3\n")
     db = root / "lib" / "apk" / "db"
@@ -182,6 +186,7 @@ def test_manifest_deterministic(tmp_path):
         "/opt/autohotfix/autohotfix/__init__.py",
         "/opt/autohotfix/autohotfix/sub/__init__.py",
         "/opt/autohotfix/autohotfix/__pycache__/__init__.cpython-312.pyc",  # R24
+        f"/opt/autohotfix/autohotfix-{VER}.dist-info/METADATA",  # R32
         "/usr/bin/autohotfix",
     }
     assert [r["name"] for r in m["release_files"]] == sorted(release.release_names(VER))
@@ -209,6 +214,57 @@ def test_manifest_refuses_app_file_not_in_source(tmp_path):
     b = make_build(tmp_path)
     (b["root"] / "opt" / "autohotfix" / "autohotfix" / "planted.py").write_text("x\n")
     assert release.main(manifest_args(b)) == 1
+
+
+def test_dist_info_metadata_is_exactly_three_lines():
+    assert release.dist_info_metadata("0.1.0") == (
+        b"Metadata-Version: 2.1\nName: autohotfix\nVersion: 0.1.0\n"
+    )
+    assert release.dist_info_name("0.1.0") == "autohotfix-0.1.0.dist-info/METADATA"
+    with pytest.raises(ValueError):
+        release.dist_info_metadata("0.1")
+
+
+def test_dist_info_metadata_is_what_importlib_reads(tmp_path):
+    """R32: the console's version comes from importlib.metadata over the app directory"""
+    d = tmp_path / f"autohotfix-{VER}.dist-info"
+    d.mkdir()
+    (d / "METADATA").write_bytes(release.dist_info_metadata(VER))
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); from importlib.metadata import version; "
+        "print(version('autohotfix'))"
+    )
+    r = subprocess.run([sys.executable, "-I", "-c", code, str(tmp_path)], capture_output=True,
+                       text=True, check=False, timeout=60)  # fmt: skip
+    assert r.returncode == 0 and r.stdout.strip() == VER, r.stderr
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["missing", "other version", "extra line", "second dist-info", "symlink"],
+)
+def test_manifest_refuses_a_bad_dist_info(tmp_path, how):
+    b = make_build(tmp_path)
+    opt = b["root"] / "opt" / "autohotfix"
+    meta = opt / f"autohotfix-{VER}.dist-info" / "METADATA"
+    if how == "missing":
+        meta.unlink()
+    elif how == "other version":
+        meta.write_bytes(release.dist_info_metadata("9.9.9"))
+    elif how == "extra line":
+        meta.write_bytes(release.dist_info_metadata(VER) + b"Requires-Dist: x\n")
+    elif how == "second dist-info":
+        (opt / "autohotfix-9.9.9.dist-info").mkdir()
+        (opt / "autohotfix-9.9.9.dist-info" / "METADATA").write_bytes(
+            release.dist_info_metadata("9.9.9")
+        )
+    else:
+        real = tmp_path / "meta"
+        real.write_bytes(meta.read_bytes())
+        meta.unlink()
+        meta.symlink_to(real)
+    assert release.main(manifest_args(b)) == 1
+    assert not (b["out"] / "manifest.json").exists()
 
 
 def test_manifest_missing_apk_is_did_not_run(tmp_path):
@@ -630,6 +686,61 @@ def test_sign_resolves_relative_key(tmp_path, monkeypatch):
     monkeypatch.setattr(release.shutil, "which", lambda _n: "/usr/bin/ssh-keygen")
     assert release.main(["sign", str(out), "--key", "k/id"]) == 0
     assert seen["argv"][seen["argv"].index("-f") + 1] == str(elsewhere / "k" / "id")
+
+
+def test_build_sh_refuses_a_version_other_than_pyproject(tmp_path):
+    """R32: the version argument must equal pyproject.toml's, checked before anything else runs
+    (it dies before the root and Alpine checks, so this is safe to run here)."""
+    out = tmp_path / "out"
+    r = subprocess.run(["sh", str(BUILD_SH), "9.9.9", str(out)], capture_output=True, text=True,
+                       check=False, timeout=60)  # fmt: skip
+    assert r.returncode == 1
+    assert "does not match pyproject.toml" in r.stderr, r.stderr
+    assert not out.exists()
+
+
+def test_build_sh_version_check_reads_pyproject_without_importing():
+    s = code(build_sh())
+    i = s.index("pyproject.toml")
+    assert i < s.index("id -u") and i < s.index("mkdir -p")
+    assert "import" not in s[i - 300 : i + 300]
+    assert re.search(r"git -C \"\$REPO\" status --porcelain .*pyproject\.toml", s)
+
+
+def test_pyproject_version_is_the_release_version():
+    text = (REPO / "pyproject.toml").read_text()
+    assert re.search(r'(?m)^version = "0\.1\.0"$', text)
+
+
+def test_build_sh_stages_the_version_for_setup_sh():
+    s = code(build_sh())
+    assert 'printf \'%s\\n\' "$VERSION" >"$STAGE/app/VERSION"' in s
+
+
+def test_setup_sh_writes_the_dist_info(tmp_path):
+    """R32: setup.sh writes exactly release.dist_info_metadata(<version>) from STAGE/app/VERSION.
+    The block is run on its own with /opt/autohotfix re-rooted under tmp_path."""
+    s = (REPO / "image" / "setup.sh").read_text()
+    m = re.search(r"(?ms)^# --- the version.*?^# --- end version ---$", s)
+    assert m, "setup.sh has the version block"
+    block = m.group(0).replace("/opt/autohotfix", str(tmp_path / "opt"))
+    stage = tmp_path / "stage"
+    (stage / "app").mkdir(parents=True)
+    (tmp_path / "opt").mkdir()
+    (stage / "app" / "VERSION").write_text("0.1.0\n")
+    r = subprocess.run(["sh", "-euc", block, "sh"], env={"STAGE": str(stage), "PATH": os.environ["PATH"]},
+                       capture_output=True, text=True, check=False, timeout=60)  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    meta = tmp_path / "opt" / release.dist_info_name("0.1.0")
+    assert meta.read_bytes() == release.dist_info_metadata("0.1.0")
+    for bad in ("0.1\n", "", "0.1.0 x\n", "../1.2.3\n"):
+        shutil.rmtree(tmp_path / "opt")
+        (tmp_path / "opt").mkdir()
+        (stage / "app" / "VERSION").write_text(bad)
+        r = subprocess.run(["sh", "-euc", block, "sh"], env={"STAGE": str(stage), "PATH": os.environ["PATH"]},
+                           capture_output=True, text=True, check=False, timeout=60)  # fmt: skip
+        assert r.returncode != 0, bad
+        assert not list((tmp_path / "opt").iterdir()), bad
 
 
 def test_setup_sh_compileall_checked_hash():

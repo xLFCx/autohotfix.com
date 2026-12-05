@@ -47,13 +47,18 @@ CACHE_ARG=${3:-}
 case $VERSION in *[!0-9.]* | '') die "version must be MAJOR.MINOR.PATCH" ;; esac
 printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "version must be MAJOR.MINOR.PATCH"
 
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+IMAGE=$REPO/image
+
+# --- the version is pyproject.toml's (R32): read as text, never by importing anything; the
+# dirty-tree check below also covers pyproject.toml, so this is HEAD's version ---
+PY_VERSION=$(sed -n 's/^version = "\([^"]*\)"[[:space:]]*$/\1/p' "$REPO/pyproject.toml" | head -n 1)
+[ "$PY_VERSION" = "$VERSION" ] || die "version $VERSION does not match pyproject.toml's version '$PY_VERSION'"
+
 if [ "$(id -u)" -ne 0 ]; then
 	die "run as root, on the disposable build VM only"
 fi
 grep -q '^ID=alpine' /etc/os-release 2>/dev/null || die "run on an Alpine build VM"
-
-REPO=$(cd "$(dirname "$0")/.." && pwd)
-IMAGE=$REPO/image
 
 # --- pins: read, never sourced; a PLACEHOLDER is refused (R24) ---
 grep -v '^[[:space:]]*#' "$IMAGE/alpine.env" | grep -q PLACEHOLDER && die "image/alpine.env still holds PLACEHOLDER pins: pin the alpine-make-vm-image commit and sha256 first"
@@ -73,8 +78,8 @@ for t in $need; do
 	command -v "$t" >/dev/null 2>&1 || die "missing host tool: $t"
 done
 
-dirty=$(git -C "$REPO" status --porcelain --untracked-files=all -- autohotfix tools image LICENSE)
-[ -z "$dirty" ] || die "the repo has uncommitted changes under autohotfix/ tools/ image/ LICENSE; the image is built from HEAD"
+dirty=$(git -C "$REPO" status --porcelain --untracked-files=all -- autohotfix tools image LICENSE pyproject.toml)
+[ -z "$dirty" ] || die "the repo has uncommitted changes under autohotfix/ tools/ image/ LICENSE pyproject.toml; the image is built from HEAD"
 
 mkdir -p "$OUTDIR_ARG"
 OUTDIR=$(cd "$OUTDIR_ARG" && pwd)
@@ -153,9 +158,11 @@ fi
 
 # --- STAGE for setup.sh: --script-chroot bind-mounts the SCRIPT'S DIRECTORY at /mnt inside the
 # image and runs ./setup.sh from there, so setup.sh, rootfs/ and app/ sit side by side and STAGE
-# is passed as /mnt. No --fs-skel-dir: it would copy the checkout's owners onto / (R24). ---
+# is passed as /mnt. No --fs-skel-dir: it would copy the checkout's owners onto / (R24).
+# app/VERSION holds the release version, one line; setup.sh writes the dist-info from it (R32). ---
 STAGE=$WORK/chroot
 mkdir -p "$STAGE/app"
+printf '%s\n' "$VERSION" >"$STAGE/app/VERSION"
 cp "$SRC/image/setup.sh" "$STAGE/setup.sh"
 cp -R "$SRC/image/rootfs" "$STAGE/rootfs"
 cp -R "$SRC/autohotfix" "$STAGE/app/autohotfix"
