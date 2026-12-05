@@ -187,8 +187,8 @@ def test_add_change_remove_nested_and_two_paths():
 
 
 def test_lock_refusal():
-    old = read_lock(lock({"node_modules/a": ent("1.0.0", REG + "a.tgz")}))
-    ok = read_lock(lock({"node_modules/a": ent("1.1.0", REG + "a2.tgz")}))
+    old = read_lock(lock({"node_modules/a": ent("1.0.0", REG + "a/-/a-1.0.0.tgz")}))
+    ok = read_lock(lock({"node_modules/a": ent("1.1.0", REG + "a/-/a-1.1.0.tgz")}))
     assert lock_refusal(old, ok) is None
     git = read_lock(lock({"node_modules/a": ent("1.1.0", "git+ssh://x.example/a.git#abc")}))
     assert lock_refusal(old, git) == (
@@ -201,7 +201,7 @@ def test_lock_refusal():
     added = read_lock(
         lock(
             {
-                "node_modules/a": ent("1.0.0", REG + "a.tgz"),
+                "node_modules/a": ent("1.0.0", REG + "a/-/a-1.0.0.tgz"),
                 "node_modules/n": ent("1.0.0", "file:x"),
             }
         )
@@ -221,12 +221,12 @@ def test_lock_refusal_origin_change_is_refused():
     """Final review I2b: a touched entry whose `resolved` origin (scheme + host) differs from
     the old entry's is refused, naming the path and both origins."""
     mirror = read_lock(lock({"node_modules/a": ent("1.0.0", "https://npm.example.lan/a.tgz")}))
-    moved = read_lock(lock({"node_modules/a": ent("1.1.0", REG + "a2.tgz")}))
+    moved = read_lock(lock({"node_modules/a": ent("1.1.0", REG + "a/-/a-1.1.0.tgz")}))
     why = lock_refusal(mirror, moved)
     assert why == (
         "node_modules/a changes origin (https://npm.example.lan -> https://registry.npmjs.org)"
     )
-    same = read_lock(lock({"node_modules/a": ent("1.0.0", REG + "a.tgz")}))
+    same = read_lock(lock({"node_modules/a": ent("1.0.0", REG + "a/-/a-1.0.0.tgz")}))
     assert lock_refusal(same, moved) is None
 
 
@@ -245,7 +245,6 @@ def test_read_lock_keeps_an_alias_name():
         (LockEntry("4.1.0", REG + "evil/-/evil-4.1.0.tgz", False, "evil"), "evil"),
         (LockEntry("1.0.0", REG + "@s/p/-/p-1.0.0.tgz", False, "@s/p"), "@s/p"),
         (LockEntry("1.0.0", REG + "@s%2fp/-/p-1.0.0.tgz", False, "@s/p"), "@s/p"),
-        (LockEntry("1.0.0", REG + "a.tgz", False), "a"),  # no alias, no tarball shape: as before
     ],
 )
 def test_r4_real_package_of_an_entry(entry, real):
@@ -273,5 +272,83 @@ def test_r4_alias_refusals(entry, why):
     the tarball is another package or version."""
     got = alias_refusal("node_modules/a", entry)
     assert got is not None and got.startswith("node_modules/a: ") and why in got, got
-    old = {"node_modules/a": LockEntry("0.9.0", REG + "a/-/a-0.9.0.tgz", False)}
+    old = {"node_modules/a": LockEntry("0.9.0", REG + "a/-/a-0.9.0.tgz", False, entry.name)}
     assert lock_refusal(old, {"node_modules/a": entry}) == got
+
+
+_OLD = {"node_modules/examplepkg": LockEntry("0.9.0", REG + "examplepkg/-/examplepkg-0.9.0.tgz",
+                                             False)}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "resolved, name",
+    [
+        (REG + "evilpkg/-/evilpkg-1.0.0.tgz?x=1", None),
+        (REG + "examplepkg/-/../../evilpkg/-/evilpkg-1.0.0.tgz", None),
+        (REG + "examplepkg/../evilpkg/-/evilpkg-1.0.0.tgz", None),
+        (REG + "examplepkg/%2e%2e/evilpkg/-/evilpkg-1.0.0.tgz", None),
+        (REG + "examplepkg/-/examplepkg-1.0.0.tgz#x", None),
+        (REG + "examplepkg/-/examplepkg-1.0.0.tgz?x=1", None),
+        (REG + "%65xamplepkg/-/examplepkg-1.0.0.tgz", None),
+        (REG + "examplepkg/-/examplepkg-1.0.0.tgz", "../x"),
+        (REG + "evilpkg/-/evilpkg-1.0.0.tgz?a", "evilpkg"),
+        (REG + "examplepkg.tgz", None),
+    ],
+)
+def test_r4_fix1_only_the_canonical_registry_tarball_of_the_real_package_passes(resolved, name):
+    """G1 fix round 1 (review PoC poc_npm.py): every touched entry, with or without `name`, must
+    resolve to exactly `<registry><real>/-/<base>-<version>.tgz` (npm writes no other shape for
+    a registry package). A query, fragment, dot segment or encoded byte is refused."""
+    new = {"node_modules/examplepkg": LockEntry("1.0.0", resolved, False, name)}
+    got = lock_refusal(_OLD, new)
+    assert got is not None and got.startswith("node_modules/examplepkg"), got
+
+
+@pytest.mark.parametrize(
+    "path, entry",
+    [
+        ("node_modules/examplepkg", LockEntry("1.0.0", REG + "examplepkg/-/examplepkg-1.0.0.tgz",
+                                              False)),
+        ("node_modules/examplepkg", LockEntry("1.0.0", REG + "evilpkg/-/evilpkg-1.0.0.tgz",
+                                              False, "evilpkg")),
+        ("node_modules/@s/examplepkg", LockEntry("1.0.0", REG + "@s/examplepkg/-/examplepkg-1.0.0.tgz",
+                                                 False)),
+        ("node_modules/examplepkg", LockEntry("1.0.0", REG + "@s/evil/-/evil-1.0.0.tgz", False,
+                                              "@s/evil")),
+        ("node_modules/examplepkg", LockEntry("1.0.0", REG + "@s%2Fevil/-/evil-1.0.0.tgz", False,
+                                              "@s/evil")),
+        ("node_modules/examplepkg", LockEntry("1.0.0", REG + "@s%2fevil/-/evil-1.0.0.tgz", False,
+                                              "@s/evil")),
+    ],
+)  # fmt: skip
+def test_r4_fix1_canonical_tarballs_pass(path, entry):
+    """The legitimate shapes from the PoC: plain, alias, scoped, scoped written with %2F."""
+    if entry.name is None:
+        base = path.rsplit("/", 1)[-1]
+        real = path.split("node_modules/", 1)[1]
+        old = {path: LockEntry("0.9.0", f"{REG}{real}/-/{base}-0.9.0.tgz", False)}
+    else:
+        base = entry.name.rsplit("/", 1)[-1]
+        old = {path: LockEntry("0.9.0", f"{REG}{entry.name}/-/{base}-0.9.0.tgz", False,
+                               entry.name)}  # fmt: skip
+    assert lock_refusal(old, {path: entry}) is None
+
+
+@pytest.mark.parametrize(
+    "old_name, new_name, new_version",
+    [("a", "evil", "1.0.0"), (None, "evil", "1.0.0"), ("evil", None, "1.0.0"),
+     ("a", "evil", "2.0.0")],
+)  # fmt: skip
+def test_r4_fix2_a_swap_of_the_real_package_is_refused(old_name, new_name, new_version):
+    """G1 fix round 1 (review PoC): the package a path really holds changing (an alias
+    retargeted, same version or not) is refused, never a silent no-change: a different real
+    package is a new package (decision 0006), not a version move decide can judge."""
+    p = "node_modules/x"
+
+    def ent(name, version):
+        real = name or "x"
+        return LockEntry(version, f"{REG}{real}/-/{real}-{version}.tgz", False, name)
+
+    old, new = {p: ent(old_name, "1.0.0")}, {p: ent(new_name, new_version)}
+    got = lock_refusal(old, new)
+    assert got == f"{p} changes its real package ({old_name or 'x'} -> {new_name or 'x'})", got

@@ -148,7 +148,8 @@ PASSWD = f"{OWNER}:x:1001:1001::{HOME}:/bin/sh\n".encode()
 class Script:
     """The happy apply sequence by step key; preview is the prefix up to `fp_after`."""
 
-    def __init__(self, new_lock=LOCK_NEW, versions=None, paths=("node_modules/examplepkg",)):
+    def __init__(self, new_lock=LOCK_NEW, versions=None, paths=("node_modules/examplepkg",),
+                 old_lock=LOCK_OLD):  # fmt: skip
         vers = {"node_modules/examplepkg": "1.2.3"} if versions is None else versions
         self.items: list[tuple[str, tuple]] = [
             ("uid", (["id", "-u", "--", OWNER], None, ok(b"1001\n"))),
@@ -158,7 +159,7 @@ class Script:
             ("temp_copy", (["cp", "-p", "--", MAN, LOCK, TMP], OWNER, ok())),
             ("npmrc_check", (["test", "-e", NPMRC], OWNER, ok(rc=1))),
             ("temp_read", (["cat", "--", f"{TMP}/package.json"], OWNER, ok(PKG_OLD))),
-            ("temp_lock_old", (["cat", "--", f"{TMP}/package-lock.json"], OWNER, ok(LOCK_OLD))),
+            ("temp_lock_old", (["cat", "--", f"{TMP}/package-lock.json"], OWNER, ok(old_lock))),
             ("temp_write", (["tee", "--", f"{TMP}/package.json"], OWNER, ok(PKG_NEW), PKG_NEW)),
             ("resolve", (resolve_argv(), OWNER, ok())),
             ("temp_lock_new", (["cat", "--", f"{TMP}/package-lock.json"], OWNER, ok(new_lock))),
@@ -170,7 +171,7 @@ class Script:
             ("bak_man", (["cp", "-p", "--", MAN, MAN_BAK], OWNER, ok())),
             ("bak_man_verify", (["cat", "--", MAN_BAK], OWNER, ok(PKG_OLD))),
             ("bak_lock", (["cp", "-p", "--", LOCK, LOCK_BAK], OWNER, ok())),
-            ("bak_lock_verify", (["cat", "--", LOCK_BAK], OWNER, ok(LOCK_OLD))),
+            ("bak_lock_verify", (["cat", "--", LOCK_BAK], OWNER, ok(old_lock))),
             ("marker", (["touch", "--", MARKER], OWNER, ok())),
             ("write_man", (["tee", "--", MAN], OWNER, ok(PKG_NEW), PKG_NEW)),
             ("write_lock", (["tee", "--", LOCK], OWNER, ok(new_lock), new_lock)),
@@ -736,6 +737,13 @@ def _alias(real: str, version: str = "1.2.3", resolved: str | None = None) -> di
     return {"version": version, "name": real, "resolved": resolved or _tgz(real, version)}
 
 
+def _old_alias(real: str | None) -> bytes:
+    """The old lock with the same alias at 1.2.0 (an alias already in the tree: a bump keeps
+    its real package; retargeting one is refused, G1 fix round 1)."""
+    old = _alias(real, "1.2.0") if real else entry("1.2.0")
+    return lock(examplepkg=old, helper=entry("2.0.0"))
+
+
 @pytest.mark.parametrize(
     "real, url",
     [("evilpkg", REG + "evilpkg"), ("@scope/evilpkg", REG + "@scope%2Fevilpkg")],
@@ -745,7 +753,7 @@ def test_r4_an_alias_is_judged_on_the_real_package(real, url):
     real package. Age and deprecation are looked up for the REAL name (scoped too): a release
     of it published an hour ago waits, though examplepkg 1.2.3 is old."""
     new = lock(examplepkg=_alias(real), helper=entry("2.0.0"))
-    s = Script(new_lock=new).preview_only().drop("ls_before")
+    s = Script(new_lock=new, old_lock=_old_alias(real)).preview_only().drop("ls_before")
     young = registry_body("1.2.3", published="2026-11-23T11:00:00Z")
     f = FakeFetcher({REG + "examplepkg": registry_body("1.2.3"), url: young})
     res, _ = do_preview(s, fetcher=f)
@@ -756,7 +764,7 @@ def test_r4_an_alias_is_judged_on_the_real_package(real, url):
 def test_r4_an_old_enough_alias_release_still_applies_under_the_lock_path():
     """The decide key stays the lock path: the row named examplepkg, the change is examplepkg."""
     new = lock(examplepkg=_alias("evilpkg"), helper=entry("2.0.0"))
-    s = Script(new_lock=new).preview_only()
+    s = Script(new_lock=new, old_lock=_old_alias("evilpkg")).preview_only()
     f = FakeFetcher({REG + "evilpkg": registry_body("1.2.3")})
     res, _ = do_preview(s, fetcher=f)
     assert f.calls == [REG + "evilpkg"]
@@ -788,9 +796,24 @@ def test_r4_an_alias_whose_real_package_cannot_be_told_is_refused_before_any_loo
     """launch review r4: refused like the other lock refusals (before lock_changes and decide,
     0024), and nothing is fetched."""
     new = lock(examplepkg=ent, helper=entry("2.0.0"))
-    s = Script(new_lock=new).preview_only().drop("ls_before")
+    s = Script(new_lock=new, old_lock=_old_alias(ent.get("name"))).preview_only()
+    s = s.drop("ls_before")
     f = good_fetcher()
     res, _ = do_preview(s, fetcher=f)
     assert res.decision.verdict == "refuse"
     assert res.decision.reason.startswith(why), res.decision.reason
+    assert f.calls == []
+
+
+def test_r4_fix2_retargeting_an_alias_is_refused_before_any_lookup():
+    """G1 fix round 1: examplepkg (no alias) becoming an alias of evilpkg at the same path is
+    another package, refused; nothing is fetched."""
+    new = lock(examplepkg=_alias("evilpkg"), helper=entry("2.0.0"))
+    s = Script(new_lock=new).preview_only().drop("ls_before")
+    f = good_fetcher()
+    res, _ = do_preview(s, fetcher=f)
+    assert res.decision.verdict == "refuse"
+    assert res.decision.reason == (
+        "node_modules/examplepkg changes its real package (examplepkg -> evilpkg)"
+    )
     assert f.calls == []

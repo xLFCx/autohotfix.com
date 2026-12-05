@@ -13,7 +13,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from autohotfix.engine.decide import Change
 from autohotfix.lanes.pins import PinSyncRefused
@@ -139,7 +139,10 @@ def read_lock(text: str) -> dict[str, LockEntry]:
 
 
 def _touched(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> list[str]:
-    return sorted(p for p, e in new.items() if old.get(p) != e)
+    """Added or changed entries; `name` counts too (LockEntry equality ignores it)."""
+    return sorted(
+        p for p, e in new.items() if old.get(p) != e or (p in old and old[p].name != e.name)
+    )
 
 
 def lock_changes(
@@ -159,24 +162,37 @@ def _origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+_TARBALL_RE = re.compile(
+    r"\A(@[a-z0-9][^/%?#]*(?:/|%2[fF])[^/%?#]+|[^@/%?#][^/%?#]*)/-/([^/%?#]+)\Z"
+)
+
+
+def _canonical(real: str, version: str) -> tuple[str, ...]:
+    """The URLs npm writes for `<real>@<version>` from the registry: `<registry><real>/-/<base>-
+    <version>.tgz`; a scoped name also as `@scope%2f<name>` (either case)."""
+    base = real.rsplit("/", 1)[-1]
+    tail = f"/-/{base}-{version}.tgz"
+    out = [f"{_REGISTRY}{real}{tail}"]
+    if real.startswith("@"):
+        scope, name = real.split("/", 1)
+        out += [f"{_REGISTRY}{scope}%2f{name}{tail}", f"{_REGISTRY}{scope}%2F{name}{tail}"]
+    return tuple(out)
+
+
 def _tarball(resolved: str) -> tuple[str, str] | None:
-    """(package name, file) of a registry tarball URL `<registry><name>/-/<file>.tgz` (a scoped
-    name may be written `@scope%2fname`), else None."""
+    """(package name, file) of a plain registry tarball URL `<registry><name>/-/<file>`, only to
+    word a refusal: no query, fragment, dot segment or encoded byte (but a scope's `%2f`)."""
     if not resolved.startswith(_REGISTRY):
         return None
-    u = urlsplit(resolved)
-    if u.query or u.fragment:
+    m = _TARBALL_RE.match(resolved[len(_REGISTRY) :])
+    if m is None:
         return None
-    rest = resolved[len(_REGISTRY) :]
-    name, sep, file = rest.partition("/-/")
-    if not sep or not file.endswith(".tgz") or "/" in file:
-        return None
-    name = unquote(name)
+    name = m.group(1).replace("%2f", "/").replace("%2F", "/")
     try:
         npm_package_name(name)
     except ValueError:
         return None
-    return name, file
+    return name, m.group(2)
 
 
 def real_package(path: str, entry: LockEntry) -> str:
@@ -188,27 +204,26 @@ def real_package(path: str, entry: LockEntry) -> str:
 
 
 def alias_refusal(path: str, entry: LockEntry) -> str | None:
-    """Launch review r4: a reason when the real package of an entry cannot be told, or its
-    tarball is another package or version than the lock says. An entry with a `name` (an
-    alias) must resolve to a registry tarball of exactly that name and version; an entry
-    without one must not resolve to another package's tarball (a hidden alias)."""
+    """Launch review r4 (and G1 fix round 1): a reason unless the entry resolves to exactly the
+    canonical registry tarball of its real package and version (`_canonical`), with or without
+    a `name`. npm writes no other shape for a registry package, so anything else (a query, a
+    dot segment, an encoded byte, another package or version) is refused."""
     real = real_package(path, entry)
     try:
         npm_package_name(real)
     except ValueError:
         return f"{path}: cannot tell the real package (name {entry.name!r})"
-    tgz = _tarball(entry.resolved or "")
-    if tgz is None:
-        if entry.name is not None:
-            return f"{path}: cannot tell the real package ({entry.resolved} is no registry tarball)"
+    if (entry.resolved or "") in _canonical(real, entry.version):
         return None
-    got, file = tgz
-    if got != real:
-        return f"{path}: the lock names {real} but resolves {got}"
-    want = f"{real.rsplit('/', 1)[-1]}-{entry.version}.tgz"
-    if file != want:
-        return f"{path}: resolves {file}, not version {entry.version}"
-    return None
+    tgz = _tarball(entry.resolved or "")
+    if tgz is not None and tgz[0] != real:
+        return f"{path}: the lock names {real} but resolves {tgz[0]}"
+    if tgz is not None and tgz[1].endswith(".tgz"):
+        return f"{path}: resolves {tgz[1]}, not version {entry.version}"
+    return (
+        f"{path}: cannot tell the real package ({entry.resolved} is not the registry tarball "
+        f"of {real}@{entry.version})"
+    )
 
 
 def lock_refusal(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> str | None:
@@ -229,6 +244,11 @@ def lock_refusal(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> 
             a, b = _origin(was.resolved), _origin(entry.resolved)
             if a != b:
                 return f"{path} changes origin ({a} -> {b})"
+        if was is not None and real_package(path, was) != real_package(path, entry):
+            # G1 fix round 1: another package at this path (an alias retargeted), same version
+            # or not, is a new package (0006), not a version move decide can judge
+            a, b = real_package(path, was), real_package(path, entry)
+            return f"{path} changes its real package ({a} -> {b})"
         if (why := alias_refusal(path, entry)) is not None:
             return why
     return None
