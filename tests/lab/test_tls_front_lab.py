@@ -66,6 +66,9 @@ _IMAGE = pytest.mark.skipif(
 
 REPO = Path(__file__).resolve().parents[2]
 PW = "correct-horse-battery-example"
+# the front lets 10 POSTs to /login per minute through per client (burst 5): one slot every 6 s
+LIMIT_RETRY_S = 7.0
+LIMIT_WAIT_S = 120.0
 NAME, IP = "lab.test", "127.0.0.1"
 WHO, WHY = "lab-example", "tls front lab check"
 START_S = 20.0
@@ -195,9 +198,18 @@ class _Browser:
                     self.jar.pop(name, None)
         return r.status, dict(headers), raw
 
-    def login(self):
-        assert self.go("GET", "/login")[0] == 200
-        return self.go("POST", "/login", {"csrf": self.jar[LOGIN_COOKIE], "password": self.pw})
+    def login(self, wait_s: float = LIMIT_WAIT_S):
+        """One login. The front's nginx allows a few POSTs to /login per client per minute (decision
+        0077 r6) and every lab request comes from one address, so a 429 is waited out and the login
+        tried again with a fresh form: the answer checked is always the board's, never the limit's."""
+        deadline = time.monotonic() + wait_s
+        while True:
+            assert self.go("GET", "/login")[0] == 200
+            r = self.go("POST", "/login", {"csrf": self.jar[LOGIN_COOKIE], "password": self.pw})
+            if r[0] != 429:
+                return r
+            assert time.monotonic() < deadline, "the front's login limit never let this login in"
+            time.sleep(LIMIT_RETRY_S)
 
     def act(self, name: str) -> str:
         ((fields, _),) = _forms(self.go("GET", "/")[2], name)

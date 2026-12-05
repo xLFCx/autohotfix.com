@@ -313,6 +313,9 @@ def _sha256(p: Path) -> str:
     return h.hexdigest()
 
 
+_EXT4_MAGIC_AT, _EXT4_MAGIC = 1080, b"\x53\xef"  # superblock at 1024, s_magic at +56
+
+
 def _guest_file(disk: Path, path: str, scratch: Path) -> str | None:
     """Read one file from a powered-off qcow2's root filesystem, never mounting or booting it:
     qemu-img makes a raw copy, debugfs reads the ext4 at the first partition's offset (0 when the
@@ -321,17 +324,26 @@ def _guest_file(disk: Path, path: str, scratch: Path) -> str | None:
     subprocess.run(["qemu-img", "convert", "-O", "raw", str(disk), str(raw)], check=True,
                    capture_output=True, timeout=120)  # fmt: skip
     try:
+        # The release system disk is one whole-disk ext4 (extlinux in its boot sector, no
+        # partition table): sfdisk reads that boot code as a garbage DOS table, so the ext4 magic
+        # at offset 0 is checked first and a partition table is read only when it is absent.
         offset = 0
-        pt = subprocess.run(["sfdisk", "--json", str(raw)], capture_output=True, text=True,
-                            timeout=30, check=False)  # fmt: skip
-        if pt.returncode == 0 and pt.stdout.strip():
+        with raw.open("rb") as f:
+            f.seek(_EXT4_MAGIC_AT)
+            whole_disk = f.read(2) == _EXT4_MAGIC
+        if not whole_disk:
+            pt = subprocess.run(["sfdisk", "--json", str(raw)], capture_output=True, text=True,
+                                timeout=30, check=True)  # fmt: skip
             parts = json.loads(pt.stdout)["partitiontable"]["partitions"]
             offset = parts[0]["start"] * 512
         r = subprocess.run(["debugfs", "-R", f"cat {path}", f"{raw}?offset={offset}"],
                            capture_output=True, text=True, timeout=60, check=False)  # fmt: skip
-        if "File not found" in r.stderr:
+        # debugfs exits 0 even when it cannot open the filesystem: every stderr line other than
+        # its version banner is either "not found" or a failure, never an empty file
+        errs = [ln for ln in r.stderr.splitlines() if ln.strip() and not ln.startswith("debugfs ")]
+        if errs and all("File not found" in ln for ln in errs):
             return None
-        assert r.returncode == 0, r.stderr
+        assert r.returncode == 0 and not errs, r.stderr
         return r.stdout
     finally:
         raw.unlink(missing_ok=True)
