@@ -1,0 +1,4 @@
+UnitFileState=enabled
+ActiveState=inactive
+NextElapseUSecRealtime=
+LastTriggerUSec=Sat 2026-12-05 06:12:01 UTC
