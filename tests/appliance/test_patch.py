@@ -122,6 +122,20 @@ def test_simulate_failure_is_failed(L):
     assert "apk upgrade" not in lr.calls
 
 
+def test_nginx_t_reason_skips_syntax_ok(L):
+    """nginx -t prints "syntax is ok" first even when it then fails (T15 boot)."""
+    err = (
+        b"nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\n"
+        b'nginx: [emerg] open() "/run/nginx/nginx.pid" failed (2: No such file or directory)\n'
+        b"nginx: configuration file /etc/nginx/nginx.conf test failed\n"
+    )
+    rc, _ = go(L, Runner(fail={"nginx -t": err}))
+    assert rc == 1
+    assert status(L)["reason"] == (
+        'nginx -t: nginx: [emerg] open() "/run/nginx/nginx.pid" failed (2: No such file or directory)'
+    )
+
+
 def test_apk_update_failure(L):
     rc, _ = go(L, Runner(fail={"apk update": b"fetch failed\n"}))
     assert rc == 1 and status(L)["outcome"] == "failed"

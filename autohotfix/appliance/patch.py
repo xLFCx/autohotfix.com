@@ -140,11 +140,11 @@ def _last_line(res) -> str:
 
 
 def _first_line(res) -> str:
-    text = (res.stderr or b"").decode(errors="replace") or (res.stdout or b"").decode(
-        errors="replace"
-    )
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-    return (lines[0] if lines else f"exit {res.rc}")[:300]
+    """nginx -t's first ERROR line (it prints "syntax is ok" first even when the test fails)."""
+    out = res.stderr or res.stdout or b""
+    if not out.strip():
+        return f"exit {res.rc}"
+    return readdress.nginx_error_line(out)[:300]
 
 
 def _changes(sim: bytes) -> list[str]:

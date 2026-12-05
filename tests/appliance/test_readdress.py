@@ -44,6 +44,9 @@ class Runner:
         self.running = running
         self.calls: list[list[str]] = []
         self.conf_at_test: str | None = None
+        self.run_dir: Path | None = None  # nginx's pid dir, checked when nginx -t runs
+        self.run_dir_at_test: bool | None = None
+        self.t_err: bytes | None = None  # nginx -t's exact output, when set
         self.real = SubprocessRunner()
 
     def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
@@ -56,6 +59,9 @@ class Runner:
             return Result(0, self.out6, b"")
         if argv == ["nginx", "-t"]:
             self.conf_at_test = self.conf.read_text() if self.conf.exists() else None
+            self.run_dir_at_test = self.run_dir is not None and self.run_dir.is_dir()
+            if self.t_err is not None:
+                return Result(1, b"", self.t_err)
             if self.nginx_t_rc:
                 return Result(1, b"", b'nginx: [emerg] unknown directive "x"\nnginx: test failed\n')
             return Result(0, b"", b"")
@@ -359,3 +365,45 @@ def test_start_nginx_false_still_reloads_a_running_nginx_and_stamps(env):
     got = readdress.run(L, rn, HOST, conf_path=conf, chown=lambda p: None, start_nginx=False)
     assert got == "issued" and ["nginx", "-s", "reload"] in rn.calls
     assert (L.STATUS_DIR / readdress.STAMP_NAME).exists()
+
+
+def test_nginx_pid_dir_is_made_before_nginx_t(env):
+    """T15 boot: first boot runs before nginx's service, which is what makes /run/nginx; without
+    it `nginx -t` fails on the pid file, and nothing on the appliance ever comes up."""
+    L, conf, _ = env
+    assert not L.NGINX_RUN.exists()
+    rn = Runner(conf)
+    rn.run_dir = L.NGINX_RUN
+    assert _go(env, rn) == "issued"
+    assert rn.run_dir_at_test is True
+    assert (L.NGINX_RUN.stat().st_mode & 0o777) == 0o755
+
+
+def test_nginx_t_reason_is_the_error_line_not_syntax_ok(env):
+    """nginx -t prints "syntax is ok" first even when the test fails (T15 boot)."""
+    _L, conf, _ = env
+    rn = Runner(conf)
+    rn.t_err = (
+        b"nginx: the configuration file /etc/nginx/nginx.conf syntax is ok\n"
+        b'nginx: [emerg] open() "/run/nginx/nginx.pid" failed (2: No such file or directory)\n'
+        b"nginx: configuration file /etc/nginx/nginx.conf test failed\n"
+    )
+    with pytest.raises(readdress.ReaddressProblem) as ei:
+        _go(env, rn)
+    assert ei.value.reason == (
+        'nginx -t failed: nginx: [emerg] open() "/run/nginx/nginx.pid" failed '
+        "(2: No such file or directory)"
+    )
+
+
+@pytest.mark.parametrize(
+    "out, want",
+    [
+        (b"a\nnginx: [alert] x\n", "nginx: [alert] x"),
+        (b"ok line\nnginx: [crit] y\nnginx: [emerg] z\n", "nginx: [crit] y"),
+        (b"\n  only this  \n", "only this"),
+        (b"", "no output"),
+    ],
+)
+def test_nginx_error_line(out, want):
+    assert readdress.nginx_error_line(out) == want

@@ -62,6 +62,28 @@ def _first_line(b: bytes) -> str:
     return "no output"
 
 
+_NGINX_LEVELS = ("[emerg]", "[alert]", "[crit]", "[error]")
+
+
+def nginx_error_line(b: bytes) -> str:
+    """The first error line of nginx's output. `nginx -t` prints "syntax is ok" FIRST even when
+    the test then fails (T15 boot: a missing pid dir), so the first line alone says nothing."""
+    for line in b.decode(errors="replace").splitlines():
+        if any(lv in line for lv in _NGINX_LEVELS):
+            return line.strip()
+    return _first_line(b)
+
+
+def _nginx_run_dir(path: Path) -> None:
+    """nginx -t opens the pid file's directory, which only nginx's service creates (checkpath).
+    First boot and a lease run BEFORE that service on boot, so the directory is made here (root,
+    0755; the service corrects the owner when it starts)."""
+    try:
+        path.mkdir(mode=0o755, parents=True, exist_ok=True)
+    except OSError as e:
+        raise ReaddressProblem(f"cannot create {path}: {e.strerror}") from None
+
+
 def _nginx(lr: LocalRunner, argv: list[str]):
     try:
         return lr.run(argv, timeout=_NGINX_TIMEOUT_S)
@@ -205,10 +227,11 @@ def _run(L, lr, hostname, conf: Path, chown, now, start_nginx: bool = True) -> s
             nginx_conf.write_atomic(conf, text)
         except tls.CertProblem as e:
             raise ReaddressProblem(e.reason) from None
+    _nginx_run_dir(Path(L.NGINX_RUN))
     r = _nginx(lr, ["nginx", "-t"])
     if r.rc != 0 or r.timed_out:
         _restore(conf, old)
-        raise ReaddressProblem(f"nginx -t failed: {_first_line(r.stderr or r.stdout)}")
+        raise ReaddressProblem(f"nginx -t failed: {nginx_error_line(r.stderr or r.stdout)}")
     if _nginx(lr, ["rc-service", "nginx", "status"]).rc == 0:
         r = _nginx(lr, ["nginx", "-s", "reload"])
     elif not start_nginx:
@@ -216,7 +239,7 @@ def _run(L, lr, hostname, conf: Path, chown, now, start_nginx: bool = True) -> s
     else:
         r = _nginx(lr, ["rc-service", "nginx", "start"])
     if r.rc != 0 or r.timed_out:
-        raise ReaddressProblem(f"nginx did not reload: {_first_line(r.stderr or r.stdout)}")
+        raise ReaddressProblem(f"nginx did not reload: {nginx_error_line(r.stderr or r.stdout)}")
     _write_stamp(stamp, fp)
     return "issued" if not cert_ok else "repaired"
 

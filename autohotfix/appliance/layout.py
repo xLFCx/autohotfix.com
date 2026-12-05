@@ -21,6 +21,7 @@ RUN = Path("/run/autohotfix")
 FRONT_SOCKET = RUN / "board.sock"
 CONSOLE_RUN = Path("/run/autohotfix-console")
 RUN_LOCK = Path("/run/autohotfix-readdress.lock")
+NGINX_RUN = Path("/run/nginx")  # nginx.conf's pid dir; its service makes it, `nginx -t` needs it
 
 _NAMES = [
     "APP",
@@ -37,6 +38,7 @@ _NAMES = [
     "FRONT_SOCKET",
     "CONSOLE_RUN",
     "RUN_LOCK",
+    "NGINX_RUN",
 ]
 
 
