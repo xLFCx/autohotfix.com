@@ -81,8 +81,8 @@ def make_build(tmp_path: Path, *, ovf_text: str | None = None) -> dict[str, Path
     db.mkdir(parents=True)
     (db / "installed").write_text(
         "C:Q1aaa=\nP:alpine-base\nV:3.24.0-r0\nA:x86_64\n\n"
-        "C:Q1bbb=\nP:python3\nV:3.12.9-r1\nA:x86_64\n\n"
-        "C:Q1ccc=\nP:musl\nV:1.2.5-r10\nA:x86_64\n\n"
+        "C:Q1bbb=\nP:python3\nV:3.12.9-r1\nA:x86_64\nF:usr/bin\nR:python3\nZ:Q1x=\n\n"
+        "C:Q1ccc=\nP:musl\nV:1.2.5-r10\nA:x86_64\nF:lib\nR:libc.musl-x86_64.so.1\nZ:Q1y=\n\n"
     )
 
     cache = tmp_path / "apkcache"
@@ -167,6 +167,11 @@ def test_manifest_deterministic(tmp_path):
     }
     base = next(p for p in m["packages"] if p["name"] == "alpine-base")
     assert base["apk_sha256"] == sha(b"alpine-base-3.24.0-r0")
+    assert {p["name"]: p["apk_checksum"] for p in m["packages"]} == {
+        "alpine-base": "Q1aaa=",
+        "python3": "Q1bbb=",
+        "musl": "Q1ccc=",
+    }
     paths = [f["path"] for f in m["added_files"]]
     assert paths == sorted(paths)
     assert set(paths) == {
@@ -209,6 +214,31 @@ def test_manifest_missing_apk_is_did_not_run(tmp_path):
     b = make_build(tmp_path)
     (b["cache"] / "musl-1.2.5-r10.0a1b2c3d.apk").unlink()
     assert release.main(manifest_args(b)) == 2
+    assert not (b["out"] / "manifest.json").exists()
+
+
+def test_manifest_metapackage_needs_no_cached_apk(tmp_path):
+    b = make_build(tmp_path)
+    (b["cache"] / "alpine-base-3.24.0-r0.0a1b2c3d.apk").unlink()  # no R: lines: a metapackage
+    assert release.main(manifest_args(b)) == 0
+    m = json.loads((b["out"] / "manifest.json").read_text())
+    base = next(p for p in m["packages"] if p["name"] == "alpine-base")
+    assert base["apk_sha256"] is None and base["apk_checksum"] == "Q1aaa="
+
+
+def test_manifest_package_with_files_and_no_cached_apk_is_did_not_run(tmp_path):
+    b = make_build(tmp_path)
+    (b["cache"] / "python3-3.12.9-r1.0a1b2c3d.apk").unlink()
+    assert release.main(manifest_args(b)) == 2
+    assert not (b["out"] / "manifest.json").exists()
+
+
+def test_manifest_package_without_checksum_is_did_not_run(tmp_path, capsys):
+    b = make_build(tmp_path)
+    db = b["root"] / "lib" / "apk" / "db" / "installed"
+    db.write_text(db.read_text().replace("C:Q1ccc=\n", ""))
+    assert release.main(manifest_args(b)) == 2
+    assert "musl" in capsys.readouterr().err
     assert not (b["out"] / "manifest.json").exists()
 
 
@@ -423,6 +453,17 @@ def test_compare_names_a_package_difference(tmp_path, capsys):
     assert release.main(["compare", str(a), str(c)]) == 1
     out = capsys.readouterr().out
     assert "1.2.5-r10" in out and "1.2.5-r11" in out
+
+
+def test_compare_names_an_apk_checksum_difference(tmp_path, capsys):
+    m = {"version": VER, "alpine_branch": "v3.24", "added_files": [], "release_files": []}
+    a, c = tmp_path / "a.json", tmp_path / "c.json"
+    pk = {"name": "musl", "version": "1.2.5-r10", "apk_sha256": None, "apk_checksum": "Q1aaa="}
+    a.write_text(json.dumps({**m, "packages": [pk]}))
+    c.write_text(json.dumps({**m, "packages": [{**pk, "apk_checksum": "Q1zzz="}]}))
+    assert release.main(["compare", str(a), str(c)]) == 1
+    out = capsys.readouterr().out
+    assert "Q1aaa=" in out and "Q1zzz=" in out
 
 
 def test_compare_unreadable_is_did_not_run(tmp_path):

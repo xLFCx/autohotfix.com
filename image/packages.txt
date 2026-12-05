@@ -5,7 +5,7 @@ linux-virt
 python3
 nginx
 openssl
-openssh-client
+openssh-client-default
 sqlite
 e2fsprogs
 util-linux-misc

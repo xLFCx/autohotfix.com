@@ -10,8 +10,9 @@ Usage: python -m tools.release <command> ...
   manifest <outdir> --alpine-branch B --packages packages.txt --overlay image/rootfs
            --app autohotfix --image-root MNT --apk-cache DIR
       Writes <outdir>/manifest.json from the built image mounted read-only at MNT. Refuses a pin
-      that does not match, an overlay or app file that differs from the source, or a package
-      with no .apk in the cache. Sorted keys, sorted lists, no timestamps.
+      that does not match, an overlay or app file that differs from the source, a package
+      with files but no .apk in the cache, or one with no C: checksum. A package with no files
+      and no cached .apk (an apk v3 metapackage) gets apk_sha256 null (R26). Sorted keys, sorted lists, no timestamps.
   sums <outdir>
       Leak-gates manifest.json and the OVA's .ovf, checks the release files against the
       manifest, then writes SHA256SUMS (the release files and manifest.json).
@@ -204,18 +205,26 @@ def _release_version(outdir: Path) -> str:
     return v
 
 
-def _installed(root: Path) -> dict[str, str]:
-    """name -> version from the image's apk database (what `apk info -v` reads)."""
+def _installed(root: Path) -> dict[str, dict]:
+    """name -> {version, checksum, has_files} from the image's apk database."""
     db = root / "lib" / "apk" / "db" / "installed"
     try:
         text = db.read_text()
     except OSError as exc:
         raise DidNotRun(f"cannot read the image's apk database: {exc}") from exc
-    out: dict[str, str] = {}
+    out: dict[str, dict] = {}
     for block in text.split("\n\n"):
-        fields = dict(ln.split(":", 1) for ln in block.splitlines() if len(ln) > 2 and ln[1] == ":")
+        lines = block.splitlines()
+        fields = dict(ln.split(":", 1) for ln in lines if len(ln) > 2 and ln[1] == ":")
         if "P" in fields and "V" in fields:
-            out[fields["P"]] = fields["V"]
+            name = fields["P"]
+            if not fields.get("C"):
+                raise DidNotRun(f"{db}: package {name} has no C: checksum line")
+            out[name] = {
+                "version": fields["V"],
+                "checksum": fields["C"],
+                "has_files": any(ln.startswith("R:") for ln in lines),
+            }
     if not out:
         raise DidNotRun(f"{db} lists no packages")
     return out
@@ -236,10 +245,12 @@ def _pins(packages: Path) -> list[tuple[str, str | None]]:
     return out
 
 
-def _apk_sha256(cache: Path, name: str, version: str) -> str:
+def _apk_sha256(cache: Path, name: str, version: str, has_files: bool) -> str | None:
     # apk's cache names a file <name>-<version>.<8 hex>.apk
     rx = re.compile(re.escape(f"{name}-{version}") + r"(\.[0-9a-f]{8})?\.apk")
     hits = sorted(p for p in cache.iterdir() if rx.fullmatch(p.name))
+    if not hits and not has_files:
+        return None  # apk v3 caches no metapackage (R26)
     if not hits:
         raise DidNotRun(f"no .apk in the cache for {name}-{version}")
     sums = {sha256_file(p) for p in hits}
@@ -313,11 +324,18 @@ def build_manifest(a: argparse.Namespace) -> dict:
     for name, ver in _pins(Path(a.packages)):
         if name not in installed:
             raise Refused(f"package {name} from packages.txt is not installed in the image")
-        if ver is not None and installed[name] != ver:
-            raise Refused(f"pin mismatch {name}: packages.txt {ver}, image {installed[name]}")
+        if ver is not None and installed[name]["version"] != ver:
+            raise Refused(
+                f"pin mismatch {name}: packages.txt {ver}, image {installed[name]['version']}"
+            )
     packages = [
-        {"name": n, "version": v, "apk_sha256": _apk_sha256(cache, n, v)}
-        for n, v in sorted(installed.items())
+        {
+            "name": n,
+            "version": i["version"],
+            "apk_checksum": i["checksum"],
+            "apk_sha256": _apk_sha256(cache, n, i["version"], i["has_files"]),
+        }
+        for n, i in sorted(installed.items())
     ]
     release_files = []
     for name in sorted(release_names(version)):

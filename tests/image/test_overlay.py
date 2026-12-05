@@ -63,7 +63,7 @@ def test_packages_names():
         if ln.strip() and not ln.startswith("#")
     ]
     plan = [
-        *("python3", "nginx", "openssl", "openssh-client", "sqlite", "e2fsprogs"),
+        *("python3", "nginx", "openssl", "openssh-client-default", "sqlite", "e2fsprogs"),
         *("util-linux-misc", "lsblk", "blkid", "chrony", "qemu-guest-agent"),
         *("open-vm-tools", "ifupdown-ng"),
     ]
