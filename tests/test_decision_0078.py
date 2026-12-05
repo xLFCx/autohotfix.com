@@ -72,7 +72,8 @@ def test_decision_0078_states_the_load_bearing_constants():
 
 def test_decision_0078_records_the_2026_12_05_root_boundary_amendments():
     """launch review B4 / r9: the layout, marker, console and patch amendments sit under r4, r5,
-    r7 and r8, and name what code copies: owners, modes and directory names."""
+    r7 and r8, and name what code copies: owners, modes and directory names. r1 carries the
+    per-client claim window (r9 I2)."""
     text = _DOC.read_text(encoding="utf-8")
     rules = text.split("## Rules", 1)[1].split("\n## ", 1)[0]
     found: set[int] = set()
@@ -83,7 +84,7 @@ def test_decision_0078_records_the_2026_12_05_root_boundary_amendments():
             current = int(m.group(1))
         if "amended 2026-12-05" in ln:
             found.add(current)
-    assert found == {4, 5, 7, 8}
+    assert found == {1, 4, 5, 7, 8}  # r1: the per-client claim window (launch review r9 I2)
     for needle in (
         "B4",
         "r9 C1",

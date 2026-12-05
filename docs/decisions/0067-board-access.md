@@ -26,6 +26,7 @@ every board page needs a logged-in admin session. A session ends after 30 minute
    - A success clears the count.
    - No client address is stored.
    - (amended 2026-12-02, op: with the TLS front there are two windows, `front` and `tunnel`, each with these numbers; a login counts in its own listener's window only (0077 r6).)
+   - (amended 2026-12-05, op ruling R1, launch review r1 / r9 I2: on the front and the claim the window and the lock are kept per client address, as nginx forwards it (0077 r2 r6): IPv4 per address, IPv6 per /64. A device that keeps failing locks only itself; the right password from any other address is never refused by it. The tunnel keeps its one window. The address is kept in memory only as a keyed digest (a per-process random key), never in clear and never logged; "no client address is stored" now means that.)
 4. **Sessions.**
    - A session is kept in memory only.
    - It ends 30 minutes after its last request, 12 hours after login, at `POST /logout`, or when the board restarts.
@@ -37,6 +38,7 @@ every board page needs a logged-in admin session. A session ends after 30 minute
    - When an `Origin` header is present, it must equal the request's own origin.
    - Anything else is HTTP 403 and changes nothing.
    - (amended 2026-12-02, op: on a front request the Origin must equal `https://` plus the Host as sent (0077 r4).)
+   - (amended 2026-12-05, launch review r1: the pre-login token is stateless, `<nonce>.<expiry>.<HMAC>` under a per-process key, valid for 1 hour and once. It was a pool of 1000 that 1000 unauthenticated `GET /login` emptied. It is the `ahf_login` cookie (flags unchanged) and the form field, so it works only from the browser holding the cookie. One use is kept by a bounded set of spent tokens that only a checked POST can add to; evicting an entry re-enables only that token, for the browser that spent it. The claim page's token is the same token.)
 6. **Headers on every response.**
    - `Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
    - `X-Content-Type-Options: nosniff`

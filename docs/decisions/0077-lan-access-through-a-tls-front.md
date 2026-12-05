@@ -55,6 +55,13 @@ when the address changes are the next slice.
      Origin matches on a non-443 port); `proxy_set_header X-Forwarded-For ""` (the board stores no
      client address). No HSTS: a self-signed certificate plus HSTS can lock a browser out after a
      rotation.
+   - (amended 2026-12-05, op ruling R1, launch review r1 / r9 I2) Every location that proxies also
+     sets `proxy_set_header X-Real-IP $remote_addr` (it replaces any value the client sent), and
+     the server drops headers with `_` (`underscores_in_headers off`, `ignore_invalid_headers on`).
+     `location = /login` and `location = /claim` add `limit_req zone=autohotfix_auth burst=5
+     nodelay` and `limit_req_status 429`; before the servers, in the http context, a `map` gives
+     POST the key `$binary_remote_addr` (any other method the empty key, which is not counted) and
+     `limit_req_zone ... zone=autohotfix_auth:1m rate=10r/m`.
 3. **The front socket and the marker.** `board serve --front-socket PATH` serves the same app on a
    unix socket for nginx, next to the loopback port (0067 r7).
    - It needs `board-tls.crt` in `--secrets-dir`. It reads the certificate's SAN DNS names and IP
@@ -94,6 +101,17 @@ when the address changes are the next slice.
      own. No client address is stored. The 429 text is unchanged.
    - A LAN device guessing passwords therefore cannot lock the SSH-tunnel login, which is the
      recovery path.
+   - (amended 2026-12-05, op ruling R1, launch review r1 / r9 I2) The appliance (0078) has no
+     tunnel, so the front is the only way in and the tunnel is no recovery path there. The front's
+     window (and 0078's `claim` window) is therefore kept PER CLIENT: the board reads the address
+     from `X-Real-IP` (r2) on a front request only (r3's marker; a tunnel request never reads it),
+     IPv4 per address, IPv6 per /64, a missing or garbled header one shared `unknown` bucket. A
+     device that keeps failing locks only itself; the admin from another address logs in. At most
+     4096 client buckets per channel: when full, idle ones go first, then the oldest one not
+     locked (a lock is never evicted); if all are locked, a new address counts in an `overflow`
+     window that never locks, because locking it would refuse everyone, and the two scrypt slots
+     and nginx's `limit_req` bound it. The tunnel keeps one window, unchanged. The addresses are
+     kept only as a keyed digest in memory and never logged.
 7. **Logs.** The front writes counts only, never a name, address, Host or certificate detail.
    - One start line carries the number of certificate names and addresses.
    - A failed login on the front logs `board: login failed on the front (<n> in window)`; one on
@@ -110,7 +128,9 @@ when the address changes are the next slice.
 - **Front trust by a shared-secret header in the nginx config.** A header any local process can
   forge. Rejected by the op.
 - **Lockout by client address through a forwarded address.** Needs client IPs, against 0067 r3.
-  Rejected by the op.
+  Rejected by the op. (Adopted 2026-12-05, op ruling R1: on the appliance the front is the only
+  way in, and one global front window let one LAN device lock the owner out (launch review r1 /
+  r9 I2). r6 as amended; 0067 r3 amended to keep the address only as a keyed digest.)
 - **A single global lockout.** A LAN guesser could lock the admin out of the tunnel. Rejected by
   the op in favour of separate counters.
 
@@ -132,5 +152,10 @@ when the address changes are the next slice.
   them on front requests and 404s on tunnel requests; with both flags, both.
 - Throttle: 5 failures on the front make the front's 6th a 429 while a tunnel login with the right
   password succeeds, and the reverse; no client address stored.
+- Per-client throttle (2026-12-05): an attacker failing once a minute for 2 h never refuses the
+  admin at another address (login and claim); the tunnel ignores the header; IPv6 /64 grouping;
+  a missing or garbled header is one bucket; a lock survives address churn past the cap; the
+  rendered config sets `X-Real-IP` in every proxying location and `limit_req` on `/login` and
+  `/claim`; 1000+ token mints never invalidate an earlier token.
 - Lab (opt-in): nginx on unprivileged ports in front of the board, a login and one action over
   HTTPS pinned to the printed fingerprint, by name and by IP.

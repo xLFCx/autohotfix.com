@@ -52,6 +52,11 @@ choices 2026-12-04:
      and counted.
    - Failed claims use their own throttle channel `claim`: 5 failures within 15 minutes, then 60
      seconds, as 0067 r3. It never touches the `front` or `tunnel` counters.
+   - (amended 2026-12-05, op ruling R1, launch review r9 I2) The `claim` window and lock are per
+     client address, as 0077 r6 amended for the front: a device that keeps entering wrong codes
+     locks only itself, and never keeps the owner at another address from claiming. nginx also
+     limits `POST /claim` per address (0077 r2). The appliance has no tunnel, so 0077 r6's
+     "recovery path" does not exist here; the per-client windows replace it.
    - ⛔ The claim page exists only on front requests (0077 r3's marker; headers never decide it). On
      the loopback tunnel the no-password page stays, reworded to point at the console. An unreadable
      password file is "cannot tell", never "no password": it never opens the claim page.
@@ -201,6 +206,7 @@ admin.
 - A claim code that works twice, survives a claim, or appears in a log, argv, environment, URL, page
   (other than the console) or on disk in clear.
 - Unthrottled claim guessing, or a locked claim that locks the tunnel login.
+- One LAN device that keeps the owner from claiming or logging in (a global front or claim lock).
 - An unsigned or unchecksummed release file, or a manifest that does not match its image.
 - The appliance phoning home.
 - Building the image as root on forge's own filesystem (nbd, loop, chroot).
@@ -220,7 +226,8 @@ admin.
 
 - Claim: input normalised (`7kq4 m2xd`, `7KQ4M2XD`, `7KQ4-M2XO` accepted); a code from before a
   reset refused and counted; a second claim fails; claim failures never touch `front` or `tunnel`;
-  not offered on the tunnel; an unreadable password file never opens it.
+  not offered on the tunnel; an unreadable password file never opens it; a device failing once a
+  minute for 2 h never refuses the owner at another address.
 - Sessions: a session made before a password change is refused after it.
 - Certificate names: a re-issued certificate is honoured without a restart.
 - Data disk: resume after an interrupted first boot; a label without a marker plus a foreign file is

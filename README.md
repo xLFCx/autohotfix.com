@@ -1066,10 +1066,15 @@ forms that take a secret (the import, the Proxmox connection, discover and inven
 requests only. On the tunnel they stay off unless `--import-without-tls` is also given, so
 enabling the front never opens them on the loopback port.
 
-**Logins.** The LAN and the tunnel count wrong passwords separately: five in 15 minutes lock
-that one listener's logins for a minute (HTTP 429 "Too many attempts"). A device on the LAN
-guessing passwords never locks the tunnel login, which is the way back in. A failed LAN login
-logs `board: login failed on the front (<n> in window)`, with no address.
+**Logins.** The LAN and the tunnel count wrong passwords separately. On the LAN they are counted
+per device (per address; IPv6 per /64), as nginx passes the address to the board in `X-Real-IP`:
+five wrong in 15 minutes lock that device's logins for a minute (HTTP 429 "Too many attempts"),
+and the right password from any other device still logs in. The appliance's claim page is
+counted the same way. nginx also allows each address 10 `POST /login` or `/claim` a minute
+(a burst of 5), then answers 429. On the tunnel, five wrong in 15 minutes lock tunnel logins for
+a minute, and a device on the LAN never locks them. A failed LAN login logs
+`board: login failed on the front (<n> in window)`, with no address; the board keeps addresses
+only as a keyed hash in memory.
 
 **Rotating the certificate.** To add a name or an address, or before the certificate expires:
 
