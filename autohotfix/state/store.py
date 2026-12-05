@@ -25,6 +25,11 @@ _DECISIONS = frozenset({"approved", "rejected", "superseded"})
 # `run` writes one per run (engine/run.py); the only ledger kind that may be deleted
 # (migration 0008, launch review B6): `append_run_summary` keeps the newest ones.
 RUN_SUMMARY = "run_summary"
+# p27 G5 F: the first prune after migration 0008 may meet a long backlog of summaries; it is
+# deleted PRUNE_CHUNK rows per transaction, and a prune that removed at least VACUUM_AFTER rows
+# is followed by one VACUUM (the steady prune removes one row per run and never vacuums).
+PRUNE_CHUNK = 1000
+VACUUM_AFTER = 1000
 _MIGRATION_RE = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
 
 
@@ -439,13 +444,36 @@ class Store:
         c.execute("BEGIN IMMEDIATE")
         try:
             row_id = self.ledger_insert(c, RUN_SUMMARY, None, payload)
-            c.execute(
-                "DELETE FROM ledger WHERE kind = ? AND id < (SELECT id FROM ledger "
-                "WHERE kind = ? ORDER BY id DESC LIMIT 1 OFFSET ?)",
-                (RUN_SUMMARY, RUN_SUMMARY, keep - 1),
-            )
+            removed = self._prune_summaries(c, keep)
             c.execute("COMMIT")
         except BaseException:
             _rollback_quietly(c)
             raise
+        total = removed
+        while removed == PRUNE_CHUNK:  # a backlog: the rest, one bounded transaction each
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                removed = self._prune_summaries(c, keep)
+                c.execute("COMMIT")
+            except BaseException:
+                _rollback_quietly(c)
+                raise
+            total += removed
+        if total >= VACUUM_AFTER:
+            try:  # best effort: the rows are gone either way; only the space is not returned
+                c.execute("VACUUM")
+            except sqlite3.Error:
+                pass
         return row_id
+
+    @staticmethod
+    def _prune_summaries(c, keep: int) -> int:
+        """Delete at most PRUNE_CHUNK of the oldest `run_summary` rows beyond the newest `keep`
+        (inside the caller's transaction); the number deleted."""
+        cur = c.execute(
+            "DELETE FROM ledger WHERE id IN (SELECT id FROM ledger WHERE kind = ? AND id < "
+            "(SELECT id FROM ledger WHERE kind = ? ORDER BY id DESC LIMIT 1 OFFSET ?) "
+            "ORDER BY id LIMIT ?)",
+            (RUN_SUMMARY, RUN_SUMMARY, keep - 1, PRUNE_CHUNK),
+        )
+        return max(cur.rowcount, 0)

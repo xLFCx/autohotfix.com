@@ -189,3 +189,87 @@ def test_ledger_row(store):
     assert (r.id, r.kind, r.host_id, r.payload) == (b, "b", "h1", {"i": 3})
     assert store.ledger_row(c + 100) is None
     assert store.ledger_row(-1) is None
+
+
+# -- the first prune (p27 G5 F) ---------------------------------------------
+
+
+def _backlog(store, n):
+    """`n` summaries written before the prune existed (straight inserts, one transaction)."""
+    c = store._conn
+    c.execute("BEGIN")
+    for i in range(n):
+        store.ledger_insert(c, RUN_SUMMARY, None, {"n": i, "pad": "x" * 2000})
+    c.execute("COMMIT")
+
+
+def _trace(store):
+    seen: list[str] = []
+    store._conn.set_trace_callback(seen.append)
+    return seen
+
+
+def test_first_prune_runs_in_bounded_chunks(store, monkeypatch):
+    """A backlog is deleted PRUNE_CHUNK rows per transaction, never in one huge one; the newest
+    `keep` stay and every other kind is untouched."""
+    from autohotfix.state import store as store_mod
+
+    monkeypatch.setattr(store_mod, "PRUNE_CHUNK", 10)
+    other = store.ledger_append("change_pip", "h1", {})
+    _backlog(store, 105)
+    seen = _trace(store)
+    new = store.append_run_summary({"n": "new"}, 3)
+    kept = store.ledger(kinds=(RUN_SUMMARY,))
+    assert len(kept) == 3 and kept[-1].id == new
+    assert [r.id for r in store.ledger(not_kinds=(RUN_SUMMARY,))] == [other]
+    commits = [s for s in seen if s.strip().upper() == "COMMIT"]
+    assert len(commits) == 11  # 103 rows to go: ten chunks of 10, then 3 (one per transaction)
+
+
+def test_vacuum_after_a_prune_that_removed_a_backlog_only(store, monkeypatch):
+    """VACUUM gives the space back once, after a prune that removed at least VACUUM_AFTER rows;
+    the steady one-row prune of every run never vacuums."""
+    from autohotfix.state import store as store_mod
+
+    monkeypatch.setattr(store_mod, "PRUNE_CHUNK", 50)
+    monkeypatch.setattr(store_mod, "VACUUM_AFTER", 100)
+    _backlog(store, 300)
+    store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    size = store._path.stat().st_size
+    seen = _trace(store)
+    store.append_run_summary({}, 3)
+    assert [s for s in seen if s.strip().upper() == "VACUUM"] == ["VACUUM"]
+    store._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    assert store._path.stat().st_size < size / 2
+    seen.clear()
+    store.append_run_summary({}, 3)  # deletes one row
+    assert not [s for s in seen if "VACUUM" in s.upper()]
+
+
+def test_a_failed_vacuum_is_ignored(store, monkeypatch):
+    """The rows are already gone; a VACUUM that cannot run (busy, no room) changes nothing else."""
+    from autohotfix.state import store as store_mod
+
+    monkeypatch.setattr(store_mod, "VACUUM_AFTER", 1)
+
+    class Conn:
+        def __init__(self, real):
+            self.real = real
+
+        def execute(self, sql, *a):
+            if sql.strip().upper() == "VACUUM":
+                raise sqlite3.OperationalError("database is locked")
+            return self.real.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+    _backlog(store, 5)
+    real = store._conn
+    store._conn = Conn(real)
+    try:
+        i = store.append_run_summary({}, 2)
+    finally:
+        store._conn = real
+    assert [r.id for r in store.ledger(kinds=(RUN_SUMMARY,))][-1] == i
+    assert len(store.ledger(kinds=(RUN_SUMMARY,))) == 2

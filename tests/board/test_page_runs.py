@@ -213,3 +213,27 @@ def test_row_when_not_str_is_cannot_tell_on_home_and_run(tmp_path):
         render(env, page_home.render)
     with pytest.raises(CannotTell):
         render(env, page_runs.render_one, {"n": str(_ids(env)[0])})
+
+
+def test_run_pruned_between_reads_is_never_cannot_tell(tmp_path, monkeypatch):
+    """B6 leftover (p27 G5 F): `run` prunes old summaries while a page reads; the page reads the
+    row ONCE, so a prune right after that read still renders it (never a 503 cannot-tell)."""
+    from autohotfix.state.store import Store
+
+    env = make(tmp_path)
+    _summary(env, [], reason="soon pruned")
+    (n,) = _ids(env)
+    real = Store.ledger_row
+    calls = []
+
+    def then_pruned(self, row_id):
+        row = real(self, row_id)
+        calls.append(row_id)
+        self._conn.execute("DELETE FROM ledger WHERE id = ?", (row_id,))  # the prune lands now
+        return row
+
+    monkeypatch.setattr(Store, "ledger_row", then_pruned)
+    status, body = render(env, page_runs.render_one, {"n": str(n)})
+    assert status == 200 and "soon pruned" in body and calls == [n]
+    status, body = render(env, page_runs.render_one, {"n": str(n)})
+    assert status == 404  # gone now: the ordinary not-found
