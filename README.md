@@ -1143,7 +1143,7 @@ section below:
   Tick one to 50 proposals, fill in who and why, and press Approve or Reject. It is the CLI's
   `proposals approve` and `reject`: `ready` is not a promise, and approve checks every rule again.
   - Approve is refused, writing nothing and leaving the proposals open, when the config moved past
-    the page's version ("config is at version <M>; review the proposals again": reload the page),
+    the page's version (`config is at version <M>; review the proposals again`: reload the page),
     when a proposal is stale, and for anything else the CLI refuses (an unknown id, one that is no
     longer open). If the version file was written but the database did not commit, or the
     approve failed in any other way once it had started, it says "cannot tell: the new config
@@ -1367,7 +1367,7 @@ an address change, one per address the appliance has now).
   must again be root or have `sudo` with `NOPASSWD: ALL`), and the key is pinned. Each attempt
   writes a `host_rekeyed` row (with `installed` and `resumed`) or a `host_rekey_failed` row, with
   `by`, `reason` and `"via": "board"`.
-- **Forget host key for <address>** (`POST /act/forget_host_key`) is for a host that was rebuilt,
+- **Forget host key for `<address>`** (`POST /act/forget_host_key`) is for a host that was rebuilt,
   so its SSH host key changed and every run refuses it. It removes that address's lines from the
   board's known_hosts, all key types, and nothing else (a line shared with another host is refused).
   It writes a `host_key_forgotten` row. The next re-key or import of that host shows the new
@@ -1425,7 +1425,7 @@ still run.
   then starts no new host: those not started are listed as "not started" with no ledger row;
   untick the hosts that finished and submit again. Discover stops scanning host keys: each SSH
   host whose key scan was skipped says "key scan not run: the board stopped or hit its 10-minute
-  limit; scan again", and the message adds "<s> key scans skipped; scan again".
+  limit; scan again", and the message adds `<s> key scans skipped; scan again`.
 - Stopping the board (Ctrl-C or SIGTERM) works the same way: inventory finishes the host in
   progress and starts no new one; the board waits up to 120 seconds. The first pass of a
   discover, the SSH probe of every address, cannot be interrupted. A small scan ends well within
