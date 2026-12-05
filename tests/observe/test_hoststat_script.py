@@ -200,3 +200,39 @@ def test_script_creates_no_file(tmp_path):
         pytest.skip("strace cannot trace here")
     created = [ln for ln in log.read_text().splitlines() if str(t) in ln and "O_CREAT" in ln]
     assert created == [] and list(t.iterdir()) == []
+
+
+def _os_of(tmp_path, text, sh=SH):
+    """The distro the script reports for an os-release file with `text`: the constant script
+    with only its os-release path pointed at a temp file."""
+    f = tmp_path / "os-release"
+    f.write_text(text)
+    assert hoststat.SCRIPT.count("/etc/os-release") >= 1
+    script = hoststat.SCRIPT.replace("/etc/os-release", str(f))
+    b = _bin(tmp_path, UNITS, TIMERS)
+    env = {"PATH": f"{b}:{os.environ['PATH']}", "STUBDIR": str(tmp_path)}
+    p = subprocess.run([sh, "-c", script, "sh"], env=env, capture_output=True, text=True,
+                       check=True, cwd=str(tmp_path))  # fmt: skip
+    return hoststat.parse(p.stdout).distro
+
+
+def test_os_release_is_read_not_sourced(tmp_path):
+    """Fix wave 9: /etc/os-release is read with grep, never sourced: a command in it is not
+    run; quoted, single-quoted and bare values give the same distro as before."""
+    assert ". /etc/os-release" not in hoststat.SCRIPT
+    cases = [
+        ('NAME="Debian GNU/Linux"\nID=debian\nVERSION_ID="12"\n', "debian 12"),
+        ("ID='ubuntu'\nVERSION_ID='24.04'\n", "ubuntu 24.04"),
+        ("ID=alpine\n", "alpine"),
+        ("ID_LIKE=debian\nVERSION_CODENAME=x\nID=debian\nVERSION_ID=13\n", "debian 13"),
+    ]
+    for sh in filter(None, (SH, BASH)):
+        for i, (text, want) in enumerate(cases):
+            d = tmp_path / f"{os.path.basename(sh)}{i}"
+            d.mkdir()
+            assert _os_of(d, text, sh) == want, (sh, text)
+        d = tmp_path / f"{os.path.basename(sh)}-evil"
+        d.mkdir()
+        evil = f"touch {d}/pwned\nID=debian\nVERSION_ID=12\n"
+        assert _os_of(d, evil, sh) == "debian 12"
+        assert not (d / "pwned").exists()

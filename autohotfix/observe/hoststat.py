@@ -79,7 +79,17 @@ cat /proc/uptime 2>/dev/null
 echo @@kernel
 uname -r 2>/dev/null
 echo @@os
-( ID= VERSION_ID=; test -r /etc/os-release && . /etc/os-release >/dev/null 2>&1 && echo "$ID $VERSION_ID" ) 2>/dev/null
+if test -r /etc/os-release; then
+  id=
+  ver=
+  for kv in $(grep -E '^(ID|VERSION_ID)=' /etc/os-release 2>/dev/null); do
+    val=${kv#*=}
+    val=${val#[\"\']}
+    val=${val%[\"\']}
+    case "$kv" in ID=*) id=$val ;; VERSION_ID=*) ver=$val ;; esac
+  done
+  echo "$id $ver"
+fi
 echo @@virt
 v=$(systemd-detect-virt 2>/dev/null)
 echo "${v:-unknown}"
