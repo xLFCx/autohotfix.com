@@ -39,8 +39,8 @@ from autohotfix.state.check import check_state
 
 _FP_RE = re.compile(r"\ASHA256:[A-Za-z0-9+/]{43}\Z")
 CONFIRM = (
-    "I confirm: replace this host's own autohotfix line in its authorized_keys with the same key "
-    "for the appliance's current address"
+    "I confirm: put the same key, for the appliance's current address, in this host's "
+    "authorized_keys in place of its own autohotfix line (or as a new line when it has none)"
 )
 
 

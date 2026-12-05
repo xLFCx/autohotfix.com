@@ -1255,14 +1255,16 @@ an address change, one per address the appliance has now).
   host's configured user and finds the host's own line, commented `autohotfix-<id>`. It adds the
   same key for the appliance's current address, proves it with a fresh login, and only then removes
   the old line. No other line is touched. It is refused, naming the reason and changing nothing,
-  when there is more than one such line, when it holds another key, or when it holds a control
-  character (a Windows line ending, for example); the refusal quotes the line to put there. A
+  when there is more than one such line, when it holds another key, when a line holds the
+  appliance's key in another form (other options, another comment or a word after it), or when
+  it holds a control character (a Windows line ending, for example); the refusal quotes the line
+  to put there. A
   host whose line already allows the current address is left unchanged, and one that already has
   both the old and the new line (an earlier re-key that stopped) is finished: the new line is
   proven and the old one removed. When the line is missing (a rebuilt host), the re-key is
   refused with the line to paste, unless you first used Forget host key and now choose the host's
-  new fingerprint in the same form: then the line is installed, like an import, and the key is
-  pinned. Each attempt writes a `host_rekeyed` row (with `installed` and `resumed`) or a
+  new fingerprint in the same form: then the line is installed, like an import (the login user
+  must again be root or have `sudo` with `NOPASSWD: ALL`), and the key is pinned. Each attempt writes a `host_rekeyed` row (with `installed` and `resumed`) or a
   `host_rekey_failed` row, with `by`, `reason` and `"via": "board"`.
 - **Forget host key for <address>** (`POST /act/forget_host_key`) is for a host that was rebuilt,
   so its SSH host key changed and every run refuses it. It removes that address's lines from the

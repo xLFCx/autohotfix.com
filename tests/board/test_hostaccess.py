@@ -272,3 +272,10 @@ def test_own_addresses_are_cached_for_10_seconds(moved):
     t[0] += 0.2
     _hostaccess.own(moved.ctx)
     assert len(calls) == 2 * n
+
+
+def test_rekey_confirm_text_fits_replace_and_install():
+    """G3 (c), p27 G5: the re-key confirmation also covers installing a missing line."""
+    from autohotfix.board._act_rekey import CONFIRM
+
+    assert "in place of its own autohotfix line" in CONFIRM and "none" in CONFIRM

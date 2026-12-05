@@ -52,6 +52,11 @@ only seen once is confirmed by the person, never trusted on first use.
 6. **Verify.** A new ssh with the new key only (`IdentitiesOnly=yes`, `PasswordAuthentication=no`,
    `BatchMode=yes`) runs `id -u` and must return the same uid. A verify failure removes exactly the
    installed line (the same fixed-script pattern), deletes the local key pair, and the import fails.
+   - (amended 2026-12-05, p27 G5, G3 re-review minors: the re-key's read of authorized_keys
+     finds a line by its `autohotfix-<id>` comment OR by the appliance's key, so a line with the
+     key in another form (an extra word, another comment) is refused with the exact line to put
+     in its place, never taken for a missing line; installing a missing line runs the import's
+     privilege check first.)
 7. **Write.** The host doc has `approved: false`, `low_risk_during_watch: false` (amended
    2026-12-05, launch review B7: was `true`; see 0058), `sudo` = (uid is
    not 0), `os` from r3, and windows defaults `deploy [["01:00","05:00"]]`,
