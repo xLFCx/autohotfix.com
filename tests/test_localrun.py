@@ -85,3 +85,50 @@ def test_subprocess_runner_passes_fds_and_env():
     finally:
         os.close(rfd)
         os.close(wfd)
+
+
+def _kill_pidfile(path):
+    import os
+    import signal
+
+    try:
+        os.kill(int(path.read_text().split()[0]), signal.SIGKILL)
+    except (OSError, ValueError, IndexError):
+        pass
+
+
+def test_a_timeout_is_a_real_bound_even_when_a_stray_holds_the_pipes(tmp_path):
+    """G5 fix round 1 (review PoC poc_localrun): a stray grandchild keeps stdout/stderr open
+    after the timed-out child is killed. The call returns within about the timeout (it took the
+    stray's 30 s before), flagged as timed out; the stray's pipe is left to its reader thread."""
+    import time
+
+    pid = tmp_path / "stray.pid"
+    try:
+        t0 = time.monotonic()
+        r = SubprocessRunner().run(
+            ["sh", "-c", f'sleep 30 & echo $! > "{pid}"; exec sleep 60'], timeout=1.0
+        )
+        took = time.monotonic() - t0
+    finally:
+        _kill_pidfile(pid)
+    assert (r.rc, r.timed_out) == (124, True)
+    assert took < 3.0, took
+
+
+def test_an_exited_child_whose_stray_holds_stderr_returns_within_the_timeout(tmp_path):
+    """PoC poc_localrun2: the child exits at once but a stray keeps stderr open; the output read
+    is bounded by the call's own timeout and is flagged as could-not-run (overflow, 0021)."""
+    import time
+
+    pid = tmp_path / "stray.pid"
+    try:
+        t0 = time.monotonic()
+        r = SubprocessRunner().run(
+            ["sh", "-c", f'sleep 20 >&2 & echo $! > "{pid}"; echo started'], timeout=1.0
+        )
+        took = time.monotonic() - t0
+    finally:
+        _kill_pidfile(pid)
+    assert r.rc == 0 and r.stdout == b"started\n" and r.overflow is True
+    assert took < 3.0, took

@@ -5,7 +5,11 @@ run).
 
 Reader threads drain stdout and stderr, keeping at most ``cap`` bytes each and flagging the
 rest as overflow. A writer thread feeds ``input`` so full pipes cannot deadlock. Every thread
-join is bounded, so a pipe held open by a stray child can never hang the call.
+join is bounded, so a pipe held open by a stray child can never hang the call: the joins after
+the process ended share one bound (the time left of the call's wait, at least GRACE_S, at most
+JOIN_S; GRACE_S after a kill), and a stream whose thread is still running is handed to that
+thread to close and taken off the Popen, whose ``__exit__`` would otherwise block closing it
+until the stray exits (p27 G5 fix round 1).
 """
 
 from __future__ import annotations
@@ -13,9 +17,12 @@ from __future__ import annotations
 import subprocess
 import threading
 from dataclasses import dataclass
+from time import monotonic as _clock  # real time, whatever a caller's tests stub
 from typing import IO
 
-JOIN_S = 5.0  # bound on joining a reader/writer thread and on the wait after a kill
+JOIN_S = 5.0  # bound on joining the reader/writer threads after the process ended by itself
+GRACE_S = 0.5  # the least join bound; the whole bound after a kill
+KILL_WAIT_S = 1.0  # bound on reaping the process after SIGKILL
 
 
 class _Capture:
@@ -38,9 +45,16 @@ class _Capture:
                 self.buf += chunk[: max(room, 0)]
         except (OSError, ValueError):
             pass
+        finally:
+            # this thread owns the stream: a detached one (still read at the deadline) is closed
+            # here once its stray writer goes away, never by the caller
+            try:
+                self._stream.close()
+            except (OSError, ValueError, AttributeError):
+                pass
 
-    def finish(self) -> bytes:
-        self.thread.join(JOIN_S)
+    def finish(self, deadline: float) -> bytes:
+        self.thread.join(max(deadline - _clock(), 0.0))
         # Still reading (a stray child holds the pipe): the output may be short, so the read
         # is a check that could not run (0021), never a clean short read.
         self.overflow |= self.thread.is_alive()
@@ -59,6 +73,15 @@ def _feed(stream: IO[bytes], data: bytes) -> None:
             pass
 
 
+def _detach(proc, name: str) -> None:
+    """Take a stream off the Popen so its ``__exit__`` does not close it under a blocked thread
+    (closing a buffered pipe waits for the read holding its lock)."""
+    try:
+        setattr(proc, name, None)
+    except AttributeError:
+        pass
+
+
 @dataclass(frozen=True)
 class Collected:
     timed_out: bool  # the local wait expired and the process was killed
@@ -71,6 +94,7 @@ class Collected:
 def collect(proc: subprocess.Popen, input: bytes | None, cap: int, wait_s: float) -> Collected:
     """Wait for ``proc`` for at most ``wait_s`` while capturing its output. Any exception that
     escapes the wait (KeyboardInterrupt, SystemExit, ...) kills the process first."""
+    end = _clock() + wait_s
     out_c = _Capture(proc.stdout, cap)
     err_c = _Capture(proc.stderr, cap)
     writer = None
@@ -85,12 +109,22 @@ def collect(proc: subprocess.Popen, input: bytes | None, cap: int, wait_s: float
             timed_out = True
             proc.kill()
             try:
-                proc.wait(JOIN_S)
+                proc.wait(KILL_WAIT_S)
             except subprocess.TimeoutExpired:
                 pass
+        now = _clock()
+        if timed_out:
+            deadline = now + GRACE_S
+        else:
+            deadline = now + min(JOIN_S, max(end - now, GRACE_S))
         if writer is not None:
-            writer.join(JOIN_S)
-        stdout, stderr = out_c.finish(), err_c.finish()
+            writer.join(max(deadline - _clock(), 0.0))
+            if writer.is_alive():
+                _detach(proc, "stdin")  # _feed closes it when its write returns
+        stdout, stderr = out_c.finish(deadline), err_c.finish(deadline)
+        for name, c in (("stdout", out_c), ("stderr", err_c)):
+            if c.thread.is_alive():
+                _detach(proc, name)
     except BaseException:
         proc.kill()
         raise
