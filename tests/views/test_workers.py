@@ -1,0 +1,281 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""Judgement of workers and hosts (decision 0079 r3, r4, r6, r7)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import get_args
+
+import pytest
+
+from autohotfix.engine.schedule import Status
+from autohotfix.state.hoststat import HostSnap, UnitSnap
+from autohotfix.views import workers as w
+
+NOW = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
+
+
+def unit(**kw) -> UnitSnap:
+    base = dict(  # noqa: C408
+        host_id="web-01", name="shop.service", kind="service", active="active", sub="running",
+        result="success", unit_file="enabled", restarts_24h=0, memory=None, since_s=None,
+        last=None, next=None, triggered=False, count=1, busy_samples=0,
+    )  # fmt: skip
+    base.update(kw)
+    return UnitSnap(**base)
+
+
+def timer(**kw) -> UnitSnap:
+    base = dict(kind="timer", name="report.timer", sub="waiting", triggered=False)  # noqa: C408
+    base.update(kw)
+    return unit(**base)
+
+
+def host(**kw) -> HostSnap:
+    base = dict(  # noqa: C408
+        host_id="web-01", at=NOW - timedelta(minutes=1), ok=True, why="", cpu_pct=None,
+        ram_pct=None, ram_used=None, ram_total=None, load_per_core=None, uptime_s=None,
+        kernel=None, distro=None, virt=None, reboot_required=False, truncated=False, missing=(),
+    )  # fmt: skip
+    base.update(kw)
+    return HostSnap(**base)
+
+
+# --- judge (r4) ---
+
+
+def test_failed_service():
+    """decision 0079 r4: ActiveState failed is failed."""
+    assert w.judge(unit(active="failed"), NOW) == "failed"
+
+
+def test_failed_timer_result():
+    """decision 0079 r4: a timer whose result is not success is failed."""
+    assert w.judge(timer(result="exit-code"), NOW) == "failed"
+    assert w.judge(timer(result="success"), NOW) == "ok"
+    assert w.judge(timer(result=""), NOW) == "ok"
+
+
+def test_restarts_boundary():
+    """decision 0079 r4: 2 restarts ok, 3 warning."""
+    assert w.judge(unit(restarts_24h=2), NOW) == "ok"
+    assert w.judge(unit(restarts_24h=3), NOW) == "warning"
+
+
+def test_busy_boundary():
+    """decision 0079 r4: 2 busy samples ok, 3 warning."""
+    assert w.judge(unit(active="activating", busy_samples=2), NOW) == "ok"
+    assert w.judge(unit(active="activating", busy_samples=3), NOW) == "warning"
+
+
+def test_timer_overdue_boundary():
+    """decision 0079 r4: exactly one interval late is ok, just over is warning."""
+    last = NOW - timedelta(hours=3)
+    nxt = NOW - timedelta(hours=2)  # interval 1h
+    assert w.judge(timer(last=last, next=nxt), NOW) == "warning"
+    # now == next + interval
+    assert w.judge(timer(last=last, next=nxt), nxt + timedelta(hours=1)) == "ok"
+    assert w.judge(timer(last=last, next=nxt), nxt + timedelta(hours=1, seconds=1)) == "warning"
+
+
+def test_timer_overdue_needs_both_known():
+    """decision 0079 r4: unknown last or next is never overdue."""
+    assert w.judge(timer(last=None, next=NOW - timedelta(days=9)), NOW) == "ok"
+    assert w.judge(timer(last=NOW - timedelta(days=9), next=None), NOW) == "ok"
+
+
+def test_failed_beats_warning():
+    """decision 0079 r4: a failed unit with 3 restarts is failed."""
+    assert w.judge(unit(active="failed", restarts_24h=3), NOW) == "failed"
+
+
+def test_warning_beats_idle():
+    """decision 0079 r4: an enabled inactive unit with 3 restarts is warning."""
+    u = unit(active="inactive", sub="dead", restarts_24h=3)
+    assert w.judge(u, NOW) == "warning"
+
+
+def test_idle():
+    """decision 0079 r4: enabled, inactive, not triggered is idle."""
+    assert w.judge(unit(active="inactive", sub="dead"), NOW) == "idle"
+    assert w.judge(unit(active="inactive", triggered=True), NOW) == "ok"
+    assert w.judge(unit(active="inactive", unit_file="disabled"), NOW) == "ok"
+
+
+def test_ok():
+    """decision 0079 r4: otherwise ok."""
+    assert w.judge(unit(), NOW) == "ok"
+
+
+# --- severity (r7 of the controller; decision 0079 r4 last bullet) ---
+
+
+def test_severity_and_worst():
+    """decision 0079 r4: failed, not sampled, warning, idle, ok."""
+    assert w.SEVERITY == ("failed", "not_sampled", "warning", "idle", "ok")
+    assert w.worst([]) is None
+    assert w.worst(["ok", "idle", "warning"]) == "warning"
+    assert w.worst(["ok", "not_sampled", "idle"]) == "not_sampled"
+    assert w.worst(iter(["idle", "failed", "not_sampled"])) == "failed"
+
+
+# --- is_system (r3) ---
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "systemd-logind.service", "dbus.service", "dbus-broker.service", "getty@….service",
+        "serial-getty@….service", "user@….service", "user-runtime-dir@….service",
+        "modprobe@….service", "ssh.service", "sshd.service", "cron.service", "rsyslog.service",
+        "polkit.service", "udisks2.service", "unattended-upgrades.service", "apt-daily.timer",
+        "apt-daily-upgrade.service", "e2scrub_all.timer", "fstrim.timer", "logrotate.timer",
+        "man-db.timer", "dpkg-db-backup.timer", "getty-static.service", "networking.service",
+        "ifupdown-wait-online.service", "chrony.service", "chronyd.service",
+        "qemu-guest-agent.service", "console-setup.service", "keyboard-setup.service",
+        "kmod-static-nodes.service", "plymouth-start.service", "blk-availability.service",
+        "lvm2-monitor.service",
+    ],
+)  # fmt: skip
+def test_is_system_listed(name):
+    """decision 0079 r3: the System list."""
+    assert w.is_system(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["shop.service", "report.timer", "sshfoo.service", "lvm2.service", "cronjob.timer"]
+)
+def test_is_system_not_listed(name):
+    """decision 0079 r3: other names are workers."""
+    assert not w.is_system(name)
+
+
+def test_is_system_without_suffix():
+    """decision 0079 r3: the suffix is optional in the match."""
+    assert w.is_system("cron") and not w.is_system("shop")
+
+
+# --- host_sampled (r4) ---
+
+
+def test_host_sampled():
+    """decision 0079 r4: never, unreachable, stale, ok."""
+    assert w.host_sampled(None, NOW) == (False, "never sampled")
+    assert w.host_sampled(host(ok=False, why="unreachable"), NOW) == (False, "unreachable")
+    assert w.host_sampled(host(at=NOW - timedelta(minutes=16)), NOW) == (
+        False,
+        "stale (last sample 16m ago)",
+    )
+    assert w.host_sampled(host(at=NOW - timedelta(minutes=15)), NOW) == (True, "")
+    assert w.host_sampled(host(at=NOW - timedelta(hours=3, minutes=5)), NOW)[1] == (
+        "stale (last sample 3h 5m ago)"
+    )
+
+
+def test_host_sampled_checks_ok_first():
+    """decision 0079 r4: a failed and old row says why, not stale."""
+    h = host(ok=False, why="unreachable", at=NOW - timedelta(hours=2))
+    assert w.host_sampled(h, NOW) == (False, "unreachable")
+
+
+# --- columns (r6) ---
+
+
+def test_column_of_every_status():
+    """decision 0079 r6: each status lands in exactly one known column."""
+    for s in get_args(Status):
+        assert w.column_of(s) in w.COLUMNS
+    assert w.COLUMNS[-1] == "other"
+    for c in w.COLUMNS[:-1]:
+        assert w.column_of(c) == c
+    assert w.column_of("queued") == "other"
+    assert w.column_of("kill_switch") == "other"
+    assert w.column_of("never-heard-of") == "other"
+
+
+# --- host_dot (r6) ---
+
+
+def row(status, host_id="web-01"):
+    return {"host": host_id, "status": status}
+
+
+@pytest.mark.parametrize("st", ["needs_human", "did_not_run", "kill_switch", "breaker"])
+def test_dot_red_by_row(st):
+    """decision 0079 r6 step 1."""
+    assert w.host_dot("web-01", host(), [], [row(st)], NOW) == "red"
+
+
+def test_dot_row_red_beats_grey():
+    """decision 0079 r6: row red comes before not sampled."""
+    assert w.host_dot("web-01", None, [], [row("breaker")], NOW) == "red"
+
+
+def test_dot_grey_ignores_failed_units():
+    """decision 0079 r6: a not-sampled host with a failed stored worker is grey."""
+    assert w.host_dot("web-01", None, [unit(active="failed")], [], NOW) == "grey"
+    stale = host(at=NOW - timedelta(hours=1))
+    assert w.host_dot("web-01", stale, [unit(active="failed")], [], NOW) == "grey"
+
+
+def test_dot_red_by_failed_unit():
+    """decision 0079 r6 step 3."""
+    assert w.host_dot("web-01", host(), [unit(active="failed")], [], NOW) == "red"
+
+
+def test_dot_amber_branches():
+    """decision 0079 r6 step 4."""
+    assert w.host_dot("web-01", host(), [unit(restarts_24h=3)], [], NOW) == "amber"
+    for st in ("needs_you", "major", "refused"):
+        assert w.host_dot("web-01", host(), [], [row(st)], NOW) == "amber"
+    assert w.host_dot("web-01", host(reboot_required=True), [], [], NOW) == "amber"
+
+
+def test_dot_green_and_other_hosts_rows_ignored():
+    """decision 0079 r6: rows of other hosts do not count."""
+    rows = [row("needs_human", "db-01"), row("apply_now"), row("queued")]
+    assert w.host_dot("web-01", host(), [unit(), unit(active="inactive")], rows, NOW) == "green"
+
+
+# --- level ---
+
+
+def test_level():
+    """decision 0079 r6: bars amber at 80, red at 95."""
+    assert w.level(None) == "none"
+    assert w.level(79.9) == "ok"
+    assert w.level(80) == "amber"
+    assert w.level(94.9) == "amber"
+    assert w.level(95) == "red"
+
+
+# --- detail ---
+
+
+def test_detail_service():
+    """decision 0079 r7: running, since, memory (binary units)."""
+    u = unit(since_s=2 * 3600 + 3 * 60 + 5, memory=int(37.4 * 1024 * 1024))
+    assert w.detail(u, NOW) == "running · 2h 3m · 37.4 MiB"
+    assert w.detail(unit(), NOW) == "running"
+    assert w.detail(unit(memory=3 * 1024**3), NOW) == "running · 3.0 GiB"
+    assert w.detail(unit(since_s=45), NOW) == "running · 45s"
+    assert w.detail(unit(since_s=3 * 86400 + 4 * 3600), NOW) == "running · 3d 4h"
+    assert w.detail(unit(since_s=51 * 60), NOW) == "running · 51m"
+
+
+def test_detail_failed_idle():
+    """decision 0079 r7."""
+    assert w.detail(unit(active="failed", since_s=600), NOW) == "failed · 10m"
+    assert w.detail(unit(active="failed"), NOW) == "failed"
+    assert w.detail(unit(active="inactive"), NOW) == "idle"
+
+
+def test_detail_timer():
+    """decision 0079 r7."""
+    t = timer(last=NOW - timedelta(minutes=51), next=NOW + timedelta(minutes=8))
+    assert w.detail(t, NOW) == "last ran 51m ago, next in 8m"
+    assert w.detail(timer(last=None, next=NOW + timedelta(hours=1)), NOW) == "never ran"
+    t2 = timer(last=NOW - timedelta(hours=1), next=NOW - timedelta(minutes=5))
+    assert w.detail(t2, NOW) == "last ran 1h ago, next run overdue"
+    assert w.detail(timer(last=NOW - timedelta(hours=1), next=None), NOW) == "last ran 1h ago"
