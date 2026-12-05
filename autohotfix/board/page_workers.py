@@ -46,8 +46,10 @@ def _query(raw: str) -> tuple[str, bool]:
     return ("" if len(q) > Q_MAX else q), "1" in got.get("problems", [])
 
 
-def _latest(store, ids: set[str]):
-    """Host status of the configured hosts only (R15)."""
+def configured_latest(store, ids: set[str]):
+    """Host status of the configured hosts only (R15), for both pages. Callers run it inside
+    `read`, so a store that cannot be read is "cannot tell" (0068 r6), never hosts that only
+    look not sampled."""
     snaps, units = hoststat.latest(store)
     return ({k: v for k, v in snaps.items() if k in ids},
             {k: v for k, v in units.items() if k in ids})  # fmt: skip
@@ -65,8 +67,21 @@ def judged(
 
 
 def shown_name(u: UnitSnap) -> str:
-    """The unit name, with "×N" for a collapsed template (decision 0079 r2)."""
-    return f"{u.name} ×{u.count}" if "@" in u.name else u.name
+    """The unit name, with "×N" for a collapsed template of more than one instance (decision
+    0079 r2)."""
+    return f"{u.name} ×{u.count}" if "@" in u.name and u.count > 1 else u.name
+
+
+def _notes(snap: HostSnap | None) -> list[str]:
+    """What the last sample could not tell about the unit list (0079 r1, r5)."""
+    if snap is None:
+        return []
+    out = []
+    if hoststat.UNITS_UNKNOWN & set(snap.missing):
+        out.append("units: unknown in the last sample")
+    if snap.truncated:
+        out.append("units: truncated")
+    return out
 
 
 def read_command(u: UnitSnap, state: WorkerState) -> str:
@@ -78,10 +93,6 @@ def read_command(u: UnitSnap, state: WorkerState) -> str:
     if u.kind == "timer":
         return f"systemctl list-timers {u.name}"
     return f"journalctl -u {u.name}"
-
-
-def _plural(n: int, word: str) -> str:
-    return f"{n} {word}" + ("" if n == 1 else "s")
 
 
 # --- the host page's Workers table -----------------------------------------------------------
@@ -120,8 +131,12 @@ def host_section(snap: HostSnap | None, units: Sequence[UnitSnap], now: datetime
     out = '<h2 id="workers">Workers</h2>'
     if not sampled:
         out += f'<p class="why">{html.free(workers.not_sampled_text(why))}</p>'
-    if snap is not None and snap.truncated:
-        out += '<p class="why">units: truncated; units beyond the cap are not judged or shown.</p>'
+    for note in _notes(snap):
+        if note == "units: truncated":
+            note += "; units beyond the cap are not judged or shown"
+        elif snap is not None and snap.ok:
+            note += "; these units are from an older sample"
+        out += f'<p class="why">{esc(note)}.</p>'
     if not got:
         return out + "<p>No workers stored.</p>"
     head = "".join(f"<th>{esc(h)}</th>" for h in _TABLE_HEAD)
@@ -141,7 +156,7 @@ def _tile(host_id: str, u: UnitSnap, state: WorkerState, now: datetime) -> str:
     if state != "not_sampled":  # never the kept state of a host that was not sampled (r4)
         parts.append(f'<span class="tdetail">{esc(workers.detail(u, now))}</span>')
         if u.restarts_24h > 0:
-            restarts = _plural(u.restarts_24h, "restart") + " in 24 h"
+            restarts = workers.plural(u.restarts_24h, "restart") + " in 24 h"
             parts.append(f'<span class="trestarts">{esc(restarts)}</span>')
     href = f"/hosts/{html.attr(host_id)}#workers"
     return f'<a class="tile st-{state}" href="{href}">{"".join(parts)}</a>'
@@ -157,12 +172,11 @@ def _group(host_id: str, sampled: bool, why: str, snap: HostSnap | None,
     states = [s for _, s in got]
     open_ = not sampled or any(s in _PROBLEMS for s in states)
     worst = workers.worst(states) or ("not_sampled" if not sampled else "ok")
-    head = f"{host_id} · {_plural(len(got), 'worker')}: {_counts(states)}"
+    head = f"{host_id} · {workers.plural(len(got), 'worker')}: {_counts(states)}"
     out = [f"<summary>{esc(head)}</summary>"]
     if not sampled:
         out.append(f'<p class="why">{html.free(workers.not_sampled_text(why))}</p>')
-    if snap is not None and snap.truncated:
-        out.append('<p class="why">units: truncated</p>')
+    out += [f'<p class="why">{esc(note)}</p>' for note in _notes(snap)]
     main = [_tile(host_id, u, s, now) for u, s in got if not workers.is_system(u.name)]
     system = [(u, s) for u, s in got if workers.is_system(u.name)]
     if main:
@@ -174,10 +188,7 @@ def _group(host_id: str, sampled: bool, why: str, snap: HostSnap | None,
             f'<details class="system"{sys_open}><summary>System ({len(system)})</summary>'
             f'<div class="tiles">{tiles}</div></details>'
         )
-    return (
-        f'<details class="wgroup st-{worst}"{" open" if open_ else ""} '
-        f'data-host="{html.attr(host_id)}">{"".join(out)}</details>'
-    )
+    return f'<details class="wgroup st-{worst}"{" open" if open_ else ""}>{"".join(out)}</details>'
 
 
 def _keep(host_id: str, u: UnitSnap, state: WorkerState, q: str, problems: bool) -> bool:
@@ -202,7 +213,7 @@ def page_body(host_ids: list[str], latest, now: datetime, q: str, problems: bool
     counted: list[WorkerState] = []
     groups = []
     needle = q.lower()
-    for hid in host_ids:
+    for hid in sorted(host_ids):  # by id, like /hosts
         snap = snaps.get(hid)
         sampled, why, got = judged(snap, units.get(hid, []), now)
         # A host not sampled with no stored units counts once, so it is never silent.
@@ -213,7 +224,7 @@ def page_body(host_ids: list[str], latest, now: datetime, q: str, problems: bool
         elif not got and (not needle or needle in hid.lower()) and not (problems and sampled):
             groups.append(_group(hid, sampled, why, snap, [], now))
     banner = ", ".join(f"{counted.count(s)} {_text_of(s)}" for s in _BANNER)
-    times = [s.at for s in snaps.values()]
+    times = [s.at for s in snaps.values() if s.ok]  # a failed try is not a collection
     if times:
         banner += f" · collected {max(times).isoformat(timespec='seconds')}"
     worst = workers.worst(counted) or "none"
@@ -228,6 +239,6 @@ def render(ctx, store, cfg, params) -> tuple[int, str]:
     now = ctx.clock()
     q, problems = _query(params.get("query", ""))
     ids = [h.id for h in cfg.hosts]
-    latest = read(lambda: _latest(store, set(ids)))
+    latest = read(lambda: configured_latest(store, set(ids)))
     body = page_body(ids, latest, now, q, problems)
     return 200, html.page("Workers", body, params["csrf"], params.get("message"))

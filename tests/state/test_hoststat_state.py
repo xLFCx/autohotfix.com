@@ -262,12 +262,20 @@ def test_record_failure_keeps_previous_snapshot(store):
     assert h.ok is False and h.why == "unreachable"
     want = replace(before_hosts[H], ok=False, why="unreachable", at=h.at)
     assert h == want
-    assert units[H] == before_units[H]
+    # the units are kept; only their sample time follows the host row (fix wave 1)
+    assert units[H] == [replace(u, sampled_at=h.at) for u in before_units[H]]
     # the next good sample deltas against the kept counters
     hoststat.record(store, H, AT + 3 * MIN5, _host([_unit(restarts=5)]))
     h = hoststat.latest(store)[0][H]
     assert h.ok is True and h.why == ""
     assert _units(store)["shop.service"].restarts_24h == 4
+
+
+def test_units_carry_their_host_sample_time(store):
+    """Fix wave 1: each unit carries its host snapshot's `at`, what overdue is judged at."""
+    hoststat.record(store, H, AT, _host([_unit()]))
+    hosts, units = hoststat.latest(store)
+    assert [u.sampled_at for u in units[H]] == [hosts[H].at] == [AT]
 
 
 def test_record_failure_for_a_host_never_sampled(store):
@@ -366,7 +374,8 @@ def test_missing_units_read_leaves_units_and_ring(store, section):
     hoststat.record(
         store, H, AT + 2 * MIN5, _host([_unit("x.service")], missing=(section,), kernel="6.2")
     )
-    assert _units(store) == before
+    after = AT + 2 * MIN5
+    assert _units(store) == {k: replace(u, sampled_at=after) for k, u in before.items()}
     assert before["shop.service"].restarts_24h == 3 and before["shop.service"].busy_samples == 2
     h = hoststat.latest(store)[0][H]
     assert h.kernel == "6.2" and h.missing == (section,) and h.ok is True

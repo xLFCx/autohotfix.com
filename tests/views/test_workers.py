@@ -21,6 +21,7 @@ def unit(**kw) -> UnitSnap:
         host_id="web-01", name="shop.service", kind="service", active="active", sub="running",
         result="success", unit_file="enabled", restarts_24h=0, memory=None, since_s=None,
         last=None, next=None, triggered=False, count=1, busy_samples=0,
+        sampled_at=NOW - timedelta(minutes=1),
     )  # fmt: skip
     base.update(kw)
     return UnitSnap(**base)
@@ -70,13 +71,41 @@ def test_busy_boundary():
 
 
 def test_timer_overdue_boundary():
-    """decision 0079 r4: exactly one interval late is ok, just over is warning."""
+    """decision 0079 r4 (fix wave 1): judged at the sample time; exactly one interval late is
+    ok, just over is warning."""
     last = NOW - timedelta(hours=3)
     nxt = NOW - timedelta(hours=2)  # interval 1h
-    assert w.judge(timer(last=last, next=nxt), NOW) == "warning"
-    # now == next + interval
-    assert w.judge(timer(last=last, next=nxt), nxt + timedelta(hours=1)) == "ok"
-    assert w.judge(timer(last=last, next=nxt), nxt + timedelta(hours=1, seconds=1)) == "warning"
+    assert w.judge(timer(last=last, next=nxt, sampled_at=NOW), NOW) == "warning"
+    at = nxt + timedelta(hours=1)  # sample time == next + interval
+    assert w.judge(timer(last=last, next=nxt, sampled_at=at), NOW) == "ok"
+    at = nxt + timedelta(hours=1, seconds=1)
+    assert w.judge(timer(last=last, next=nxt, sampled_at=at), NOW) == "warning"
+
+
+def test_minutely_timer_viewed_after_its_sample_is_ok():
+    """Fix wave 1: a 1-minute timer sampled at T (last T-20 s, next T+40 s) viewed at T+4 min
+    is ok, and its detail neither says overdue nor goes negative."""
+    at = NOW - timedelta(minutes=4)
+    t = timer(last=at - timedelta(seconds=20), next=at + timedelta(seconds=40), sampled_at=at)
+    assert w.judge(t, NOW) == "ok"
+    assert w.detail(t, NOW) == "last ran 4m ago, next due"
+
+
+def test_timer_overdue_at_sample_time_is_warning():
+    """Fix wave 1: a timer already overdue when sampled is warning and says so."""
+    at = NOW - timedelta(minutes=4)
+    t = timer(last=at - timedelta(hours=3), next=at - timedelta(hours=2), sampled_at=at)
+    assert w.judge(t, NOW) == "warning"
+    assert w.detail(t, NOW) == "last ran 3h 4m ago, next run overdue"
+
+
+def test_next_not_after_last_is_never_overdue():
+    """Fix wave 1: overdue needs next > last (else the interval is not a duration)."""
+    old = NOW - timedelta(days=9)
+    for nxt in (old, old - timedelta(hours=1)):
+        t = timer(last=old, next=nxt, sampled_at=NOW)
+        assert w.judge(t, NOW) == "ok"
+        assert "overdue" not in w.detail(t, NOW)
 
 
 def test_timer_overdue_needs_both_known():
@@ -240,6 +269,11 @@ def test_dot_grey_reasons(why, text):
     assert w.not_sampled_text(why) == text
 
 
+def test_no_key_is_a_plain_reason():
+    """Fix wave 6: the sample's "no key" reads as a reason, not as a failed sample."""
+    assert w.not_sampled_text("no key") == "not sampled: no key"
+
+
 def test_dot_red_by_failed_unit():
     """decision 0079 r6 step 3."""
     assert dot(host(), [unit(active="failed")], []) == ("red", "1 failed worker")
@@ -307,5 +341,7 @@ def test_detail_timer():
     assert w.detail(t, NOW) == "last ran 51m ago, next in 8m"
     assert w.detail(timer(last=None, next=NOW + timedelta(hours=1)), NOW) == "never ran"
     t2 = timer(last=NOW - timedelta(hours=1), next=NOW - timedelta(minutes=5))
-    assert w.detail(t2, NOW) == "last ran 1h ago, next run overdue"
+    assert w.detail(t2, NOW) == "last ran 1h ago, next due"  # late, but not by an interval
+    t3 = timer(last=NOW - timedelta(hours=3), next=NOW - timedelta(hours=2), sampled_at=NOW)
+    assert w.detail(t3, NOW) == "last ran 3h ago, next run overdue"
     assert w.detail(timer(last=NOW - timedelta(hours=1), next=None), NOW) == "last ran 1h ago"

@@ -23,8 +23,9 @@ from autohotfix.observe.hoststat import HostStat, UnitStat
 from autohotfix.state.store import Store
 
 RESTART_WINDOW = timedelta(hours=24)
+_EPOCH = datetime.fromtimestamp(0, tz=UTC)  # units without a host row (cannot happen in record)
 _BUSY = frozenset({"activating", "reloading"})  # decision 0079 r4: the "stuck" states
-_UNITS_UNKNOWN = frozenset({"units", "show"})  # sections whose loss leaves units unknown
+UNITS_UNKNOWN = frozenset({"units", "show"})  # sections whose loss leaves units unknown
 
 
 @dataclass(frozen=True)
@@ -64,6 +65,7 @@ class UnitSnap:
     triggered: bool
     count: int
     busy_samples: int  # consecutive samples in activating/reloading
+    sampled_at: datetime  # the host snapshot's `at`: what a timer's overdue is judged against
 
 
 def _iso(t: datetime) -> str:
@@ -184,7 +186,7 @@ def record(store: Store, host_id: str, at: datetime, stat: HostStat) -> None:
                 json.dumps(list(stat.missing)),
             ),
         )
-        if not _UNITS_UNKNOWN & set(stat.missing):  # else: the stored units stay as they are
+        if not UNITS_UNKNOWN & set(stat.missing):  # else: the stored units stay as they are
             # absent: deleted, and it comes back fresh; past a truncated cap it is unknown
             gone = set() if stat.truncated else set(prev_units) - set(names)
             for name in sorted(gone):
@@ -284,6 +286,7 @@ def latest(store: Store) -> tuple[dict[str, HostSnap], dict[str, list[UnitSnap]]
                 triggered=bool(triggered),
                 count=count,
                 busy_samples=busy,
+                sampled_at=hosts[host_id].at if host_id in hosts else _EPOCH,
             )
         )
     return hosts, units

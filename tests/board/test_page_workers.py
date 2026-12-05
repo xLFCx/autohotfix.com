@@ -55,12 +55,13 @@ def _page(env, query=""):
 
 
 def _groups(body: str) -> dict[str, str]:
-    """Per host id, the raw HTML of its group (one top-level <details class="wgroup">)."""
+    """Per host id (the start of its <summary>), the raw HTML of its group (one top-level
+    <details class="wgroup">), in page order."""
     out = {}
-    for m in re.finditer(r'<details class="wgroup[^"]*"[^>]*data-host="([^"]+)".*?</details>'
+    for m in re.finditer(r'<details class="wgroup[^"]*"[^>]*><summary>([^<]*?) · .*?</details>'
                          r"(?=<details class=\"wgroup|<p class=\"empty|</section>)",
                          body, re.DOTALL):  # fmt: skip
-        out[m.group(1)] = m.group(0)
+        out[_html.unescape(m.group(1))] = m.group(0)
     return out
 
 
@@ -112,6 +113,49 @@ def test_banner_without_any_sample_has_no_time(tmp_path):
     env = _env(tmp_path)
     m = _banner(_page(env)[1])
     assert m.group(2) == "0 ok, 0 warning, 0 failed, 0 idle, 2 not sampled"
+
+
+def test_banner_collected_time_counts_good_samples_only(tmp_path):
+    """Fix wave 4: a newer failed try is not a collection; with no good sample, no time."""
+    env = _env(tmp_path)
+    _record(env, "web-01", [_unit("shop.service")], at=T1)
+    _fail(env, "app-01", "unreachable", at=NOW - timedelta(minutes=1))
+    m = _banner(_page(env)[1])
+    assert m.group(2).endswith(f" · collected {T1.isoformat(timespec='seconds')}")
+    _fail(env, "web-01", "unreachable", at=NOW - timedelta(minutes=1))
+    assert "collected" not in _banner(_page(env)[1]).group(2)
+
+
+def test_groups_sorted_by_host_id(tmp_path):
+    """Fix wave 5: groups follow host id order, like /hosts, not the config order; a group
+    carries no test-only attribute (fix wave 7)."""
+    env = make(tmp_path, _doc([_host("web-01", "192.0.2.10", [APP]),
+                               _host("app-01", "192.0.2.12", [APP]),
+                               _host("db-01", "192.0.2.11", [APP])]))  # fmt: skip
+    for h in ("web-01", "app-01", "db-01"):
+        _record(env, h, [_unit("shop.service")])
+    _, body = _page(env)
+    assert list(_groups(body)) == ["app-01", "db-01", "web-01"]
+    assert "data-host" not in body
+
+
+def test_units_unknown_in_last_sample_is_said(tmp_path):
+    """Fix wave 3: when the units or show section was missing, the kept units are from an
+    older sample, and both the host page and the host's group say so."""
+    for section in ("units", "show"):
+        (tmp_path / section).mkdir()
+        env = _env(tmp_path / section)
+        _record(env, "web-01", [_unit("shop.service")], at=T1)
+        _record(env, "web-01", [], at=T2, missing=(section,))
+        _, body = _page(env)
+        assert "units: unknown in the last sample" in _groups(body)["web-01"]
+        _, one = render(env, page_hosts.render_one, {"id": "web-01"})
+        assert "units: unknown in the last sample" in one[one.index('id="workers"') :]
+        assert "shop.service" in one[one.index('id="workers"') :]
+    (tmp_path / "os").mkdir()
+    env = _env(tmp_path / "os")
+    _record(env, "web-01", [_unit("shop.service")], missing=("os",))
+    assert "unknown in the last sample" not in _page(env)[1]
 
 
 def test_get_form_and_echoed_query(tmp_path):
@@ -208,6 +252,18 @@ def test_template_tile_shows_count(tmp_path):
         s.close()
     _, body = _page(env)
     assert "vpn@….service ×3" in _html.unescape(body)
+
+
+def test_one_instance_template_has_no_count(tmp_path):
+    """Fix wave 11: "×N" only when N > 1; one instance shows `vpn@….service` alone."""
+    env = _env(tmp_path)
+    _record(env, "web-01", [_unit("vpn@….service", count=1)])
+    _, body = _page(env)
+    _, one = render(env, page_hosts.render_one, {"id": "web-01"})
+    for page in (body, one):
+        text = _html.unescape(page)
+        assert "vpn@….service" in text and "×" not in text
+    assert "systemctl list-units 'vpn@*'" in _html.unescape(one)
 
 
 def test_system_group_closed_unless_problem(tmp_path):

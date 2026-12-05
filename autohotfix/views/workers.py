@@ -69,13 +69,23 @@ def is_system(name: str) -> bool:
     return False
 
 
+def overdue(u: UnitSnap) -> bool:
+    """A timer past its next run by more than its interval (next - last) at the time it was
+    sampled, never at the page's clock: a stored next run is only as fresh as its sample.
+    Needs both known and next > last."""
+    if u.last is None or u.next is None or u.next <= u.last:
+        return False
+    return u.sampled_at > u.next + (u.next - u.last)
+
+
 def judge(u: UnitSnap, now: datetime) -> WorkerState:
-    """failed, then warning, then idle, then ok; the first match wins (decision 0079 r4)."""
+    """failed, then warning, then idle, then ok; the first match wins (decision 0079 r4).
+    `now` is not used by the overdue test, which reads the unit's sample time (`overdue`)."""
     if u.active == "failed" or (u.kind == "timer" and u.result and u.result != "success"):
         return "failed"
     if u.restarts_24h >= OVERDUE_RESTARTS or u.busy_samples >= BUSY_LIMIT:
         return "warning"
-    if u.last is not None and u.next is not None and now > u.next + (u.next - u.last):
+    if overdue(u):
         return "warning"
     if u.unit_file == "enabled" and u.active == "inactive" and not u.triggered:
         return "idle"
@@ -124,7 +134,7 @@ def column_of(status: str) -> str:
 
 
 # Not-sampled reasons shown as they are (decision 0079 r4); any other why is a failed sample.
-_PLAIN_WHY = frozenset({"unreachable", "paused", "held", "never sampled"})
+_PLAIN_WHY = frozenset({"unreachable", "paused", "held", "no key", "never sampled"})
 
 
 def not_sampled_text(why: str) -> str:
@@ -134,7 +144,8 @@ def not_sampled_text(why: str) -> str:
     return f"not sampled: sample failed: {why}"
 
 
-def _plural(n: int, word: str) -> str:
+def plural(n: int, word: str) -> str:
+    """`1 worker`, `2 workers`."""
     return f"{n} {word}" + ("" if n == 1 else "s")
 
 
@@ -157,10 +168,10 @@ def host_dot(
         return "grey", not_sampled_text(why)
     states = [judge(u, now) for u in units]
     if (n := states.count("failed")) > 0:
-        return "red", _plural(n, "failed worker")
+        return "red", plural(n, "failed worker")
     amber = []
     if (n := states.count("warning")) > 0:
-        amber.append(_plural(n, "warning worker"))
+        amber.append(plural(n, "warning worker"))
     amber += [s for s in statuses if s in _AMBER_ROWS]
     if h is not None and h.reboot_required:
         amber.append("reboot needed")
@@ -180,17 +191,27 @@ def level(pct: float | None) -> Literal["ok", "amber", "red", "none"]:
     return "ok"
 
 
-def _bytes(n: int) -> str:
-    """Binary units (MiB, GiB), one decimal."""
-    for unit, size in (("GiB", 1024**3), ("MiB", 1024**2)):
-        if n >= size:
-            return f"{n / size:.1f} {unit}"
-    return f"{n / 1024**2:.1f} MiB"
+_UNITS = (("GiB", 1024**3), ("MiB", 1024**2))
+
+
+def _unit_of(n: int) -> tuple[str, int]:
+    for unit, scale in _UNITS:
+        if n >= scale:
+            return unit, scale
+    return _UNITS[-1]
 
 
 def size(n: int) -> str:
     """A memory amount in binary units (MiB, GiB), one decimal."""
-    return _bytes(n)
+    unit, scale = _unit_of(n)
+    return f"{n / scale:.1f} {unit}"
+
+
+def size_pair(used: int, total: int) -> str:
+    """`used/total` in the unit of `total`: `3.2/4.0 GiB`, or whole MiB below 1 GiB."""
+    unit, scale = _unit_of(total)
+    digits = 1 if unit == "GiB" else 0
+    return f"{used / scale:.{digits}f}/{total / scale:.{digits}f} {unit}"
 
 
 def detail(u: UnitSnap, now: datetime) -> str:
@@ -200,10 +221,12 @@ def detail(u: UnitSnap, now: datetime) -> str:
             return "never ran"
         text = f"last ran {compact((now - u.last).total_seconds())} ago"
         if u.next is not None:
-            if u.next < now:
+            if overdue(u):
                 text += ", next run overdue"
-            else:
+            elif u.next >= now:
                 text += f", next in {compact((u.next - now).total_seconds())}"
+            else:  # past by the page's clock, not overdue at the sample: never negative
+                text += ", next due"
         return text
     if u.active == "failed":
         head = "failed"
@@ -215,5 +238,5 @@ def detail(u: UnitSnap, now: datetime) -> str:
     if u.since_s is not None:
         parts.append(compact(u.since_s))
     if u.memory is not None and u.active != "failed":
-        parts.append(_bytes(u.memory))
+        parts.append(size(u.memory))
     return " · ".join(parts)

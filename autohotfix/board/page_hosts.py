@@ -19,7 +19,6 @@ from autohotfix.board._shape import check_last_run, check_rows
 from autohotfix.board.html import esc
 from autohotfix.board.page_home import _cmd, rows_table
 from autohotfix.engine._run_stale import STALE
-from autohotfix.state import hoststat
 from autohotfix.state.hoststat import HostSnap, UnitSnap
 from autohotfix.views import explain, pages, workers
 from autohotfix.views.explain import last_run
@@ -74,11 +73,7 @@ def _bar(pct: float | None) -> str:
 def _ram(s: HostSnap) -> str:
     if s.ram_pct is None or s.ram_used is None or s.ram_total is None:
         return DASH
-    used, total = s.ram_used, s.ram_total
-    if total >= 1024**3:
-        amount = f"{used / 1024**3:.1f}/{total / 1024**3:.1f} GiB"
-    else:
-        amount = f"{used / 1024**2:.0f}/{total / 1024**2:.0f} MiB"
+    amount = workers.size_pair(s.ram_used, s.ram_total)
     return f'{_bar(s.ram_pct)} <span class="amount">{esc(amount)}</span>'
 
 
@@ -154,14 +149,6 @@ _HEAD = ("host", "kind", *workers.COLUMNS, "total", "load/cores", "CPU", "RAM", 
          "kernel", "badges")  # fmt: skip
 
 
-def _latest(store, ids: set[str]):
-    """Host status of the configured hosts only (R15). It runs inside `read`, so a store that
-    cannot be read is "cannot tell" (0068 r6), never hosts that only look not sampled."""
-    snaps, units = hoststat.latest(store)
-    return ({k: v for k, v in snaps.items() if k in ids},
-            {k: v for k, v in units.items() if k in ids})  # fmt: skip
-
-
 def overview(got: list[dict], latest, rows: list[dict], now: datetime) -> str:
     nums = {*workers.COLUMNS, "total"}
     head = "".join(
@@ -231,7 +218,7 @@ def _load_list(cfg, store, now) -> tuple[list[dict], set[str], list[dict]]:
 
 def _load_overview(cfg, store, now):
     got, _, rows = _load_list(cfg, store, now)
-    return got, _latest(store, {h.id for h in cfg.hosts}), rows
+    return got, page_workers.configured_latest(store, {h.id for h in cfg.hosts}), rows
 
 
 def render_list(ctx, store, cfg, params) -> tuple[int, str]:
@@ -267,6 +254,6 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     if not this["approved"] and all(p.path != f"hosts[{host}].approved" for p in props):
         body += _sign_off(host, params["csrf"], back)  # 0070 r7
     body += _forms(ctx, store, cfg, host, params["csrf"], back)
-    snaps, units = read(lambda: _latest(store, {host}))  # inside read: 503 when unreadable
+    snaps, units = read(lambda: page_workers.configured_latest(store, {host}))  # 503: unreadable
     body += page_workers.host_section(snaps.get(host), units.get(host, []), ctx.clock())  # r7
     return 200, html.page(f"Host {host}", body, params["csrf"], params.get("message"))
