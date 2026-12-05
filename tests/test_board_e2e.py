@@ -356,11 +356,12 @@ def test_board_end_to_end_with_actions(board, capsys):
     assert TAG_RE.fullmatch(tag) and _forms(home, "needs_human_ack", host="web1", tag=tag)
     assert "<h2>Did not run</h2>" in home and "web2" in home.split("<h2>Did not run</h2>")[1]
     start = max(_ids(board))
-    # pause web1 for 4 h from the Hosts page; the CLI shows the same pause
-    hosts = b.go("GET", "/hosts")[2]
+    # pause web1 for 4 h from its host page (0079 r6: /hosts has no forms); the CLI shows it
+    assert not _forms(b.go("GET", "/hosts")[2], "pause_set")
+    hosts = b.go("GET", "/hosts/web1")[2]
     assert not _forms(hosts, "pause_release", host="web1")
     where, _ = _act(b, hosts, "pause_set", host="web1", **{"for": "4h"})
-    assert where == "/hosts"
+    assert where == "/hosts/web1"
     after = b.go("GET", where)[2]
     assert "done: paused web1 until" in after and _forms(after, "pause_release", host="web1")
     (row,) = _new_rows(board, start)
@@ -465,11 +466,11 @@ def test_no_secret_or_address_in_any_page(board, capsys):
     b.login()
     newest = max(_runs(board))
     tag = _open_tag(board)
-    hosts = b.go("GET", "/hosts")[2]
+    hosts = b.go("GET", "/hosts/web1")[2]
     _act(b, hosts, "pause_set", host="web1", **{"for": "24h"})
     _act(b, b.go("GET", "/")[2], "needs_human_ack", host="web1", tag=tag)
     _act(b, b.go("GET", "/")[2], "kill_set")
-    _act(b, b.go("GET", "/hosts")[2], "pause_release", host="web1")
+    _act(b, b.go("GET", "/hosts/web1")[2], "pause_release", host="web1")
     _act(b, b.go("GET", "/")[2], "kill_clear")
     for p in ("/", "/hosts", "/hosts/web1", "/hosts/web2", "/runs", f"/runs/{newest}", "/about",
               "/static/board.css", "/login", "/nope", "/hosts/nope", "/runs/99999"):  # fmt: skip

@@ -4,7 +4,7 @@ A loopback-only web board shows what autohotfix knows: Home (what needs you, wha
 what is held, what will apply by itself, how many proposals are open), Setup (what discover found,
 what import did, the hypervisors and what each host still needs; the one page that shows this
 environment's own addresses, with a one-click mask, `/setup?mask=1`; decision 0072), Hosts and one
-host, Observation (each host's observation status, a 24-hour busyness strip and the window preview
+host, Workers, Observation (each host's observation status, a 24-hour busyness strip and the window preview
 from the data so far, with the observe actions of decision 0076), Runs and one run, Proposals, and
 About (version, source link and the outbound destinations by host name). It shows no secret, no
 host address (Setup excepted) and no channel topic (decisions 0067, 0068), and it can run the
@@ -184,6 +184,90 @@ section below:
 
 Every other request is a read: the board opens the state database read-only for pages, and
 opens it for writing only inside an action.
+
+## Hosts and Workers
+
+Both pages are read-only: nothing on them is an action, and they show hosts by id, never an
+address (decisions 0067, 0068). They are built from the host status the 5-minute sample records
+(decision 0079; see [Observe](observe.md#host-status-and-workers)). If the state database cannot
+be read, both answer 503 "cannot tell" instead of showing hosts that merely look not sampled.
+
+### Hosts
+
+`/hosts` is one row per host in the config (decision 0079 r6, amending 0068 r3):
+
+- **Status dot**, with its reason as the tooltip and as text for screen readers. The first match
+  wins:
+  1. red when a row of the newest run is `needs_human`, `did_not_run`, `kill_switch` or `breaker`;
+  2. grey when the host is not sampled (its worker states are then ignored);
+  3. red when any worker is failed;
+  4. amber when any worker is warning, a row is `needs_you`, `major` or `refused`, or a reboot is
+     required;
+  5. green otherwise.
+
+  A pause or hold is added to the reason.
+- **Host** (a link to `/hosts/<id>`) and **kind**: VM, LXC or host, from `systemd-detect-virt`.
+- **Update counts** from the newest run, one column per status: `apply_now`, `needs_you`,
+  `needs_human`, `major`, `refused`, `watch`, `reboot_work`, `did_not_run`, `other` (every other
+  status) and `total`. Each row is counted in exactly one status column; a zero shows as a dash.
+- **load/cores**, a **CPU** bar, a **RAM** bar with used/total, **uptime**, and the **kernel**
+  with the distribution. A bar is amber from 80 % and red from 95 %. CPU is the busy share since
+  the previous sample, so it shows a dash after the first sample.
+- **Badges**: approved, watch or not approved; `paused until <time>`; `held`; `reboot needed`;
+  `stale libraries: N` (from the newest run's stale rows).
+
+A host that is not sampled shows a grey dot, dashes in the load, CPU, RAM, uptime and kernel
+columns, and the reason under its name: `not sampled: never sampled`, `stale (last sample <age>
+ago)` for a snapshot older than 15 minutes, `paused`, `held`, `no key`, `unreachable` or
+`sample failed: <why>`. It never looks healthy.
+
+`/hosts/<id>` now holds what the old table showed: the state, `paused until`, the hold and its
+reason, the deploy and reboot windows with their time zone, and the `did_not_run` whys. It also
+has the pause and hold forms (`pause_set`, `pause_release`, `hold_release`), the rows of the
+newest run, proposals, the onboarding forms, and a Workers table (below).
+
+### Workers
+
+`/workers` is in the navigation between Hosts and Observation. It judges every service and timer
+the sample read on each host as ok, warning, failed, idle or not sampled (decision 0079 r3, r4):
+
+- **failed**: the unit is `failed`, or a timer's service last ended with a result other than
+  `success`;
+- **warning**: 3 or more restarts in 24 h, `activating` or `reloading` in 3 or more samples in a
+  row, or a timer that is overdue (when it was sampled, it was past its next run by more than its
+  interval, the time from its last run to its next);
+- **idle**: an enabled service that is not running and that nothing triggers;
+- **ok**: anything else.
+
+The page has:
+
+- A **banner**, `N ok, N warning, N failed, N idle, N not sampled`, coloured by the worst state
+  (failed, then not sampled, then warning, then idle, then ok), with the time of the newest good
+  sample (none when no host was sampled). Hosts that were not sampled are counted as not
+  sampled, never as ok.
+- A filter form that is a plain GET, so each filter is also a link you can keep:
+  `/workers?q=web-01` matches a host id or a unit name (case-insensitive substring; a host id
+  match shows all that host's units), `/workers?problems=1` keeps only failed, warning and not
+  sampled workers, and `/workers?q=nginx&problems=1` combines the two with AND.
+- **One group per host**, in host id order, open when it holds a problem or the host was not
+  sampled, listing its workers as **tiles**, worst first. A tile shows the unit name, its state,
+  one detail line and, when above 0, its restarts in 24 h. A host that was not sampled shows its
+  reason and its units as "Not sampled", without their kept states.
+- **System (N)**, a closed group inside the host's group for distro plumbing (`systemd-*`,
+  `cron`, `ssh`, `getty@*` and the like; the full list is in decision 0079 r3). It opens when one
+  of them is failed or warning.
+- **×N**: instances of a template (`vpn@wg0.service`, `vpn@wg1.service`) are one tile and one row,
+  `vpn@….service ×2`, with the worst state among them; a template with one instance is shown
+  as `vpn@….service`. Instance names are never stored.
+
+Each tile links to the Workers table on that host's page, `/hosts/<id>#workers`. The table lists
+the same units with state, active/sub state, since, restarts in 24 h, memory, last result, last
+and next run, and the command to read the unit on the host: `journalctl -u shop.service` for a
+service, `systemctl list-timers report.timer` for a timer, `systemctl list-units 'vpn@*'` for a
+template (`systemctl --failed 'vpn@*'` when the template's worst state is failed). The board
+never reads or shows a log itself. When the sample cut the unit list at 400 units, the page says
+`units: truncated`. When the last sample could not read the unit list, the units shown are the
+ones kept from an older sample and both pages say `units: unknown in the last sample`.
 
 ## LAN access (HTTPS through nginx)
 

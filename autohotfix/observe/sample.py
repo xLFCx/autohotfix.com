@@ -21,10 +21,19 @@
   The first failure after a good sample writes ``observe_failed``, the first good sample
   after a failure ``observe_recovered``. Errors and ledger payloads are fixed strings: no
   command output, address, user name or URL ever reaches them (0044, 0056 r3).
+- Host status (0079 r1, r4): each read host also gets ONE ``hoststat`` script call, after the
+  other reads and through the same guard. Its row is written on this thread, after (never
+  inside) the observation's compare-and-set, and the two are independent: a failed host-status
+  read never changes the observation result, and a failed observation still stores a good
+  host-status read. A host that is lost, paused, held, has no key or no runner gets a failed
+  host-status row with that reason; a host skipped for its slot or by another pass gets none.
+  A host-status write that raises is reported on stderr by host id and error type only; the
+  pass goes on and the next one retries.
 """
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -33,7 +42,9 @@ from pathlib import Path
 from typing import Any
 
 from autohotfix.config.model import Config, Host
-from autohotfix.observe import Sample, jobs, logs, probes
+from autohotfix.inventory.probes import Section, fail
+from autohotfix.observe import Sample, hoststat, jobs, logs, probes
+from autohotfix.state import hoststat as hstat
 from autohotfix.state import observe
 from autohotfix.state.controls import paused
 from autohotfix.state.holds import open_holds
@@ -49,6 +60,7 @@ FAILED, RECOVERED = "observe_failed", "observe_recovered"
 HELD = "host held (decision 0026)"
 SAME_SLOT = "already sampled in this slot"
 OTHER_PASS = "another pass recorded this host"
+STAT_PAUSED, STAT_HELD = "paused", "held"  # 0079 r4: fixed words, no pause text or user name
 
 Cursors = dict[str, tuple[int, int]]
 
@@ -62,13 +74,15 @@ class HostSample:
 
 @dataclass(frozen=True)
 class _Read:
-    """What a worker read: a Sample and the cursors to store, or a fixed error class."""
+    """What a worker read: a Sample and the cursors to store, or a fixed error class; and the
+    host-status read (``None`` when it was never attempted)."""
 
     slot: int
     at: datetime
     sample: Sample | None = None
     cursors: Cursors | None = None
     error: str | None = None
+    stat: Section | None = None
 
 
 class _Guard:
@@ -116,8 +130,13 @@ def _read(
     counted = _counted(prev, now, COUNT_GAP) and not (reqs.ok and new_cursors and not stored)
     timed = _counted(prev, now)
     job = jobs.read(w, prev.last_at, now) if timed and prev and prev.last_at else None
-    if w.lost:
-        return _Read(slot, now, error="unreachable")
+    lost = w.lost  # before the host-status read: its own loss never fails the observation
+    try:
+        stat = hoststat.read(w)
+    except Exception as e:  # noqa: BLE001 - by type only, never the message
+        stat = fail(f"read failed ({type(e).__name__})")
+    if lost:
+        return _Read(slot, now, error="unreachable", stat=fail("unreachable"))
     failed = {"load": load, "conns": conns, "sessions": sess, "requests": reqs}
     if job is not None:
         failed["jobs"] = job
@@ -135,7 +154,7 @@ def _read(
         missing=missing,
     )
     # Ruling H: a failed log read clears the cursors, so its interval is never counted later
-    return _Read(slot, now, smp, new_cursors if reqs.ok else {})
+    return _Read(slot, now, smp, new_cursors if reqs.ok else {}, stat=stat)
 
 
 def _expect(prev: HostObs | None) -> tuple[datetime | None, datetime | None]:
@@ -149,13 +168,28 @@ def _failed(store: Store, host_id: str, prev: HostObs | None, at: datetime, why:
     return observe.record_error(store, host_id, at, why, expect=_expect(prev), ledger=row)
 
 
+def _write_stat(store: Store, host_id: str, at: datetime, stat: Section | str) -> None:
+    """Host status (0079 r4/r5): a good Section, else a failure with its why. Its own
+    transaction; an error is reported by type only and never stops the pass."""
+    try:
+        if isinstance(stat, Section) and stat.ok:
+            hstat.record(store, host_id, at, stat.data)
+        else:
+            why = stat if isinstance(stat, str) else (stat.why or "sample failed")
+            hstat.record_failure(store, host_id, at, why)
+    except Exception as e:  # noqa: BLE001 - by type only, never the message
+        sys.stderr.write(f"autohotfix: {host_id}: host status not stored ({type(e).__name__})\n")
+
+
 def _store(store: Store, host: Host, prev: HostObs | None, got: _Read) -> HostSample:
     """Host state and its transition ledger row commit together (0056 r7); the compare-and-set
-    on (last_at, last_try_at) means an overlapping pass that recorded first wins."""
+    on (last_at, last_try_at) means an overlapping pass that recorded first wins. The host
+    status is written after it, never inside it, and only when this pass recorded the host."""
     if got.error is not None or got.sample is None:
         why = got.error or "sample failed"
         if not _failed(store, host.id, prev, got.at, why):
             return HostSample(host.id, "skipped", OTHER_PASS)
+        _write_stat(store, host.id, got.at, got.stat if got.stat is not None else why)
         return HostSample(host.id, "did_not_run", why)
     back = prev is not None and prev.last_error is not None
     row = (RECOVERED, {"host": host.id}) if back else None
@@ -163,6 +197,7 @@ def _store(store: Store, host: Host, prev: HostObs | None, got: _Read) -> HostSa
         store, got.sample, got.slot, got.cursors or {}, expect=_expect(prev), ledger=row
     ):
         return HostSample(host.id, "skipped", OTHER_PASS)
+    _write_stat(store, host.id, got.at, got.stat if got.stat is not None else "sample failed")
     miss = got.sample.missing
     return HostSample(host.id, "sampled", f"missing: {', '.join(miss)}" if miss else "")
 
@@ -189,12 +224,17 @@ def sample_all(
     done: dict[str, HostSample] = {}
     queued: list[tuple[Host, HostObs | None, Runner, Cursors]] = []
     for host in sorted(cfg.hosts, key=lambda h: h.id):
-        why = paused(cfg, store, host.id, pass_at) or (HELD if host.id in holds else "")
+        why = paused(cfg, store, host.id, pass_at)
+        stat_why = STAT_PAUSED if why else ""
+        if not why and host.id in holds:
+            why, stat_why = HELD, STAT_HELD
         prev = observe.host_state(store, host.id)
         if not why and prev is not None and prev.last_slot == observe.slot_of(pass_at):
-            why = SAME_SLOT
+            why = SAME_SLOT  # nothing written: the slot's own read already stored it
         if why:
             done[host.id] = HostSample(host.id, "skipped", why)
+            if stat_why:
+                _write_stat(store, host.id, pass_at, stat_why)
             continue
         try:
             runner = make_runner(host, key_for(host, keys[0], keys[1]))
@@ -207,6 +247,8 @@ def sample_all(
             done[host.id] = HostSample(
                 host.id, *(("did_not_run", why) if ok else ("skipped", OTHER_PASS))
             )
+            if ok:
+                _write_stat(store, host.id, pass_at, why)
             continue
         queued.append((host, prev, runner, observe.cursors(store, host.id)))
     n = max(1, min(workers, MAX_WORKERS))

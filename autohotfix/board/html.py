@@ -21,6 +21,7 @@ NAV = (
     ("/", "Home"),
     ("/setup", "Setup"),
     ("/hosts", "Hosts"),
+    ("/workers", "Workers"),
     ("/observation", "Observation"),
     ("/runs", "Runs"),
     ("/proposals", "Proposals"),

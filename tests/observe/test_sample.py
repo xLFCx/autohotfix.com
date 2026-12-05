@@ -13,10 +13,13 @@ import pytest
 from autohotfix.approve import bootstrap
 from autohotfix.config.write import load_live
 from autohotfix.inventory import info
+from autohotfix.observe import hoststat
 from autohotfix.observe import sample as obs
+from autohotfix.state import hoststat as hstate
 from autohotfix.state import observe
 from autohotfix.state.store import Store
 from autohotfix.target.runner import Result, TargetUnreachable
+from tests.observe.test_hoststat import _text as stat_text
 
 T0 = datetime(2026, 11, 27, 12, 1, tzinfo=UTC)
 IP, USER, URL, CMD = "198.51.100.77", "alice-sentinel", "/secret-path?q=1", "hunter2"
@@ -30,6 +33,8 @@ def ok(out: str, rc: int = 0) -> Result:
 
 
 def _key(argv: list[str]):
+    if argv[0] == "sh" and argv[2] == hoststat.SCRIPT:
+        return "hoststat"
     if argv[0] == "sh":
         return "logs"
     if argv[0] == "journalctl":
@@ -61,6 +66,7 @@ def outputs(logs: str = "11 500 - access.log\n", at: datetime = T0) -> dict:
             f"{ts}.0 web1 CRON[4242]: pam_unix(cron:session): session opened for user "
             f"{USER} by (uid=0) {URL} {CMD}\n"
         ),
+        "hoststat": ok(stat_text()),
     }
 
 
@@ -176,7 +182,7 @@ def test_unreachable_is_did_not_run_folds_nothing(tmp_path, store):
     f = Fake(down)
     (res,) = run(cfg, store, {"web1": f}, T0)
     assert res == obs.HostSample("web1", "did_not_run", "unreachable")
-    assert len(f.calls) == 1  # nothing more sent after the loss
+    assert len(f.calls) == 1  # nothing more sent after the loss (host status included)
     assert rows(store) == [] and observe.host_state(store, "web1").last_error == "unreachable"
     assert kinds(store) == ["observe_failed"]
     run(cfg, store, {"web1": Fake(down)}, T0 + timedelta(minutes=5))
@@ -434,3 +440,222 @@ def test_count_gap_boundary(tmp_path, store, gap, counted):
     assert doc["requests_samples"] == (1 if counted else 0)
     assert doc["requests_total"] == (4 if counted else 0)
     assert observe.cursors(store, "web1") == {"access.log": (11, 900)}
+
+
+# --- host status (decision 0079 r1, r4) -------------------------------------------------
+
+
+def hosts(store):
+    return hstate.latest(store)[0]
+
+
+def test_sampled_host_records_host_status_with_one_extra_call(tmp_path, store):
+    """0079 r1: one extra `sh -c SCRIPT sh` call, 20 s cap; the row carries the sample's instant."""
+    cfg = config(tmp_path, store)
+    f = Fake()
+    (res,) = run(cfg, store, {"web1": f}, T0)
+    assert res == obs.HostSample("web1", "sampled", "")
+    stat_calls = [c for c in f.calls if c[0] == ["sh", "-c", hoststat.SCRIPT, "sh"]]
+    assert len(stat_calls) == 1 and stat_calls[0][1] == 20.0
+    assert len(f.calls) == 7  # load, cores, listen, established, who, logs + host status
+    h = hosts(store)["web1"]
+    assert h.ok and h.why == "" and h.at == T0 and h.kernel == "6.1.0-28-amd64"
+    assert {u.name for u in hstate.latest(store)[1]["web1"]} == {"shop.service", "report.timer"}
+
+
+def test_host_status_read_failure_leaves_observation_sampled(tmp_path, store):
+    """A failed host-status read never fails the observation sample, and keeps its why."""
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    t1 = T0 + timedelta(minutes=5)
+    bad = outputs(at=t1)
+    bad["hoststat"] = ok("", rc=3)
+    (res,) = run(cfg, store, {"web1": Fake(bad)}, t1)
+    assert res == obs.HostSample("web1", "sampled", "")
+    assert observe.host_state(store, "web1").last_at == t1
+    h = hosts(store)["web1"]
+    assert not h.ok and h.why == "rc 3" and h.at == t1
+    assert h.kernel == "6.1.0-28-amd64"  # the previous metrics stay
+    assert kinds(store) == []
+
+
+def test_host_status_lost_connection_does_not_fail_the_observation(tmp_path, store):
+    """The host is lost on the host-status call only: the observation sample stands."""
+    cfg = config(tmp_path, store)
+    down = outputs()
+    down["hoststat"] = TargetUnreachable("web1", f"refused {IP}")
+    (res,) = run(cfg, store, {"web1": Fake(down)}, T0)
+    assert res == obs.HostSample("web1", "sampled", "")
+    h = hosts(store)["web1"]
+    assert not h.ok and h.why == "unreachable"
+
+
+def test_host_status_unexpected_error_does_not_fail_the_observation(tmp_path, store):
+    cfg = config(tmp_path, store)
+    down = outputs()
+    down["hoststat"] = RuntimeError(f"boom {IP} {CMD}")
+    (res,) = run(cfg, store, {"web1": Fake(down)}, T0)
+    assert res == obs.HostSample("web1", "sampled", "")
+    h = hosts(store)["web1"]
+    assert not h.ok and h.why == "read failed (RuntimeError)"
+
+
+def test_observation_failure_still_records_good_host_status(tmp_path, store):
+    """Every observation probe fails; the host status read is good and is recorded."""
+    cfg = config(tmp_path, store)
+    bad = outputs()
+    for k in list(bad):
+        if k != "hoststat":
+            bad[k] = ok("", rc=1)
+    (res,) = run(cfg, store, {"web1": Fake(bad)}, T0)
+    assert res.outcome == "sampled" and res.why.startswith("missing: ")
+    h = hosts(store)["web1"]
+    assert h.ok and h.kernel == "6.1.0-28-amd64"
+
+
+def test_worker_crash_records_host_status_failure(tmp_path, store, monkeypatch):
+    cfg = config(tmp_path, store)
+
+    def crash(*a, **kw):
+        raise ValueError(f"{IP} {CMD}")
+
+    monkeypatch.setattr(obs, "_read", crash)
+    (res,) = run(cfg, store, {"web1": Fake()}, T0)
+    assert res == obs.HostSample("web1", "did_not_run", "sample failed (ValueError)")
+    h = hosts(store)["web1"]
+    assert not h.ok and h.why == "sample failed (ValueError)"
+
+
+def test_unreachable_records_host_status_unreachable(tmp_path, store):
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    down = outputs()
+    down[("cat", "/proc/loadavg")] = TargetUnreachable("web1", f"refused {IP}")
+    t1 = T0 + timedelta(minutes=5)
+    f = Fake(down)
+    (res,) = run(cfg, store, {"web1": f}, t1)
+    assert res == obs.HostSample("web1", "did_not_run", "unreachable")
+    assert len(f.calls) == 1  # the host-status script is never sent after the loss
+    h = hosts(store)["web1"]
+    assert not h.ok and h.why == "unreachable" and h.at == t1
+    assert h.kernel == "6.1.0-28-amd64"
+
+
+def test_paused_held_and_no_key_hosts_record_why(tmp_path, store):
+    """0079 r4: a skipped host is "not sampled" with its reason, never healthy."""
+    paused = {**HOST, "id": "web2", "addr": "192.0.2.12", "paused_until": "2026-11-28T00:00:00Z"}
+    held = {**HOST, "id": "web3", "addr": "192.0.2.13"}
+    cfg = config(tmp_path, store, [HOST, paused, held])
+    store.ledger_append("change_started", "web3", {"host": "web3", "tag": "t1"})
+    fakes = {h: Fake() for h in ("web1", "web2", "web3")}
+    run(cfg, store, fakes, T0)
+    got = hosts(store)
+    assert got["web1"].ok
+    assert (got["web2"].ok, got["web2"].why, got["web2"].at) == (False, "paused", T0)
+    assert (got["web3"].ok, got["web3"].why) == (False, "held")
+    assert got["web2"].kernel is None  # never sampled: every metric unknown
+
+
+def test_no_key_records_why(tmp_path, store):
+    cfg = config(tmp_path, store)
+    obs.sample_all(cfg, store, lambda h, k: Fake(), (None, tmp_path), lambda: T0)
+    h = hosts(store)["web1"]
+    assert (h.ok, h.why) == (False, "no key")
+
+
+def test_runner_build_failure_records_why(tmp_path, store):
+    cfg = config(tmp_path, store)
+
+    def make(host, key):
+        raise OSError(f"{IP}")
+
+    (res,) = obs.sample_all(cfg, store, make, (key_path(), None), lambda: T0)
+    assert res.why == "runner could not be built (OSError)"
+    h = hosts(store)["web1"]
+    assert (h.ok, h.why) == (False, "runner could not be built (OSError)")
+
+
+def test_same_slot_and_other_pass_write_no_host_status(tmp_path, store, monkeypatch):
+    cfg = config(tmp_path, store)
+    run(cfg, store, {"web1": Fake()}, T0)
+    before = hosts(store)["web1"]
+    calls: list[tuple] = []
+    monkeypatch.setattr(obs.hstat, "record", lambda *a: calls.append(a))
+    monkeypatch.setattr(obs.hstat, "record_failure", lambda *a: calls.append(a))
+    (res,) = run(cfg, store, {"web1": Fake()}, T0 + timedelta(minutes=1))
+    assert res.why == obs.SAME_SLOT and calls == []
+    t1, t2 = T0 + timedelta(minutes=5), T0 + timedelta(minutes=10)
+
+    def make_second(host, key):  # pass 1 records the host after pass 2 read its state
+        monkeypatch.undo()
+        run(cfg, store, {"web1": Fake(outputs(at=t1))}, t1)
+        monkeypatch.setattr(obs.hstat, "record", lambda *a: calls.append(a))
+        monkeypatch.setattr(obs.hstat, "record_failure", lambda *a: calls.append(a))
+        return Fake(outputs(at=t2))
+
+    (second,) = obs.sample_all(cfg, store, make_second, (key_path(), None), lambda: t2)
+    assert second.why == obs.OTHER_PASS and calls == []
+    assert hosts(store)["web1"].at == t1 and before.at == T0
+
+
+def test_host_status_write_error_is_reported_and_other_hosts_stored(
+    tmp_path, store, monkeypatch, capsys
+):
+    """A failing host-status write (e.g. a busy database) never aborts the pass; it is
+    reported by type only and the next pass retries."""
+    web2 = {**HOST, "id": "web2", "addr": "192.0.2.12"}
+    cfg = config(tmp_path, store, [HOST, web2])
+    real = obs.hstat.record
+
+    def flaky(store_, host_id, at, stat):
+        if host_id == "web1":
+            raise RuntimeError(f"database is locked {IP}")
+        return real(store_, host_id, at, stat)
+
+    monkeypatch.setattr(obs.hstat, "record", flaky)
+    res = run(cfg, store, {"web1": Fake(), "web2": Fake()}, T0)
+    assert [(r.host_id, r.outcome, r.why) for r in res] == [
+        ("web1", "sampled", ""),
+        ("web2", "sampled", ""),
+    ]
+    assert "web1" not in hosts(store) and hosts(store)["web2"].ok
+    err = capsys.readouterr().err
+    assert "web1" in err and "RuntimeError" in err and IP not in err
+
+
+def test_host_status_written_on_the_calling_thread_outside_the_observe_write(
+    tmp_path, store, monkeypatch
+):
+    main = threading.current_thread()
+    seen: list[tuple[bool, bool]] = []
+    inside = {"on": False}
+    real_rec, real_stat = obs.observe.record, obs.hstat.record
+
+    def rec(*a, **kw):
+        inside["on"] = True
+        try:
+            return real_rec(*a, **kw)
+        finally:
+            inside["on"] = False
+
+    def stat(*a, **kw):
+        seen.append((threading.current_thread() is main, inside["on"]))
+        return real_stat(*a, **kw)
+
+    monkeypatch.setattr(obs.observe, "record", rec)
+    monkeypatch.setattr(obs.hstat, "record", stat)
+    hosts_ = [{**HOST, "id": f"web{i}", "addr": f"192.0.2.{30 + i}"} for i in range(3)]
+    cfg = config(tmp_path, store, hosts_)
+    run(cfg, store, {h["id"]: Fake() for h in hosts_}, T0)
+    assert seen == [(True, False)] * 3
+
+
+def test_sentinels_never_reach_host_status_rows(tmp_path, store):
+    cfg = config(tmp_path, store)
+    down = outputs()
+    down["hoststat"] = RuntimeError(f"{IP} {USER} {URL} {CMD}")
+    run(cfg, store, {"web1": Fake(down)}, T0)
+    with store.transaction() as c:
+        dump = repr(c.execute("SELECT * FROM hoststat_hosts").fetchall())
+    for s in (IP, USER, URL, CMD):
+        assert s not in dump

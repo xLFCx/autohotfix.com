@@ -120,7 +120,8 @@ def _get(c, path):
 
 def test_id_equal_to_addr_pages_keep_ids_links_and_commands(tmp_path):
     """0068 r7 N1, 0021: with id == addr == `app`, Home, Hosts and /hosts/app show `app` in id
-    cells, links and commands, and the why is shown as recorded (the id is on the page)."""
+    cells, links and commands, and the why is shown as recorded (the id is on the page). The
+    Hosts overview links the id; the commands and whys are on /hosts/app (0079 r6)."""
     env = make(tmp_path, _doc([_host("app", "app", [APP]), _host("web2", "192.0.2.11", [APP])]))
     _summary(env, [_row("app", "examplelib", "needs_you", SSH),
                    _row("app", "examplecore", "did_not_run", SSH)])  # fmt: skip
@@ -129,9 +130,8 @@ def test_id_equal_to_addr_pages_keep_ids_links_and_commands(tmp_path):
     for body in (home, hosts, one):
         assert "address of app" not in body and "192.0.2.11" not in body
     assert "<td>app</td>" in home and "--host app" in home and SSH in home
-    assert "<td>app</td>" in hosts and 'href="/hosts/app"' in hosts and SSH in hosts
-    assert "--host app" in hosts and "<h1>Host app</h1>" in one and "--host app" in one
-    assert SSH in one
+    assert 'href="/hosts/app">app</a>' in hosts and "--host app" not in hosts
+    assert "<h1>Host app</h1>" in one and "--host app" in one and SSH in one
 
 
 def test_single_label_addr_on_pages(tmp_path):
@@ -149,7 +149,7 @@ def test_single_label_addr_on_pages(tmp_path):
         "/srv/app app-web1 apps myapp</td>"
     ) in home
     assert f"unreachable {w}" in home and f"web2 at {w}: down" in home
-    assert f"web2 at {w}: down" in _get(c, "/runs") and f"unreachable {w}" in _get(c, "/hosts")
+    assert f"web2 at {w}: down" in _get(c, "/runs") and f"unreachable {w}" in _get(c, "/hosts/web2")
 
 
 def test_action_message_uses_the_free_redactor(tmp_path, monkeypatch):
@@ -190,13 +190,13 @@ def test_state_file_siblings_always_redacted():
 
 def test_outcome_word_kept_when_an_addr_equals_it(tmp_path):
     """0068 r7, 0021 (fix round 1, M1): with addr `passed`, Home's last-run line keeps its
-    time and outcome (only the reason is free text) and /hosts keeps the hold's since."""
+    time and outcome (only the reason is free text) and /hosts/<id> keeps the hold's since."""
     env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "passed", [APP])]))
     env.append(HOLD, "web2", {"reason": "web2 passed out"})
     _summary(env, [_row("web1", "examplelib", "wait", "w")], reason="passed")
     c = app_client(env, tmp_path)
     w = "&lt;address of web2&gt;"
-    home, hosts = _get(c, "/"), _get(c, "/hosts")
+    home, hosts = _get(c, "/"), _get(c, "/hosts/web2")
     assert f": passed: {w}</p>" in home
     assert f"<td>web2 {w} out</td><td>20" in hosts  # the since cell is shown as written
 
