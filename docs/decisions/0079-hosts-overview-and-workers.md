@@ -25,13 +25,15 @@ instead of looking healthy (0039).
    - Each sample makes ONE extra connection per host: `sh -c <script> sh` with the script a
      constant in the code, through the same guard as the other reads (0056 r8), timeout 20 s. The
      script takes no arguments; no config value ever enters the script string.
-   - The script only reads: `cat` (of `/proc/stat`, `/proc/meminfo`, `/proc/loadavg`,
-     `/proc/uptime` and `/etc/os-release`), `uname -r`, `getconf _NPROCESSORS_ONLN`,
-     `systemd-detect-virt`, `systemctl list-units`, `list-timers` and `show`, and
-     `test -e /run/reboot-required`. No sudo. Nothing on the host is written or started.
+   - The script only reads, and uses exactly these: `cat`, `head` and `grep` on `/proc` files
+     (`/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/uptime`); `uname -r`;
+     `getconf _NPROCESSORS_ONLN`; `systemd-detect-virt`; `systemctl list-units`, `list-timers`
+     and `show`; `test -e /run/reboot-required`; and `ID` and `VERSION_ID` of `/etc/os-release`,
+     read in a subshell. All are read-only. No sudo. Nothing on the host is written or started.
    - `systemctl show` reads only these properties: `Id`, `ActiveState`, `SubState`, `Result`,
      `NRestarts`, `MemoryCurrent`, `ActiveEnterTimestampMonotonic`, `UnitFileState`, `TriggeredBy`,
-     `LastTriggerUSec`, `NextElapseUSecRealtime`, for at most 400 units.
+     `Unit` (a timer's activated service), `LastTriggerUSec`, `NextElapseUSecRealtime`, for at most
+     400 units.
    - The output is one text with a fixed set of sections, each always printed (empty when its
      command is missing, as in a container without systemd). A section that cannot be parsed is
      "unknown", never a crash and never a guessed value.
@@ -57,7 +59,8 @@ instead of looking healthy (0039).
      `apt-daily-upgrade*`, `e2scrub*`, `fstrim`, `logrotate`, `man-db`, `dpkg-db-backup`,
      `getty-static`, `networking`, `ifupdown*`, `chrony*`, `qemu-guest-agent`, `console-setup`,
      `keyboard-setup`, `kmod*`, `plymouth*`, `blk-availability`, `lvm2-*`.
-4. **Judgement.** Each worker gets exactly one state, checked in this order:
+4. **Judgement.** Each worker gets exactly one state. The order is: failed, then warning, then
+   idle, then ok; the first that matches wins. Not sampled (below) overrides all of them.
    - **failed**: ActiveState `failed`, or a timer whose activated service's last Result is not
      `success` (the timer's own Result when that service is not in the snapshot);
    - **warning**: 3 or more restarts in 24 h, or `activating`/`reloading` in 3 or more consecutive
