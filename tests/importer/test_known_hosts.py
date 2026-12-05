@@ -73,7 +73,10 @@ def test_known_hosts_conflicting_key_refused(tmp_path, existing):
     with pytest.raises(ImportRefused) as e:
         install.remember_host_key(p, ADDR, A)
     assert e.value.step == "known_hosts"
-    assert e.value.why == f"known_hosts already has a different key for {ADDR}"
+    assert e.value.why == (
+        f"known_hosts already has a different key for {ADDR}; forget the old key first "
+        "(the board's Setup page: Forget host key)"
+    )  # launch review r6: never "edit the file by hand" on an appliance with no shell
     assert p.read_text() == existing + "\n"
 
 
@@ -128,3 +131,73 @@ def test_read_error_in_check_is_did_not_run(tmp_path, monkeypatch):
         kh.check(p, ADDR, A)
     assert e.value.step == "known_hosts" and e.value.did_not_run
     assert e.value.why == f"cannot read {p}"
+
+
+ECDSA = f"{ADDR} ecdsa-sha2-nistp256 {_b64(b'ecdsa-sha2-nistp256', b'E' * 40)}"
+
+
+def _hashed_name(addr: str) -> str:
+    salt = b"s" * 20
+    mac = hmac.new(salt, addr.encode(), hashlib.sha1).digest()
+    return f"|1|{base64.b64encode(salt).decode()}|{base64.b64encode(mac).decode()}"
+
+
+def test_forget_removes_every_key_type_of_that_address_only(tmp_path):
+    """launch review r6: Forget host key removes that address's lines, all key types (plain,
+    [addr]:22, hashed), and keeps every other line byte for byte, 0600."""
+    p = tmp_path / "known_hosts"
+    p.write_text(
+        f"# a comment\n{OTHER}\n{A}\n{ECDSA}\n{B.replace(ADDR, f'[{ADDR}]:22')}\n"
+        f"{B.replace(ADDR, _hashed_name(ADDR))}\n"
+        f"{B.replace(ADDR, '192.0.2.50')}\n"
+    )
+    p.chmod(0o640)
+    assert kh.forget(p, ADDR) == 4
+    assert p.read_text() == f"# a comment\n{OTHER}\n{B.replace(ADDR, '192.0.2.50')}\n"
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+    assert kh.pinned(p, ADDR) == []
+    assert kh.forget(p, ADDR) == 0  # nothing left: nothing changed
+
+
+@pytest.mark.parametrize(
+    "line", [A.replace(ADDR, f"web1.example,{ADDR}"), A.replace(ADDR, "192.0.2.*"), "@revoked " + A]
+)
+def test_forget_refuses_a_line_that_also_names_other_hosts(tmp_path, line):
+    p = tmp_path / "known_hosts"
+    p.write_text(f"{OTHER}\n{line}\n")
+    with pytest.raises(ImportRefused) as e:
+        kh.forget(p, ADDR)
+    assert "nothing was removed" in e.value.why
+    assert p.read_text() == f"{OTHER}\n{line}\n"
+
+
+def test_forget_of_a_missing_file_is_zero(tmp_path):
+    assert kh.forget(tmp_path / "kh", ADDR) == 0
+    assert not (tmp_path / "kh").exists()
+
+
+def test_forget_refuses_a_symlink(tmp_path):
+    real = tmp_path / "real"
+    real.write_text(A + "\n")
+    (tmp_path / "kh").symlink_to(real)
+    with pytest.raises(ImportRefused):
+        kh.forget(tmp_path / "kh", ADDR)
+    assert real.read_text() == A + "\n"
+
+
+def test_after_forget_a_new_key_is_remembered(tmp_path):
+    """r6: a rebuilt host's new key is refused until the old one is forgotten, then pinned."""
+    p = tmp_path / "known_hosts"
+    install.remember_host_key(p, ADDR, A)
+    with pytest.raises(ImportRefused):
+        install.remember_host_key(p, ADDR, B)
+    kh.forget(p, ADDR)
+    install.remember_host_key(p, ADDR, B)
+    assert kh.pinned(p, ADDR) == [B]
+
+
+def test_pinned_lists_the_addresses_keys(tmp_path):
+    p = tmp_path / "known_hosts"
+    p.write_text(f"{OTHER}\n{A}\n{ECDSA}\n{A}\n")
+    assert kh.pinned(p, ADDR) == [A, ECDSA]
+    assert kh.pinned(tmp_path / "none", ADDR) == []

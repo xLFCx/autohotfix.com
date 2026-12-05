@@ -62,8 +62,9 @@ def test_rejecting_an_old_import_proposal_still_names_the_key(env, capsys):
     assert out == ["rejected 2 proposal(s)", (
         f"proposal {pid}: the key commented autohotfix-h_1a2b3c4d is still installed on "
         f"192.0.2.11 for user {HOST['ssh_user']}; this proposal does not record the keys dir "
-        "or known_hosts file the import used: remove that authorized_keys line, the key files "
-        "host-h_1a2b3c4d.key(.pub) and the known_hosts line by hand")]  # fmt: skip
+        "or known_hosts file the import used: on the host, delete that authorized_keys line; "
+        "then forget the host key of 192.0.2.11 (the board's Setup page: Forget host key). "
+        "The key files host-h_1a2b3c4d.key(.pub) are no longer used")]  # fmt: skip
 
 
 def test_proposals_approve_writes_new_version(env, capsys):

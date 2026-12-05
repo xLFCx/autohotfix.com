@@ -92,6 +92,14 @@ def generate(lr: LocalRunner, keys_dir: Path, host_id: str) -> PubKey:
     if not stat.S_ISREG(st.st_mode) or mode != 0o600 or st.st_uid != os.getuid():
         raise _refuse(keys_dir, host_id, f"the new private key is not ours with mode 0600 "
                       f"(mode {mode:04o})")  # fmt: skip
+    got = _pub_of(pub, host_id)
+    if got is None:
+        raise _refuse(keys_dir, host_id, "the new public key is not the ed25519 key asked for")
+    return got
+
+
+def _pub_of(pub: Path, host_id: str) -> PubKey | None:
+    """The validated ed25519 public key commented ``autohotfix-<host_id>``, else None."""
     try:
         parts = _read_pub(pub).strip().split(" ")
         blob = base64.b64decode(parts[1], validate=True) if len(parts) == 3 else b""
@@ -104,6 +112,12 @@ def generate(lr: LocalRunner, keys_dir: Path, host_id: str) -> PubKey:
         or len(blob) != 51
         or not blob.startswith(_ED_PREFIX)
     ):
-        raise _refuse(keys_dir, host_id, "the new public key is not the ed25519 key asked for")
+        return None
     b64 = base64.b64encode(blob).decode()
     return PubKey(f"ssh-ed25519 {b64} autohotfix-{host_id}", fingerprint(blob))
+
+
+def read_pub(keys_dir: Path, host_id: str) -> PubKey | None:
+    """The appliance's existing public key for an imported host (re-key, launch review B3), read
+    no-follow; None when it is missing or not the ed25519 key an import made."""
+    return _pub_of(_paths(keys_dir, host_id)[1], host_id)

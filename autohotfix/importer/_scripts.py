@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The two constant ``sh -c`` texts of ``install`` (decision 0043): ``$1`` is the user, the
-authorized_keys line arrives on stdin. See ``install`` for what they guarantee.
+"""The constant ``sh -c`` texts of ``install`` (decision 0043): ``$1`` is the user, the
+authorized_keys line (for ``INSPECT_SCRIPT``, the ``autohotfix-<id>`` comment) arrives on stdin.
+See ``install`` for what they guarantee.
 
 Exit 0 ends with one marker line on stdout; exit 3 is a refusal BEFORE any change (a fixed
 ``autohotfix-refused: <code>`` on stderr); exit 4 is a failure (``autohotfix-failed: <code>``)
@@ -135,5 +136,15 @@ mv -f -- "$t" "$f" || { rm -f -- "$t"; fail mv; }
 grep -aqxF -e "$line" -- "$f"; rc=$?
 [ "$rc" -eq 1 ] || fail still-present
 echo 'autohotfix-remove: removed'
+"""
+)
+# Read-only (re-key, launch review B3): print every line holding the comment, then a marker.
+# Python keeps only the lines whose last field IS the comment.
+INSPECT_SCRIPT = (
+    _COMMON
+    + r"""[ -e "$f" ] || { echo 'autohotfix-inspect: none'; exit 0; }
+grep -aF -e "$line" -- "$f"; rc=$?
+[ "$rc" -le 1 ] || fail grep
+echo 'autohotfix-inspect: done'
 """
 )
