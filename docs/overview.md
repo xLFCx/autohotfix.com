@@ -53,6 +53,11 @@ anything is patched.
    text, client address, user name, URL or command (decision 0056). After the observation
    period it proposes a deploy window and a reboot window from the quietest hours
    (decision 0057).
+   The same sample also reads each host's CPU, memory, uptime, kernel and systemd services and
+   timers, read-only and without storing logs. The board's Hosts page shows each host's update
+   counts and resources, and its Workers page says which services and timers are failed, warning,
+   idle or not sampled, so a host near its limits or a timer that stopped firing is visible before
+   it breaks (decision 0079).
 6. **Patch.** For each update the appliance installs the exact version it checked, never
    "latest at run time" (decision 0001), only once that release is at least 24 hours old
    (configurable, decision 0002). It never downgrades (decision 0005), adds no new package

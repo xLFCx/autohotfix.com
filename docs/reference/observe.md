@@ -68,6 +68,37 @@ The appliance image runs `sample` every 5 minutes by itself; the console's `Jobs
 */5 * * * * autohotfix observe sample --state S --config-dir C --keys-dir K --known-hosts F
 ```
 
+## Host status and workers
+
+Besides the observation reads above, every `sample` also reads each host's resources and its
+systemd services and timers, for the board's Hosts and Workers pages (decision 0079; see
+[Hosts and Workers](board.md#hosts-and-workers)).
+
+- **One more connection per host.** It runs in the same 5-minute sample, after the other reads,
+  as a single `sh -c` of a constant script with no argument; no config value is ever put in it.
+  It has its own 20 s timeout and its own result (ok, or why not). A failed host-status read
+  never changes the observation result, and a failed observation still stores a good host-status
+  read. Each sampled host can add up to 20 s to a pass in the worst case.
+- **Only reads, no sudo.** The script uses `cat`, `head` and `grep` on `/proc/stat`,
+  `/proc/meminfo`, `/proc/loadavg` and `/proc/uptime`; `uname -r`; `getconf _NPROCESSORS_ONLN`;
+  `systemd-detect-virt`; `systemctl list-units`, `systemctl list-timers` and `systemctl show`
+  (only the properties `Id`, `ActiveState`, `SubState`, `Result`, `NRestarts`, `MemoryCurrent`,
+  `ActiveEnterTimestampMonotonic`, `UnitFileState`, `TriggeredBy`, `Unit`, `LastTriggerUSec` and
+  `NextElapseUSecRealtime`, for at most 400 units, timers and their services first);
+  `test -e /run/reboot-required`; and the `ID` and `VERSION_ID` of `/etc/os-release`, read in a
+  subshell. It writes nothing on the host. On a host without systemd the unit sections are
+  empty and the page says "unknown", not an error.
+- **Privacy.** No log text, command line, user name, client address or URL is stored. A template
+  instance name is cut when each line is read: `vpn@wg0.service` becomes `vpn@….service` before
+  anything is kept, logged or shown. What is kept per host is its latest resources, kernel,
+  distribution, kind, reboot flag and result, its latest unit rows, and a 24 h record of restart
+  increments (never the raw counter).
+- **When it is recorded.** For each host that is read in a pass. A host that is paused, held, has
+  no key or cannot be reached is recorded as not sampled with that reason (`paused`, `held`,
+  `no key`, `unreachable`, or the error class). A host skipped because it was already sampled in
+  the slot, or by another pass, is not rewritten. A host whose last record is older than 15
+  minutes shows as `stale` on the board.
+
 ## Starting and proposing from the board
 
 The Observation page runs `observe start` and `observe propose` (decision 0076). They are
