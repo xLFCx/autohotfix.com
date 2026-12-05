@@ -267,6 +267,22 @@ def test_static_css_served_with_headers(client):
     assert hdr(r, "Cache-Control") == ["no-store"]
 
 
+def test_mark_and_tab_icon_served_without_a_session(client):
+    """The brand mark is the tab icon: /static/mark.svg and /favicon.ico, before the password
+    check like the stylesheet, with the board's headers; every page links it."""
+    for path in ("/static/mark.svg", "/favicon.ico"):
+        r = client.call("GET", path)
+        assert r["status"] == 200, path
+        assert hdr(r, "Content-Type") == ["image/svg+xml"], path
+        assert r["body"].startswith("<svg") and "<script" not in r["body"], path
+        assert hdr(r, "X-Content-Type-Options") == ["nosniff"], path
+    assert client.call("POST", "/favicon.ico")["status"] != 200  # GET only, like the stylesheet
+    assert (
+        '<link rel="icon" type="image/svg+xml" href="/static/mark.svg">'
+        in (client.call("GET", "/login")["body"])
+    )
+
+
 def test_cannot_tell_503_no_traceback(authed, monkeypatch):
     """decision 0068 r6: an unreadable source is 503 'cannot tell: <type>: <msg>', escaped."""
 

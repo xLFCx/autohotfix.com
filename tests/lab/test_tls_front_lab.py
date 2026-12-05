@@ -42,7 +42,8 @@ from urllib.parse import urlencode, urlsplit
 import pytest
 
 from autohotfix.board import tls
-from autohotfix.board.app import LOGIN_COOKIE, SESSION_COOKIE
+from autohotfix.board.app import CSP, LOGIN_COOKIE, SESSION_COOKIE
+from autohotfix.board.html import LIMITED_TITLE
 from autohotfix.state.controls import KILL_CLEAR, KILL_SET
 from tests.engine.test_run import Env, _doc
 from tests.test_board_e2e import _forms
@@ -400,6 +401,20 @@ def test_image_front_over_https(tmp_path):
         st, h, _ = b.go("POST", "/logout", {"csrf": m.group(1)})
         assert st == 303 and h["Location"] == "/login", name
         assert b.go("GET", "/")[0] == 303, name
+    b = _Browser(port, None, f"{IMG_HOST}:{port}", IMG_FP, addr, IMG_PW)
+    for path in ("/favicon.ico", "/static/mark.svg"):  # the tab icon, before any login
+        st, h, svg = b.go("GET", path)
+        assert st == 200 and h["Content-Type"] == "image/svg+xml" and svg.startswith("<svg"), path
+    # Last: trip the front's limit on purpose (it spends the shared zone; later lab steps wait it
+    # out). nginx's 429 is the branded page with the board's headers, from nginx itself.
+    for _ in range(40):
+        st, h, page = b.go("POST", "/login", {"csrf": "x", "password": "x"})
+        if st == 429:
+            break
+    assert st == 429, "40 quick POSTs never reached the front's limit"
+    assert f"<title>{LIMITED_TITLE} - autohotfix</title>" in page and "/static/board.css" in page
+    assert h["Content-Type"].startswith("text/html")
+    assert h["Content-Security-Policy"] == CSP and h["X-Content-Type-Options"] == "nosniff"
 
 
 def _cert_dns(tmp: Path, addr: str, port: int) -> list[str]:

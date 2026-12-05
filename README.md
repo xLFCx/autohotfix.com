@@ -7,8 +7,9 @@ that the services still work, and rolls back when they don't.
 Scope covers pip and npm dependency updates, apt package updates, restarts of
 services left running on stale libraries, and kernel reboots.
 
-> Status: 0.1.0, the first release, not yet published. Only the newest release gets fixes; see
-> [SECURITY.md](SECURITY.md) for how a fix reaches an appliance.
+> Status: 0.1.1, the first release to be published (0.1.0 was tagged, never published).
+> Only the newest release gets fixes; see [SECURITY.md](SECURITY.md) for how a fix reaches an
+> appliance.
 
 ## Install the appliance
 

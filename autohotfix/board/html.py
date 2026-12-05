@@ -183,7 +183,8 @@ def page(
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="color-scheme" content="dark">'
         f"<title>{esc(title)} - autohotfix</title>"
-        '<link rel="stylesheet" href="/static/board.css"></head>'
+        '<link rel="stylesheet" href="/static/board.css">'
+        '<link rel="icon" type="image/svg+xml" href="/static/mark.svg"></head>'
         f'<body class="{"door" if door else "board"}">'
         f"{head}<main>{note}<h1>{esc(title)}</h1>{body}</main>"
         f"<footer><p>autohotfix {esc(__version__)}, free software under the AGPL-3.0. "
@@ -239,6 +240,22 @@ def claim_page(token: str, error: str = "") -> str:
         f'<label>New password <input name="password" {pw}></label>'
         f'<label>Repeat it <input name="password2" {pw}></label>'
         '<button class="primary" type="submit">Claim</button></form>',
+        None,
+        door=True,
+    )
+
+
+LIMITED_TITLE = "Too many tries"
+
+
+def limited_page() -> str:
+    """nginx's own answer when its login and claim limit trips (0077 r2, launch review r9 I2): the
+    board never sees that request, so nginx_conf puts this page into the config. It is plain
+    text to nginx: no quote, backslash or dollar sign (a variable), which render() asserts."""
+    return page(
+        LIMITED_TITLE,
+        "<p>Too many log-in or claim attempts came from your address. Wait a minute, then "
+        '<a href="/login">try again</a>.</p>',
         None,
         door=True,
     )

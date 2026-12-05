@@ -40,6 +40,7 @@ import pytest
 from autohotfix.appliance import console
 from autohotfix.board import tls
 from autohotfix.board.app import _CLAIM_LOCKED, LOGIN_COOKIE, SESSION_COOKIE, WRONG_CLAIM
+from autohotfix.board.html import LIMITED_TITLE
 from tests.lab.test_tls_front_lab import PW, _Browser
 
 IMAGE_DIR = os.environ.get("AUTOHOTFIX_LAB_IMAGE", "")
@@ -306,16 +307,15 @@ def _claimable(s: str) -> bool:
 
 
 # The front's nginx lets 10 POSTs a minute to /login and /claim through per client (burst 5;
-# decision 0077 r6) and every lab request comes from one address. Its 429 is nginx's own page; the
-# board's claim lock answers 429 with its own page, which the tests must still see.
+# decision 0077 r6) and every lab request comes from one address. Its 429 is the branded limit page
+# nginx serves itself (html.limited_page); the board's claim lock answers 429 with its own page,
+# which the tests must still see.
 FRONT_LIMIT_RETRY_S, FRONT_LIMIT_WAIT_S = 7.0, 120.0
-
-
-_NGINX_PAGE = re.compile(r"<center>nginx(/[0-9.]+)?</center>")  # server_tokens off or on
+_LIMIT_MARK = f"<title>{LIMITED_TITLE} - autohotfix</title>"
 
 
 def _front_limited(st: int, page: str) -> bool:
-    return st == 429 and _NGINX_PAGE.search(page) is not None and _CLAIM_LOCKED[0] not in page
+    return st == 429 and _LIMIT_MARK in page and _CLAIM_LOCKED[0] not in page
 
 
 def claim(b: _Browser, code: str, pw: str = PW):
