@@ -218,8 +218,8 @@ be read, both answer 503 "cannot tell" instead of showing hosts that merely look
 
 A host that is not sampled shows a grey dot, dashes in the load, CPU, RAM, uptime and kernel
 columns, and the reason under its name: `not sampled: never sampled`, `stale (last sample <age>
-ago)` for a snapshot older than 15 minutes, `paused`, `held`, `unreachable` or `sample failed:
-<why>`. It never looks healthy.
+ago)` for a snapshot older than 15 minutes, `paused`, `held`, `no key`, `unreachable` or
+`sample failed: <why>`. It never looks healthy.
 
 `/hosts/<id>` now holds what the old table showed: the state, `paused until`, the hold and its
 reason, the deploy and reboot windows with their time zone, and the `did_not_run` whys. It also
@@ -234,35 +234,40 @@ the sample read on each host as ok, warning, failed, idle or not sampled (decisi
 - **failed**: the unit is `failed`, or a timer's service last ended with a result other than
   `success`;
 - **warning**: 3 or more restarts in 24 h, `activating` or `reloading` in 3 or more samples in a
-  row, or a timer that is overdue (now is past its next run by more than its interval);
+  row, or a timer that is overdue (when it was sampled, it was past its next run by more than its
+  interval, the time from its last run to its next);
 - **idle**: an enabled service that is not running and that nothing triggers;
 - **ok**: anything else.
 
 The page has:
 
 - A **banner**, `N ok, N warning, N failed, N idle, N not sampled`, coloured by the worst state
-  (failed, then not sampled, then warning, then idle, then ok), with the newest collected time.
-  Hosts that were not sampled are counted as not sampled, never as ok.
+  (failed, then not sampled, then warning, then idle, then ok), with the time of the newest good
+  sample (none when no host was sampled). Hosts that were not sampled are counted as not
+  sampled, never as ok.
 - A filter form that is a plain GET, so each filter is also a link you can keep:
   `/workers?q=web-01` matches a host id or a unit name (case-insensitive substring; a host id
   match shows all that host's units), `/workers?problems=1` keeps only failed, warning and not
   sampled workers, and `/workers?q=nginx&problems=1` combines the two with AND.
-- **One group per host**, open when it holds a problem or the host was not sampled, listing its
-  workers as **tiles**, worst first. A tile shows the unit name, its state, one detail line and,
-  when above 0, its restarts in 24 h. A host that was not sampled shows its reason and its units
-  as "Not sampled", without their kept states.
+- **One group per host**, in host id order, open when it holds a problem or the host was not
+  sampled, listing its workers as **tiles**, worst first. A tile shows the unit name, its state,
+  one detail line and, when above 0, its restarts in 24 h. A host that was not sampled shows its
+  reason and its units as "Not sampled", without their kept states.
 - **System (N)**, a closed group inside the host's group for distro plumbing (`systemd-*`,
   `cron`, `ssh`, `getty@*` and the like; the full list is in decision 0079 r3). It opens when one
   of them is failed or warning.
 - **×N**: instances of a template (`vpn@wg0.service`, `vpn@wg1.service`) are one tile and one row,
-  `vpn@….service ×2`, with the worst state among them. Instance names are never stored.
+  `vpn@….service ×2`, with the worst state among them; a template with one instance is shown
+  as `vpn@….service`. Instance names are never stored.
 
 Each tile links to the Workers table on that host's page, `/hosts/<id>#workers`. The table lists
 the same units with state, active/sub state, since, restarts in 24 h, memory, last result, last
 and next run, and the command to read the unit on the host: `journalctl -u shop.service` for a
 service, `systemctl list-timers report.timer` for a timer, `systemctl list-units 'vpn@*'` for a
-template (`systemctl --failed 'vpn@*'` when the template's worst state is failed). The board never reads or shows a log itself. When the sample cut the unit list at 400
-units, the page says `units: truncated`.
+template (`systemctl --failed 'vpn@*'` when the template's worst state is failed). The board
+never reads or shows a log itself. When the sample cut the unit list at 400 units, the page says
+`units: truncated`. When the last sample could not read the unit list, the units shown are the
+ones kept from an older sample and both pages say `units: unknown in the last sample`.
 
 ## LAN access (HTTPS through nginx)
 

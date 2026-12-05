@@ -9,7 +9,7 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
 
 ## Rules
 
-1. **Sources.** The data comes from the live config and the state DB, opened read-only (0063 r8 behaviour): the same readers `explain`, `needs-human`, `hold list`, `pause list` and `notify status` use. The board never writes. (amended 2026-11-28 (plan 13): pages never write; the actions of 0069 are the only writes, made through POST /act.) (amended 2026-11-29 (plan 17): `/observation` is a board page (0071).) (amended 2026-11-29 (plan 18): `/setup` is a board page (0072).)
+1. **Sources.** The data comes from the live config and the state DB, opened read-only (0063 r8 behaviour): the same readers `explain`, `needs-human`, `hold list`, `pause list` and `notify status` use. The board never writes. (amended 2026-11-28 (plan 13): pages never write; the actions of 0069 are the only writes, made through POST /act.) (amended 2026-11-29 (plan 17): `/observation` is a board page (0071).) (amended 2026-11-29 (plan 18): `/setup` is a board page (0072).) (amended 2026-12-05 (0079 r7): `/workers` is a board page, in the navigation between Hosts and Observation.)
 2. **Home.**
    - **Needs you.** Rows with status `needs_you`, `needs_human`, `major` or `refused`, and open needs-human results. Each one shows its why and the exact closing command.
    - **Automatic.** Rows with status `wait`, `apply_in_window`, `queued`, `outside_window` or `watch`, each with its why and its `when`.
@@ -25,6 +25,7 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
    - deploy and reboot windows with their time zone;
    - the newest summary's row counts per status, plus its did_not_run whys.
    - `/hosts/<id>` lists that host's rows.
+   - (amended 2026-12-05 (0079 r6): `/hosts` is now the overview of 0079 r6, one row per host with its status dot, kind, the newest run's row counts, load, CPU and RAM bars, uptime, kernel and badges; the state, pause, hold, windows and did_not_run whys listed above moved to `/hosts/<id>`, which also gains the host's Workers table (0079 r7).)
 4. **Runs.**
    - `/runs` lists the 50 newest `run_summary` rows, newest first, with at, outcome and reason. A `did_not_run` outcome is shown distinctly, never as passed.
    - `/runs/<ledger id>` shows that summary's rows and changes.

@@ -86,10 +86,11 @@ systemd services and timers, for the board's Hosts and Workers pages (decision 0
   (only the properties `Id`, `ActiveState`, `SubState`, `Result`, `NRestarts`, `MemoryCurrent`,
   `ActiveEnterTimestampMonotonic`, `UnitFileState`, `TriggeredBy`, `Unit`, `LastTriggerUSec` and
   `NextElapseUSecRealtime`, for at most 400 units, timers and their services first);
-  `test -e /run/reboot-required`; and the `ID` and `VERSION_ID` of `/etc/os-release`, read in a
-  subshell. It writes nothing on the host. On a host without systemd the unit sections come back
-  empty: the host's stored units are then left as they were (the unit list is unknown, not
-  empty), and a host that never had any shows "No workers stored." on its host page.
+  `test -e /run/reboot-required`; and the `ID` and `VERSION_ID` lines of `/etc/os-release`, read
+  with `grep` (the file is never sourced, so nothing in it runs). It writes nothing on the host.
+  On a host without systemd the unit sections come back empty: the host's stored units are then
+  left as they were (the unit list is unknown, not empty), and a host that never had any shows
+  "No workers stored." on its host page.
 - **Privacy.** No log text, command line, user name, client address or URL is stored. A template
   instance name is cut when each line is read: `vpn@wg0.service` becomes `vpn@….service` before
   anything is kept, logged or shown. What is kept per host is its latest resources, kernel,

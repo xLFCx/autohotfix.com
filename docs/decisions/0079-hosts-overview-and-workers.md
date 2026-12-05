@@ -30,7 +30,9 @@ instead of looking healthy (0039).
      (`/proc/stat`, `/proc/meminfo`, `/proc/loadavg`, `/proc/uptime`); `uname -r`;
      `getconf _NPROCESSORS_ONLN`; `systemd-detect-virt`; `systemctl list-units`, `list-timers`
      and `show`; `test -e /run/reboot-required`; and `ID` and `VERSION_ID` of `/etc/os-release`,
-     read in a subshell. All are read-only. No sudo. Nothing on the host is written or started.
+     read in a subshell (amended 2026-12-05, final branch review: read with `grep` for those two
+     lines and never sourced, so nothing in the file runs). All are read-only. No sudo. Nothing
+     on the host is written or started.
    - `systemctl list-units` lists every loaded service and timer. `systemctl show` then reads only
      these properties: `Id`, `ActiveState`, `SubState`, `Result`, `NRestarts`, `MemoryCurrent`,
      `ActiveEnterTimestampMonotonic`, `UnitFileState`, `TriggeredBy`, `Unit` (a timer's activated
@@ -51,7 +53,8 @@ instead of looking healthy (0039).
      `vpn@wg0.service` becomes `vpn@….service`, and `bar@alice@example.com.service` becomes
      `bar@….service` (the cut is at the first `@`).
    - Instances of one template collapse into one tile and one row, "×N", which takes the worst
-     state among them (the order of r4). The host page gives `systemctl list-units 'vpn@*'` (the
+     state among them (the order of r4). (amended 2026-12-05, final branch review: "×N" is shown
+     only when N > 1.) The host page gives `systemctl list-units 'vpn@*'` (the
      template's name) as the command to read them on the host.
    - Every unit name is escaped like any other value (0068 r7).
 3. **What counts as a worker.**
@@ -74,7 +77,10 @@ instead of looking healthy (0039).
      stored worker); when it is not there, the timer's own Result is used;
    - **warning**: 3 or more restarts in 24 h, or `activating`/`reloading` in 3 or more consecutive
      samples (the counter of r5), or a timer overdue: both its last and next trigger are known,
-     interval = next − last, and now > next + interval;
+     interval = next − last, and now > next + interval; (amended 2026-12-05, final branch
+     review: "now" is the time of the host's sample, not the page's clock, and next must be later
+     than last; the detail line says "next run overdue" only then, and "next due" when the page's
+     clock is past next but the sample was not overdue);
    - **idle**: UnitFileState `enabled`, ActiveState `inactive`, not failed, `TriggeredBy` empty;
    - **ok**: otherwise.
    - Restarts are counted from the change of `NRestarts` between samples. A drop (the counter was
