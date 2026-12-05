@@ -164,6 +164,27 @@ def test_v6_global_in_cert(env):
     assert set(tls.read_cert(L.TLS_DIR).ips) == {V4, V6}
 
 
+def test_late_or_missing_v6_alone_keeps_the_certificate(env):
+    """0078 r3 (amended 2026-12-05): SLAAC can finish before or after the boot's lease, so an IPv6
+    difference alone never re-issues; the fingerprint survives a reboot. Seen on a lab VM: three
+    boots, three certificates, as IPv6 arrived after, before, after the lease."""
+    L, conf, _ = env
+    assert _go(env, Runner(conf, v6=(V6,))) == "issued"
+    fp = tls.read_cert(L.TLS_DIR).fingerprint
+    assert _go(env, Runner(conf)) == "unchanged"  # this boot's lease came before SLAAC
+    assert _go(env, Runner(conf, v6=(V6,))) == "unchanged"
+    assert _go(env, Runner(conf, v6=("2001:db8::99",))) == "unchanged"  # a new prefix: same
+    assert tls.read_cert(L.TLS_DIR).fingerprint == fp
+
+
+def test_v4_change_reissues_with_the_v6_of_that_moment(env):
+    L, conf, _ = env
+    _go(env, Runner(conf))  # issued before SLAAC: IPv4 only
+    assert _go(env, Runner(conf, v6=(V6,))) == "unchanged"
+    assert _go(env, Runner(conf, v4=("192.0.2.77",), v6=(V6,))) == "issued"
+    assert set(tls.read_cert(L.TLS_DIR).ips) == {"192.0.2.77", V6}
+
+
 def test_no_address_yet_keeps_hostname_only_cert(env):
     L, conf, _ = env
     assert _go(env, Runner(conf, v4=())) == "issued"

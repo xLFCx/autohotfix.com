@@ -70,6 +70,11 @@ choices 2026-12-04:
    certificate with `tls-init --replace`, rewrites the nginx config, runs `nginx -t`, reloads nginx
    and redraws the console with the new fingerprint. A global (non-link-local) IPv6 address from
    SLAAC goes into the certificate and onto the console.
+   - (amended 2026-12-05, 0.1.1: SLAAC can finish before or after the boot's lease, so on a lab
+     VM three boots made three certificates as IPv6 came late, early, late; the fingerprint the
+     person checks changed on an ordinary reboot.) Only the names and the IPv4 addresses decide a
+     re-issue. A new certificate still carries the IPv6 addresses present when it is made; an IPv6
+     address that comes or goes alone leaves the certificate as it is.
 4. **The data disk.** Disk 1 is the system (Alpine and `/opt/autohotfix`), replaced on upgrade. Disk
    2 is data: ext4, label `ahf-data`, mounted at `/var/lib/autohotfix` (owner `autohotfix`, 0750). It
    holds `state.db`, `config/` (0700), `keys/` (0700), `secrets/` (0700), `known_hosts` (0600),

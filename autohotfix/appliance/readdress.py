@@ -21,6 +21,7 @@ board picks the new certificate up by itself (CertWatch); it is not restarted.
 from __future__ import annotations
 
 import fcntl
+import ipaddress
 import json
 import os
 import re
@@ -58,6 +59,14 @@ class ReaddressProblem(Exception):
 
 def wanted(hostname: str, lr: LocalRunner) -> tuple[list[str], list[str]]:
     return tls.default_names(hostname), tls.default_ips(lr, v6=True)
+
+
+def _v4(ips) -> set[str]:
+    """The IPv4 addresses among `ips`: they alone decide a re-issue (0078 r3, amended 2026-12-05).
+    SLAAC can finish before or after the boot's lease, so comparing IPv6 too re-issued the
+    certificate, and changed the fingerprint people check, on an ordinary reboot. A new
+    certificate still carries the IPv6 addresses of the moment it is made."""
+    return {a for a in ips if ipaddress.ip_address(a).version == 4}
 
 
 def _did_not_run(what: str) -> ReaddressProblem:
@@ -305,7 +314,7 @@ def _run(L, lr, hostname, conf: Path, now, start_nginx, tls_fd: int, status_fd: 
     if exists and not _multi_linked(tls_fd):
         try:
             cur = tls.read_cert(tls_dir, strict=True)
-            cert_ok = set(cur.dns) == set(names) and set(cur.ips) == set(ips)
+            cert_ok = set(cur.dns) == set(names) and _v4(cur.ips) == _v4(ips)
         except tls.CertProblem:
             pass  # unreadable: replace it
     if not cert_ok:
