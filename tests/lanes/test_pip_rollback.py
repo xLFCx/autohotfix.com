@@ -81,7 +81,7 @@ def test_happy_rollback_exact_argv_order():
     out, r = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, BEFORE)),
             *manifest_entries(),
@@ -110,7 +110,7 @@ def test_install_names_sorted_and_dotvenv_probe():
             uid_entry(),
             (C.probe("venv"), OWNER, ok(rc=1)),
             (C.probe(".venv"), OWNER, ok()),
-            (c.install("alpha==1.0", "zeta==2.0"), OWNER, ok()),
+            (c.rollback_install("alpha==1.0", "zeta==2.0"), OWNER, ok()),
             ([c.py, *uninstall("bb", "yy")[1:]], OWNER, ok()),
             (c.fingerprint(), OWNER, fp(NEW_TEXT, before)),
             *manifest_entries(),
@@ -141,7 +141,11 @@ def test_old_wheel_download_fails_still_uninstalls_and_restores_manifest():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, Result(1, b"", b"No matching distribution")),
+            (
+                C.rollback_install("examplepkg==1.2.0"),
+                OWNER,
+                Result(1, b"", b"No matching distribution"),
+            ),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, still_new)),
             *manifest_entries(),
@@ -157,7 +161,7 @@ def test_fingerprint_still_shows_new_version_not_ok():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, AFTER)),
             *manifest_entries(),
@@ -173,7 +177,7 @@ def test_other_package_differs_fails_and_is_named():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, drifted)),
             *manifest_entries(),
@@ -188,7 +192,7 @@ def test_pep440_equal_version_counts_as_restored():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, {**BEFORE, "examplepkg": "1.2"})),
             *manifest_entries(),
@@ -201,7 +205,7 @@ def test_manifest_already_restored_no_manifest_write():
     out, r = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(OLD_TEXT, BEFORE)),
         ],
@@ -216,7 +220,7 @@ def test_backup_missing_or_ambiguous_not_ok(backups):
     out, r = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, BEFORE)),
         ],
@@ -232,7 +236,7 @@ def test_manifest_reread_differs_not_ok():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, BEFORE)),
             *manifest_entries(reread=NEW_TEXT),
@@ -245,7 +249,7 @@ def test_manifest_write_failure_not_ok():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, BEFORE)),
             (["cat", "--", C.bak], OWNER, ok(OLD_TEXT)),
@@ -260,7 +264,7 @@ def test_unreachable_mid_rollback_not_ok_all_checks_false():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, UNREACH),
             (C.fingerprint(), OWNER, UNREACH),
             (["cat", "--", C.bak], OWNER, UNREACH),
@@ -335,7 +339,7 @@ def test_empty_before_never_ok_but_still_restores():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, {"examplepkg": "1.2.0"})),
             *manifest_entries(),
         ],
@@ -350,7 +354,7 @@ def test_exception_in_packages_still_restores_manifest():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, OSError("disk gone")),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, OSError("disk gone")),
             *manifest_entries(),
         ]
     )
@@ -363,7 +367,7 @@ def test_exception_in_manifest_recorded():
     out, _ = run(
         [
             probe(),
-            (C.install("examplepkg==1.2.0"), OWNER, ok()),
+            (C.rollback_install("examplepkg==1.2.0"), OWNER, ok()),
             (uninstall("newdep"), OWNER, ok()),
             (C.fingerprint(), OWNER, fp(NEW_TEXT, BEFORE)),
             (["cat", "--", C.bak], OWNER, OSError("io")),

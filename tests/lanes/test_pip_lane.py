@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 
 from autohotfix.engine.decide import Change, Row, Waivers
-from autohotfix.lanes._snippets import DEPENDENTS_SNIPPET
+from autohotfix.lanes._snippets import DEPENDENTS_SNIPPET, METADATA_SNIPPET
 from autohotfix.lanes.pip import FINGERPRINT_SNIPPET, PlanFailed, apply_pip, plan_pip
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.registry import FetchError
@@ -27,6 +27,35 @@ NOW = datetime(2026, 11, 23, 12, 0, tzinfo=UTC)
 OLD_TEXT = b"flask==3.0.0\nexamplepkg==1.2.0  # pinned\n"
 NEW_TEXT = b"flask==3.0.0\nexamplepkg==1.2.3  # pinned\n"
 BASE_INSTALLED = {"examplepkg": "1.2.0", "flask": "3.0.0", "pip": "24.0"}
+PIP_ENV = ["env", "PIP_CONFIG_FILE=/dev/null"]
+PIP_INDEX = ["--isolated", "--index-url", "https://pypi.org/simple/"]
+
+
+def wheel_url(name, version):
+    """The files.pythonhosted.org wheel the fake dry run reports for name==version."""
+    return f"https://files.pythonhosted.org/packages/ab/cd/{name}-{version}-py3-none-any.whl"
+
+
+def wheel_sha(name, version):
+    """Its sha256, which the fake PyPI JSON publishes too."""
+    return hashlib.sha256(f"{name}=={version}".encode()).hexdigest()
+
+
+def meta_sha(name, version):
+    """The core-metadata digest PyPI publishes for name==version, and that the installed
+    METADATA of a PyPI copy hashes to (0002, amended 2026-12-05, B5 review R1)."""
+    return hashlib.sha256(f"METADATA {name} {version}".encode()).hexdigest()
+
+
+def meta_out(**installed):
+    """METADATA_SNIPPET's output for PyPI copies at those versions."""
+    body = {n: [v, meta_sha(n, v)] for n, v in installed.items()}
+    return ok(json.dumps({"metadata": body}).encode() + b"\n")
+
+
+def hashes_body(*reqs):
+    """The hashes file the owner writes before the install (0002, amended 2026-12-05)."""
+    return "".join(f"{q} --hash=sha256:{wheel_sha(*q.split('=='))}\n" for q in reqs).encode()
 
 
 def mk_tree(path=TREE_PATH, manifest="requirements.txt"):
@@ -49,17 +78,21 @@ class Cmd:
         self.py = f"{tree_path}/{venv}/bin/python"
         self.bak = f"{self.man}.bak.20261123-{tag}"
         self.marker = f"{tree_path}/.autohotfix-marker-{tag}"
+        self.hashes = f"{tree_path}/.autohotfix-hashes-{tag}.txt"
 
     def probe(self, venv):
         return ["test", "-x", f"{self.tree}/{venv}/bin/python"]
+
+    def sources(self):
+        return [self.py, "-I", "-B", "-m", "pip", "config", "list"]
 
     def fingerprint(self):
         return [self.py, "-I", "-B", "-c", FINGERPRINT_SNIPPET, self.man]
 
     def plan(self, *reqs):
         return [
-            self.py, "-I", "-B", "-m", "pip", "install", "--dry-run", "--quiet", "--only-binary=:all:",
-            "--report", "-",
+            *PIP_ENV, self.py, "-I", "-B", "-m", "pip", "install", "--dry-run", "--quiet",
+            "--only-binary=:all:", *PIP_INDEX, "--report", "-",
             "--no-input", "--disable-pip-version-check", *reqs,
         ]  # fmt: skip
 
@@ -86,10 +119,35 @@ class Cmd:
     def touch(self):
         return ["touch", "--", self.marker]
 
-    def install(self, *reqs):
+    def tee_hashes(self):
+        return ["sh", "-c", 'set -C && cat > "$1"', "sh", self.hashes]
+
+    def provenance(self, *names):
         return [
-            self.py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:",
-            "--no-input", "--disable-pip-version-check", *reqs,
+            self.py,
+            "-I",
+            "-B",
+            "-c",
+            METADATA_SNIPPET,
+            json.dumps(list(names or ["examplepkg"])),
+        ]
+
+    def install(self, *reqs):
+        """reqs only document the call: the versions travel in the hashes file."""
+        return [
+            *PIP_ENV, self.py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:",
+            *PIP_INDEX, "--require-hashes", "--no-input", "--disable-pip-version-check",
+            "-r", self.hashes,
+        ]  # fmt: skip
+
+    def rm_hashes(self):
+        return ["rm", "-f", "--", self.hashes]
+
+    def rollback_install(self, *reqs):
+        """Rollback: the old versions by name, from pypi.org only (0002, amended 2026-12-05)."""
+        return [
+            *PIP_ENV, self.py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:",
+            *PIP_INDEX, "--no-input", "--disable-pip-version-check", *reqs,
         ]  # fmt: skip
 
     def cat_man(self):
@@ -129,7 +187,16 @@ def report(*pkgs):
         json.dumps(
             {
                 "version": "1",
-                "install": [{"metadata": {"name": n, "version": v}} for n, v in pkgs],
+                "install": [
+                    {
+                        "metadata": {"name": n, "version": v},
+                        "download_info": {
+                            "url": wheel_url(n, v),
+                            "archive_info": {"hashes": {"sha256": wheel_sha(n, v)}},
+                        },
+                    }
+                    for n, v in pkgs
+                ],
             }
         ).encode()
     )
@@ -138,7 +205,14 @@ def report(*pkgs):
 def pypi_body(name, version, uploaded="2026-11-20T09:30:00Z", yanked=False):
     return {
         "info": {"name": name, "version": version, "yanked": yanked},
-        "urls": [{"upload_time_iso_8601": uploaded, "yanked": yanked}],
+        "urls": [
+            {
+                "upload_time_iso_8601": uploaded,
+                "yanked": yanked,
+                "digests": {"sha256": wheel_sha(name, version)},
+                "core-metadata": {"sha256": meta_sha(name, version)},
+            }
+        ],
     }
 
 
@@ -160,7 +234,12 @@ class FakeFetcher:
 
 
 def good_fetcher():
-    return FakeFetcher({url("examplepkg", "1.2.3"): pypi_body("examplepkg", "1.2.3")})
+    return FakeFetcher(
+        {
+            url("examplepkg", "1.2.3"): pypi_body("examplepkg", "1.2.3"),
+            url("examplepkg", "1.2.0"): pypi_body("examplepkg", "1.2.0", "2026-10-01T09:30:00Z"),
+        }
+    )
 
 
 def uid_entry(owner=OWNER, res=None):
@@ -186,17 +265,21 @@ class Script:
         after = {**BASE_INSTALLED, "examplepkg": "1.2.3"}
         self.items: list[tuple[str, tuple]] = [
             ("probe", (c.probe("venv"), OWNER, ok())),
+            ("sources", (c.sources(), OWNER, ok())),
             ("fp_before", (c.fingerprint(), OWNER, fp())),
             ("plan", (c.plan("examplepkg==1.2.3"), OWNER, report(("examplepkg", "1.2.3")))),
             ("dependents", (c.dependents(), OWNER, NOT_BLOCKED)),
             ("pip_check_before", (c.pip_check(), OWNER, CHECK_CLEAN)),
+            ("provenance", (c.provenance(), OWNER, meta_out(examplepkg="1.2.0"))),
             ("fp_after_plan", (c.fingerprint(), OWNER, fp())),
             ("pre_read", (c.cat_man(), OWNER, ok(OLD_TEXT))),
             ("backup_check", (c.backup_check(), OWNER, ok(rc=1))),
             ("backup", (c.backup(), OWNER, ok())),
             ("backup_verify", (c.cat_bak(), OWNER, ok(OLD_TEXT))),
             ("marker", (c.touch(), OWNER, ok())),
+            ("hashes_file", (c.tee_hashes(), OWNER, ok(), hashes_body("examplepkg==1.2.3"))),
             ("install", (c.install("examplepkg==1.2.3"), OWNER, ok())),
+            ("hashes_rm", (c.rm_hashes(), OWNER, ok())),
             ("verify_install", (c.fingerprint(), OWNER, fp(installed=after))),
             ("pip_check_after", (c.pip_check(), OWNER, CHECK_CLEAN)),
             ("pin_read", (c.cat_man(), OWNER, ok(OLD_TEXT))),
@@ -270,9 +353,9 @@ def test_happy_path_exact_sequence_passes():
     assert res.root_drift == ()
     assert all(st.ok for st in res.steps), res.steps
     assert [st.name for st in res.steps] == [
-        "venv", "fingerprint_before", "plan", "dependents", "dependency_baseline",
-        "fingerprint_after_plan", "registry", "decide", "pin_precheck", "backup_check", "backup",
-        "backup_verify", "marker", "install", "verify_install", "dependency_check", "pin_read", "pin_write", "manifest_reread", "pin_verify", "root_drift", "marker_cleanup",
+        "venv", "source_check", "fingerprint_before", "plan", "dependents", "dependency_baseline",
+        "provenance_read", "fingerprint_after_plan", "registry", "decide", "provenance", "artifact_check", "pin_precheck", "backup_check", "backup",
+        "backup_verify", "marker", "hashes_file", "install", "hashes_cleanup", "verify_install", "dependency_check", "pin_read", "pin_write", "manifest_reread", "pin_verify", "root_drift", "marker_cleanup",
     ]  # fmt: skip
     # every non-root command ran as the tree owner; only the uid lookup and the root-drift
     # find ran without as_user
@@ -280,7 +363,7 @@ def test_happy_path_exact_sequence_passes():
     assert r.calls[0].argv == ["id", "-u", "--", OWNER] and r.calls[0].as_user is None
     assert r.calls[-2].argv[0] == "find" and r.calls[-2].as_user is None
     # the tee got exactly the synced text
-    tee = next(c for c in r.calls if c.argv[0] == "tee")
+    tee = next(c for c in r.calls if c.argv == s.c.tee())
     assert tee.input == NEW_TEXT
 
 
@@ -293,9 +376,9 @@ def test_every_config_value_is_its_own_argv_element():
     assert res.outcome == "passed"
     for call in r.calls:
         for el in call.argv:
-            if el in (FINGERPRINT_SNIPPET, DEPENDENTS_SNIPPET):
+            if el in (FINGERPRINT_SNIPPET, DEPENDENTS_SNIPPET, METADATA_SNIPPET):
                 continue
-            if " " in el:
+            if " " in el and el != 'set -C && cat > "$1"':
                 assert el.startswith(tp), (el, call.argv)
     assert ["test", "-x", "/srv/example app/venv/bin/python"] == r.calls[1].argv
     assert ["cp", "-p", "--", f"{tp}/requirements.txt", c.bak] in [x.argv for x in r.calls]
@@ -465,10 +548,11 @@ def test_fetches_only_new_versions_and_nothing_for_zero_changes():
     """0004: facts are fetched for each change's new version only; none when nothing changes."""
     f = good_fetcher()
     run(Script(), fetcher=f)
-    assert f.calls == [url("examplepkg", "1.2.3")]
+    # the new version's facts, then the installed version's core-metadata digests (B5 R1)
+    assert f.calls == [url("examplepkg", "1.2.3"), url("examplepkg", "1.2.0")]
 
     f2 = FakeFetcher()
-    s = Script().result("plan", report()).drop("dependents", "pip_check_before")
+    s = Script().result("plan", report()).drop("dependents", "pip_check_before", "provenance")
     s.stop_after("fp_after_plan")
     res, _ = run(s, fetcher=f2)
     assert f2.calls == []
@@ -702,7 +786,7 @@ def test_hash_manifest_fails_at_pin_sync_without_writing():
     res, r = run(s)
     assert res.outcome == "failed"
     assert step(res, "pin_sync").ok is False
-    assert not [c for c in r.calls if c.argv[0] == "tee"]
+    assert not [c for c in r.calls if c.argv == s.c.tee()]
 
 
 def test_range_pin_passes_with_detail():
@@ -800,7 +884,7 @@ def test_backup_date_is_utc_date_of_now():
 
 def test_plan_pip_returns_changes():
     """0015: plan_pip runs probe, fingerprint, dry run, fingerprint and returns the changes."""
-    s = Script().drop("dependents", "pip_check_before").stop_after("fp_after_plan")
+    s = Script().drop("dependents", "pip_check_before", "provenance").stop_after("fp_after_plan")
     r = s.runner()
     changes = plan_pip(r, mk_tree(), mk_row())
     r.assert_done()
@@ -810,7 +894,7 @@ def test_plan_pip_returns_changes():
 def test_plan_pip_new_package_has_old_none():
     """0006: a package not installed before shows old=None."""
     s = Script().result("plan", report(("examplepkg", "1.2.3"), ("New_Dep", "0.1")))
-    s.drop("dependents", "pip_check_before").stop_after("fp_after_plan")
+    s.drop("dependents", "pip_check_before", "provenance").stop_after("fp_after_plan")
     r = s.runner()
     changes = plan_pip(r, mk_tree(), mk_row())
     assert Change("new-dep", None, "0.1") in changes
@@ -868,10 +952,11 @@ def test_plan_and_install_are_binary_only_and_isolated():
     inst = next(c.argv for c in r.calls if "--no-deps" in c.argv)
     assert "--only-binary=:all:" in plan and "--only-binary=:all:" in inst
     for c in r.calls:
-        if c.argv[0].endswith("/bin/python"):
-            assert c.argv[1] == "-I"
+        argv = c.argv[2:] if c.argv[:2] == PIP_ENV else c.argv
+        if argv[0].endswith("/bin/python"):
+            assert argv[1] == "-I"
             # every read runs with -B (writes no bytecode); only the install may write
-            assert (c.argv[2] == "-B") == ("--no-deps" not in c.argv), c.argv
+            assert (argv[2] == "-B") == ("--no-deps" not in argv), argv
 
 
 @pytest.mark.parametrize(
@@ -942,7 +1027,9 @@ def test_named_package_already_at_target_is_a_noop_change():
     """0001: a named package already installed at its target is reported as a no-op, so
     decide says "nothing to change" rather than "resolver did not install"."""
     s = Script().set("plan", (Cmd().plan("examplepkg==1.2.0"), OWNER, report()))
-    s.drop("dependents", "pip_check_before")  # nothing to install: no range check, no baseline
+    s.drop(
+        "dependents", "pip_check_before", "provenance"
+    )  # nothing to install: no range check, no baseline
     s.stop_after("fp_after_plan")
     f = FakeFetcher()
     res, _ = run(s, fetcher=f, row=mk_row(named=(("examplepkg", "1.2.0"),)))
@@ -1018,12 +1105,13 @@ def report_urls(*pkgs):
     for n, v, u in pkgs:
         item = {"metadata": {"name": n, "version": v}}
         if u is not None:
-            item["download_info"] = {"url": u}
+            sha = wheel_sha(n.lower(), v)
+            item["download_info"] = {"url": u, "archive_info": {"hashes": {"sha256": sha}}}
         items.append(item)
     return ok(json.dumps({"version": "1", "install": items}).encode())
 
 
-WHEEL = "https://files.example.org/examplepkg-1.2.3-py3-none-any.whl"
+WHEEL = wheel_url("examplepkg", "1.2.3")
 
 
 def test_rollback_facts_on_a_passed_run():
@@ -1044,15 +1132,19 @@ def test_rollback_facts_on_a_passed_run():
     [{"url": 7}, {"url": None}, "https://x.example/a.whl", {"no_url": "x"}, None],
 )
 def test_artifacts_omit_anything_but_a_string_url(info):
-    """I6: download_info.url is taken only when it is a str; anything else is omitted."""
+    """I6: download_info.url is taken only when it is a str; anything else is omitted.
+    0002 (amended 2026-12-05, B5): without a checked file nothing is installed."""
     s = Script()
     body = {"version": "1", "install": [{"metadata": {"name": "examplepkg", "version": "1.2.3"}}]}
     if info is not None:
         body["install"][0]["download_info"] = info
-    s.result("plan", ok(json.dumps(body).encode()))
-    res, _ = run(s)
-    assert res.outcome == "passed"
+    s.result("plan", ok(json.dumps(body).encode())).stop_after("fp_after_plan")
+    res, r = run(s)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.decision is not None and res.decision.verdict == "refuse"
+    assert step(res, "artifact_check").ok is False
     assert res.artifacts == {}
+    assert not any("install" in c.argv and "--dry-run" not in c.argv for c in r.calls)
 
 
 def test_rollback_facts_when_verify_fails():
@@ -1414,7 +1506,8 @@ def test_blocked_by_several_names_the_first_and_counts_the_rest():
 )
 def test_dependents_snippet_failure_is_did_not_run(out):
     """0021: the range check produced no verdict: did_not_run before any write."""
-    s = Script().result("dependents", out).drop("pip_check_before").stop_after("fp_after_plan")
+    s = Script().result("dependents", out).drop("pip_check_before", "provenance")
+    s.stop_after("fp_after_plan")
     res, _ = run(s)
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is False
@@ -1433,7 +1526,7 @@ def test_dependents_gets_new_requires_of_changed_packages_only():
     )
     inst = {**BASE_INSTALLED, "helperlib": "2.0"}
     s = Script().result("plan", rep).result("fp_before", fp(installed=inst))
-    s.result("fp_after_plan", fp(installed=inst)).drop("pip_check_before")
+    s.result("fp_after_plan", fp(installed=inst)).drop("pip_check_before", "provenance")
     s.stop_after("fp_after_plan")
     targets = {"brandnew": "0.5", "examplepkg": "1.2.3", "helperlib": "2.1"}
     replaced = {"examplepkg": ["helperlib>=2", 'fastlib; extra == "fast"'], "helperlib": []}
@@ -1453,7 +1546,7 @@ def test_requires_dist_of_the_wrong_type_is_a_plan_failure(req):
 
 @pytest.mark.parametrize("out", [Result(2, b"", b"usage"), UNREACH, TIMED_OUT])
 def test_baseline_pip_check_failure_is_did_not_run(out):
-    s = Script().result("pip_check_before", out).stop_after("fp_after_plan")
+    s = Script().result("pip_check_before", out).drop("provenance").stop_after("fp_after_plan")
     res, _ = run(s)
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is False
@@ -1488,7 +1581,7 @@ def test_new_pip_check_line_after_install_fails_the_row():
     names = [x.name for x in res.steps]
     assert names.index("dependency_check") == names.index("verify_install") + 1
     assert "pin_read" not in names and "pin_write" not in names and "pin_verify" not in names
-    assert not any(c.argv[0] == "tee" for c in r.calls)
+    assert not any(c.argv == s.c.tee() for c in r.calls)
     assert step(res, "restore_manifest").ok is True and res.manifest_restored is True
     assert names[-2:] == ["root_drift", "marker_cleanup"]
 
@@ -1521,7 +1614,7 @@ def test_dependency_check_that_did_not_run_fails_incomplete(out):
     assert res.outcome == "failed"
     assert res.all_checks_ran is False
     assert step(res, "dependency_check").ok is False
-    assert not any(c.argv[0] == "tee" for c in r.calls)
+    assert not any(c.argv == s.c.tee() for c in r.calls)
     assert res.manifest_restored is True
 
 
@@ -1533,7 +1626,9 @@ def test_proof_of_no_write_comes_after_every_preview_read():
     res, _ = run(s)
     assert res.outcome == "failed"
     names = [x.name for x in res.steps]
-    assert names[-3:] == ["dependents", "dependency_baseline", "fingerprint_after_plan"]
+    assert names[-4:] == [
+        "dependents", "dependency_baseline", "provenance_read", "fingerprint_after_plan",
+    ]  # fmt: skip
     assert step(res, "fingerprint_after_plan").detail == "preview changed the target"
 
 
@@ -1554,7 +1649,9 @@ CHANGED = fp(mtime=1_700_000_000_000_000_009)
 
 def test_dependents_rc4_and_a_changed_target_is_failed():
     s = Script().result("dependents", Result(4, b"", b"dependents check failed"))
-    s.drop("pip_check_before").result("fp_after_plan", CHANGED).stop_after("fp_after_plan")
+    s.drop("pip_check_before", "provenance").result("fp_after_plan", CHANGED).stop_after(
+        "fp_after_plan"
+    )
     res, _ = run(s)
     assert res.outcome == "failed"
     assert res.all_checks_ran is False
@@ -1563,7 +1660,7 @@ def test_dependents_rc4_and_a_changed_target_is_failed():
 
 
 def test_baseline_unreachable_and_unchanged_is_did_not_run_with_the_baseline_reason():
-    s = Script().result("pip_check_before", UNREACH).stop_after("fp_after_plan")
+    s = Script().result("pip_check_before", UNREACH).drop("provenance").stop_after("fp_after_plan")
     res, _ = run(s)
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is False
@@ -1575,7 +1672,9 @@ def test_baseline_unreachable_and_unchanged_is_did_not_run_with_the_baseline_rea
 
 def test_dependents_unexpected_exception_and_a_changed_target_is_failed():
     s = Script().result("dependents", RuntimeError("snippet runner exploded"))
-    s.drop("pip_check_before").result("fp_after_plan", CHANGED).stop_after("fp_after_plan")
+    s.drop("pip_check_before", "provenance").result("fp_after_plan", CHANGED).stop_after(
+        "fp_after_plan"
+    )
     res, _ = run(s)
     assert res.outcome == "failed"
     assert "snippet runner exploded" in step(res, "unexpected_error").detail
@@ -1583,7 +1682,7 @@ def test_dependents_unexpected_exception_and_a_changed_target_is_failed():
 
 
 def test_unreadable_proof_after_a_failed_read_is_did_not_run():
-    s = Script().result("dependents", Result(4, b"", b"x")).drop("pip_check_before")
+    s = Script().result("dependents", Result(4, b"", b"x")).drop("pip_check_before", "provenance")
     s.result("fp_after_plan", UNREACH).stop_after("fp_after_plan")
     res, _ = run(s)
     assert res.outcome == "did_not_run"

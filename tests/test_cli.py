@@ -40,6 +40,7 @@ from tests.lanes.test_pip_lane import (
     ok,
     pypi_body,
     url,
+    wheel_url,
 )
 from tests.test_minors import _full
 
@@ -408,7 +409,8 @@ def test_json_carries_rollback_facts(env, capsys):
     assert doc["before"]["examplepkg"] == "1.2.0"
     assert doc["after"]["examplepkg"] == "1.2.3"
     assert doc["manifest_restored"] is None
-    assert doc["artifacts"] == {}
+    # the checked PyPI wheel the install named (0002, amended 2026-12-05)
+    assert doc["artifacts"] == {"examplepkg": wheel_url("examplepkg", "1.2.3")}
     assert doc["write_sent"] is False  # pip never sets it (final review I1)
 
 

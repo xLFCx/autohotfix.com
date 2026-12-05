@@ -157,3 +157,43 @@ try {
 }
 process.stdout.write(JSON.stringify(out) + "\\n");
 """
+
+# argv[1] = JSON list of PEP 503-normalised names. Decision 0002 (amended 2026-12-05, B5
+# review R1): the sha256 of each one's installed METADATA file, which pip copies byte for byte
+# from the wheel, so it equals the core-metadata digest PyPI publishes for a wheel installed
+# from PyPI. The first distribution found per name wins (as FINGERPRINT_SNIPPET). Prints ONE
+# JSON line {"metadata": {name: [version, sha256hex]}}; a name not installed is absent. Any
+# error exits 4 with nothing on stdout. Reads only (the lane also passes -B).
+METADATA_SNIPPET = """\
+import hashlib, json, os, re, sys
+from importlib import metadata
+try:
+    want = json.loads(sys.argv[1])
+    if not isinstance(want, list) or not all(isinstance(x, str) for x in want):
+        raise ValueError("argument is not a list of names")
+    want = set(want)
+    seen = set()
+    out = {}
+    for d in metadata.distributions():
+        n, v = d.metadata["Name"], d.version
+        if not isinstance(n, str) or not n or not isinstance(v, str) or not v:
+            raise ValueError("distribution without name or version")
+        key = re.sub(r"[-_.]+", "-", n).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if key not in want:
+            continue
+        base = getattr(d, "_path", None)
+        if base is None:
+            raise ValueError("%s: no dist-info path" % key)
+        h = hashlib.sha256()
+        with open(os.path.join(str(base), "METADATA"), "rb") as f:
+            for b in iter(lambda: f.read(65536), b""):
+                h.update(b)
+        out[key] = [v, h.hexdigest()]
+except Exception as e:
+    sys.stderr.write("metadata digest failed: %r\\n" % (e,))
+    sys.exit(4)
+sys.stdout.write(json.dumps({"metadata": out}) + "\\n")
+"""

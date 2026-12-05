@@ -159,7 +159,7 @@ def rollback(install_rc=0, manifest=True, installed=None):
     out = [
         uid_entry(),
         (C.probe("venv"), OWNER, ok()),
-        (C.install("examplepkg==1.2.0"), OWNER, ok(rc=install_rc)),
+        (C.rollback_install("examplepkg==1.2.0"), OWNER, ok(rc=install_rc)),
         (C.fingerprint(), OWNER, fp(NEW_TEXT, installed or BASE_INSTALLED)),
     ]
     if manifest:
@@ -374,7 +374,9 @@ def test_health_fails_after_restart_rolls_back_and_restarts_on_old_code():
     assert len(prechecks) == 2 and all(c.as_user == OWNER for c in prechecks)
     # the re-pickup comes after the rollback install
     idx = [i for i, c in enumerate(r.calls) if c.argv[:2] == ["systemctl", "restart"]]
-    inst = next(i for i, c in enumerate(r.calls) if c.argv == C.install("examplepkg==1.2.0"))
+    inst = next(
+        i for i, c in enumerate(r.calls) if c.argv == C.rollback_install("examplepkg==1.2.0")
+    )
     assert idx[0] < inst < idx[1]
     assert any(s.name.startswith(UNIT) for s in res.rollback_steps)
 
@@ -998,7 +1000,9 @@ def test_web_health_fails_after_reload_rolls_back_and_reloads_on_old_code():
     assert res.all_checks_ran is True
     assert _web_calls(r) == [CT, CT, RL, CT, RL]
     reloads = [i for i, c in enumerate(r.calls) if c.argv == RL]
-    inst = next(i for i, c in enumerate(r.calls) if c.argv == C.install("examplepkg==1.2.0"))
+    inst = next(
+        i for i, c in enumerate(r.calls) if c.argv == C.rollback_install("examplepkg==1.2.0")
+    )
     assert reloads[0] < inst < reloads[1]
     names = [s.name for s in res.rollback_steps]
     assert "web:apache: configtest" in names and "web:apache: reload" in names

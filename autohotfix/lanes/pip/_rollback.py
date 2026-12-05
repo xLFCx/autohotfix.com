@@ -20,7 +20,7 @@ from autohotfix.config.model import Tree
 from autohotfix.engine.decide import Change
 from autohotfix.lanes._common import _exc, _Lane, _short, _Stop
 from autohotfix.lanes._pipparse import same_version
-from autohotfix.lanes.pip._consts import _PIP_QUIET
+from autohotfix.lanes.pip._consts import _PIP_ENV, _PIP_INDEX, _PIP_QUIET
 from autohotfix.lanes.pip._preview import _venv, fingerprint
 from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.target.runner import Runner
@@ -74,7 +74,9 @@ def _packages(lane: _Lane, py: str, res: LaneResult, changes: list[Change]) -> N
     olds = sorted((c for c in changes if c.old is not None), key=lambda c: c.name)
     added = sorted(c.name for c in changes if c.old is None)
     if olds:
-        argv = [py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:", *_PIP_QUIET]
+        # pypi.org only, as the install (0002, amended 2026-12-05): never another index
+        argv = [*_PIP_ENV, py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:"]
+        argv += [*_PIP_INDEX, *_PIP_QUIET]
         reqs = [f"{c.name}=={c.old}" for c in olds]
         _send(lane, "rollback_install", [*argv, *reqs], " ".join(reqs))
     if added:
