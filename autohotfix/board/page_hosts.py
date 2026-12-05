@@ -10,7 +10,6 @@ can be reverted to."""
 
 from __future__ import annotations
 
-import sqlite3
 from datetime import datetime
 
 from autohotfix import _commands
@@ -27,9 +26,6 @@ from autohotfix.views.explain import last_run
 
 DASH = "–"
 _KIND = {"vm": "VM", "lxc": "LXC", "host": "host"}
-# Not-sampled reasons shown as they are (0079 r4); any other why is "sample failed: <why>" (R17).
-UNREADABLE = "host status unreadable"
-_PLAIN = frozenset({"unreachable", "paused", "held", "never sampled", UNREADABLE})
 _DOT_WORD = {"red": "problem", "amber": "attention", "grey": "not sampled", "green": "ok"}
 
 
@@ -53,39 +49,6 @@ def _state_row(h: dict) -> list[object]:
 
 
 _STATE_HEAD = ["state", "paused until", "hold", "held since", "windows", "did not run"]
-
-
-def _not_sampled_text(reason: str) -> str:
-    if reason in _PLAIN or reason.startswith("stale"):
-        return f"not sampled: {reason}"
-    return f"not sampled: sample failed: {reason}"
-
-
-def _plural(n: int, word: str) -> str:
-    return f"{n} {word}" + ("" if n == 1 else "s")
-
-
-def _dot_reason(colour: str, sampled_why: str, units: list[UnitSnap], mine: list[dict],
-                snap: HostSnap | None, now: datetime) -> str:  # fmt: skip
-    """The reason of the dot `workers.host_dot` chose, in its order (0079 r6)."""
-    statuses = sorted({r["status"] for r in mine})
-    if colour == "grey":
-        return _not_sampled_text(sampled_why)
-    states = [workers.judge(u, now) for u in units]
-    if colour == "red":
-        red = [s for s in statuses if s in workers._RED_ROWS]
-        if red:
-            return ", ".join(red) + " in the newest run"
-        return _plural(states.count("failed"), "failed worker")
-    if colour == "amber":
-        why = []
-        if (n := states.count("warning")) > 0:
-            why.append(_plural(n, "warning worker"))
-        why += [s for s in statuses if s in workers._AMBER_ROWS]
-        if snap is not None and snap.reboot_required:
-            why.append("reboot needed")
-        return ", ".join(why)
-    return "ok"
 
 
 def _dot(colour: str, reason: str, h: dict) -> str:
@@ -152,23 +115,19 @@ def _metric(text: str, cls: str = "num") -> str:
 
 
 def _overview_row(h: dict, snap: HostSnap | None, units: list[UnitSnap], rows: list[dict],
-                  now: datetime, unreadable: bool) -> str:  # fmt: skip
+                  now: datetime) -> str:  # fmt: skip
     hid = h["id"]
     mine = [r for r in rows if r["host"] == hid]
-    if unreadable:
-        sampled, why = False, UNREADABLE
-    else:
-        sampled, why = workers.host_sampled(snap, now)
-    colour = workers.host_dot(hid, None if unreadable else snap, units, mine, now)
-    reason = _dot_reason(colour, why, units, mine, snap, now)
-    if not sampled and colour == "red":  # a red row beats grey; the row still says why
-        reason = f"{reason}; {_not_sampled_text(why)}"
+    sampled, why = workers.host_sampled(snap, now)
+    colour, reason = workers.host_dot(hid, snap, units, mine, now)
     host = f'{_dot(colour, reason, h)} <a href="/hosts/{html.attr(hid)}">{esc(hid)}</a>'
     if not sampled:
         host += (
-            f'<br><span class="why" aria-hidden="true">{html.free(_not_sampled_text(why))}</span>'
+            f'<br><span class="why" aria-hidden="true">'
+            f"{html.free(workers.not_sampled_text(why))}</span>"
         )
-    kind = _KIND.get(snap.virt or "") if snap is not None and snap.virt else None
+    # The kind is static, so it is shown from the kept snapshot even when not sampled.
+    kind = _KIND.get(snap.virt) if snap is not None and snap.virt else None
     cells = [f'<td class="host">{host}</td>',
              f"<td>{_badge(kind, 'b-kind') if kind else DASH}</td>"]  # fmt: skip
     counts = dict.fromkeys(workers.COLUMNS, 0)
@@ -178,7 +137,7 @@ def _overview_row(h: dict, snap: HostSnap | None, units: list[UnitSnap], rows: l
     cells.append(_num(len(mine)))
     if sampled and snap is not None:
         load = DASH if snap.load_per_core is None else f"{snap.load_per_core:.2f}"
-        up = DASH if snap.uptime_s is None else workers._compact(snap.uptime_s)
+        up = DASH if snap.uptime_s is None else workers.compact(snap.uptime_s)
         kernel = esc(snap.kernel) if snap.kernel else DASH
         if snap.distro:
             kernel += f" {_badge(snap.distro, 'b-distro')}"
@@ -196,12 +155,9 @@ _HEAD = ("host", "kind", *workers.COLUMNS, "total", "load/cores", "CPU", "RAM", 
 
 
 def _latest(store, ids: set[str]):
-    """Host status of the configured hosts only (R15). An unreadable store is None: every host
-    then reads as not sampled, and the rest of the page still shows (0079 r4)."""
-    try:
-        snaps, units = hoststat.latest(store)
-    except (sqlite3.Error, ValueError, TypeError, KeyError):
-        return None
+    """Host status of the configured hosts only (R15). It runs inside `read`, so a store that
+    cannot be read is "cannot tell" (0068 r6), never hosts that only look not sampled."""
+    snaps, units = hoststat.latest(store)
     return ({k: v for k, v in snaps.items() if k in ids},
             {k: v for k, v in units.items() if k in ids})  # fmt: skip
 
@@ -214,10 +170,9 @@ def overview(got: list[dict], latest, rows: list[dict], now: datetime) -> str:
         else f'<th scope="col">{esc(c)}</th>'
         for c in _HEAD
     )
-    snaps, units = latest if latest is not None else ({}, {})
+    snaps, units = latest
     body = "".join(
-        _overview_row(h, snaps.get(h["id"]), units.get(h["id"], []), rows, now, latest is None)
-        for h in got
+        _overview_row(h, snaps.get(h["id"]), units.get(h["id"], []), rows, now) for h in got
     )
     return (
         f'<div class="table-wrap"><table class="hosts"><thead><tr>{head}</tr></thead>'
@@ -264,18 +219,19 @@ def _ledger_hosts(cfg, store, now) -> set[str]:
     return {p["host"] for p in explain.pause_list(cfg, store, now, None) if p["source"] == "ledger"}
 
 
-def _load_list(cfg, store, now) -> tuple[list[dict], set[str]]:
+def _load_list(cfg, store, now) -> tuple[list[dict], set[str], list[dict]]:
     """The host rows, after the same shape checks as Home (0068 r6): the newest summary's
-    rows (status, vulns, when) and its outcome and reason."""
-    check_rows(pages.last_rows(store))
+    rows (status, vulns, when), read once and returned, and its outcome and reason."""
+    rows = pages.last_rows(store)
+    check_rows(rows)
     run = last_run(store)
     check_last_run(None if run is None else {k: run.get(k) for k in ("outcome", "reason")})
-    return pages.hosts(cfg, store, now), _ledger_hosts(cfg, store, now)
+    return pages.hosts(cfg, store, now, rows), _ledger_hosts(cfg, store, now), rows
 
 
 def _load_overview(cfg, store, now):
-    got, _ = _load_list(cfg, store, now)
-    return got, _latest(store, {h.id for h in cfg.hosts}), pages.last_rows(store)
+    got, _, rows = _load_list(cfg, store, now)
+    return got, _latest(store, {h.id for h in cfg.hosts}), rows
 
 
 def render_list(ctx, store, cfg, params) -> tuple[int, str]:
@@ -299,7 +255,7 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
         return 404, html.page(
             "Not found", "<p>No such host.</p>", params["csrf"], params.get("message")
         )
-    got, ledger = read(lambda: _load_list(cfg, store, ctx.clock()))
+    got, ledger, _ = read(lambda: _load_list(cfg, store, ctx.clock()))
     this = next(h for h in got if h["id"] == host)
     body = html.table(_STATE_HEAD, [_state_row(this)])  # 0079 r6: moved here from /hosts
     body += f"<h2>Rows of the newest run</h2>{rows_table(rows)}"

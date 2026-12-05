@@ -201,41 +201,71 @@ def row(status, host_id="web-01"):
     return {"host": host_id, "status": status}
 
 
+def dot(*a):
+    return w.host_dot("web-01", *a, NOW)
+
+
 @pytest.mark.parametrize("st", ["needs_human", "did_not_run", "kill_switch", "breaker"])
 def test_dot_red_by_row(st):
-    """decision 0079 r6 step 1."""
-    assert w.host_dot("web-01", host(), [], [row(st)], NOW) == "red"
+    """decision 0079 r6 step 1; the reason names the statuses."""
+    assert dot(host(), [], [row(st)]) == ("red", f"{st} in the newest run")
 
 
 def test_dot_row_red_beats_grey():
-    """decision 0079 r6: row red comes before not sampled."""
-    assert w.host_dot("web-01", None, [], [row("breaker")], NOW) == "red"
+    """decision 0079 r6: row red comes before not sampled; the reason says both."""
+    assert dot(None, [], [row("breaker"), row("needs_human")]) == (
+        "red",
+        "breaker, needs_human in the newest run; not sampled: never sampled",
+    )
 
 
 def test_dot_grey_ignores_failed_units():
     """decision 0079 r6: a not-sampled host with a failed stored worker is grey."""
-    assert w.host_dot("web-01", None, [unit(active="failed")], [], NOW) == "grey"
+    assert dot(None, [unit(active="failed")], []) == ("grey", "not sampled: never sampled")
     stale = host(at=NOW - timedelta(hours=1))
-    assert w.host_dot("web-01", stale, [unit(active="failed")], [], NOW) == "grey"
+    assert dot(stale, [unit(active="failed")], []) == (
+        "grey",
+        "not sampled: stale (last sample 1h ago)",
+    )
+
+
+@pytest.mark.parametrize(
+    "why, text",
+    [("unreachable", "not sampled: unreachable"), ("paused", "not sampled: paused"),
+     ("held", "not sampled: held"), ("ssh: refused", "not sampled: sample failed: ssh: refused")],
+)  # fmt: skip
+def test_dot_grey_reasons(why, text):
+    """decision 0079 r4, R17: fixed words as they are, any other why is `sample failed`."""
+    assert dot(host(ok=False, why=why), [], []) == ("grey", text)
+    assert w.not_sampled_text(why) == text
 
 
 def test_dot_red_by_failed_unit():
     """decision 0079 r6 step 3."""
-    assert w.host_dot("web-01", host(), [unit(active="failed")], [], NOW) == "red"
+    assert dot(host(), [unit(active="failed")], []) == ("red", "1 failed worker")
+    two = [unit(active="failed"), unit(name="b.service", active="failed")]
+    assert dot(host(), two, []) == ("red", "2 failed workers")
 
 
 def test_dot_amber_branches():
     """decision 0079 r6 step 4."""
-    assert w.host_dot("web-01", host(), [unit(restarts_24h=3)], [], NOW) == "amber"
+    assert dot(host(), [unit(restarts_24h=3)], []) == ("amber", "1 warning worker")
     for st in ("needs_you", "major", "refused"):
-        assert w.host_dot("web-01", host(), [], [row(st)], NOW) == "amber"
-    assert w.host_dot("web-01", host(reboot_required=True), [], [], NOW) == "amber"
+        assert dot(host(), [], [row(st)]) == ("amber", st)
+    assert dot(host(reboot_required=True), [], []) == ("amber", "reboot needed")
+    both = dot(host(reboot_required=True), [unit(restarts_24h=3)], [row("major")])
+    assert both == ("amber", "1 warning worker, major, reboot needed")
 
 
 def test_dot_green_and_other_hosts_rows_ignored():
     """decision 0079 r6: rows of other hosts do not count."""
     rows = [row("needs_human", "db-01"), row("apply_now"), row("queued")]
-    assert w.host_dot("web-01", host(), [unit(), unit(active="inactive")], rows, NOW) == "green"
+    assert dot(host(), [unit(), unit(active="inactive")], rows) == ("green", "ok")
+
+
+def test_compact_is_public():
+    """The duration format the pages share (uptime, stale age)."""
+    assert w.compact(3 * 86400 + 7200) == "3d 2h" and w.compact(59) == "59s"
 
 
 # --- level ---

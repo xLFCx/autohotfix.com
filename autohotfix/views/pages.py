@@ -107,11 +107,13 @@ def _paused_until(pauses: list[dict], host: str) -> str | None:
     return max(mine, key=lambda u: _aware(u, "pause until"), default=None)
 
 
-def hosts(cfg: Config, store: Store, now: datetime) -> list[dict]:
-    """One row per configured host, sorted by id (decision 0068 rule 3): no address."""
+def hosts(cfg: Config, store: Store, now: datetime, rows: list[dict] | None = None) -> list[dict]:
+    """One row per configured host, sorted by id (decision 0068 rule 3): no address. `rows`
+    are the newest run's rows when the caller already read them (one read per page)."""
     data = explain_data(cfg, store, now)
     held = {h["host"]: h for h in data["holds"]}
-    rows = last_rows(store)
+    if rows is None:
+        rows = last_rows(store)
     out = []
     for h in sorted(cfg.hosts, key=lambda x: x.id):
         mine = [r for r in rows if r["host"] == h.id]

@@ -19,7 +19,7 @@ from autohotfix.observe.hoststat import HostStat, UnitStat
 from autohotfix.state import hoststat
 from autohotfix.state.controls import PAUSE
 from autohotfix.state.holds import HOLD
-from autohotfix.views import workers
+from autohotfix.views import pages, workers
 from tests.board._pages_env import APP, NOW, app_client, make, render
 from tests.engine.test_run import _doc, _host
 from tests.test_cli_explain import _row, _summary
@@ -357,19 +357,51 @@ def test_hosts_list_has_no_forms_host_page_does(tmp_path):
     assert 'action="/act/pause_set"' in one
 
 
-def test_unreadable_host_status_is_not_sampled_not_an_error(tmp_path, monkeypatch):
-    """0079 r4: a host-status read that fails leaves the overview up, every host grey and
-    `not sampled: host status unreadable`, its counts still shown; never ok."""
+@pytest.mark.parametrize("err", [sqlite3.OperationalError("no such table"), ValueError("x")])
+def test_unreadable_host_status_cannot_tell(tmp_path, monkeypatch, err):
+    """0068 r6 (fix round 1, I1): a host-status read that fails is a 503 "cannot tell" on
+    /hosts, never a page of hosts that only look not sampled."""
     env = make(tmp_path)
     _sample(env, "web1", cpu=50)
-    _summary(env, [_row("web1", "examplelib", "apply_now", "w")])
 
     def boom(store):
-        raise sqlite3.OperationalError("no such table")
+        raise err
 
     monkeypatch.setattr(hoststat, "latest", boom)
+    r = app_client(env, tmp_path).call("GET", "/hosts")
+    assert r["status"] == 503 and "cannot tell" in r["body"]
+    assert "no such table" not in r["body"]
+
+
+def test_newest_rows_read_once_per_render(tmp_path, monkeypatch):
+    """Fix round 1, M2: /hosts reads the newest run's rows once, so the rows it counts are
+    the rows it shape-checked."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "apply_now", "w")])
+    calls = []
+    real = pages.last_rows
+    monkeypatch.setattr(pages, "last_rows", lambda store: calls.append(1) or real(store))
     status, body = render(env, page_hosts.render_list)
-    _, rows = _overview(body)
-    assert status == 200 and body.count('class="dot dot-grey"') == 2
-    assert "not sampled: host status unreadable" in rows["web1"]["host"]
-    assert rows["web1"]["apply_now"] == "1" and rows["web1"]["CPU"] == "–"
+    assert status == 200 and _overview(body)[1]["web1"]["apply_now"] == "1"
+    assert len(calls) == 1
+
+
+def test_kind_kept_when_not_sampled(tmp_path):
+    """Fix round 1, M3: the kind is static, so a host whose last try failed keeps it."""
+    env = make(tmp_path)
+    _sample(env, "web1", virt="vm")
+    _fail(env, "web1", "unreachable")
+    _, rows = _overview(render(env, page_hosts.render_list)[1])
+    assert rows["web1"]["kind"] == "VM" and rows["web1"]["CPU"] == "–"
+
+
+def test_hostile_kernel_and_distro_escaped_and_redacted(tmp_path):
+    """0068 r7, 0079 r8 (fix round 1, M4): a kernel or distro string from the host is escaped
+    and address-redacted like every value."""
+    env = make(tmp_path)
+    _sample(env, "web1", kernel="<script>x</script> 192.0.2.10", distro="<b>os</b> 192.0.2.10")
+    _, body = render(env, page_hosts.render_list)
+    row = _row_html(body, "web1")
+    assert "<script" not in body.lower() and "<b>" not in row and "192.0.2" not in body
+    assert "&lt;script&gt;x&lt;/script&gt; &lt;address of web1&gt;" in row
+    assert "&lt;b&gt;os&lt;/b&gt; &lt;address of web1&gt;" in row

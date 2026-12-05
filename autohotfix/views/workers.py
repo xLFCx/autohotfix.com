@@ -91,7 +91,8 @@ def worst(states: Iterable[WorkerState]) -> WorkerState | None:
     return None
 
 
-def _compact(seconds: float) -> str:
+def compact(seconds: float) -> str:
+    """A duration in its two largest units: `3d 2h`, `2h 3m`, `20m`, `59s`."""
     s = max(0, int(seconds))
     d, rem = divmod(s, 86400)
     h, rem = divmod(rem, 3600)
@@ -113,7 +114,7 @@ def host_sampled(h: HostSnap | None, now: datetime) -> tuple[bool, str]:
         return False, h.why
     age = now - h.at
     if age > STALE:
-        return False, f"stale (last sample {_compact(age.total_seconds())} ago)"
+        return False, f"stale (last sample {compact(age.total_seconds())} ago)"
     return True, ""
 
 
@@ -122,25 +123,50 @@ def column_of(status: str) -> str:
     return status if status in COLUMNS[:-1] else "other"
 
 
+# Not-sampled reasons shown as they are (decision 0079 r4); any other why is a failed sample.
+_PLAIN_WHY = frozenset({"unreachable", "paused", "held", "never sampled"})
+
+
+def not_sampled_text(why: str) -> str:
+    """`not sampled: <reason>`; a why outside the fixed words is `sample failed: <why>`."""
+    if why in _PLAIN_WHY or why.startswith("stale"):
+        return f"not sampled: {why}"
+    return f"not sampled: sample failed: {why}"
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
 def host_dot(
     host_id: str,
     h: HostSnap | None,
     units: Sequence[UnitSnap],
     rows: Iterable[dict],
     now: datetime,
-) -> Dot:
-    """The status dot, decided in the order of decision 0079 r6; `rows` may span hosts."""
-    statuses = {r["status"] for r in rows if r["host"] == host_id}
-    if statuses & _RED_ROWS:
-        return "red"
-    if not host_sampled(h, now)[0]:
-        return "grey"
-    states = {judge(u, now) for u in units}
-    if "failed" in states:
-        return "red"
-    if "warning" in states or statuses & _AMBER_ROWS or (h is not None and h.reboot_required):
-        return "amber"
-    return "green"
+) -> tuple[Dot, str]:
+    """The status dot and its reason, decided in the order of decision 0079 r6; `rows` may
+    span hosts."""
+    statuses = sorted({r["status"] for r in rows if r["host"] == host_id})
+    sampled, why = host_sampled(h, now)
+    red_rows = [s for s in statuses if s in _RED_ROWS]
+    if red_rows:
+        reason = ", ".join(red_rows) + " in the newest run"
+        return "red", reason if sampled else f"{reason}; {not_sampled_text(why)}"
+    if not sampled:
+        return "grey", not_sampled_text(why)
+    states = [judge(u, now) for u in units]
+    if (n := states.count("failed")) > 0:
+        return "red", _plural(n, "failed worker")
+    amber = []
+    if (n := states.count("warning")) > 0:
+        amber.append(_plural(n, "warning worker"))
+    amber += [s for s in statuses if s in _AMBER_ROWS]
+    if h is not None and h.reboot_required:
+        amber.append("reboot needed")
+    if amber:
+        return "amber", ", ".join(amber)
+    return "green", "ok"
 
 
 def level(pct: float | None) -> Literal["ok", "amber", "red", "none"]:
@@ -167,12 +193,12 @@ def detail(u: UnitSnap, now: datetime) -> str:
     if u.kind == "timer":
         if u.last is None:
             return "never ran"
-        text = f"last ran {_compact((now - u.last).total_seconds())} ago"
+        text = f"last ran {compact((now - u.last).total_seconds())} ago"
         if u.next is not None:
             if u.next < now:
                 text += ", next run overdue"
             else:
-                text += f", next in {_compact((u.next - now).total_seconds())}"
+                text += f", next in {compact((u.next - now).total_seconds())}"
         return text
     if u.active == "failed":
         head = "failed"
@@ -182,7 +208,7 @@ def detail(u: UnitSnap, now: datetime) -> str:
         head = "running" if u.active == "active" else u.active
     parts = [head]
     if u.since_s is not None:
-        parts.append(_compact(u.since_s))
+        parts.append(compact(u.since_s))
     if u.memory is not None and u.active != "failed":
         parts.append(_bytes(u.memory))
     return " · ".join(parts)
