@@ -627,3 +627,45 @@ def test_a_verify_that_cannot_decode_says_so_not_openssl_failed(d, tmp_path, mon
     assert e.value.reason.startswith("cannot verify the new certificate")
     assert "openssl failed" not in e.value.reason
     assert sorted(p.name for p in d.iterdir()) == []  # temps removed, nothing installed
+
+
+# ---- r1 minors (p27 G5 G) --------------------------------------------------------------------
+
+
+@needs_openssl
+def test_a_first_name_over_64_characters_gets_a_fixed_cn(d):
+    """The X.509 CN holds at most 64 characters: a longer first name puts a fixed CN in the
+    subject; the SAN carries every name (r1 minor: was a bare 'openssl failed (exit 1)')."""
+    long = "a" * 60 + ".example.lan"
+    assert len(long) > 64
+    info = tls.init(d, [long, "short.lan"], ["192.0.2.7"], 30, False, Recording(), NOW)
+    assert info.dns == (long, "short.lan")
+    text = _openssl_text(d / tls.CRT_NAME)
+    assert f"Subject: CN={tls.FIXED_CN}" in text and f"DNS:{long}" in text
+    n64 = "b" * 31 + "." + "c" * 32
+    tls.init(d, [n64], [], 30, True, Recording(), NOW.replace(second=59))
+    assert f"Subject: CN={n64}" in _openssl_text(d / tls.CRT_NAME)  # 64 fits as it is
+
+
+@needs_openssl
+@pytest.mark.parametrize("fail_on", ["key", "crt"])
+def test_replace_rename_failure_puts_the_old_pair_back(d, monkeypatch, fail_on):
+    """r1 minor: a rename of the new pair failing after the old one moved to `.bak` renames the
+    backups back before the error, so the live pair is the old one and nothing is half made."""
+    tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    old = {n: (d / n).read_bytes() for n in (tls.KEY_NAME, tls.CRT_NAME)}
+    target = d / (tls.KEY_NAME if fail_on == "key" else tls.CRT_NAME)
+    real = os.rename
+
+    def rename(src, dst, *a, **k):
+        if Path(dst) == target and Path(src).name.startswith(tls.TMP_PREFIX):
+            raise OSError(5, "Input/output error")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(tls.os, "rename", rename)
+    with pytest.raises(tls.CertProblem, match="cannot write the certificate files"):
+        tls.init(d, ["new.lan"], [], 30, True, Recording(), NOW.replace(second=59))
+    monkeypatch.setattr(tls.os, "rename", real)
+    assert {n: (d / n).read_bytes() for n in old} == old
+    assert sorted(os.listdir(d)) == [tls.CRT_NAME, tls.KEY_NAME]  # no .bak, no temp left
+    assert tls.read_cert(d).dns == ("appliance.lan",)
