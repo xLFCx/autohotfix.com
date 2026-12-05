@@ -110,9 +110,7 @@ def kill(store: Store) -> dict[str, Alert]:
 
 def observe(store: Store, cfg: Config, now: datetime) -> dict[str, Alert]:
     failed = {}
-    for r in store.ledger():
-        if r.kind not in (FAILED, RECOVERED):
-            continue
+    for r in store.ledger(kinds=(FAILED, RECOVERED)):
         if not isinstance(r.host_id, str) or not r.host_id:
             raise ControlUnreadable(r.id, f"{r.kind} without host_id")
         if r.kind == RECOVERED:
@@ -153,7 +151,8 @@ UNKNOWN_SINCE = "unknown"  # a failure with no recorded time: fixed, so the aler
 def _row_at(store: Store, row_id: int) -> str:
     """The offending row's recorded `at`, or UNKNOWN_SINCE when it cannot be looked up."""
     try:
-        at = next((r.at for r in store.ledger() if r.id == row_id), None)
+        row = store.ledger_row(row_id)
+        at = None if row is None else row.at
     except Exception:  # noqa: BLE001 - the lookup is best effort; the alert still goes out
         return UNKNOWN_SINCE
     return at if isinstance(at, str) and at else UNKNOWN_SINCE

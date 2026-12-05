@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from autohotfix.state.store import LedgerRow, Store
+from autohotfix.state.store import RUN_SUMMARY, LedgerRow, Store
 
 HOLD = "host_hold"
 RELEASE = "host_hold_release"
@@ -67,7 +67,8 @@ def _opening(row: LedgerRow, p: dict) -> Hold | None:
 def open_holds(store: Store) -> dict[str, Hold]:
     """host id -> its open hold, in the order the holds were opened."""
     open_: dict[str, list[tuple[bool, Hold]]] = {}  # host -> [(is a start, hold)]
-    for row in store.ledger():  # ordered by id
+    # ordered by id; a run_summary has no host_id, so it is skipped below anyway (B6)
+    for row in store.ledger(not_kinds=(RUN_SUMMARY,)):
         if row.host_id is None:
             continue
         if row.kind == RELEASE:

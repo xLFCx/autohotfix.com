@@ -51,7 +51,7 @@ def applied(store: Store, now: datetime, hours: int = 24) -> list[dict]:
     non-empty string nor absent (a refusal before any change had a tag records none)."""
     floor = now - timedelta(hours=hours)
     found = []
-    for r in store.ledger():
+    for r in store.ledger(not_kinds=(SUMMARY,)):  # change_* rows; never every summary (B6)
         if not r.kind.startswith("change_") or r.kind == _APPLIED_SKIP:
             continue
         at = _aware(r.at, f"ledger row {r.id} at")
@@ -150,17 +150,15 @@ def _run_fields(r) -> dict:
 
 def runs(store: Store, limit: int = 50) -> list[dict]:
     """The `limit` newest `run_summary` rows, newest first (decision 0068 rule 4)."""
-    rows = [r for r in store.ledger() if r.kind == SUMMARY]
-    return [_run_fields(r) for r in reversed(rows[-limit:])] if limit > 0 else []
+    return [_run_fields(r) for r in store.ledger_newest(SUMMARY, limit)] if limit > 0 else []
 
 
 def run(store: Store, ledger_id: int) -> dict:
     """`/runs/<id>`: one summary's rows and changes. KeyError for an id that is not a
     `run_summary`."""
-    found = [r for r in store.ledger() if r.id == ledger_id and r.kind == SUMMARY]
-    if not found:
+    r = store.ledger_row(ledger_id)
+    if r is None or r.kind != SUMMARY:  # never recorded, or pruned (launch review B6)
         raise KeyError(ledger_id)
-    r = found[0]
     changes = r.payload.get("changes")
     if changes is None:  # only a missing key or null means "no changes"
         changes = []

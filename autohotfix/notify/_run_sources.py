@@ -4,7 +4,8 @@
 
 - `did_not_run/<host>`: in both of the two newest summaries the host has a row with status
   `did_not_run` or `lock_busy` (any such row of the host counts; `kill_switch` and `breaker`
-  rows have their own sources). `since` is the first summary of that unbroken streak.
+  rows have their own sources). `since` is the first summary of that unbroken streak (the
+  oldest kept summary when the streak is longer than the RUN_SUMMARY_KEEP the ledger keeps).
   Rows whose why starts `vulnerability lookup failed` do not count (`vulnerability_lookup`).
 - `did_not_run/run`: the two newest summaries both have outcome `did_not_run`, no rows, and
   a null or absent `kill_switch` and `breaker` (a run that selected no host while one of
@@ -19,7 +20,9 @@ A summary or row of the wrong shape raises `ControlUnreadable` with the ledger r
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from itertools import chain
 
 from autohotfix._commands import EXPLAIN
 from autohotfix.engine._run_cve import OSV_WHY
@@ -84,51 +87,76 @@ def _empty_dnr(r: LedgerRow) -> bool:
     return p.get("outcome") == "did_not_run" and not _rows(r) and not stopped
 
 
-def _streak_start(summaries: list[LedgerRow], hit) -> LedgerRow:
-    """The oldest summary of the unbroken run of `hit` summaries ending at the newest."""
-    start = summaries[-1]
-    for r in reversed(summaries):
-        if not hit(r):
+FIRST, PAGE = 2, 32  # summaries read per page of a newest-first walk (launch review B6)
+
+
+def _newest_first(store: Store) -> Iterator[LedgerRow]:
+    """Every kept summary, newest first, read a page at a time: a walk that stops early never
+    decodes the rest (launch review B6)."""
+    size = FIRST
+    page = store.ledger_newest(SUMMARY, size)
+    while page:
+        yield from page
+        if len(page) < size:
+            return
+        size = PAGE
+        page = store.ledger_newest(SUMMARY, size, before=page[-1].id)
+
+
+def _streak_starts(summaries: Iterator[LedgerRow], hits: dict) -> dict[str, LedgerRow]:
+    """Per key, the oldest summary of the unbroken run of its `hit` summaries ending at the
+    newest (`summaries` newest first). One walk for every key; it stops once every run broke."""
+    start: dict[str, LedgerRow] = {}
+    alive = dict(hits)
+    for r in summaries:
+        if not alive:
             break
-        start = r
+        for k, hit in list(alive.items()):
+            if hit(r):
+                start[k] = r
+            else:
+                del alive[k]
     return start
 
 
 def did_not_run(store: Store) -> dict[str, Alert]:
-    summaries = [r for r in store.ledger() if r.kind == SUMMARY]
-    if len(summaries) < 2:
+    walk = _newest_first(store)
+    newest, older = next(walk, None), next(walk, None)
+    if newest is None or older is None:
         return {}
-    older, newest = summaries[-2], summaries[-1]
     out: dict[str, Alert] = {}
     hosts = sorted({x["host"] for x in _bad_rows(newest)})
+    hosts = [h for h in hosts if _bad_why(older, h) is not None]
+    run = _empty_dnr(older) and _empty_dnr(newest)
+    hits = {f"h/{h}": (lambda r, h=h: _bad_why(r, h) is not None) for h in hosts}
+    if run:
+        hits["run"] = _empty_dnr
+    first = _streak_starts(chain((newest, older), walk), hits)
     for host in hosts:
-        if _bad_why(older, host) is None:
-            continue
-        first = _streak_start(summaries, lambda r, h=host: _bad_why(r, h) is not None)
         close = f"check the host: {_EXPLAIN} --host {host}"
         why = _bad_why(newest, host) or ""
+        since = first.get(f"h/{host}", newest).at
         out[f"did_not_run/{host}"] = build(
-            f"did_not_run/{host}", "did not run on", host, why, first.at, close, "default"
+            f"did_not_run/{host}", "did not run on", host, why, since, close, "default"
         )
-    if _empty_dnr(older) and _empty_dnr(newest):
-        first = _streak_start(summaries, _empty_dnr)
+    if run:
         reason = newest.payload.get("reason")
         reason = reason if isinstance(reason, str) else "no reason recorded"
         close = f"check the config, state and controls: {_EXPLAIN}"
+        since = first.get("run", newest).at
         out["did_not_run/run"] = build(
-            "did_not_run/run", "run did not run", "", reason, first.at, close, "default"
+            "did_not_run/run", "run did not run", "", reason, since, close, "default"
         )
     return out
 
 
 def no_run(store: Store, now: datetime) -> dict[str, Alert]:
-    rows = store.ledger()
-    summaries = [r for r in rows if r.kind == SUMMARY]
+    summaries = store.ledger_newest(SUMMARY, 1)  # never decode every summary (B6)
     if summaries:
-        last = summaries[-1]
+        last = summaries[0]
         what = f"the newest run summary is from {last.at}"
     else:
-        birth = [r for r in rows if r.kind in _BIRTH]
+        birth = store.ledger(kinds=_BIRTH)
         if not birth:
             raise LookupError("no run_summary and no state_init row")
         last = birth[0]

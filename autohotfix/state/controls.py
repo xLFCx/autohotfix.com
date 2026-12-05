@@ -76,7 +76,7 @@ def _until(row: LedgerRow) -> datetime:
 
 
 def _rows(store: Store) -> list[LedgerRow]:
-    rows = [r for r in store.ledger() if r.kind in _KINDS]
+    rows = store.ledger(kinds=_KINDS)
     for r in rows:
         _text(r, "by")
         _text(r, "reason")

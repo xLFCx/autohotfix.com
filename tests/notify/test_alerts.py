@@ -197,6 +197,7 @@ def test_source_failed_row_lookup_failure_falls_back(store, clock, monkeypatch):
         raise OSError("db gone at 192.0.2.7")
 
     monkeypatch.setattr(store, "ledger", gone)
+    monkeypatch.setattr(store, "ledger_row", gone)  # the lookup (launch review B6)
     a = al._failed(store, "needs_human", ControlUnreadable(bad, "payload has no usable 'by'"))
     assert a.since == al.UNKNOWN_SINCE and f"ledger row {bad}" in a.body
     assert "db gone" not in a.body and "usable" not in a.body

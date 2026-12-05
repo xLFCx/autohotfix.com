@@ -29,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 
 from autohotfix.config.model import Config
 from autohotfix.state.controls import ControlUnreadable, Flag, _text
-from autohotfix.state.store import LedgerRow, Store
+from autohotfix.state.store import RUN_SUMMARY, LedgerRow, Store
 
 ACK = "needs_human_ack"
 TRIPPED = "breaker_tripped"
@@ -106,7 +106,7 @@ def _validated(rows: list[LedgerRow]) -> list[LedgerRow]:
 
 
 def _load(store: Store) -> tuple[list[LedgerRow], list[NeedsHuman]]:
-    every = store.ledger()
+    every = store.ledger(not_kinds=(RUN_SUMMARY,))  # change_* and controls, never summaries (B6)
     trees = {
         (str(r.host_id or ""), r.payload["tag"]): r.payload["tree"]
         for r in every
@@ -184,7 +184,7 @@ def record_breaker_trip(store: Store, cfg: Config, now: datetime) -> None:
         return
     _, results = _load(store)
     per_h = cfg.global_.breaker.per_h
-    last_resume = max((r.id for r in store.ledger() if r.kind == RESUME), default=0)
+    last_resume = max((r.id for r in store.ledger(kinds=(RESUME,))), default=0)
     floor = now - timedelta(hours=per_h)
     n = sum(1 for x in _counted(results, last_resume) if _at(x.row_id, x.at) > floor)
     store.ledger_append(TRIPPED, None, {"count": n, "window_h": per_h})

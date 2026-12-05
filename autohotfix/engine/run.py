@@ -16,7 +16,8 @@ Order (each step's refusal is did_not_run with its reason; decision 0039 for eve
 3b. The reboot phase (`_run_reboot`, decisions 0031, 0049): ONE reboot group, its hosts one
    after another, each verified before the next; its rows replace the planned reboot rows.
 4. One `run_summary` row (host_id None): {outcome, reason, kill_switch, breaker, rows,
-   changes}.
+   changes}. The same write deletes every summary but the newest RUN_SUMMARY_KEEP (launch
+   review B6; decision 0068 rule 4 amendment).
 
 Outcome: `failed` when any change failed, did not prove every check, or its row could not be
 recorded (or a preview changed a target); else `did_not_run` when the run, a host, a tree or
@@ -55,10 +56,11 @@ from autohotfix.state.check import check_state
 from autohotfix.state.controls import kill_switch, pauses
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import breaker, open_needs_human, record_breaker_trip
-from autohotfix.state.store import Store
+from autohotfix.state.store import RUN_SUMMARY, Store
 from autohotfix.target.runner import Runner
 
-SUMMARY = "run_summary"
+SUMMARY = RUN_SUMMARY
+RUN_SUMMARY_KEEP = 672  # 7 days of runs every 15 minutes: the summaries the ledger keeps (B6)
 DID_NOT_RUN = frozenset({"did_not_run", "lock_busy", "breaker", "kill_switch"})
 EXIT = {"passed": 0, "failed": 1, "did_not_run": 2}
 LANES: Mapping[str, Lane] = {"pip": PIP_LANE, "npm": NPM_LANE}
@@ -206,7 +208,7 @@ def _finish(
         "changes": [asdict(c) for c in st.changes],
     }
     try:
-        store.ledger_append(SUMMARY, None, summary)
+        store.append_run_summary(summary, RUN_SUMMARY_KEEP)
     except Exception as e:  # noqa: BLE001 - after a possible write: failed (0021, 0040)
         wrote = any(c.outcome != "did_not_run" for c in st.changes)
         outcome = "failed" if wrote or outcome == "failed" else "did_not_run"

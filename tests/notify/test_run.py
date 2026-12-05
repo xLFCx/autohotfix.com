@@ -233,7 +233,7 @@ def test_status_does_not_migrate_older_db(pair):
     before = (state.stat().st_size, state.stat().st_mtime_ns)
     code, out = nr.status(_ctx(state, cfg))
     assert code == 2 and out == (
-        "state DB is at migration 0006, this version needs 0007: run any writing command first"
+        "state DB is at migration 0006, this version needs 0008: run any writing command first"
     )
     assert (state.stat().st_size, state.stat().st_mtime_ns) == before
     con = sqlite3.connect(f"file:{state}?mode=ro", uri=True)
