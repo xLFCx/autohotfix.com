@@ -47,6 +47,10 @@ find /opt/autohotfix -type f -exec chmod 644 {} +
 # checked-hash .pyc files hold the source hash, not its mtime: two builds give the same bytes,
 # so the manifest can list them (R24)
 python3 -m compileall -q --invalidation-mode checked-hash /opt/autohotfix
+# the host config validates windows.tz with ZoneInfo, which needs the tzdata apk (no wheel here):
+# refuse an image on which no zone loads (launch review B2)
+python3 -I -c 'import zoneinfo; zoneinfo.ZoneInfo("UTC"); zoneinfo.ZoneInfo("America/New_York"); assert len(zoneinfo.available_timezones()) > 300' \
+	|| { echo "setup.sh: no time zones load in the image (is tzdata installed?)" >&2; exit 1; }
 # python3 -I ignores PYTHONPATH, so the wrapper puts the app on sys.path itself; crond sets no PATH,
 # so it names python3 by absolute path.
 cat > /usr/bin/autohotfix <<'WRAP'

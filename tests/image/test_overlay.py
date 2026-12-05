@@ -69,7 +69,9 @@ def test_packages_names():
     ]
     base = {"alpine-base", "linux-virt"}
     # R31: busybox `ip` has no -j; tls.default_ips / global_v6 and discover read `ip -j`
-    assert set(names) == set(plan) | {"su-exec", "iproute2-minimal"} | base
+    # tzdata: config/_validate.py checks every host's windows.tz with ZoneInfo; the image has no
+    # tzdata wheel, so without the apk no zone loads, not even "UTC" (launch review B2)
+    assert set(names) == set(plan) | {"su-exec", "iproute2-minimal", "tzdata"} | base
     assert len(names) == len(set(names))
     for bad in ("openssh-server", "openssh", "dropbear", "agetty", "util-linux-login"):
         assert bad not in names
