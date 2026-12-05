@@ -33,6 +33,11 @@ Units:
   (section ``@@cap`` printed ``truncated``); the storage layer records it as
   "units: truncated". A cap section that cannot be read leaves ``truncated`` False and puts
   ``"cap"`` in ``missing``.
+- systemd older than 245 has no ``TriggeredBy`` property: there every service reads as
+  untriggered, so an enabled, inactive service that a timer starts shows as an idle worker.
+- The script writes nothing on the host: it uses no here-documents (bash spills a large one
+  to a temp file under ``$TMPDIR``); the unit lists are split by ``IFS`` in ``for`` loops with
+  globbing off (``set -f``), in the main shell.
 - Timestamps: the script runs ``systemctl`` with ``TZ=UTC0 LC_ALL=C``, so ``LastTriggerUSec``
   and ``NextElapseUSecRealtime`` read as ``Day YYYY-MM-DD HH:MM:SS UTC`` (or ``@<seconds>``
   on a systemd printing unix stamps); both become realtime microseconds, anything else
@@ -109,30 +114,34 @@ pair() {
     *) case "$2" in *.timer) add "$2" ;; esac ;;
   esac
 }
-while IFS= read -r line; do
-  [ -n "$line" ] && pair $line
-done <<EOT
-$tl
-EOT
-while read -r a b rest; do
-  case "$a" in '●'|'*') a=$b ;; esac
+first() {
+  a=$1
+  case "$1" in '●'|'*') a=$2 ;; esac
+}
+nl='
+'
+ws=' 	'
+IFS=$nl
+for line in $tl; do
+  IFS=$ws
+  pair $line
+  IFS=$nl
+done
+for line in $ul; do
+  IFS=$ws
+  first $line
+  IFS=$nl
   case "$a" in *.timer) add "$a" ;; esac
-done <<EOU
-$ul
-EOU
-while read -r a b rest; do
-  case "$a" in '●'|'*') a=$b ;; esac
+done
+for line in $ul; do
+  IFS=$ws
+  first $line
+  IFS=$nl
   add "$a"
-done <<EOU
-$ul
-EOU
+done
+set -- $list
+IFS=" $ws$nl"
 echo @@show
-set --
-while IFS= read -r u; do
-  [ -n "$u" ] && set -- "$@" "$u"
-done <<EOL
-$list
-EOL
 if [ $# -gt 0 ]; then
   systemctl show --no-pager -p Id,ActiveState,SubState,Result,NRestarts,MemoryCurrent,ActiveEnterTimestampMonotonic,UnitFileState,TriggeredBy,Unit,LastTriggerUSec,NextElapseUSecRealtime -- "$@" 2>/dev/null
 fi

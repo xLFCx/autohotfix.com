@@ -135,3 +135,68 @@ def test_no_systemctl_still_prints_every_header(tmp_path):
     hs = hoststat.parse(p.stdout)
     assert hs.units == () and "units" in hs.missing and "virt" in hs.missing
     assert hs.mem_total is not None and hs.cpu_total is not None
+
+
+BASH = shutil.which("bash")
+STRACE = shutil.which("strace")
+
+
+def _big_units(n=1200):
+    # ~90 bytes a line: well past the 64 KB pipe size that makes bash spill a here-doc to disk
+    return "".join(
+        f"big-unit-number-{i:05}.service loaded active running A long description {i:05}\n"
+        for i in range(n)
+    )
+
+
+def _run_bash(b, stubdir, tmpdir, prefix=()):
+    env = {"PATH": f"{b}:{os.environ['PATH']}", "STUBDIR": str(stubdir), "TMPDIR": str(tmpdir)}
+    return subprocess.run(
+        [*prefix, BASH, "-c", hoststat.SCRIPT, "sh"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=str(stubdir),
+    )
+
+
+def test_bash_unwritable_tmpdir_show_complete(tmp_path):
+    """decision 0079 r1: >64 KB of units under bash with an unwritable TMPDIR still shows all."""
+    import pytest
+
+    if BASH is None:
+        pytest.skip("no bash")
+    units = _big_units()
+    assert len(units) > 64 * 1024
+    b = _bin(tmp_path, units)
+    ro = tmp_path / "ro"
+    ro.mkdir()
+    ro.chmod(0o555)
+    p = _run_bash(b, tmp_path, ro)
+    assert _headers(p.stdout) == HEADERS
+    args = (tmp_path / "show-args.txt").read_text().splitlines()
+    shown = args[args.index("--") + 1 :]
+    assert shown == [f"big-unit-number-{i:05}.service" for i in range(hoststat.CAP)]
+    hs = hoststat.parse(p.stdout)
+    assert hs.truncated is True and len(hs.units) == hoststat.CAP and hs.missing == ()
+
+
+def test_script_creates_no_file(tmp_path):
+    """decision 0079 r1: nothing is written on the host: no here-doc temp file, under bash."""
+    import pytest
+
+    if BASH is None or STRACE is None:
+        pytest.skip("needs bash and strace")
+    assert "<<" not in hoststat.SCRIPT
+    b = _bin(tmp_path, _big_units(), TIMERS)
+    t = tmp_path / "t"
+    t.mkdir()
+    log = tmp_path / "trace.log"
+    prefix = (STRACE, "-f", "-qq", "-e", "trace=open,openat,creat", "-o", str(log))
+    try:
+        _run_bash(b, tmp_path, t, prefix)
+    except subprocess.CalledProcessError:
+        pytest.skip("strace cannot trace here")
+    created = [ln for ln in log.read_text().splitlines() if str(t) in ln and "O_CREAT" in ln]
+    assert created == [] and list(t.iterdir()) == []
