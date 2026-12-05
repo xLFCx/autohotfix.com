@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Each candidate's Origin (``o=``) and Label (``l=``) from `apt-cache policy` (decisions 0021,
+"""Each candidate's Origin (``o=``), Label (``l=``), archive (``a=``) and codename (``n=``) from `apt-cache policy` (decisions 0021,
 0043).
 
 `apt-cache policy` with package names lists, per version, the package files that offer it;
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from autohotfix.apt.probe import AptProbeFailed, _lock_check, _run, _spec, _text
 from autohotfix.target.runner import Runner
@@ -30,26 +31,47 @@ _STATUS = "/var/lib/dpkg/status"
 _FIELD_SPLIT = re.compile(r",(?=[voanlcb]=)")
 
 
-def _names(fields: str) -> frozenset[str] | None:
-    """{o, l} values of one `release` line; None when a value is not printable."""
+@dataclass(frozen=True)
+class Files:
+    """What the package files offering one version say about themselves.
+
+    ``origins``: the Origin (``o=``) and Label (``l=``) values; ``suites``: the archive
+    (``a=``) and codename (``n=``) values. Each is None when it cannot be read: some file
+    has none of its fields, or a value with a control character. Empty never occurs in a
+    candidate's value; a single file's value is empty when it has none of its fields.
+    """
+
+    origins: frozenset[str] | None
+    suites: frozenset[str] | None
+
+
+UNREAD = Files(None, None)
+
+
+def _pick(fields: str, keys: tuple[str, ...]) -> frozenset[str] | None:
+    """The values of ``keys`` on one `release` line; None when a value is not printable."""
     out: set[str] = set()
     for part in _FIELD_SPLIT.split(fields):
         key, sep, value = part.partition("=")
-        if sep and key in ("o", "l"):
+        if sep and key in keys:
             if not value or not value.isprintable():
                 return None
             out.add(value)
     return frozenset(out)
 
 
-def parse_files(text: str) -> dict[str, frozenset[str] | None]:
-    """The `Package files:` listing: source text -> its {Origin, Label} (empty: neither)."""
-    out: dict[str, frozenset[str] | None] = {}
+def _names(fields: str) -> Files:
+    return Files(_pick(fields, ("o", "l")), _pick(fields, ("a", "n")))
+
+
+def parse_files(text: str) -> dict[str, Files]:
+    """The `Package files:` listing: source text -> its Files (empty sets: no such fields)."""
+    out: dict[str, Files] = {}
     src: str | None = None
     for line in text.splitlines():
         if m := _FILE.match(line):
             src = m["src"]
-            out.setdefault(src, frozenset())
+            out.setdefault(src, Files(frozenset(), frozenset()))
         elif src is not None and (m := _RELEASE.match(line)):
             out[src] = _names(m["fields"])
         elif not line.startswith("     "):
@@ -83,22 +105,23 @@ def _call(runner: Runner, argv: list[str]) -> str:
     return _text(res.stdout)
 
 
-def candidate_origins(
-    runner: Runner, wanted: Mapping[str, str]
-) -> dict[str, frozenset[str] | None]:
-    """token -> the Origins and Labels of every file offering version ``wanted[token]``, or
-    None when that cannot be read. A failed call raises AptProbeFailed (did_not_run)."""
+def _merge(parts: list[frozenset[str] | None]) -> frozenset[str] | None:
+    if not parts or any(not p for p in parts):
+        return None
+    return frozenset().union(*parts)  # type: ignore[arg-type]
+
+
+def candidate_files(runner: Runner, wanted: Mapping[str, str]) -> dict[str, Files]:
+    """token -> the Files of every file offering version ``wanted[token]``; a part is None
+    when that cannot be read. A failed call raises AptProbeFailed (did_not_run)."""
     if not wanted:
         return {}
     tokens = [_spec(t) for t in wanted]
     files = parse_files(_call(runner, list(POLICY_ARGV)))
     versions = parse_versions(_call(runner, [*POLICY_ARGV, "--", *tokens]))
-    out: dict[str, frozenset[str] | None] = {}
+    out: dict[str, Files] = {}
     for tok in tokens:
         srcs = versions.get(tok, {}).get(wanted[tok], ())
-        names = [files.get(s) for s in srcs]
-        if not srcs or any(not n for n in names):
-            out[tok] = None
-        else:
-            out[tok] = frozenset().union(*names)
+        got = [files.get(s, UNREAD) for s in srcs]
+        out[tok] = Files(_merge([g.origins for g in got]), _merge([g.suites for g in got]))
     return out

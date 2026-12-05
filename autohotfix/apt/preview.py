@@ -19,8 +19,9 @@ from typing import Literal
 from autohotfix.apt.classify import classify, is_risky_name
 from autohotfix.apt.closure import change_sets, outside, simulate_install
 from autohotfix.apt.parse import AptUpgrade, SimResult
-from autohotfix.apt.policy import candidate_origins
+from autohotfix.apt.policy import candidate_files
 from autohotfix.apt.probe import pve_node, refresh_index, rollback_copy, ships_services, simulate
+from autohotfix.apt.security import label
 from autohotfix.config.model import Host
 from autohotfix.lanes.result import Step
 from autohotfix.target.runner import Runner
@@ -49,6 +50,8 @@ class AptRow:
     group: tuple[str, ...] = ()
     # The service units the package ships (`dpkg -L`): verified after a risky change (I1).
     units: tuple[str, ...] = ()
+    # security / regular / unknown, from the archive and codename of every offering file.
+    security: Literal["security", "regular", "unknown"] = "unknown"
 
 
 @dataclass(frozen=True)
@@ -85,10 +88,10 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
         ]
         return AptPlan(tuple(rows), refreshed, node)
 
-    origins = candidate_origins(runner, {u.qualified: u.new for u in sim.upgrades})
+    seen = candidate_files(runner, {u.qualified: u.new for u in sim.upgrades})
     verdicts = [
         (u, classify(u, exclude=host.apt.exclude, origins_off=host.apt.origins_off,
-                     pve_node=node, origins=origins[u.qualified]))
+                     pve_node=node, origins=seen[u.qualified].origins))
         for u in sim.upgrades
     ]  # fmt: skip
     auto = [u for u, v in verdicts if v == "auto"]
@@ -97,7 +100,7 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
     rows: list[AptRow] = []
     for up, verdict in verdicts:
         if verdict == "origin_off":
-            off = sorted((origins[up.qualified] or frozenset()) & set(host.apt.origins_off))
+            off = sorted((seen[up.qualified].origins or frozenset()) & set(host.apt.origins_off))
             rows.append(AptRow(up, verdict, f"origin {', '.join(off)} switched off"))
         elif verdict != "auto":
             rows.append(AptRow(up, verdict, _WHY[verdict]))
@@ -110,6 +113,7 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
                 rows.append(AptRow(up, "risky", f"no rollback copy of {up.name} {up.old}"))
             else:
                 rows.append(AptRow(up, "auto", "", deb))
+    rows = [replace(r, security=label(seen[r.up.qualified].suites)) for r in rows]
     rows += [AptRow(_bare(n), "held_back", "held back by apt") for n in sim.held_back]
     rows += [
         AptRow(_bare(n), "deferred", "phased update not offered to this host yet")
