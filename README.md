@@ -2,7 +2,7 @@
 
 # autohotfix
 
-Status: pre-release. The first release is being tested.
+Status: 0.1.1, the first release to be published (0.1.0 was tagged, never published).
 
 autohotfix is a self-hosted appliance for small IT teams and MSPs managing Linux servers. It
 finds the Python and Node.js environments on each host, applies security and maintenance

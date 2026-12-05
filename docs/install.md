@@ -48,7 +48,7 @@ Each release is published in two places, with the same files:
   account whose email address you have confirmed;
 - the [GitHub releases page](https://github.com/xLFCx/autohotfix.com/releases).
 
-The first release is not published yet.
+The first published release is 0.1.1.
 
 <!-- SCREENSHOT PENDING: the autohotfix.com download page with the release files -->
 
