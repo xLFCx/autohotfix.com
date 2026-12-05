@@ -37,7 +37,7 @@ def test_open_read_only_refuses_an_older_db(db):
     con.close()
     with pytest.raises(StateTooOld) as ei:
         open_read_only(db)
-    assert (ei.value.have, ei.value.want) == ("0006", "0008")
+    assert (ei.value.have, ei.value.want) == ("0006", "0009")
 
 
 def test_state_newer_than_package_message(db):
@@ -50,7 +50,7 @@ def test_state_newer_than_package_message(db):
     with pytest.raises(StateTooOld) as ei:
         open_read_only(db)
     assert str(ei.value) == (
-        "state DB is at migration 9999, newer than this version (0008): upgrade autohotfix"
+        "state DB is at migration 9999, newer than this version (0009): upgrade autohotfix"
     )
     assert str(StateTooOld("0006", "0007")) == (
         "state DB is at migration 0006, this version needs 0007: run any writing command first"
