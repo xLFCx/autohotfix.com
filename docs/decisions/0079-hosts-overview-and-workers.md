@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # 0079 Hosts overview and workers page
 
-Status: proposed · Area: G. Alerts and visibility
+Status: accepted (op 2026-12-05) · Area: G. Alerts and visibility
 
 ## Decision
 
