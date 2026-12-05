@@ -115,17 +115,32 @@ def _unlink_at(dir_fd: int, path: Path) -> None:
     os.unlink(Path(path).name, dir_fd=dir_fd)
 
 
-def _subdir(parent_fd: int, path: Path, mode: int, dev: int, *, create: bool = True) -> int:
+def _owners(user: str = BOARD_USER) -> tuple[int, ...]:
+    """The uids a directory may have: root's own only root; the board's the board or root (root
+    made it a moment ago and chowns it next)."""
+    if user == ROOT_USER:
+        return (os.geteuid(),)
+    try:
+        return (os.geteuid(), rootio.uid_of(user))
+    except LookupError as e:
+        raise SetupProblem(f"cannot find the user {user}: {e}") from None
+
+
+def _subdir(
+    parent_fd: int, path: Path, mode: int, dev: int, *, create: bool = True,
+    user: str = BOARD_USER,
+) -> int:  # fmt: skip
     """The descriptor of the real directory `path` (the entry `path.name` of `parent_fd`, on
-    device `dev`), made with `mode` when missing and `create`. A link or anything else: a
-    SetupProblem."""
+    device `dev`, owned per `_owners(user)`), made with `mode` when missing and `create`. A link,
+    another owner or anything else: a SetupProblem."""
+    owners = _owners(user)
     if create:
         try:
             os.mkdir(Path(path).name, mode, dir_fd=parent_fd)
         except FileExistsError:
             pass
     try:
-        return rootio.open_dir(Path(path).name, dir_fd=parent_fd, dev=dev)
+        return rootio.open_dir(Path(path).name, dir_fd=parent_fd, dev=dev, owners=owners)
     except FileNotFoundError:
         raise _did_not_run(path, "is missing") from None
     except rootio.Unsafe as e:
@@ -275,7 +290,7 @@ def _layout_dirs(L, chown, dfd: int, dev: int, *, adopt: bool) -> None:
     set again."""
     for p, mode, user in _dirs(L):
         existed = adopt and os.path.lexists(p)
-        fd = _subdir(dfd, p, mode, dev)
+        fd = _subdir(dfd, p, mode, dev, user=user)
         try:
             if user == ROOT_USER:
                 chown(p, ROOT_USER, BOARD_USER, fd=fd)

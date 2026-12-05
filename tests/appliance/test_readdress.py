@@ -512,13 +512,31 @@ def test_symlinked_tls_file_is_refused(env, tmp_path, which):
     assert not (L.ROOT_STATUS / "readdress.json").exists()
 
 
-def test_hardlinked_tls_file_is_refused(env, tmp_path):
+@pytest.mark.parametrize("which", [tls.KEY_NAME, tls.CRT_NAME])
+def test_hardlinked_tls_file_is_reissued_never_touched(env, tmp_path, which):
+    """p26 review M2: a file of the pair with a second name (a hard link the board made, were
+    protected_hardlinks off) is not refused forever: the pair is re-issued under new inodes, and
+    the linked inode is never chowned or chmodded."""
     L, conf, _ = env
     _go(env, Runner(conf))
-    os.link(L.TLS_DIR / tls.KEY_NAME, tmp_path / "second-name")
-    (L.ROOT_STATUS / "readdress.json").unlink()
-    with pytest.raises(readdress.ReaddressProblem, match="more than one name"):
-        _go(env, Runner(conf))
+    other = tmp_path / "second-name"
+    os.link(L.TLS_DIR / which, other)
+    before = os.stat(other)
+    old_fp = tls.read_cert(L.TLS_DIR).fingerprint
+    rn = Runner(conf)
+    assert _go(env, rn) == "issued"
+    for name in (tls.KEY_NAME, tls.CRT_NAME):
+        st = os.lstat(L.TLS_DIR / name)
+        assert st.st_nlink == 1 and st.st_ino != before.st_ino
+    after = os.stat(other)
+    assert (after.st_uid, after.st_gid, after.st_mode) == (
+        before.st_uid,
+        before.st_gid,
+        before.st_mode,
+    ) or after.st_mode & 0o077 == 0  # tls.init may only narrow the old pair to 0600 (its .bak)
+    assert tls.read_cert(L.TLS_DIR).fingerprint != old_fp
+    assert _stamp(L)["fingerprint"] == tls.read_cert(L.TLS_DIR).fingerprint
+    assert ["nginx", "-s", "reload"] in rn.calls
 
 
 def test_fifo_certificate_does_not_hang(env):

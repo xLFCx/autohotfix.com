@@ -182,9 +182,16 @@ def strip_controls(text) -> str:
     return "".join(c for c in s if unicodedata.category(c)[0] != "C")
 
 
+def ascii_only(text) -> str:
+    """`text` with control and format characters dropped (`strip_controls`) and every other
+    character outside printable ASCII made `?`: one character is one terminal column, so a wide
+    or combining character cannot push text to another line or column (p26 review M1)."""
+    return "".join(c if " " <= c <= "~" else "?" for c in strip_controls(text))
+
+
 def printable(text, cap: int) -> str:
-    """`text` as one line of plain printable characters, at most `cap` long: control and format
-    characters (C0, C1 incl. ESC and CSI, DEL, bidi overrides) are dropped, whitespace runs become
-    one space."""
-    s = " ".join(strip_controls(text).split())
+    """`text` as one line of printable ASCII, at most `cap` columns: control and format
+    characters (C0, C1 incl. ESC and CSI, DEL, bidi overrides) are dropped, any other non-ASCII
+    character is `?`, whitespace runs become one space."""
+    s = " ".join(ascii_only(text).split())
     return s if len(s) <= cap else s[: max(0, cap - 3)] + "..."

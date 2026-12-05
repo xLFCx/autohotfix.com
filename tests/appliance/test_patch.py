@@ -604,3 +604,22 @@ def test_verify_host_is_never_raw_certificate_text():
     assert patch._host(tls.CertInfo(FP, (bad,), ("x\r\n",), "n")) == "localhost"
     with pytest.raises(ValueError, match="unsafe Host"):
         patch.https_fetch(bad, port=9)  # refused before any connection
+
+
+def test_status_dir_not_the_boards_is_did_not_run(L, monkeypatch):
+    """p26 review M3: the engine lock's STATUS_DIR must be owned by the board (or root)."""
+    real = rootio.open_dir
+    seen: list = []
+
+    def spy(path, **kw):
+        seen.append((str(path), kw.get("owners"), kw.get("dev")))
+        if kw.get("owners") and len(kw["owners"]) > 1:
+            kw["owners"] = (os.geteuid() + 4242,)
+        return real(path, **kw)
+
+    monkeypatch.setattr(rootio, "open_dir", spy)
+    rc, lr = go(L)
+    assert rc == 2 and lr.calls == []
+    d = status(L)
+    assert d["outcome"] == "did_not_run" and "owned by" in d["reason"]
+    assert any(p == "appliance" and o and dev is not None for p, o, dev in seen)

@@ -62,3 +62,12 @@ def _is_ip_literal(host: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+@pytest.fixture(autouse=True)
+def _private_decode_dir(tmp_path_factory, monkeypatch):
+    """root's strict certificate read decodes in /run/autohotfix-tls-decode on the appliance; a
+    test never makes that directory on the machine running it."""
+    from autohotfix.board import tls
+
+    monkeypatch.setattr(tls, "PRIVATE_DECODE_DIR", tmp_path_factory.mktemp("run") / "tls-decode")

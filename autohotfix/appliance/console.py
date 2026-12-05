@@ -177,12 +177,21 @@ def _job_names(sd: int) -> list[str]:
 
 
 def _open_status_dir(L) -> int | None:
-    """STATUS_DIR (the board's) opened O_DIRECTORY|O_NOFOLLOW; None when missing or not a
-    directory."""
+    """STATUS_DIR (the board's) opened O_DIRECTORY|O_NOFOLLOW relative to DATA (root's), on
+    DATA's device and owned by the board or root; None when missing or anything else."""
     try:
-        return rootio.open_dir_or_none(Path(L.STATUS_DIR))
-    except rootio.Unsafe:
+        owners = (os.geteuid(), rootio.uid_of(readdress.BOARD_USER))
+        data = rootio.open_dir(Path(L.DATA), owners=(os.geteuid(),))
+    except (LookupError, OSError, rootio.Unsafe):
         return None
+    try:
+        return rootio.open_dir_or_none(
+            Path(L.STATUS_DIR).name, dir_fd=data, dev=os.fstat(data).st_dev, owners=owners
+        )
+    except (OSError, rootio.Unsafe):
+        return None
+    finally:
+        os.close(data)
 
 
 def jobs_line(L) -> tuple[str, tuple[str, ...]]:
@@ -449,8 +458,9 @@ def _net_line(s: Status) -> str:
 
 
 def _screen(lines: list[str], width: int) -> str:
-    """The last line of defence: no control character of any line reaches the terminal."""
-    out = [_fit(" " + rootio.strip_controls(x) if x else "", width) for x in lines][:MAX_LINES]
+    """The last line of defence: only printable ASCII reaches the terminal, so every character
+    is one column and `_fit` caps what is drawn, not just what is counted."""
+    out = [_fit(" " + rootio.ascii_only(x) if x else "", width) for x in lines][:MAX_LINES]
     return CLEAR + "\r\n".join(out) + "\r\n"
 
 

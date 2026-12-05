@@ -96,6 +96,19 @@ def _check_plain(name: str, st: os.stat_result) -> None:
         raise _did_not_run(f"{name} has more than one name")
 
 
+def _multi_linked(tls_fd: int) -> bool:
+    """A file of the pair has another name somewhere (a hard link): it is re-issued, so the pair
+    gets new inodes no other name shares, and the old ones are never chowned or chmodded."""
+    for name in (tls.KEY_NAME, tls.CRT_NAME):
+        try:
+            st = os.stat(name, dir_fd=tls_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
+            return True
+    return False
+
+
 def _settle_pair(tls_fd: int) -> None:
     """The key root 0600, the certificate `root:<board group>` 0640: through descriptors opened
     O_NOFOLLOW in TLS_DIR, after checking each is a plain file with one name (final review I1)."""
@@ -258,7 +271,7 @@ def _run(L, lr, hostname, conf: Path, now, start_nginx, tls_fd: int, status_fd: 
         raise ReaddressProblem(e.reason) from None
     exists = any(_present(tls_dir / n) for n in (tls.KEY_NAME, tls.CRT_NAME))
     cert_ok = False
-    if exists:
+    if exists and not _multi_linked(tls_fd):
         try:
             cur = tls.read_cert(tls_dir, strict=True)
             cert_ok = set(cur.dns) == set(names) and set(cur.ips) == set(ips)

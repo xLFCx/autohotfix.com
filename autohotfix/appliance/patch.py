@@ -196,13 +196,16 @@ def _open_engine_lock(L) -> int:
     O_NOFOLLOW, on the data disk's device), itself O_NOFOLLOW|O_NONBLOCK and S_ISREG.
     FileNotFoundError when missing (it is firstboot's to create, R11)."""
     try:
-        data = rootio.open_dir(Path(L.DATA))
+        owners = (os.geteuid(), rootio.uid_of(readdress.BOARD_USER))
+        data = rootio.open_dir(Path(L.DATA), owners=(os.geteuid(),))
+    except LookupError as e:
+        raise _NotALock(f"no user {readdress.BOARD_USER}: {e}") from None
     except rootio.Unsafe as e:
         raise _NotALock(e.reason) from None
     try:
         dev = os.fstat(data).st_dev
         try:
-            sd = rootio.open_dir(Path(L.STATUS_DIR).name, dir_fd=data, dev=dev)
+            sd = rootio.open_dir(Path(L.STATUS_DIR).name, dir_fd=data, dev=dev, owners=owners)
         except rootio.Unsafe as e:
             raise _NotALock(e.reason) from None
     finally:

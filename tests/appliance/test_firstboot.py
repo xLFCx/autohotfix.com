@@ -836,3 +836,35 @@ def test_read_db_with_a_wal_reads_the_wal(w, tmp_path, monkeypatch):
     got = firstboot._read_db(w.L.STATE, w.L.RUN.parent)
     assert got is not None and got[1] is True
     assert seen[-1].endswith("?mode=ro")
+
+
+# ------------------------------------------- p26 review M3: owner check on every subdirectory
+
+
+@pytest.mark.parametrize("name", ["tls", "appliance-root"])
+def test_adopt_refuses_a_root_directory_not_owned_by_root(w, monkeypatch, name):
+    """root's tls/ and appliance-root/ may be owned only by root; the board's may be the board's
+    or root's. Anyone else: did not run, nothing changed in it."""
+    m = _adopted(w)
+    d = w.L.DATA / name
+    (d / "x").write_text("keep")
+    calls: list = []
+    real_open = firstboot.rootio.open_dir
+
+    def spy(path, **kw):
+        calls.append((str(path), kw.get("owners")))
+        if str(path) == name:
+            kw["owners"] = (os.geteuid() + 4242,)  # as if root were not its owner
+        return real_open(path, **kw)
+
+    monkeypatch.setattr(firstboot.rootio, "open_dir", spy)
+    w.chowned.clear()
+    assert w.go(m) == 2
+    assert "did not run" in w.stop() and "owned by" in w.stop()
+    assert (d / "x").read_text() == "keep"
+    assert (name, (os.geteuid(),)) in calls  # root's: root only
+
+
+def test_subdir_owner_sets(w):
+    assert firstboot._owners(firstboot.ROOT_USER) == (os.geteuid(),)
+    assert firstboot._owners() == (os.geteuid(), os.geteuid())  # conftest: the board is us

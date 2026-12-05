@@ -544,3 +544,49 @@ def test_strict_read_cert_never_follows_a_link(d, tmp_path):
     assert tls.read_cert(d).fingerprint == info.fingerprint  # the board's own reader: unchanged
     with pytest.raises(tls.CertProblem, match="cannot read"):
         tls.read_cert(d, strict=True)
+
+
+# ---- p26 review M4: root's strict read decodes in a private directory, never the shared /tmp
+
+
+def test_strict_decode_uses_the_private_dir_never_tempdir(d, tmp_path, monkeypatch):
+    info = tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    priv = tmp_path / "run" / "tls-decode"
+    priv.parent.mkdir()
+    monkeypatch.setattr(tls, "PRIVATE_DECODE_DIR", priv)
+    seen: list = []
+    real = tls.tempfile.mkstemp
+    monkeypatch.setattr(
+        tls.tempfile, "mkstemp", lambda **kw: (seen.append(kw.get("dir")), real(**kw))[1]
+    )
+    assert tls.read_cert(d, strict=True).fingerprint == info.fingerprint
+    assert seen == [priv] and stat.S_IMODE(os.stat(priv).st_mode) == 0o700
+    assert list(priv.iterdir()) == []  # the temp is removed
+    seen.clear()
+    tls.read_cert(d)  # the board's own read: unchanged
+    assert seen == [None]
+
+
+def test_strict_decode_refuses_a_link_or_shared_private_dir(d, tmp_path, monkeypatch):
+    tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    link = tmp_path / "tls-decode"
+    os.symlink(elsewhere, link)
+    monkeypatch.setattr(tls, "PRIVATE_DECODE_DIR", link)
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=True)
+    assert list(elsewhere.iterdir()) == []
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o1777)
+    monkeypatch.setattr(tls, "PRIVATE_DECODE_DIR", shared)
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=True)
+    assert list(shared.iterdir()) == []
+
+
+def test_a_full_tmp_does_not_break_the_strict_read(d, tmp_path, monkeypatch):
+    info = tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    monkeypatch.setattr(tls.tempfile, "tempdir", str(tmp_path / "no-such-tmp"))
+    assert tls.read_cert(d, strict=True).fingerprint == info.fingerprint

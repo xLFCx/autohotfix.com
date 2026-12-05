@@ -95,5 +95,11 @@ def test_decision_0078_records_the_2026_12_05_root_boundary_amendments():
         "--tls-dir",
         "no migration",
         "trusted_schema=OFF",
+        "must be root's",
+        "at most 64 KiB",
+        "up to 64 MiB",
+        "/run/autohotfix-tls-decode",
+        "printable ASCII",
+        "re-issued under new inodes",
     ):
         assert needle in text, needle

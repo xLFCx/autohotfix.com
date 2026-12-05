@@ -190,11 +190,39 @@ def _read_bounded(path: Path, strict: bool) -> bytes:
         os.close(fd)
 
 
-def _decode_pem(pem: str) -> dict:
+PRIVATE_DECODE_DIR = Path("/run/autohotfix-tls-decode")  # root's strict reads decode here
+
+
+def _private_dir(d: Path) -> Path:
+    """`d`, a 0700 directory owned by this process's user that no one else can write: made when
+    missing, opened O_DIRECTORY|O_NOFOLLOW, owner and mode checked (p26 review M4: a shared /tmp
+    another user fills or races would break root's certificate read)."""
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        raise CertProblem(f"cannot read {CRT_NAME}") from None
+    try:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise CertProblem(f"cannot read {CRT_NAME}") from None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            raise CertProblem(f"cannot read {CRT_NAME}")
+    finally:
+        os.close(fd)
+    return d
+
+
+def _decode_pem(pem: str, strict: bool = False) -> dict:
     """`ssl._ssl._test_decode_cert` reads a FILE: the PEM already read goes into a private temp
-    file (mkstemp, 0600), never the original reopened by name."""
+    file (mkstemp, 0600), never the original reopened by name. `strict` (root): in the private
+    PRIVATE_DECODE_DIR, never the shared temp dir."""
     decode = _decoder()
-    fd, tmp = tempfile.mkstemp(prefix="ahf-crt-", suffix=".pem")
+    where = _private_dir(PRIVATE_DECODE_DIR) if strict else None
+    fd, tmp = tempfile.mkstemp(prefix="ahf-crt-", suffix=".pem", dir=where)
     try:
         with os.fdopen(fd, "w", encoding="ascii") as f:
             f.write(pem)
@@ -218,7 +246,7 @@ def _read_crt(path: Path, strict: bool = False) -> CertInfo:
         raise CertProblem(f"{CRT_NAME} is not one readable certificate")
     try:
         der = ssl.PEM_cert_to_DER_cert(pem + "\n")
-        decoded = _decode_pem(pem + "\n")
+        decoded = _decode_pem(pem + "\n", strict)
         san = decoded.get("subjectAltName", ())
         dns = tuple(v for k, v in san if k == "DNS")
         ips = tuple(str(ipaddress.ip_address(v.strip())) for k, v in san if k == "IP Address")

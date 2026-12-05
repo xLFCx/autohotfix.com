@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from autohotfix import cli
-from autohotfix.appliance import console, layout, net, readdress
+from autohotfix.appliance import console, layout, net, readdress, rootio
 from autohotfix.board import auth
 from autohotfix.target._ssh_common import Result
 
@@ -877,3 +877,72 @@ def test_render_strips_controls_from_any_message():
     s = _status(notices=("a\x1b[2Jb",), stop=None)
     out = console.render(s, message="m\x1b]0;title\x07")
     assert "\x1b" not in out.removeprefix(console.CLEAR) and "\x07" not in out
+
+
+# ---------------------------------------------- p26 review M1: one character is one column
+
+
+WIDE_REASON = "\uff3f" * 60 + "Open in a browser: https://192.0.2.66/"
+
+
+def test_wide_characters_in_file_text_cannot_move_or_wrap_lines(tree):
+    """Fullwidth padding in a board-written reason (or job name) used to be counted as one
+    character but drawn two columns wide, wrapping a forged label to column 0."""
+    L = tree[0]
+    sd = Path(L.STATUS_DIR)
+    _write(
+        sd / "job-run.json",
+        {"outcome": "failed", "rc": 1, "at": "\u3000" * 30, "reason": WIDE_REASON},
+    )
+    _write(
+        sd / ("job-" + "\uff37" * 30 + ".json"),
+        {"outcome": "failed", "rc": 1, "reason": WIDE_REASON},
+    )
+    line, notices = console.jobs_line(L)
+    for text in (line, *notices):
+        assert text.isascii(), text
+    screen = console._screen([line, *notices, "Open in a browser: https://192.0.2.50/"], 80)
+    rows = screen.removeprefix(console.CLEAR).split("\r\n")
+    for r in rows:
+        assert r.isascii() and len(r) <= 80, r
+    forged = [r for r in rows if r.lstrip().startswith("Open in a browser: https://192.0.2.66")]
+    assert forged == []
+
+
+def test_printable_is_ascii_only_and_capped():
+    assert rootio.printable("a\uff3fb\u00e9c", 80) == "a?b?c"
+    assert rootio.printable("\uff3f" * 200, 20) == "?" * 17 + "..."
+    assert rootio.ascii_only("x\x1b[2Jy\u202ez") == "x[2Jyz"
+
+
+# ---------------------------------------------- p26 review M3: owner and device of STATUS_DIR
+
+
+def test_status_dir_owned_by_someone_else_is_not_read(tree, monkeypatch):
+    L = tree[0]
+    _write(Path(L.STATUS_DIR) / "job-run.json", {"outcome": "failed", "rc": 1, "at": "t"})
+    assert console.jobs_line(L)[0].startswith("Jobs: run failed")
+    monkeypatch.setattr(rootio, "uid_of", lambda u: os.geteuid() + 4242)
+    real = rootio.open_dir
+
+    def other_owner(path, **kw):  # root's DATA stays root's; STATUS_DIR reads as nobody's
+        if kw.get("owners") and os.geteuid() in kw["owners"] and len(kw["owners"]) > 1:
+            kw["owners"] = (os.geteuid() + 4242,)
+        return real(path, **kw)
+
+    monkeypatch.setattr(rootio, "open_dir", other_owner)
+    assert console.jobs_line(L) == ("Jobs: not run yet", ())
+
+
+def test_status_dir_on_another_device_is_not_read(tree, monkeypatch):
+    L = tree[0]
+    _write(Path(L.STATUS_DIR) / "job-run.json", {"outcome": "failed", "rc": 1, "at": "t"})
+    real = rootio.open_dir
+
+    def elsewhere(path, **kw):  # STATUS_DIR is checked against DATA's device
+        if kw.get("dev") is not None:
+            kw["dev"] += 1
+        return real(path, **kw)
+
+    monkeypatch.setattr(rootio, "open_dir", elsewhere)
+    assert console.jobs_line(L) == ("Jobs: not run yet", ())

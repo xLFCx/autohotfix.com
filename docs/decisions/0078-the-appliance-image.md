@@ -80,11 +80,20 @@ choices 2026-12-04:
      key `root` 0600 and certificate `root:autohotfix` 0640; the board reads the certificate via
      `board serve --tls-dir`, never the key) and `appliance-root/` (`patch.json` and the
      readdress stamp, 0640). The marker is `root:autohotfix` 0640.
-   - (amended 2026-12-05, r9 C1/I1) Every root operation in a directory the board can write is
-     relative to a descriptor opened `O_DIRECTORY|O_NOFOLLOW` on the data disk's filesystem with
-     its owner checked; files are opened `O_NOFOLLOW|O_NONBLOCK`, checked regular on the
-     descriptor and read at most 64 KiB; temp names are random and `O_EXCL`. A link or a non-directory
-     where a directory belongs stops with a "did not run" line and nothing written outside DATA.
+   - (amended 2026-12-05, r9 C1/I1 and the p26 review) Root opens every subdirectory of DATA
+     relative to DATA's descriptor, `O_DIRECTORY|O_NOFOLLOW`, on DATA's device, with its owner
+     checked: `tls/` and `appliance-root/` must be root's; the board's directories the board's or
+     root's (first boot makes them as root, then chowns them). Root's operations in them go through
+     that descriptor; temp names are random and `O_EXCL|O_NOFOLLOW`.
+     Status files (`job-*.json`, `patch.json`, the readdress stamp) and the certificate are opened
+     `O_NOFOLLOW|O_NONBLOCK`, checked regular on the descriptor and read at most 64 KiB; the marker
+     at most 256 bytes. Root's certificate read decodes its private copy in `/run/autohotfix-tls-decode`
+     (root 0700, never the shared temp dir). The one exception: before the marker exists (no board
+     has run on the disk), first boot copies `state/state.db` and its sides by path
+     (`O_NOFOLLOW|O_NONBLOCK`, regular files only) up to 64 MiB into a private dir in `/run`.
+     A link or a non-directory where a directory belongs, or another owner, stops with a "did not
+     run" line and nothing written outside DATA. A TLS file with a second name (a hard link) is
+     never chowned or chmodded: the pair is re-issued under new inodes.
    - Decided at boot, in this order:
      - no disk 2: stop at a console message;
      - no filesystem at all: format and run first boot (r5);
@@ -128,8 +137,9 @@ choices 2026-12-04:
      stop timeout). They run root helpers with fixed arguments.
    - (amended 2026-12-05, launch review r9 I1/M2) Every string the console draws that came from a
      file or a file name (a job's reason or time, a job name, the patch status, the stop and warn
-     lines) has its control characters (C0, C1, ESC, DEL) removed and is length-capped; at most 16
-     job files are looked at. A FIFO, a device, a link or an oversize file reads as "unreadable",
+     lines) has its control characters (C0, C1, ESC, DEL) removed, every other character outside
+     printable ASCII drawn as `?` (one character is one column, so wide text cannot wrap a line),
+     and is length-capped; at most 16 job files are looked at. A FIFO, a device, a link or an oversize file reads as "unreadable",
      never a hang.
    - ⛔ Honest limit, stated in the README: anyone with the hypervisor console can reach root
      through the bootloader. Console access is treated as owning the VM. The bootloader menu
