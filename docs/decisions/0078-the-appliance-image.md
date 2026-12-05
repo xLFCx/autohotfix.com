@@ -69,6 +69,33 @@ choices 2026-12-04:
    2 is data: ext4, label `ahf-data`, mounted at `/var/lib/autohotfix` (owner `autohotfix`, 0750). It
    holds `state.db`, `config/` (0700), `keys/` (0700), `secrets/` (0700), `known_hosts` (0600),
    `appliance/` (status files, 0750) and the marker `.autohotfix-data`.
+   - (amended 2026-12-05, launch review B4 / r9 C1: the board user is LAN-facing, and owning
+     DATA let it swap `secrets/` or `appliance/` for a symlink that root then wrote and chowned
+     through.) DATA is `root:autohotfix` 0750, set by first boot on every boot through the
+     directory's descriptor, so the board can create, rename or remove nothing at its top level.
+     The board's things live in its own subdirectories (`autohotfix:autohotfix`): `state/`
+     (`state.db` and its `-wal`/`-shm`/`-journal`, 0700), `config/`, `keys/`, `secrets/` (0700),
+     `ssh/known_hosts` (0700, file 0600) and `appliance/` (0750: `job-*.json`, `engine.lock`).
+     Root's things live in root's subdirectories (`root:autohotfix` 0750): `tls/` (the board TLS
+     key `root` 0600 and certificate `root:autohotfix` 0640; the board reads the certificate via
+     `board serve --tls-dir`, never the key) and `appliance-root/` (`patch.json` and the
+     readdress stamp, 0640). The marker is `root:autohotfix` 0640.
+   - (amended 2026-12-05, r9 C1/I1 and the p26 review) Root opens every subdirectory of DATA
+     relative to DATA's descriptor, `O_DIRECTORY|O_NOFOLLOW`, on DATA's device, with its owner
+     checked: `tls/` and `appliance-root/` must be root's; the board's directories the board's or
+     root's (first boot makes them as root, then chowns them). Root's operations in them go through
+     that descriptor; temp names are random and `O_EXCL|O_NOFOLLOW`.
+     Status files (`job-*.json`, `patch.json`, the readdress stamp) and the certificate are opened
+     `O_NOFOLLOW|O_NONBLOCK`, checked regular on the descriptor and read at most 64 KiB; the marker
+     at most 256 bytes. Root's certificate reads, and readdress's check of a certificate `tls.init`
+     just made (`private_decode`), decode their private copy in `/run/autohotfix-tls-decode` (root
+     0700, never the shared temp dir). The one exception: before the marker exists (no board
+     has run on the disk), first boot copies `state/state.db` and its sides by path
+     (`O_NOFOLLOW|O_NONBLOCK`, regular files only) up to 64 MiB into a private dir in `/run`.
+     A link or a non-directory where a directory belongs, or another owner, stops with a "did not
+     run" line and nothing written outside DATA. A TLS file with a second name (a hard link) is
+     never chowned (its mode is only narrowed to 0600, as the old pair's `.bak`): the pair is
+     re-issued under new inodes.
    - Decided at boot, in this order:
      - no disk 2: stop at a console message;
      - no filesystem at all: format and run first boot (r5);
@@ -84,6 +111,13 @@ choices 2026-12-04:
    `autohotfix-data v1 <state-id>` is written LAST, after `init` and TLS; the claim code is made by
    the console (r1), not by first boot. Each step is idempotent so a power loss before the marker
    resumes on the next boot. Time sync is on by default.
+   - (amended 2026-12-05, launch review B4 / r9 C1) The marker is now `autohotfix-data v2
+     <state-id>` for the r4 layout of 2026-12-05. A disk with the 0.1.0 marker `autohotfix-data v1`
+     is a clear stop at a console message ("made by autohotfix 0.1.0 … nothing was changed"):
+     there is no migration, and nothing on that disk is touched; a v1 disk never starts the
+     board, a job, the patch job or readdress. Reading a candidate disk's `state.db` (resume),
+     root copies it and opens the copy read-only (`immutable=1` when there is no `-wal`),
+     `trusted_schema=OFF`, `cell_size_check=ON`, identifiers quoted (r9 M1).
 6. **Network and address change.** ifupdown-ng's interfaces file and the resolver file,
    written by a root helper. DHCP is the default; the [N] menu sets DHCP or a static IPv4 (address
    and prefix, gateway, up to two DNS servers) and opens by itself when no lease arrives within
@@ -103,6 +137,12 @@ choices 2026-12-04:
    - Actions: [N] network (r6), [R] reset admin password (removes the password, ends every
      session, makes a new claim code), [P] power off (a clean shutdown; the board gets its full
      stop timeout). They run root helpers with fixed arguments.
+   - (amended 2026-12-05, launch review r9 I1/M2) Every string the console draws that came from a
+     file or a file name (a job's reason or time, a job name, the patch status, the stop and warn
+     lines) has its control characters (C0, C1, ESC, DEL) removed, every other character outside
+     printable ASCII drawn as `?` (one character is one column, so wide text cannot wrap a line),
+     and is length-capped; at most 16 job files are looked at. A FIFO, a device, a link or an oversize file reads as "unreadable",
+     never a hang.
    - ⛔ Honest limit, stated in the README: anyone with the hypervisor console can reach root
      through the bootloader. Console access is treated as owning the VM. The bootloader menu
      is hidden and boots after 1 second, and a master password (a fixed crypt hash of a secret
@@ -121,6 +161,11 @@ choices 2026-12-04:
      Any failure is shown, never silent, and repeats each night (at most once per 23 h) until a run
      succeeds. A kernel update sets "reboot needed" on the console and the board; the appliance
      never reboots itself.
+   - (amended 2026-12-05, launch review r9 I1/M3) `patch.json` is root's, in `appliance-root/`
+     (r4), so the board cannot write "passed" to stop the restart chain; the engine lock it shares
+     with `run` stays in the board's `appliance/` and root opens it `O_NOFOLLOW|O_NONBLOCK`, regular
+     file only, never creating it. The verify request's Host is a certificate name only when it is
+     a plain DNS name or address, else `localhost`.
 9. **Image build and manifest.** `alpine-make-vm-image` in a disposable Alpine build VM (tag
    `autohotfix-lab`, in: SSH from forge only; out: DNS and public 80/443 only). The image is BIOS
    and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF and a `.mf`). `manifest.json`

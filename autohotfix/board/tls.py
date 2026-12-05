@@ -7,7 +7,10 @@ run through `autohotfix.localrun` (the stdlib cannot create certificates). opens
 0600 temp files in the secrets dir that exist before it runs; they are fsynced and renamed into
 place. The key never passes through this process: not in argv, stdin, stdout or stderr.
 
-`read_cert` reads the fingerprint, the SANs and the expiry back with the standard library only.
+`read_cert` reads the fingerprint, the SANs and the expiry back with the standard library only,
+from ONE bounded, non-blocking read of the file (a FIFO or a huge file is "not readable", never a
+hang); the SANs are decoded from those bytes, never by reopening the file by name. With
+`strict=True` (root on the appliance, decision 0078 r4 amended 2026-12-05) a link is refused too.
 Every refusal is a `CertProblem` with a fixed reason; openssl's own output is never shown.
 """
 
@@ -21,6 +24,7 @@ import re
 import secrets
 import ssl
 import stat
+import tempfile
 import threading
 from dataclasses import dataclass
 from datetime import datetime
@@ -49,6 +53,7 @@ TMP_PREFIX = ".board-tls-new-"
 DEFAULT_DAYS = 3650
 MAX_DAYS = 36500
 OPENSSL_TIMEOUT_S = 60.0
+CRT_MAX_BYTES = 64 * 1024
 
 _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _DNS_RE = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
@@ -154,20 +159,96 @@ def _decoder():
     return decode
 
 
-def _read_crt(path: Path) -> CertInfo:
-    decode = _decoder()
+def _read_bounded(path: Path, strict: bool) -> bytes:
+    """The bytes of the regular file `path`: opened O_NONBLOCK (and O_NOFOLLOW when `strict`),
+    checked S_ISREG on the descriptor, read at most CRT_MAX_BYTES from it."""
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY
+    if strict:
+        flags |= os.O_NOFOLLOW
     try:
-        pem = path.read_text(encoding="ascii")
+        fd = os.open(path, flags)
     except FileNotFoundError:
         raise CertProblem(f"no {CRT_NAME}: run `autohotfix board tls-init`") from None
-    except (OSError, UnicodeError):
+    except OSError:
+        raise CertProblem(f"cannot read {CRT_NAME}") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > CRT_MAX_BYTES:
+            raise CertProblem(f"cannot read {CRT_NAME}")
+        out = b""
+        while len(out) <= CRT_MAX_BYTES:
+            b = os.read(fd, CRT_MAX_BYTES + 1 - len(out))
+            if not b:
+                break
+            out += b
+        if len(out) > CRT_MAX_BYTES:
+            raise CertProblem(f"cannot read {CRT_NAME}")
+        return out
+    except OSError:
+        raise CertProblem(f"cannot read {CRT_NAME}") from None
+    finally:
+        os.close(fd)
+
+
+PRIVATE_DECODE_DIR = Path("/run/autohotfix-tls-decode")  # root's strict reads decode here
+
+
+def _private_dir(d: Path) -> Path:
+    """`d`, a 0700 directory owned by this process's user that no one else can write: made when
+    missing, opened O_DIRECTORY|O_NOFOLLOW, owner and mode checked (p26 review M4: a shared /tmp
+    another user fills or races would break root's certificate read)."""
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        raise CertProblem(f"cannot read {CRT_NAME}") from None
+    try:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        raise CertProblem(f"cannot read {CRT_NAME}") from None
+    try:
+        st = os.fstat(fd)
+        if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            raise CertProblem(f"cannot read {CRT_NAME}")
+    finally:
+        os.close(fd)
+    return d
+
+
+def _decode_pem(pem: str, strict: bool = False) -> dict:
+    """`ssl._ssl._test_decode_cert` reads a FILE: the PEM already read goes into a private temp
+    file (mkstemp, 0600), never the original reopened by name. `strict` (root): in the private
+    PRIVATE_DECODE_DIR, never the shared temp dir."""
+    decode = _decoder()
+    where = _private_dir(PRIVATE_DECODE_DIR) if strict else None
+    fd, tmp = tempfile.mkstemp(prefix="ahf-crt-", suffix=".pem", dir=where)
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(pem)
+        return decode(tmp)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _read_crt(path: Path, strict: bool = False, *, decode_private: bool | None = None) -> CertInfo:
+    """`strict`: never through a link. `decode_private` (default: `strict`): decode in
+    PRIVATE_DECODE_DIR."""
+    _decoder()
+    raw = _read_bounded(path, strict)
+    try:
+        pem = raw.decode("ascii")
+    except UnicodeError:
         raise CertProblem(f"cannot read {CRT_NAME}") from None
     pem = pem.strip()
     if pem.count(ssl.PEM_HEADER) != 1 or pem.count(ssl.PEM_FOOTER) != 1:
         raise CertProblem(f"{CRT_NAME} is not one readable certificate")
     try:
         der = ssl.PEM_cert_to_DER_cert(pem + "\n")
-        decoded = decode(str(path))
+        decoded = _decode_pem(pem + "\n", strict if decode_private is None else decode_private)
         san = decoded.get("subjectAltName", ())
         dns = tuple(v for k, v in san if k == "DNS")
         ips = tuple(str(ipaddress.ip_address(v.strip())) for k, v in san if k == "IP Address")
@@ -179,8 +260,10 @@ def _read_crt(path: Path) -> CertInfo:
     return CertInfo(fingerprint(der), dns, ips, not_after)
 
 
-def read_cert(secrets_dir: Path) -> CertInfo:
-    return _read_crt(Path(secrets_dir) / CRT_NAME)
+def read_cert(secrets_dir: Path, *, strict: bool = False) -> CertInfo:
+    """The certificate in `secrets_dir` (the appliance's root TLS dir, or the board's secrets
+    dir off the appliance). `strict`: never through a link (root on the appliance)."""
+    return _read_crt(Path(secrets_dir) / CRT_NAME, strict)
 
 
 class CertWatch:
@@ -251,11 +334,15 @@ def init(
     replace: bool,
     lr: LocalRunner,
     now: datetime,
+    *,
+    private_decode: bool = False,
 ) -> CertInfo:
     """Make the key and certificate (0077 r1). Refuses an existing pair unless `replace`. With
     `replace`, the old pair is renamed to `*.bak.<YYYYMMDDTHHMMSSZ>` (0600) only after the new pair
     was made and verified, just before the new pair moves into place, so a failed openssl leaves
-    the old pair where it was."""
+    the old pair where it was. `private_decode` (root on the appliance, 0078 r4 amended
+    2026-12-05): the new certificate is verified in PRIVATE_DECODE_DIR, never the shared temp
+    dir; `board tls-init` off the appliance (the board user) leaves it off."""
     d = Path(secrets_dir)
     names = _check_names(list(names))
     ips = _check_ips(list(ips))
@@ -295,12 +382,16 @@ def init(
             key_written = os.lstat(tkey).st_size > 0
         except OSError:
             key_written = False
-        try:
-            info = _read_crt(tcrt)
-        except CertProblem:
-            info = None
-        if not key_written or info is None or (info.dns, info.ips) != (tuple(names), tuple(ips)):
+        if not key_written or _exists(tcrt) is None or os.lstat(tcrt).st_size == 0:
             raise CertProblem("openssl failed (exit 0)")
+        try:
+            info = _read_crt(tcrt, decode_private=private_decode)
+        except CertProblem as e:
+            raise CertProblem(f"cannot verify the new certificate: {e.reason}") from None
+        if (info.dns, info.ips) != (tuple(names), tuple(ips)):
+            raise CertProblem(
+                "cannot verify the new certificate: its names are not the ones asked for"
+            )
         try:
             _fsync(tkey, 0o600)
             _fsync(tcrt, 0o644)

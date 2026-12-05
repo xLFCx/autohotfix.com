@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Re-issuing the certificate when the address changes (decision 0078 r6)."""
+"""Re-issuing the certificate when the address changes (decision 0078 r6). The pair and the stamp
+are root's (r4 amended 2026-12-05, launch review B4 / r9 C1): nothing is handed to the board."""
 
 from __future__ import annotations
 
 import fcntl
 import json
 import os
+import stat
+import threading
 from pathlib import Path
 
 import pytest
 
-from autohotfix.appliance import layout, readdress
+from autohotfix.appliance import layout, readdress, rootio
 from autohotfix.board import tls
 from autohotfix.localrun import SubprocessRunner
 from autohotfix.target._ssh_common import Result
@@ -73,30 +76,41 @@ class Runner:
         return [" ".join(c[:3]) for c in self.calls]
 
 
+MARKER = "autohotfix-data v2 st_" + "a" * 32 + "\n"
+
+
 @pytest.fixture
 def env(tmp_path):
     L = layout.under(tmp_path)
-    L.SECRETS.mkdir(parents=True, mode=0o700)
+    for d in (L.TLS_DIR, L.ROOT_STATUS):
+        d.mkdir(parents=True, mode=0o750)
     conf = tmp_path / "etc/nginx/http.d/autohotfix.conf"
     conf.parent.mkdir(parents=True)
-    chowned: list[Path] = []
-    return L, conf, chowned
+    return L, conf, None
 
 
 def _go(env, rn, host=HOST):
-    L, conf, chowned = env
-    return readdress.run(L, rn, host, conf_path=conf, chown=chowned.append)
+    L, conf, _ = env
+    return readdress.run(L, rn, host, conf_path=conf)
+
+
+def _mode(p):
+    return stat.S_IMODE(os.lstat(p).st_mode)
 
 
 def test_new_lease_reissues_and_reloads(env):
-    L, conf, chowned = env
+    L, conf, _ = env
     rn = Runner(conf)
     assert _go(env, rn) == "issued"
     v = rn.verbs()
     assert v.index("openssl req -x509") < v.index("nginx -t") < v.index("nginx -s reload")
-    info = tls.read_cert(L.SECRETS)
+    info = tls.read_cert(L.TLS_DIR)
     assert V4 in info.ips and set(info.dns) == {"ahf", "ahf.local"}
-    assert {p.name for p in chowned} == {tls.KEY_NAME, tls.CRT_NAME}
+    # root's: the key root-only, the certificate readable by the board's group, nothing handed over
+    key, crt = L.TLS_DIR / tls.KEY_NAME, L.TLS_DIR / tls.CRT_NAME
+    assert _mode(key) == 0o600 and _mode(crt) == 0o640
+    assert os.lstat(key).st_uid == os.geteuid() == os.lstat(crt).st_uid
+    assert sorted(p.name for p in L.TLS_DIR.iterdir()) == [tls.CRT_NAME, tls.KEY_NAME]
     assert str(L.FRONT_SOCKET) in conf.read_text()
     assert rn.conf_at_test == conf.read_text()  # nginx -t saw the new config
 
@@ -116,8 +130,8 @@ def test_changed_address_replaces_cert(env):
     _go(env, Runner(conf))
     rn = Runner(conf, v4=("192.0.2.77",))
     assert _go(env, rn) == "issued"
-    assert tls.read_cert(L.SECRETS).ips == ("192.0.2.77",)
-    assert any(p.name.startswith(tls.KEY_NAME + ".bak.") for p in L.SECRETS.iterdir())
+    assert tls.read_cert(L.TLS_DIR).ips == ("192.0.2.77",)
+    assert any(p.name.startswith(tls.KEY_NAME + ".bak.") for p in L.TLS_DIR.iterdir())
 
 
 def test_nginx_t_failure_keeps_old_conf(env):
@@ -147,17 +161,17 @@ def test_nginx_t_failure_without_old_conf_leaves_none(env):
 def test_v6_global_in_cert(env):
     L, conf, _ = env
     _go(env, Runner(conf, v6=(V6,)))
-    assert set(tls.read_cert(L.SECRETS).ips) == {V4, V6}
+    assert set(tls.read_cert(L.TLS_DIR).ips) == {V4, V6}
 
 
 def test_no_address_yet_keeps_hostname_only_cert(env):
     L, conf, _ = env
     assert _go(env, Runner(conf, v4=())) == "issued"
-    info = tls.read_cert(L.SECRETS)
+    info = tls.read_cert(L.TLS_DIR)
     assert info.ips == () and "ahf" in info.dns
     # a later lease changes it
     assert _go(env, Runner(conf)) == "issued"
-    assert V4 in tls.read_cert(L.SECRETS).ips
+    assert V4 in tls.read_cert(L.TLS_DIR).ips
 
 
 def test_nginx_not_running_starts_it(env):
@@ -168,15 +182,19 @@ def test_nginx_not_running_starts_it(env):
     assert ["nginx", "-s", "reload"] not in rn.calls
 
 
-def test_chown_failure_is_a_problem_and_no_nginx_call(env):
+def _no_group(monkeypatch):
+    def boom(group):
+        raise KeyError(f"getgrnam(): name not found: '{group}'")
+
+    monkeypatch.setattr(rootio, "gid_of", boom)
+
+
+def test_group_lookup_failure_is_a_problem_and_no_nginx_call(env, monkeypatch):
     L, conf, _ = env
     rn = Runner(conf)
-
-    def boom(p):
-        raise LookupError("no such user")
-
+    _no_group(monkeypatch)
     with pytest.raises(readdress.ReaddressProblem, match="autohotfix"):
-        readdress.run(L, rn, HOST, conf_path=conf, chown=boom)
+        readdress.run(L, rn, HOST, conf_path=conf)
     assert not any(c[0] == "nginx" for c in rn.calls)
 
 
@@ -186,28 +204,28 @@ def test_board_user_named_once():
 
 
 def _stamp(L):
-    return json.loads((L.STATUS_DIR / "readdress.json").read_text())
+    return json.loads((L.ROOT_STATUS / "readdress.json").read_text())
 
 
 def test_success_writes_stamp_with_fingerprint(env):
     L, conf, _ = env
     _go(env, Runner(conf))
     st = _stamp(L)
-    assert st["fingerprint"] == tls.read_cert(L.SECRETS).fingerprint and st["at"]
-    assert ((L.STATUS_DIR / "readdress.json").stat().st_mode & 0o777) == 0o644
+    assert st["fingerprint"] == tls.read_cert(L.TLS_DIR).fingerprint and st["at"]
+    assert ((L.ROOT_STATUS / "readdress.json").stat().st_mode & 0o777) == 0o640
 
 
 def test_nginx_t_failure_is_retried_without_reissue(env):
     L, conf, _ = env
     with pytest.raises(readdress.ReaddressProblem):
         _go(env, Runner(conf, nginx_t_rc=1))
-    assert not (L.STATUS_DIR / "readdress.json").exists()
-    fp = tls.read_cert(L.SECRETS).fingerprint
+    assert not (L.ROOT_STATUS / "readdress.json").exists()
+    fp = tls.read_cert(L.TLS_DIR).fingerprint
     rn = Runner(conf)
     assert _go(env, rn) == "repaired"
     assert ["nginx", "-t"] in rn.calls and ["nginx", "-s", "reload"] in rn.calls
     assert not any(c[0] == "openssl" for c in rn.calls)
-    assert tls.read_cert(L.SECRETS).fingerprint == fp
+    assert tls.read_cert(L.TLS_DIR).fingerprint == fp
     assert _stamp(L)["fingerprint"] == fp
     assert _go(env, Runner(conf)) == "unchanged"
 
@@ -225,7 +243,7 @@ def test_reload_or_start_failure_is_retried(env, running):
     L, conf, _ = env
     with pytest.raises(readdress.ReaddressProblem, match="did not reload"):
         _go(env, _ReloadFails(conf, running=running))
-    assert not (L.STATUS_DIR / "readdress.json").exists()
+    assert not (L.ROOT_STATUS / "readdress.json").exists()
     rn = Runner(conf, running=running)
     assert _go(env, rn) == "repaired"
     assert ["nginx", "-t"] in rn.calls
@@ -233,17 +251,15 @@ def test_reload_or_start_failure_is_retried(env, running):
     assert not any(c[0] == "openssl" for c in rn.calls)
 
 
-def test_chown_failure_is_retried(env):
-    L, conf, chowned = env
-
-    def boom(p):
-        raise LookupError("no such user")
-
-    with pytest.raises(readdress.ReaddressProblem):
-        readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=boom)
+def test_group_lookup_failure_is_retried(env, monkeypatch):
+    L, conf, _ = env
+    with monkeypatch.context() as m:
+        _no_group(m)
+        with pytest.raises(readdress.ReaddressProblem):
+            readdress.run(L, Runner(conf), HOST, conf_path=conf)
     rn = Runner(conf)
     assert _go(env, rn) == "repaired"
-    assert {p.name for p in chowned} == {tls.KEY_NAME, tls.CRT_NAME}
+    assert _mode(L.TLS_DIR / tls.CRT_NAME) == 0o640
     assert ["nginx", "-t"] in rn.calls and ["nginx", "-s", "reload"] in rn.calls
 
 
@@ -261,7 +277,7 @@ def test_edited_conf_is_repaired(env):
 def test_stale_stamp_is_repaired(env):
     L, conf, _ = env
     _go(env, Runner(conf))
-    (L.STATUS_DIR / "readdress.json").write_text('{"fingerprint": "SHA256:00", "at": "x"}')
+    (L.ROOT_STATUS / "readdress.json").write_text('{"fingerprint": "SHA256:00", "at": "x"}')
     assert _go(env, Runner(conf)) == "repaired"
 
 
@@ -273,7 +289,7 @@ def test_second_run_waits_then_refuses_while_lock_held(env):
     try:
         rn = Runner(conf)
         with pytest.raises(readdress.ReaddressProblem, match="another address change is running"):
-            readdress.run(L, rn, HOST, conf_path=conf, chown=lambda p: None, lock_timeout_s=0.3)
+            readdress.run(L, rn, HOST, conf_path=conf, lock_timeout_s=0.3)
         assert rn.calls == []
     finally:
         os.close(fd)
@@ -282,13 +298,13 @@ def test_second_run_waits_then_refuses_while_lock_held(env):
 
 def test_main_exit_codes(env, capsys):
     L, conf, _ = env
-    assert readdress.main(L, Runner(conf), HOST, conf_path=conf, chown=lambda p: None) == 0
+    assert readdress.main(L, Runner(conf), HOST, conf_path=conf) == 0
     assert capsys.readouterr().out.strip() == "issued"
-    assert readdress.main(L, Runner(conf), HOST, conf_path=conf, chown=lambda p: None) == 0
+    assert readdress.main(L, Runner(conf), HOST, conf_path=conf) == 0
     assert capsys.readouterr().out.strip() == "unchanged"
     conf.write_bytes(b"x")
     bad = Runner(conf, nginx_t_rc=1)
-    assert readdress.main(L, bad, HOST, conf_path=conf, chown=lambda p: None) == 2
+    assert readdress.main(L, bad, HOST, conf_path=conf) == 2
     assert "nginx -t failed" in capsys.readouterr().err
 
 
@@ -315,29 +331,36 @@ def _tree(L):
 
 @pytest.mark.parametrize("mounted,marker", [(False, False), (False, True), (True, False)])
 def test_guard_refuses_unless_mounted_and_marked(env, mounted, marker, capsys, tmp_path):
-    L, conf, chowned = env
+    L, conf, _ = env
     if marker:
         L.MARKER.parent.mkdir(parents=True, exist_ok=True)
-        L.MARKER.write_text("autohotfix-data v1 x\n")
+        L.MARKER.write_text(MARKER)
     before = sorted(str(p) for p in tmp_path.rglob("*"))
     rn = Runner(conf)
-    rc = readdress.main(
-        L, rn, HOST, conf_path=conf, chown=chowned.append, ismount=lambda p: mounted
-    )
+    rc = readdress.main(L, rn, HOST, conf_path=conf, ismount=lambda p: mounted)
     out = capsys.readouterr()
     assert rc == 0 and out.err == ""
     assert len(out.out.strip().splitlines()) == 1 and "not ready" in out.out
-    assert rn.calls == [] and chowned == []
+    assert rn.calls == []
     assert sorted(str(p) for p in tmp_path.rglob("*")) == before  # no mkdir, no lock file
 
 
 def test_guard_passes_when_mounted_and_marked(env):
-    L, conf, chowned = env
+    L, conf, _ = env
     L.MARKER.parent.mkdir(parents=True, exist_ok=True)
-    L.MARKER.write_text("autohotfix-data v1 x\n")
-    got = readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=chowned.append,
-                        ismount=lambda p: True)  # fmt: skip
+    L.MARKER.write_text(MARKER)
+    got = readdress.run(L, Runner(conf), HOST, conf_path=conf, ismount=lambda p: True)
     assert got == "issued"
+
+
+def test_guard_refuses_a_0_1_0_disk(env, capsys, tmp_path):
+    """Ruling P1: a v1 marker (the 0.1.0 layout) never gets a certificate."""
+    L, conf, _ = env
+    L.MARKER.write_text("autohotfix-data v1 st_" + "a" * 32 + "\n")
+    before = sorted(str(p) for p in tmp_path.rglob("*"))
+    rn = Runner(conf)
+    assert readdress.run(L, rn, HOST, conf_path=conf, ismount=lambda p: True) == readdress.NOT_READY
+    assert rn.calls == [] and sorted(str(p) for p in tmp_path.rglob("*")) == before
 
 
 # ------------------------------------------------ first boot runs before nginx (R21b)
@@ -346,25 +369,25 @@ def test_guard_passes_when_mounted_and_marked(env):
 def test_start_nginx_false_leaves_a_stopped_nginx_stopped_and_writes_no_stamp(env):
     L, conf, _ = env
     rn = Runner(conf, running=False)
-    got = readdress.run(L, rn, HOST, conf_path=conf, chown=lambda p: None, start_nginx=False)
+    got = readdress.run(L, rn, HOST, conf_path=conf, start_nginx=False)
     assert got == readdress.PENDING
     assert ["nginx", "-t"] in rn.calls  # the new config was still checked
     assert ["rc-service", "nginx", "start"] not in rn.calls
     assert ["nginx", "-s", "reload"] not in rn.calls
-    assert not (L.STATUS_DIR / readdress.STAMP_NAME).exists()
+    assert not (L.ROOT_STATUS / readdress.STAMP_NAME).exists()
     # the next run (a lease, the console) finishes it: reload/start and the stamp
     rn2 = Runner(conf, running=True)
     assert _go(env, rn2) == "repaired"
     assert ["nginx", "-s", "reload"] in rn2.calls
-    assert (L.STATUS_DIR / readdress.STAMP_NAME).exists()
+    assert (L.ROOT_STATUS / readdress.STAMP_NAME).exists()
 
 
 def test_start_nginx_false_still_reloads_a_running_nginx_and_stamps(env):
     L, conf, _ = env
     rn = Runner(conf, running=True)
-    got = readdress.run(L, rn, HOST, conf_path=conf, chown=lambda p: None, start_nginx=False)
+    got = readdress.run(L, rn, HOST, conf_path=conf, start_nginx=False)
     assert got == "issued" and ["nginx", "-s", "reload"] in rn.calls
-    assert (L.STATUS_DIR / readdress.STAMP_NAME).exists()
+    assert (L.ROOT_STATUS / readdress.STAMP_NAME).exists()
 
 
 def test_nginx_pid_dir_is_made_before_nginx_t(env):
@@ -409,115 +432,170 @@ def test_nginx_error_line(out, want):
     assert readdress.nginx_error_line(out) == want
 
 
-# ------------------------------------------------- final review I1: root never follows a symlink
-
-
-def _nobody_group():
-    import grp
-    import pwd
-
-    return grp.getgrgid(pwd.getpwnam("nobody").pw_gid).gr_name
+# ------------------------- r9 C1 / I1: root never follows a link, never blocks, gives nothing away
 
 
 def _victim(tmp_path, name="victim"):
     v = tmp_path / name
     v.write_text("root-owned target\n")
     st = v.stat()
-    return v, (st.st_uid, st.st_gid)
+    return v, (st.st_uid, st.st_gid, st.st_mode)
+
+
+def _same(v, owner):
+    st = v.stat()
+    return (st.st_uid, st.st_gid, st.st_mode) == owner
+
+
+def _bounded(fn, limit=5.0):
+    box: dict = {}
+
+    def go():
+        try:
+            box["v"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed back to the test
+            box["e"] = e
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(limit)
+    assert not t.is_alive(), f"still blocked after {limit} s"
+    if "e" in box:
+        raise box["e"]
+    return box["v"]
+
+
+@pytest.mark.parametrize("which", ["TLS_DIR", "ROOT_STATUS"])
+def test_symlinked_root_dir_is_refused_and_nothing_is_written_through_it(env, tmp_path, which):
+    """r9 C1 PoC (board renamed secrets/ and put a symlink to /etc/udhcpc/post-renew there):
+    root's directories are opened O_NOFOLLOW; a link stops the run before anything is written."""
+    L, conf, _ = env
+    sink = tmp_path / "etc/udhcpc/post-renew"  # stands for a root-owned exec dir
+    sink.mkdir(parents=True)
+    d = getattr(L, which)
+    d.rmdir()
+    os.symlink(sink, d)
+    rn = Runner(conf)
+    with pytest.raises(readdress.ReaddressProblem, match="did not run"):
+        _go(env, rn)
+    assert list(sink.iterdir()) == []
+    assert rn.calls == [] and not conf.exists()
+
+
+def test_root_dir_owned_by_someone_else_is_refused(env, tmp_path):
+    if os.geteuid() != 0:
+        pytest.skip("chown needs root")
+    L, conf, _ = env
+    os.chown(L.TLS_DIR, 901, 901)
+    with pytest.raises(readdress.ReaddressProblem, match="did not run: .*owned by"):
+        _go(env, Runner(conf))
+    assert list(L.TLS_DIR.iterdir()) == []
 
 
 @pytest.mark.parametrize("which", [tls.KEY_NAME, tls.CRT_NAME])
-def test_symlinked_tls_file_is_never_chowned(env, tmp_path, which):
-    """A compromised board process owns secrets/: it can swap the key or the certificate for a
-    symlink to a root file. With the stamp gone the run chowns the pair; it must refuse instead."""
-    L, conf, chowned = env
+def test_symlinked_tls_file_is_refused(env, tmp_path, which):
+    L, conf, _ = env
     _go(env, Runner(conf))
-    chowned.clear()
-    real = L.SECRETS / which
+    real = L.TLS_DIR / which
     keep = tmp_path / f"keep-{which}"
     os.rename(real, keep)
     victim, owner = _victim(tmp_path)
     if which == tls.CRT_NAME:
         victim.write_bytes(keep.read_bytes())  # still a valid certificate for the wanted names
     os.symlink(victim, real)
-    (L.STATUS_DIR / "readdress.json").unlink()
+    (L.ROOT_STATUS / "readdress.json").unlink()
     rn = Runner(conf)
-    with pytest.raises(readdress.ReaddressProblem, match="not a regular file"):
-        readdress.run(L, rn, HOST, conf_path=conf, chown=chowned.append)
-    assert chowned == []
-    assert real.is_symlink()
-    assert (victim.stat().st_uid, victim.stat().st_gid) == owner
+    with pytest.raises(readdress.ReaddressProblem, match="not a regular file|cannot open"):
+        _go(env, rn)
+    assert real.is_symlink() and _same(victim, owner)
     assert not any(c[0] == "nginx" for c in rn.calls)
-    assert not (L.STATUS_DIR / "readdress.json").exists()
+    assert not (L.ROOT_STATUS / "readdress.json").exists()
 
 
-def test_hardlinked_tls_file_is_refused(env, tmp_path):
-    L, conf, chowned = env
+@pytest.mark.parametrize("which", [tls.KEY_NAME, tls.CRT_NAME])
+def test_hardlinked_tls_file_is_reissued_never_touched(env, tmp_path, which):
+    """p26 review M2: a file of the pair with a second name (a hard link the board made, were
+    protected_hardlinks off) is not refused forever: the pair is re-issued under new inodes, and
+    the linked inode is never chowned or chmodded."""
+    L, conf, _ = env
     _go(env, Runner(conf))
-    chowned.clear()
-    os.link(L.SECRETS / tls.KEY_NAME, tmp_path / "second-name")
-    (L.STATUS_DIR / "readdress.json").unlink()
-    with pytest.raises(readdress.ReaddressProblem, match="more than one name"):
-        _go(env, Runner(conf))
-    assert chowned == []
+    other = tmp_path / "second-name"
+    os.link(L.TLS_DIR / which, other)
+    before = os.stat(other)
+    old_fp = tls.read_cert(L.TLS_DIR).fingerprint
+    rn = Runner(conf)
+    assert _go(env, rn) == "issued"
+    for name in (tls.KEY_NAME, tls.CRT_NAME):
+        st = os.lstat(L.TLS_DIR / name)
+        assert st.st_nlink == 1 and st.st_ino != before.st_ino
+    after = os.stat(other)
+    assert (after.st_uid, after.st_gid, after.st_mode) == (
+        before.st_uid,
+        before.st_gid,
+        before.st_mode,
+    ) or after.st_mode & 0o077 == 0  # tls.init may only narrow the old pair to 0600 (its .bak)
+    assert tls.read_cert(L.TLS_DIR).fingerprint != old_fp
+    assert _stamp(L)["fingerprint"] == tls.read_cert(L.TLS_DIR).fingerprint
+    assert ["nginx", "-s", "reload"] in rn.calls
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
-def test_chown_board_never_follows_a_symlink(tmp_path):
-    victim, owner = _victim(tmp_path)
-    link = tmp_path / "board-tls.key"
-    os.symlink(victim, link)
-    with pytest.raises(readdress.ReaddressProblem, match="not a regular file"):
-        readdress._chown_board(link, user="nobody", group=_nobody_group())
-    assert (victim.stat().st_uid, victim.stat().st_gid) == owner
-    assert os.lstat(link).st_uid == 0  # the link itself is not handed over either
-
-
-@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
-def test_chown_board_hands_over_a_regular_file(tmp_path):
-    import pwd
-
-    f = tmp_path / "board-tls.crt"
-    f.write_text("x")
-    readdress._chown_board(f, user="nobody", group=_nobody_group())
-    nobody = pwd.getpwnam("nobody")
-    assert f.stat().st_uid == nobody.pw_uid
-
-
-@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
-def test_run_with_real_chown_refuses_a_symlinked_key(env, tmp_path):
-    import functools
-
+def test_fifo_certificate_does_not_hang(env):
+    """r9 I1: a FIFO certificate hung readdress under its lock."""
     L, conf, _ = env
-    readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=lambda p: None)
-    victim, owner = _victim(tmp_path)
-    (L.SECRETS / tls.KEY_NAME).unlink()
-    os.symlink(victim, L.SECRETS / tls.KEY_NAME)
-    (L.STATUS_DIR / "readdress.json").unlink()
-    chown = functools.partial(readdress._chown_board, user="nobody", group=_nobody_group())
-    with pytest.raises(readdress.ReaddressProblem, match="not a regular file"):
-        readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=chown)
-    assert (victim.stat().st_uid, victim.stat().st_gid) == owner
+    os.mkfifo(L.TLS_DIR / tls.CRT_NAME)
+    with pytest.raises(readdress.ReaddressProblem):
+        _bounded(lambda: _go(env, Runner(conf)))
 
 
-def test_stamp_write_ignores_a_planted_symlink_at_the_old_temp_name(env, tmp_path):
-    """The stamp's temp file lives in the board-owned STATUS_DIR: its name is random and it is
-    created O_EXCL|O_NOFOLLOW, so nothing planted there can redirect root's write."""
+def test_fifo_or_oversize_stamp_is_no_stamp_and_never_hangs(env):
     L, conf, _ = env
-    L.STATUS_DIR.mkdir(parents=True, exist_ok=True)
-    victim, _owner = _victim(tmp_path)
-    before = victim.read_bytes()
-    planted = L.STATUS_DIR / f".readdress.json.new-{os.getpid()}"
-    os.symlink(victim, planted)
+    _go(env, Runner(conf))
+    st = L.ROOT_STATUS / "readdress.json"
+    st.unlink()
+    os.mkfifo(st)
+    assert _bounded(lambda: _go(env, Runner(conf))) == "repaired"
+    assert stat.S_ISREG(os.lstat(st).st_mode)
+    st.write_bytes(b" " * (rootio.CAP + 1))
+    assert _bounded(lambda: _go(env, Runner(conf))) == "repaired"
+
+
+def test_root_never_hands_the_pair_or_the_stamp_to_the_board(env, monkeypatch):
+    """Invariant: nothing in the readdress/TLS path is chowned to the board USER; only the
+    certificate and the stamp get the board's GROUP (0640)."""
+    _L, conf, _ = env
+    calls: list[tuple] = []
+    monkeypatch.setattr(rootio, "gid_of", lambda g: 4242 if g == "autohotfix" else os.getegid())
+    monkeypatch.setattr(rootio, "uid_of", lambda u: 4242)
+    seen: list[tuple] = []
+    real_w = rootio.write_at
+
+    def write_at(fd, name, data, mode, **kw):
+        seen.append((name, mode, kw.get("uid", -1), kw.get("gid", -1)))
+        kw["gid"] = -1  # the test may not own gid 4242
+        return real_w(fd, name, data, mode, **kw)
+
+    monkeypatch.setattr(rootio, "write_at", write_at)
+    monkeypatch.setattr(os, "fchown", lambda fd, u, g: calls.append((u, g)))  # recorded only
     assert _go(env, Runner(conf)) == "issued"
-    assert victim.read_bytes() == before
-    assert _stamp(L)["fingerprint"] == tls.read_cert(L.SECRETS).fingerprint
+    assert calls == [(os.geteuid(), os.getegid()), (os.geteuid(), 4242)]  # key, certificate
+    assert seen == [("readdress.json", 0o640, -1, 4242)]
+
+
+def test_stamp_write_ignores_a_planted_symlink_at_a_temp_name(env, tmp_path):
+    """The stamp's temp name is random and created O_EXCL|O_NOFOLLOW."""
+    L, conf, _ = env
+    victim, owner = _victim(tmp_path)
+    before = victim.read_bytes()
+    os.symlink(victim, L.ROOT_STATUS / f".readdress.json.new-{os.getpid()}")
+    assert _go(env, Runner(conf)) == "issued"
+    assert victim.read_bytes() == before and _same(victim, owner)
+    assert _stamp(L)["fingerprint"] == tls.read_cert(L.TLS_DIR).fingerprint
 
 
 def test_stamp_read_does_not_follow_a_symlink(env, tmp_path):
     L, conf, _ = env
     _go(env, Runner(conf))
-    st = L.STATUS_DIR / "readdress.json"
+    st = L.ROOT_STATUS / "readdress.json"
     good = tmp_path / "good-stamp"
     good.write_bytes(st.read_bytes())
     st.unlink()
@@ -525,3 +603,13 @@ def test_stamp_read_does_not_follow_a_symlink(env, tmp_path):
     # a symlinked stamp is no stamp: the run redoes the nginx side and writes a real file
     assert _go(env, Runner(conf)) == "repaired"
     assert not st.is_symlink()
+
+
+def test_issue_and_reissue_work_with_an_unusable_shared_tempdir(env, tmp_path, monkeypatch):
+    """p26 review round 2 m1: root never decodes in the shared temp dir, not even when tls.init
+    verifies the certificate it just made."""
+    L, conf, _ = env
+    monkeypatch.setattr(tls.tempfile, "tempdir", str(tmp_path / "no-such-tmp"))
+    assert _go(env, Runner(conf)) == "issued"
+    assert _go(env, Runner(conf), host="other") == "issued"
+    assert set(tls.read_cert(L.TLS_DIR, strict=True).dns) == {"other", "other.local"}

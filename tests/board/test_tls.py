@@ -490,3 +490,140 @@ def test_show_missing_or_garbled_exit_2(d, capsys):
     cap = capsys.readouterr()
     assert cap.err.startswith("autohotfix: ") and cap.out == ""
     assert "garbage" not in cap.err
+
+
+# ---- r9 I1: root reads the certificate bounded, never through a FIFO, device or link
+
+
+def _bounded(fn, limit=5.0):
+    import threading
+
+    box: dict = {}
+
+    def go():
+        try:
+            box["v"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed back to the test
+            box["e"] = e
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(limit)
+    assert not t.is_alive(), f"still blocked after {limit} s"
+    if "e" in box:
+        raise box["e"]
+    return box["v"]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_read_cert_refuses_fifo_device_dir_and_oversize_without_hanging(d, strict):
+    crt = d / tls.CRT_NAME
+    os.mkfifo(crt)
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        _bounded(lambda: tls.read_cert(d, strict=strict))
+    crt.unlink()
+    os.symlink("/dev/zero", crt)
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        _bounded(lambda: tls.read_cert(d, strict=strict))
+    crt.unlink()
+    crt.mkdir()
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=strict)
+    crt.rmdir()
+    crt.write_bytes(b"A" * (tls.CRT_MAX_BYTES + 1))
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=strict)
+
+
+def test_strict_read_cert_never_follows_a_link(d, tmp_path):
+    info = tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    shutil.move(d / tls.CRT_NAME, other / tls.CRT_NAME)
+    os.symlink(other / tls.CRT_NAME, d / tls.CRT_NAME)
+    assert tls.read_cert(d).fingerprint == info.fingerprint  # the board's own reader: unchanged
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=True)
+
+
+# ---- p26 review M4: root's strict read decodes in a private directory, never the shared /tmp
+
+
+def test_strict_decode_uses_the_private_dir_never_tempdir(d, tmp_path, monkeypatch):
+    info = tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    priv = tmp_path / "run" / "tls-decode"
+    priv.parent.mkdir()
+    monkeypatch.setattr(tls, "PRIVATE_DECODE_DIR", priv)
+    seen: list = []
+    real = tls.tempfile.mkstemp
+    monkeypatch.setattr(
+        tls.tempfile, "mkstemp", lambda **kw: (seen.append(kw.get("dir")), real(**kw))[1]
+    )
+    assert tls.read_cert(d, strict=True).fingerprint == info.fingerprint
+    assert seen == [priv] and stat.S_IMODE(os.stat(priv).st_mode) == 0o700
+    assert list(priv.iterdir()) == []  # the temp is removed
+    seen.clear()
+    tls.read_cert(d)  # the board's own read: unchanged
+    assert seen == [None]
+
+
+def test_strict_decode_refuses_a_link_or_shared_private_dir(d, tmp_path, monkeypatch):
+    tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir(mode=0o700)
+    link = tmp_path / "tls-decode"
+    os.symlink(elsewhere, link)
+    monkeypatch.setattr(tls, "PRIVATE_DECODE_DIR", link)
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=True)
+    assert list(elsewhere.iterdir()) == []
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, 0o1777)
+    monkeypatch.setattr(tls, "PRIVATE_DECODE_DIR", shared)
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=True)
+    assert list(shared.iterdir()) == []
+
+
+def test_a_full_tmp_does_not_break_the_strict_read(d, tmp_path, monkeypatch):
+    info = tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    monkeypatch.setattr(tls.tempfile, "tempdir", str(tmp_path / "no-such-tmp"))
+    assert tls.read_cert(d, strict=True).fingerprint == info.fingerprint
+
+
+# ---- p26 review round 2 m1: root's init verifies its new certificate in the private dir
+
+
+def _no_tempdir(monkeypatch, tmp_path):
+    monkeypatch.setattr(tls.tempfile, "tempdir", str(tmp_path / "no-such-tmp"))
+
+
+def test_private_decode_init_works_with_an_unusable_tempdir(d, tmp_path, monkeypatch):
+    """readdress (root) passes private_decode=True: the verify of the new certificate decodes in
+    PRIVATE_DECODE_DIR, so a full or hostile shared /tmp cannot stop a re-issue."""
+    _no_tempdir(monkeypatch, tmp_path)
+    info = tls.init(d, ["appliance.lan"], ["192.0.2.7"], 30, False, Recording(), NOW,
+                    private_decode=True)  # fmt: skip
+    assert info.dns == ("appliance.lan",) and info.ips == ("192.0.2.7",)
+    assert list(tls.PRIVATE_DECODE_DIR.iterdir()) == []
+
+
+def test_off_appliance_init_still_uses_the_shared_tempdir(d, monkeypatch):
+    """`board tls-init` (the board user, off the appliance) is unchanged: no private dir."""
+    seen: list = []
+    real = tls.tempfile.mkstemp
+    monkeypatch.setattr(
+        tls.tempfile, "mkstemp", lambda **kw: (seen.append(kw.get("dir")), real(**kw))[1]
+    )
+    tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    assert seen == [None] and not tls.PRIVATE_DECODE_DIR.exists()
+
+
+def test_a_verify_that_cannot_decode_says_so_not_openssl_failed(d, tmp_path, monkeypatch):
+    _no_tempdir(monkeypatch, tmp_path)
+    with pytest.raises(tls.CertProblem) as e:
+        tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    assert e.value.reason.startswith("cannot verify the new certificate")
+    assert "openssl failed" not in e.value.reason
+    assert sorted(p.name for p in d.iterdir()) == []  # temps removed, nothing installed

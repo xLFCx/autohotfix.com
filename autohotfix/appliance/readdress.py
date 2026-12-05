@@ -3,8 +3,15 @@
 """Re-issue the board certificate when the appliance's address changes (decision 0078 r6).
 
 Runs as root (udhcpc hook, console). When the certificate's names or addresses differ from what
-this machine has now: new key+cert (`tls.init`), the pair chowned to the board user, the nginx
-config rewritten, `nginx -t`, and only a passing check reloads nginx.
+this machine has now: new key+cert (`tls.init`) in root's TLS_DIR, the nginx config rewritten,
+`nginx -t`, and only a passing check reloads nginx.
+
+The pair is ROOT's (0078 r4 amended 2026-12-05, launch review B4 / r9 C1): TLS_DIR is
+`root:autohotfix` 0750, the key root 0600 (nginx's master reads it as root), the certificate
+`root:autohotfix` 0640 (the board reads its names). Nothing here is ever given to the board user,
+and the stamp lives in root's ROOT_STATUS. Both directories are opened O_DIRECTORY|O_NOFOLLOW and
+checked (root-owned, on the data disk) before anything is read or written; anything else is a
+"did not run".
 
 `nginx -t` must test the NEW config, so the new file is swapped in, tested, and on failure the old
 bytes are written back (same atomic write, so nginx's own include never sees a half file). The
@@ -14,11 +21,8 @@ board picks the new certificate up by itself (CertWatch); it is not restarted.
 from __future__ import annotations
 
 import fcntl
-import grp
 import json
 import os
-import pwd
-import secrets
 import stat
 import sys
 import tempfile
@@ -29,6 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from autohotfix._time import utc_now_iso
+from autohotfix.appliance import datadisk, layout, rootio
 from autohotfix.board import nginx_conf, tls
 from autohotfix.localrun import LocalRunner
 
@@ -54,42 +59,78 @@ def wanted(hostname: str, lr: LocalRunner) -> tuple[list[str], list[str]]:
     return tls.default_names(hostname), tls.default_ips(lr, v6=True)
 
 
-def _board_file(path: Path) -> None:
-    """Final review I1: secrets/ belongs to the board user, so whatever sits there may have been
-    put there by a compromised board process. Root hands over only a plain file with one name:
-    never a symlink (it would chown its target, e.g. /usr/bin/autohotfix) and never a hard link."""
+def _did_not_run(what: str) -> ReaddressProblem:
+    return ReaddressProblem(f"did not run: {what}; nothing changed")
+
+
+def _root_dirs(L) -> tuple[int, int]:
+    """(TLS_DIR, ROOT_STATUS) descriptors: real directories, owned by root (this process), on the
+    data disk's device. A link, a non-directory, another owner or device: did not run."""
     try:
-        st = os.lstat(path)
-    except OSError as e:
-        raise ReaddressProblem(f"did not run: cannot check {path.name}: {e.strerror}") from None
-    _check_board_stat(path, st)
-
-
-def _check_board_stat(path: Path, st: os.stat_result) -> None:
-    if not stat.S_ISREG(st.st_mode):
-        raise ReaddressProblem(f"did not run: {path.name} is not a regular file; nothing changed")
-    if st.st_nlink != 1:
-        raise ReaddressProblem(f"did not run: {path.name} has more than one name; nothing changed")
-
-
-def _chown_board(path: Path, user: str = BOARD_USER, group: str | None = None) -> None:
-    """chown through a descriptor opened O_NOFOLLOW, after checking that descriptor is a plain
-    file with one name: nothing swapped in between the check and the chown can redirect it."""
-    uid = pwd.getpwnam(user).pw_uid
-    gid = grp.getgrnam(group or user).gr_gid
+        data = rootio.open_dir(Path(L.DATA))
+    except (FileNotFoundError, rootio.Unsafe):
+        raise _did_not_run(f"{Path(L.DATA).name} is not a directory") from None
+    fds: list[int] = []
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
-        if os.path.islink(path):
-            raise ReaddressProblem(
-                f"did not run: {path.name} is not a regular file; nothing changed"
-            ) from None
+        dev = os.fstat(data).st_dev
+        for p in (Path(L.TLS_DIR), Path(L.ROOT_STATUS)):
+            try:
+                fds.append(rootio.open_dir(p.name, dir_fd=data, dev=dev, owners=(os.geteuid(),)))
+            except FileNotFoundError:
+                raise _did_not_run(f"{p.name}/ is missing") from None
+            except rootio.Unsafe as e:
+                raise _did_not_run(e.reason) from None
+    except BaseException:
+        for fd in fds:
+            os.close(fd)
         raise
-    try:
-        _check_board_stat(path, os.fstat(fd))
-        os.fchown(fd, uid, gid)
     finally:
-        os.close(fd)
+        os.close(data)
+    return fds[0], fds[1]
+
+
+def _check_plain(name: str, st: os.stat_result) -> None:
+    if not stat.S_ISREG(st.st_mode):
+        raise _did_not_run(f"{name} is not a regular file")
+    if st.st_nlink != 1:
+        raise _did_not_run(f"{name} has more than one name")
+
+
+def _multi_linked(tls_fd: int) -> bool:
+    """A file of the pair has another name somewhere (a hard link): it is re-issued, so the pair
+    gets new inodes no other name shares, and the old ones are never chowned or chmodded."""
+    for name in (tls.KEY_NAME, tls.CRT_NAME):
+        try:
+            st = os.stat(name, dir_fd=tls_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
+            return True
+    return False
+
+
+def _settle_pair(tls_fd: int) -> None:
+    """The key root 0600, the certificate `root:<board group>` 0640: through descriptors opened
+    O_NOFOLLOW in TLS_DIR, after checking each is a plain file with one name (final review I1)."""
+    try:
+        gid = rootio.gid_of(BOARD_USER)
+    except LookupError as e:
+        raise ReaddressProblem(f"cannot find the group {BOARD_USER}: {e}") from None
+    for name, owner_gid, mode in (
+        (tls.KEY_NAME, os.getegid(), 0o600),
+        (tls.CRT_NAME, gid, layout.ROOT_FILE_MODE),
+    ):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                         dir_fd=tls_fd)  # fmt: skip
+        except OSError as e:
+            raise _did_not_run(f"cannot open {name}: {e.strerror}") from None
+        try:
+            _check_plain(name, os.fstat(fd))
+            os.fchown(fd, os.geteuid(), owner_gid)
+            os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
 
 
 def _first_line(b: bytes) -> str:
@@ -167,41 +208,23 @@ def _locked(path: Path, timeout_s: float):
         os.close(fd)  # drops the lock
 
 
-def _stamp_fingerprint(path: Path) -> str | None:
-    """STATUS_DIR is board-owned: a symlinked stamp is no stamp (root never reads through it)."""
+def _stamp_fingerprint(dir_fd: int) -> str | None:
+    """The fingerprint the last stamp recorded (read no-follow, non-blocking, bounded)."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
+        b = rootio.read_file(STAMP_NAME, dir_fd=dir_fd)
+        return json.loads(b).get("fingerprint") if b is not None else None
+    except (rootio.Unreadable, ValueError, AttributeError):
         return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        with os.fdopen(fd, "rb", closefd=False) as f:
-            return json.loads(f.read(65536)).get("fingerprint")
-    except (OSError, ValueError, AttributeError):
-        return None
-    finally:
-        os.close(fd)
 
 
-def _write_stamp(path: Path, fingerprint: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # STATUS_DIR is board-owned: a random name, created O_EXCL|O_NOFOLLOW, so nothing planted
-    # there can redirect root's write (final review M1's class)
-    tmp = path.with_name(f".{path.name}.new-{secrets.token_hex(8)}")
+def _write_stamp(dir_fd: int, fingerprint: str) -> None:
+    """ROOT_STATUS/readdress.json, `root:<board group>` 0640, atomic through the descriptor."""
+    doc = json.dumps({"fingerprint": fingerprint, "at": utc_now_iso()}).encode()
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
-        try:
-            os.fchmod(fd, 0o644)
-            os.write(fd, json.dumps({"fingerprint": fingerprint, "at": utc_now_iso()}).encode())
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.rename(tmp, path)
-    except OSError as e:
-        raise ReaddressProblem(f"cannot write {path.name}: {e.strerror}") from None
-    finally:
-        tmp.unlink(missing_ok=True)
+        rootio.write_at(dir_fd, STAMP_NAME, doc, layout.ROOT_FILE_MODE,
+                        gid=rootio.gid_of(BOARD_USER))  # fmt: skip
+    except (OSError, LookupError) as e:
+        raise ReaddressProblem(f"cannot write {STAMP_NAME}: {getattr(e, 'strerror', e)}") from None
 
 
 def run(
@@ -209,7 +232,6 @@ def run(
     lr: LocalRunner,
     hostname: str,
     conf_path: Path = NGINX_CONF,
-    chown: Callable[[Path], None] = _chown_board,
     now: datetime | None = None,
     lock_timeout_s: float = LOCK_TIMEOUT_S,
     require_marker: bool = True,
@@ -220,59 +242,59 @@ def run(
     ReaddressProblem otherwise. The whole run holds an exclusive lock (R13).
 
     R22: unless `require_marker` is False (first boot, which writes the marker last), nothing
-    happens, and nothing is written, until DATA is a mount point and holds the marker: a lease
+    happens, and nothing is written, until DATA is a mount point and holds this layout's marker
+    (a 0.1.0 disk never gets a certificate, ruling P1): a lease
     that arrives before the data disk is mounted must not make a certificate on the system disk.
 
     R21b: with `start_nginx=False` (first boot, which runs BEFORE nginx's own service) a stopped
     nginx is left stopped: the new config is still `nginx -t` checked, and the run returns PENDING
     WITHOUT writing the stamp (the stamp means "nginx accepted and reloaded", R13), so the next run
     (a lease, the console) reloads and stamps. A running nginx is reloaded and stamped as usual."""
-    if require_marker and not (ismount(str(L.DATA)) and Path(L.MARKER).is_file()):
+    if require_marker and not (ismount(str(L.DATA)) and datadisk.marker_ok(Path(L.MARKER))):
         return NOT_READY
     with _locked(Path(L.RUN_LOCK), lock_timeout_s):
-        return _run(L, lr, hostname, Path(conf_path), chown, now, start_nginx)
+        tls_fd, status_fd = _root_dirs(L)
+        try:
+            return _run(L, lr, hostname, Path(conf_path), now, start_nginx, tls_fd, status_fd)
+        finally:
+            os.close(tls_fd)
+            os.close(status_fd)
 
 
-def _run(L, lr, hostname, conf: Path, chown, now, start_nginx: bool = True) -> str:
-    secrets_dir = Path(L.SECRETS)
-    stamp = Path(L.STATUS_DIR) / STAMP_NAME
+def _run(L, lr, hostname, conf: Path, now, start_nginx, tls_fd: int, status_fd: int) -> str:
+    tls_dir = Path(L.TLS_DIR)  # root's all the way down (checked by _root_dirs)
     try:
         names, ips = wanted(hostname, lr)
         names = tls._check_names(names)
         ips = tls._check_ips(ips)
     except tls.CertProblem as e:
         raise ReaddressProblem(e.reason) from None
-    exists = any(_present(secrets_dir / n) for n in (tls.KEY_NAME, tls.CRT_NAME))
+    exists = any(_present(tls_dir / n) for n in (tls.KEY_NAME, tls.CRT_NAME))
     cert_ok = False
-    if exists:
+    if exists and not _multi_linked(tls_fd):
         try:
-            cur = tls.read_cert(secrets_dir)
+            cur = tls.read_cert(tls_dir, strict=True)
             cert_ok = set(cur.dns) == set(names) and set(cur.ips) == set(ips)
         except tls.CertProblem:
             pass  # unreadable: replace it
     if not cert_ok:
         try:
-            tls.init(secrets_dir, names, ips, DAYS, exists, lr, now or datetime.now(UTC))
+            tls.init(tls_dir, names, ips, DAYS, exists, lr, now or datetime.now(UTC),
+                     private_decode=True)  # fmt: skip
         except tls.CertProblem as e:
             raise ReaddressProblem(e.reason) from None
     try:
-        fp = tls.read_cert(secrets_dir).fingerprint
-        text = nginx_conf.render(secrets_dir, Path(L.FRONT_SOCKET))
+        fp = tls.read_cert(tls_dir, strict=True).fingerprint
+        text = nginx_conf.render(tls_dir, Path(L.FRONT_SOCKET), strict=True)
     except tls.CertProblem as e:
         raise ReaddressProblem(e.reason) from None
     try:
         old = conf.read_bytes() if conf.exists() else None
     except OSError as e:
         raise ReaddressProblem(f"cannot read {conf.name}: {e.strerror}") from None
-    if cert_ok and old == text.encode() and _stamp_fingerprint(stamp) == fp:
+    _settle_pair(tls_fd)  # every run: owners and modes as layout says, never the board's
+    if cert_ok and old == text.encode() and _stamp_fingerprint(status_fd) == fp:
         return "unchanged"
-    for n in (tls.KEY_NAME, tls.CRT_NAME):
-        _board_file(secrets_dir / n)  # I1: refuse before ANY chown, whatever `chown` is
-    try:
-        for n in (tls.KEY_NAME, tls.CRT_NAME):
-            chown(secrets_dir / n)
-    except (OSError, LookupError) as e:
-        raise ReaddressProblem(f"cannot give the certificate to {BOARD_USER}: {e}") from None
     if old != text.encode():
         try:
             nginx_conf.write_atomic(conf, text)
@@ -291,7 +313,7 @@ def _run(L, lr, hostname, conf: Path, chown, now, start_nginx: bool = True) -> s
         r = _nginx(lr, ["rc-service", "nginx", "start"])
     if r.rc != 0 or r.timed_out:
         raise ReaddressProblem(f"nginx did not reload: {nginx_error_line(r.stderr or r.stdout)}")
-    _write_stamp(stamp, fp)
+    _write_stamp(status_fd, fp)
     return "issued" if not cert_ok else "repaired"
 
 

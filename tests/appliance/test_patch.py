@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The nightly OS patch job (decision 0078 r8, R11, R13, R16). No real apk, nginx or socket."""
+"""The nightly OS patch job (decision 0078 r8, R11, R13, R16). No real apk, nginx or socket.
+patch.json is root's (r4 amended 2026-12-05, launch review r9 I1): the board cannot fake it."""
 
 from __future__ import annotations
 
@@ -8,10 +9,11 @@ import fcntl
 import json
 import os
 import stat
+import threading
 
 import pytest
 
-from autohotfix.appliance import layout, patch
+from autohotfix.appliance import layout, patch, rootio
 from autohotfix.board import tls
 from autohotfix.target._ssh_common import Result
 
@@ -55,9 +57,12 @@ class Runner:
 def L(tmp_path, monkeypatch):
     L = layout.under(tmp_path)
     L.STATUS_DIR.mkdir(parents=True)
+    L.ROOT_STATUS.mkdir(parents=True)
     L.ENGINE_LOCK.write_bytes(b"")
     monkeypatch.setattr(
-        tls, "read_cert", lambda d: tls.CertInfo(FP, ("ahf.lan", "x.lan"), ("192.0.2.5",), "n")
+        tls,
+        "read_cert",
+        lambda d, **kw: tls.CertInfo(FP, ("ahf.lan", "x.lan"), ("192.0.2.5",), "n"),
     )
     monkeypatch.setattr(patch, "_boot_id", lambda: "boot-1")
     monkeypatch.setattr(patch, "RUN_LOCK_WAIT_S", 0.3)  # the readdress lock waits in real time
@@ -69,7 +74,7 @@ def good_fetch(host):
 
 
 def status(L):
-    return json.loads((L.STATUS_DIR / "patch.json").read_text())
+    return json.loads((L.ROOT_STATUS / "patch.json").read_text())
 
 
 def go(L, lr=None, fetch=good_fetch, clock=None):
@@ -84,9 +89,10 @@ def test_nothing_to_upgrade(L):
     d = status(L)
     assert d["outcome"] == "passed" and d["reason"] == "nothing to upgrade"
     assert d["changed"] == [] and d["reboot_needed"] is False and d["at"]
-    st = (L.STATUS_DIR / "patch.json").stat()
-    assert stat.S_IMODE(st.st_mode) == 0o644
-    assert sorted(p.name for p in L.STATUS_DIR.iterdir()) == ["engine.lock", "patch.json"]
+    st = (L.ROOT_STATUS / "patch.json").stat()
+    assert stat.S_IMODE(st.st_mode) == 0o640  # root:autohotfix: the board reads, never writes
+    assert sorted(p.name for p in L.ROOT_STATUS.iterdir()) == ["patch.json"]
+    assert sorted(p.name for p in L.STATUS_DIR.iterdir()) == ["engine.lock"]
 
 
 def test_upgrade_restarts_and_verifies(L):
@@ -361,7 +367,7 @@ def test_crash_keeps_kernel_flag_and_changed(L):
 @pytest.mark.parametrize("bad", ["x", 5, {"a": 1}])
 def test_malformed_previous_changed_does_not_crash(L, bad):
     def put(doc):
-        (L.STATUS_DIR / "patch.json").write_text(json.dumps(doc))
+        (L.ROOT_STATUS / "patch.json").write_text(json.dumps(doc))
 
     put({"outcome": "failed", "reason": "r", "at": "t", "changed": bad})  # engine-busy path
     L.ENGINE_LOCK.unlink()
@@ -418,9 +424,9 @@ def test_timeout_reason(L):
 def test_missing_status_dir_is_not_created(L, capsys):
     import shutil
 
-    shutil.rmtree(L.STATUS_DIR)
+    shutil.rmtree(L.ROOT_STATUS)
     rc, lr = go(L)
-    assert rc == 2 and lr.calls == [] and not L.STATUS_DIR.exists()
+    assert rc == 2 and lr.calls == [] and not L.ROOT_STATUS.exists()
     assert capsys.readouterr().err.strip() != ""
 
 
@@ -447,30 +453,38 @@ def test_cli_registers_patch():
 # ------------------------------------- final review M1: the temp file cannot be redirected
 
 
+def _put(L, doc):
+    fd = patch._status_dir(L)
+    try:
+        patch._write(fd, doc)
+    finally:
+        os.close(fd)
+
+
 def test_planted_symlink_at_a_temp_name_cannot_redirect_the_write(L, tmp_path, monkeypatch):
-    """STATUS_DIR is board-owned. root's patch.json temp name is random and created
-    O_CREAT|O_EXCL|O_NOFOLLOW, mode set through the descriptor: a symlink planted at the old
-    predictable name (or any name) is neither written through nor chmodded."""
+    """root's patch.json temp name is random and created O_CREAT|O_EXCL|O_NOFOLLOW, mode set
+    through the descriptor: a symlink planted at any name is neither written through nor
+    chmodded."""
     victim = tmp_path / "victim"
     victim.write_text("root file\n")
     os.chmod(victim, 0o600)
-    planted = L.STATUS_DIR / f".patch.json.tmp{os.getpid()}"
+    planted = L.ROOT_STATUS / f".patch.json.tmp{os.getpid()}"
     os.symlink(victim, planted)
     chmods: list = []
     real_chmod = os.chmod
     monkeypatch.setattr(os, "chmod", lambda *a, **k: (chmods.append(a), real_chmod(*a, **k)))
-    patch._write(L, {"outcome": "passed"})
+    _put(L, {"outcome": "passed"})
     assert status(L) == {"outcome": "passed"}
     assert victim.read_text() == "root file\n" and (victim.stat().st_mode & 0o777) == 0o600
     assert chmods == []  # never a chmod by path
     assert planted.is_symlink()  # left alone
-    assert (os.stat(L.STATUS_DIR / "patch.json").st_mode & 0o777) == 0o644
-    names = {p.name for p in L.STATUS_DIR.iterdir() if "patch.json" in p.name}
+    assert (os.stat(L.ROOT_STATUS / "patch.json").st_mode & 0o777) == 0o640
+    names = {p.name for p in L.ROOT_STATUS.iterdir() if "patch.json" in p.name}
     assert names == {"patch.json", planted.name}  # no temp left behind
 
 
 def test_write_uses_a_random_temp_name(L, monkeypatch):
-    seen: list[str] = []
+    seen: list = []
     real_open = os.open
 
     def spy(path, flags, *a, **k):
@@ -478,8 +492,8 @@ def test_write_uses_a_random_temp_name(L, monkeypatch):
         return real_open(path, flags, *a, **k)
 
     monkeypatch.setattr(os, "open", spy)
-    patch._write(L, {"outcome": "passed"})
-    patch._write(L, {"outcome": "passed"})
+    _put(L, {"outcome": "passed"})
+    _put(L, {"outcome": "passed"})
     tmps = [(p, f) for p, f in seen if ".patch.json." in p]
     assert len(tmps) == 2 and tmps[0][0] != tmps[1][0]
     for _p, f in tmps:
@@ -487,8 +501,125 @@ def test_write_uses_a_random_temp_name(L, monkeypatch):
 
 
 def test_previous_status_is_not_read_through_a_symlink(L, tmp_path):
-    """root reads the previous patch.json in the board-owned STATUS_DIR without following a link."""
     other = tmp_path / "other.json"
     other.write_text(json.dumps({"outcome": "failed", "pending": True, "reboot_needed": True}))
-    os.symlink(other, L.STATUS_DIR / "patch.json")
-    assert patch._read(L.STATUS_DIR / "patch.json") == {}
+    os.symlink(other, L.ROOT_STATUS / "patch.json")
+    assert patch._read(L) == {}
+
+
+# ------------------------------------- r9 C1 / I1: the board cannot fake, hang or redirect patch
+
+
+def _bounded(fn, limit=5.0):
+    box: dict = {}
+
+    def go_():
+        try:
+            box["v"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed back to the test
+            box["e"] = e
+
+    t = threading.Thread(target=go_, daemon=True)
+    t.start()
+    t.join(limit)
+    assert not t.is_alive(), f"still blocked after {limit} s"
+    if "e" in box:
+        raise box["e"]
+    return box["v"]
+
+
+def test_a_status_file_in_the_boards_dir_is_never_read(L):
+    """r9 I1: the board rewrote patch.json to "passed" to stop the restart chain. The status now
+    lives in root's ROOT_STATUS; a patch.json the board puts in its own STATUS_DIR is ignored."""
+    (L.ROOT_STATUS / "patch.json").write_text(json.dumps({"outcome": "failed", "reason": "r"}))
+    (L.STATUS_DIR / "patch.json").write_text(json.dumps({"outcome": "passed"}))
+    rc, lr = go(L, Runner(sim=b""))
+    assert rc == 0 and "rc-service autohotfix-board restart" in lr.calls  # R18 chain ran
+    assert json.loads((L.STATUS_DIR / "patch.json").read_text()) == {"outcome": "passed"}
+
+
+@pytest.mark.parametrize("shape", ["fifo", "symlink", "dir", "dev-zero"])
+def test_engine_lock_that_is_not_a_file_is_did_not_run_fast(L, tmp_path, shape):
+    L.ENGINE_LOCK.unlink()
+    victim = tmp_path / "victim"
+    victim.write_text("x")
+    if shape == "fifo":
+        os.mkfifo(L.ENGINE_LOCK)
+    elif shape == "symlink":
+        os.symlink(victim, L.ENGINE_LOCK)
+    elif shape == "dir":
+        L.ENGINE_LOCK.mkdir()
+    else:
+        os.symlink("/dev/zero", L.ENGINE_LOCK)
+    rc, lr = _bounded(lambda: go(L))
+    assert rc == 2 and lr.calls == []
+    d = status(L)
+    assert d["outcome"] == "did_not_run" and d["reason"].startswith("engine lock")
+    assert victim.read_text() == "x"
+
+
+def test_symlinked_status_dir_is_did_not_run_and_nothing_is_made_there(L, tmp_path):
+    sink = tmp_path / "sink"
+    sink.mkdir()
+    (sink / "engine.lock").write_bytes(b"")
+    L.ENGINE_LOCK.unlink()
+    L.STATUS_DIR.rmdir()
+    os.symlink(sink, L.STATUS_DIR)
+    rc, lr = go(L)
+    assert rc == 2 and lr.calls == [] and status(L)["outcome"] == "did_not_run"
+    assert sorted(p.name for p in sink.iterdir()) == ["engine.lock"]
+
+
+def test_symlinked_root_status_dir_records_nothing_through_it(L, tmp_path, capsys):
+    sink = tmp_path / "sink"
+    sink.mkdir()
+    L.ROOT_STATUS.rmdir()
+    os.symlink(sink, L.ROOT_STATUS)
+    rc, lr = go(L, Runner(sim=b""))
+    assert rc == 2 and list(sink.iterdir()) == [] and lr.calls == []
+    assert "did not run" in capsys.readouterr().err
+
+
+def test_fifo_or_oversize_previous_status_is_no_status_and_never_hangs(L):
+    os.mkfifo(L.ROOT_STATUS / "patch.json")
+    assert _bounded(lambda: patch._read(L)) == {}
+    (L.ROOT_STATUS / "patch.json").unlink()
+    (L.ROOT_STATUS / "patch.json").write_bytes(b" " * (rootio.CAP + 1))
+    assert patch._read(L) == {}
+
+
+def test_fifo_certificate_fails_verify_without_hanging(tmp_path):
+    L = layout.under(tmp_path)
+    L.TLS_DIR.mkdir(parents=True)
+    os.mkfifo(L.TLS_DIR / tls.CRT_NAME)
+    why = _bounded(lambda: patch._verify(L, Clock(), good_fetch))
+    assert why is not None and why.startswith("verify: certificate unreadable")
+
+
+def test_verify_host_is_never_raw_certificate_text():
+    """r9 M3: a board-chosen SAN went raw into the loopback request's Host line."""
+    bad = "x.lan\r\nX-Evil: 1"
+    assert patch._host(tls.CertInfo(FP, (bad, "ahf.lan"), (), "n")) == "ahf.lan"
+    assert patch._host(tls.CertInfo(FP, (bad,), ("192.0.2.5",), "n")) == "192.0.2.5"
+    assert patch._host(tls.CertInfo(FP, (bad,), ("x\r\n",), "n")) == "localhost"
+    with pytest.raises(ValueError, match="unsafe Host"):
+        patch.https_fetch(bad, port=9)  # refused before any connection
+
+
+def test_status_dir_not_the_boards_is_did_not_run(L, monkeypatch):
+    """p26 review M3: the engine lock's STATUS_DIR must be owned by the board (or root)."""
+    real = rootio.open_dir
+    seen: list = []
+
+    def spy(path, **kw):
+        seen.append((str(path), kw.get("owners"), kw.get("dev")))
+        if kw.get("owners") and len(kw["owners"]) > 1:
+            kw["owners"] = (os.geteuid() + 4242,)
+        return real(path, **kw)
+
+    monkeypatch.setattr(rootio, "open_dir", spy)
+    rc, lr = go(L)
+    assert rc == 2 and lr.calls == []
+    d = status(L)
+    assert d["outcome"] == "did_not_run" and "owned by" in d["reason"]
+    assert any(p == "appliance" and o and dev is not None for p, o, dev in seen)

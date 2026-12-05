@@ -42,7 +42,12 @@ def _check_port(n: int, what: str) -> int:
     return n
 
 
-def render(secrets_dir: Path, socket: Path, https_port: int = 443, http_port: int = 80) -> str:
+def render(
+    secrets_dir: Path, socket: Path, https_port: int = 443, http_port: int = 80, *,
+    strict: bool = False,
+) -> str:  # fmt: skip
+    """The nginx config for the pair in `secrets_dir`. `strict` (root on the appliance): the
+    certificate is read as `tls.read_cert(..., strict=True)` (no link, private decode dir)."""
     https_port = _check_port(https_port, "--https-port")
     http_port = _check_port(http_port, "--http-port")
     if https_port == http_port:
@@ -53,7 +58,7 @@ def render(secrets_dir: Path, socket: Path, https_port: int = 443, http_port: in
     if not socket_path_ok(sock):  # the same predicate `board serve --front-socket` uses
         raise CertProblem(f"--socket {SOCKET_PATH_CHARS_TEXT}")
     d = _check_path(Path(secrets_dir), "--secrets-dir")
-    info = read_cert(Path(secrets_dir))
+    info = read_cert(Path(secrets_dir), strict=strict)
     if not os.path.isfile(os.path.join(d, KEY_NAME)):
         raise CertProblem(f"no {KEY_NAME}: run `autohotfix board tls-init`")
     port = "" if https_port == 443 else f":{https_port}"

@@ -40,10 +40,17 @@ __all__ = [
 LABEL = "ahf-data"
 MARKER_NAME = ".autohotfix-data"
 MARKER_TMP_PREFIX = ".autohotfix-data.new-"
-MARKER_RE = re.compile(r"autohotfix-data v1 st_[0-9a-f]{32}\n?")
+MARKER_RE = re.compile(r"autohotfix-data v2 st_[0-9a-f]{32}\n?")
+# 0.1.0's layout (board-owned DATA, state.db and known_hosts at the top): never adopted, never
+# converted (ruling P1, decision 0078 r4 amended 2026-12-05)
+OLD_MARKER_RE = re.compile(r"autohotfix-data v1 st_[0-9a-f]{32}\n?")
+OLD_LAYOUT = (
+    "this data disk was made by autohotfix 0.1.0, whose layout this version cannot "
+    "use; nothing was changed. Attach a new empty disk"
+)
 ALLOWED = frozenset(
-    {"lost+found", "state.db", "state.db-wal", "state.db-shm", "state.db-journal", "config",
-     "keys", "secrets", "known_hosts", "appliance"}
+    {"lost+found", "state", "config", "keys", "secrets", "ssh", "appliance", "tls",
+     "appliance-root"}
 )  # fmt: skip
 EDGE_BYTES = 1 << 20
 _TIMEOUT_S = 60.0
@@ -188,26 +195,34 @@ def _probe_mount(lr: LocalRunner, dev: str, look: Callable[[Path], Kind]) -> Kin
             pass
 
 
-def _files_only(d: Path, ok: Callable[[str], bool]) -> bool:
+def _files_only(d: Path, ok: Callable[[os.DirEntry], bool]) -> bool:
     with os.scandir(d) as it:
         for e in it:
-            if e.is_symlink() or not e.is_file(follow_symlinks=False) or not ok(e.name):
+            if e.is_symlink() or not e.is_file(follow_symlinks=False) or not ok(e):
                 return False
     return True
 
 
-_NESTED: dict[str, Callable[[str], bool]] = {
-    "config": lambda n: n == "state-id",
-    "keys": lambda n: False,
-    "secrets": lambda n: (
-        re.fullmatch(r"board-tls\.(key|crt)(\.bak\.\d{8}T\d{6}Z)?", n) is not None
-        or n.startswith(".board-tls-new-")
+def _empty_known_hosts(e: os.DirEntry) -> bool:
+    """firstboot makes it empty: content is a user's."""
+    return e.name == "known_hosts" and e.stat(follow_symlinks=False).st_size == 0
+
+
+_NESTED: dict[str, Callable[[os.DirEntry], bool]] = {
+    "state": lambda e: e.name in ("state.db", "state.db-wal", "state.db-shm", "state.db-journal"),
+    "config": lambda e: e.name == "state-id",
+    "keys": lambda e: False,
+    "secrets": lambda e: False,
+    "ssh": _empty_known_hosts,
+    "appliance": lambda e: e.name == "engine.lock",
+    "tls": lambda e: (
+        re.fullmatch(r"board-tls\.(key|crt)(\.bak\.\d{8}T\d{6}Z)?", e.name) is not None
+        or e.name.startswith(".board-tls-new-")
     ),
-    "appliance": lambda n: (
-        n in ("engine.lock", "readdress.json") or n.startswith(".readdress.json.new-")
+    "appliance-root": lambda e: (
+        e.name == "readdress.json" or e.name.startswith(".readdress.json.new-")
     ),
 }
-_FILES = {"state.db", "state.db-wal", "state.db-shm", "state.db-journal", "known_hosts"}
 
 
 def only_ours(root: Path) -> bool:
@@ -223,22 +238,32 @@ def only_ours(root: Path) -> bool:
             continue
         if e.name not in ALLOWED:
             return False
-        if e.name in _FILES:
-            ok = e.is_file(follow_symlinks=False)
-            if ok and e.name == "known_hosts":  # firstboot makes it empty: content is a user's
-                ok = e.stat(follow_symlinks=False).st_size == 0
-        else:
-            nested = _NESTED.get(e.name)
-            ok = e.is_dir(follow_symlinks=False) and (
-                nested is None or _files_only(Path(e.path), nested)
-            )
+        nested = _NESTED.get(e.name)
+        ok = e.is_dir(follow_symlinks=False) and (
+            nested is None or _files_only(Path(e.path), nested)
+        )
         if not ok:
             return False
     return True
 
 
+def marker_ok(path: Path) -> bool:
+    """`path` is a regular file holding this layout's marker (read no-follow, non-blocking,
+    bounded). The guard of everything that must not run on an unset or 0.1.0 data disk."""
+    from autohotfix.appliance import rootio
+
+    try:
+        b = rootio.read_file(path, cap=256)
+    except rootio.Unreadable:
+        return False
+    return b is not None and MARKER_RE.fullmatch(b.decode("ascii", "replace")) is not None
+
+
 def look(root: Path) -> Kind:
-    """What an `ahf-data` filesystem mounted at `root` is: ours, ours-incomplete or foreign."""
+    """What an `ahf-data` filesystem mounted at `root` is: ours, ours-incomplete or foreign. A
+    0.1.0 disk (v1 marker) is a DiskProblem: a clear stop, nothing touched (ruling P1)."""
+    from autohotfix.appliance import rootio
+
     root = Path(root)
     m = root / MARKER_NAME
     try:
@@ -248,13 +273,15 @@ def look(root: Path) -> Kind:
             return "ours-incomplete" if only_ours(root) else "foreign"
         if not stat.S_ISREG(st.st_mode):
             return "foreign"
-        fd = os.open(m, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            text = os.read(fd, 256).decode("ascii", "replace")
-        finally:
-            os.close(fd)
+            b = rootio.read_file(m, cap=256)
+        except rootio.Unreadable:
+            return "foreign"
+        text = (b or b"").decode("ascii", "replace")
     except OSError as e:
         raise DiskProblem(f"cannot read the data disk: {e.strerror or type(e).__name__}") from None
+    if OLD_MARKER_RE.fullmatch(text):
+        raise DiskProblem(OLD_LAYOUT)
     return "ours" if MARKER_RE.fullmatch(text) else "foreign"
 
 

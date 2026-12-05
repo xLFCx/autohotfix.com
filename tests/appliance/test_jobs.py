@@ -27,11 +27,15 @@ class FakeRunner:
         return Result(self.rc, b"", self.stderr)
 
 
+MARKER = "autohotfix-data v2 st_" + "a" * 32 + "\n"
+
+
 @pytest.fixture
 def L(tmp_path):
     L = layout.under(tmp_path / "root")
     L.STATUS_DIR.mkdir(parents=True)
-    L.MARKER.write_text("autohotfix-data v1 x\n")
+    L.STATE_DIR.mkdir(parents=True)
+    L.MARKER.write_text(MARKER)
     init_state(L.STATE, "tester", L.CONFIG)  # a fresh image: state paired, config dir empty
     return L
 
@@ -47,6 +51,10 @@ def add_version(L):
 def test_under_reroots_every_constant(tmp_path):
     L = layout.under(tmp_path)
     assert L.ENGINE_LOCK == tmp_path / "var/lib/autohotfix/appliance/engine.lock"
+    assert L.STATE == tmp_path / "var/lib/autohotfix/state/state.db"
+    assert L.KNOWN_HOSTS == tmp_path / "var/lib/autohotfix/ssh/known_hosts"
+    assert L.PATCH_STATUS == tmp_path / "var/lib/autohotfix/appliance-root/patch.json"
+    assert L.TLS_DIR == tmp_path / "var/lib/autohotfix/tls"
     assert L.FRONT_SOCKET == tmp_path / "run/autohotfix/board.sock"
     assert layout.ENGINE_LOCK == layout.DATA / "appliance/engine.lock"
     assert layout.CONSOLE_RUN.as_posix() == "/run/autohotfix-console"
@@ -67,7 +75,7 @@ def test_waiting_before_first_import_exit_0_silent(L, job, capsys):
 def test_missing_config_dir_is_an_error_not_waiting(tmp_path):
     L = layout.under(tmp_path)
     L.MARKER.parent.mkdir(parents=True)
-    L.MARKER.write_text("autohotfix-data v1 x\n")
+    L.MARKER.write_text(MARKER)
     lr = FakeRunner()
     assert jobs.main("sample", L, lr) == 2
     assert status(L, "sample")["outcome"] == "did_not_run"
@@ -163,3 +171,14 @@ def test_no_marker_exits_0_silently_and_writes_nothing(tmp_path, job, capsys):
     cap = capsys.readouterr()
     assert cap.out == "" and cap.err == "" and lr.calls == []
     assert list(tmp_path.rglob("*")) == []
+
+
+@pytest.mark.parametrize("job", jobs.JOBS)
+def test_a_0_1_0_disk_runs_no_job(tmp_path, job):
+    """Ruling P1: a v1 marker is not this layout's; no job runs and nothing is written."""
+    L = layout.under(tmp_path)
+    L.MARKER.parent.mkdir(parents=True)
+    L.MARKER.write_text("autohotfix-data v1 st_" + "a" * 32 + "\n")
+    lr = FakeRunner()
+    assert jobs.main(job, L, lr) == 0 and lr.calls == []
+    assert [p.name for p in L.DATA.iterdir()] == [".autohotfix-data"]

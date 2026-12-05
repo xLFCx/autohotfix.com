@@ -80,7 +80,13 @@ def add_parsers(sub, parser_class) -> None:
         "--front-socket",
         type=Path,
         help="also serve on this unix socket for the nginx TLS front; needs board-tls.crt in "
-        "--secrets-dir (decision 0077)",
+        "--tls-dir (decision 0077)",
+    )
+    sv.add_argument(
+        "--tls-dir",
+        type=Path,
+        help="where board-tls.crt is (default: --secrets-dir); the appliance keeps its TLS pair "
+        "in a root-owned directory (decision 0078 r4)",
     )
 
     sv.add_argument(
@@ -244,7 +250,7 @@ def _front_checks(a):
     a refusal text."""
     from autohotfix.board import serve, tls
 
-    watch = tls.CertWatch(a.secrets_dir)
+    watch = tls.CertWatch(a.tls_dir if a.tls_dir is not None else a.secrets_dir)
     try:
         watch.names()
     except tls.CertProblem as e:

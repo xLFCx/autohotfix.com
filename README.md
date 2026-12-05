@@ -1049,7 +1049,8 @@ autohotfix board serve --config-dir /etc/autohotfix --state /var/lib/autohotfix/
     --front-socket /run/autohotfix/board.sock
 ```
 
-- It needs `board-tls.crt` in `--secrets-dir` and reads the names and addresses from it at start.
+- It needs `board-tls.crt` in `--secrets-dir` (or in `--tls-dir`, when given) and reads the names
+  and addresses from it at start.
   A missing or unreadable certificate, or one with no names, is exit 2 before anything binds.
 - A stale socket at the path (left by a crash) is removed. A socket another process still serves
   on is refused, and so is any other file there. The socket is removed when `board serve` exits.

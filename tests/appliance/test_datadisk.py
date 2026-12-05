@@ -105,8 +105,8 @@ def test_unreadable_disk_is_a_problem_never_blank(rc):
 
 
 def test_ours(tmp_path):
-    c = _tree(tmp_path / "d", "lost+found/", "state.db", "config/state-id", "my-own-file")
-    (c / ".autohotfix-data").write_text(f"autohotfix-data v1 {SID}\n")
+    c = _tree(tmp_path / "d", "lost+found/", "state/state.db", "config/state-id", "my-own-file")
+    (c / ".autohotfix-data").write_text(f"autohotfix-data v2 {SID}\n")
     assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "ours"
 
 
@@ -123,20 +123,22 @@ def test_marker_symlink_is_foreign(tmp_path):
 
 
 def test_ours_incomplete_only_allowed_names(tmp_path):
-    c = _tree(tmp_path / "d", "lost+found/", "state.db", "state.db-wal", "state.db-shm",
-              "config/state-id", "keys/", "secrets/board-tls.key", "secrets/board-tls.crt",
-              "known_hosts", "appliance/engine.lock", "appliance/readdress.json")  # fmt: skip
-    (c / "known_hosts").write_bytes(b"")  # firstboot makes it empty; anything in it is a user's
+    c = _tree(tmp_path / "d", "lost+found/", "state/state.db", "state/state.db-wal",
+              "state/state.db-shm", "config/state-id", "keys/", "secrets/", "ssh/known_hosts",
+              "appliance/engine.lock", "tls/board-tls.key", "tls/board-tls.crt",
+              "tls/.board-tls-new-0123.key", "appliance-root/readdress.json",
+              "appliance-root/.readdress.json.new-0123")  # fmt: skip
+    (c / "ssh/known_hosts").write_bytes(b"")  # firstboot makes it empty; anything in it is a user's
     assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "ours-incomplete"
 
 
 def test_ours_incomplete_rollback_journal_allowed(tmp_path):
-    c = _tree(tmp_path / "d", "lost+found/", "state.db", "state.db-journal")
+    c = _tree(tmp_path / "d", "lost+found/", "state/state.db", "state/state.db-journal")
     assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "ours-incomplete"
 
 
 def test_nonempty_known_hosts_is_foreign(tmp_path):
-    c = _tree(tmp_path / "d", "lost+found/", "known_hosts")  # _tree writes b"x"
+    c = _tree(tmp_path / "d", "lost+found/", "ssh/known_hosts")  # _tree writes b"x"
     assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "foreign"
 
 
@@ -164,22 +166,65 @@ def test_ours_incomplete_just_lost_and_found(tmp_path):
 @pytest.mark.parametrize(
     "extra",
     ["photos/", "notes.txt", "config/v1.json", "keys/id_ed25519", "secrets/board-password",
-     "appliance/job-run.json", "config/sub/", "known_hosts/"],
+     "appliance/job-run.json", "config/sub/", "ssh/known_hosts/", "ssh/other", "tls/x",
+     "appliance-root/patch.json", "state/other.db", "state/sub/", "secrets/board-tls.key"],
 )  # fmt: skip
 def test_label_without_marker_and_anything_else_is_foreign(tmp_path, extra):
-    c = _tree(tmp_path / "d", "lost+found/", "state.db", "config/state-id", extra)
+    c = _tree(tmp_path / "d", "lost+found/", "state/state.db", "config/state-id", extra)
     assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "foreign"
 
 
-def test_symlink_in_tree_is_foreign(tmp_path):
+@pytest.mark.parametrize("name", ["secrets", "state", "tls", "appliance-root", "ssh"])
+def test_symlink_in_tree_is_foreign(tmp_path, name):
     c = _tree(tmp_path / "d", "lost+found/")
-    os.symlink("/etc", c / "secrets")
+    os.symlink("/etc", c / name)
     assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "foreign"
+
+
+def test_symlink_inside_a_subdir_is_foreign(tmp_path):
+    c = _tree(tmp_path / "d", "lost+found/", "state/")
+    os.symlink("/etc/passwd", c / "state/state.db")
+    assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "foreign"
+
+
+# ------------------------------------------------------------------ the 0.1.0 layout (ruling P1)
+
+
+def test_old_layout_disk_with_v1_marker_is_a_clear_stop(tmp_path):
+    """Ruling P1: no migration. A 0.1.0 disk (v1 marker, board-owned DATA, state.db at the top)
+    stops with a clear reason and nothing is touched; it is never adopted or half-converted."""
+    c = _tree(tmp_path / "d", "lost+found/", "state.db", "config/state-id", "known_hosts",
+              "secrets/board-tls.key", "appliance/patch.json")  # fmt: skip
+    (c / ".autohotfix-data").write_text(f"autohotfix-data v1 {SID}\n")
+    with pytest.raises(DiskProblem) as e:
+        _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())]))
+    assert "0.1.0" in e.value.reason and "nothing was changed" in e.value.reason
+
+
+def test_old_layout_disk_without_a_marker_is_foreign(tmp_path):
+    """An interrupted 0.1.0 first boot (state.db and known_hosts at the top) is not resumed."""
+    c = _tree(tmp_path / "d", "lost+found/", "state.db", "config/state-id")
+    assert _classify(Machine([Disk("vdb", content=c, sig=ahf_sig())])) == "foreign"
+    c2 = _tree(tmp_path / "d2", "lost+found/", "known_hosts")
+    (c2 / "known_hosts").write_bytes(b"")
+    assert _classify(Machine([Disk("vdb", content=c2, sig=ahf_sig())])) == "foreign"
+
+
+def test_marker_ok_reads_only_the_v2_marker(tmp_path):
+    m = tmp_path / ".autohotfix-data"
+    assert not datadisk.marker_ok(m)
+    m.write_text(f"autohotfix-data v1 {SID}\n")
+    assert not datadisk.marker_ok(m)
+    m.write_text(f"autohotfix-data v2 {SID}\n")
+    assert datadisk.marker_ok(m)
+    m.unlink()
+    os.mkfifo(m)
+    assert not datadisk.marker_ok(m)  # never blocks
 
 
 def test_mounted_disk_is_looked_at_where_it_is_mounted(tmp_path):
     c = _tree(tmp_path / "d", "lost+found/")
-    (c / ".autohotfix-data").write_text(f"autohotfix-data v1 {SID}\n")
+    (c / ".autohotfix-data").write_text(f"autohotfix-data v2 {SID}\n")
     m = Machine([Disk("vdb", content=c, sig=ahf_sig(), mountpoint=str(c))])
     assert _classify(m) == "ours"
     assert not m.cmds("<probe>")
