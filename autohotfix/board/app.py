@@ -36,6 +36,7 @@ from autohotfix.board._reasons import _reason, _state_reason
 
 # read by board._login at call time (app.check_password), so tests can patch it here
 from autohotfix.board.auth import (  # noqa: F401
+    EXPIRED_TEXT,
     MIN_LEN,
     Sessions,
     check_password,
@@ -445,15 +446,21 @@ def _unclaimed(ctx: BoardCtx, environ: dict, scheme: str) -> _Resp:
 
 def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str], client: str | None) -> _Resp:
     token = form.get("token")
-    if not _same(token, _cookies(environ).get(LOGIN_COOKIE)) or not ctx.sessions.check_login_token(
-        token
-    ):
-        return _Resp(403, html.page("Forbidden", "<p>Bad or missing claim token.</p>", None))
+    bad = _Resp(403, html.page("Forbidden", "<p>Bad or missing claim token.</p>", None))
+    if not _same(token, _cookies(environ).get(LOGIN_COOKIE)):
+        return bad
+    state = ctx.sessions.token_state(token)
+    if state == "expired":  # this process's own token, with its own cookie: a fresh form
+        return _claim_page(ctx, EXPIRED_TEXT)
+    if state != "ok":
+        return bad
     pw = form.get("password", "")
-    if pw != form.get("password2", ""):
+    if pw != form.get("password2", ""):  # spends nothing: no scrypt follows (0067 r5)
         return _claim_page(ctx, "The two passwords differ.")
     if len(pw) < MIN_LEN:
         return _claim_page(ctx, f"The password must be at least {MIN_LEN} characters.")
+    if not ctx.sessions.spend_login_token(token):  # one use, just before the scrypt check
+        return bad
     with claim.LOCK:  # check, write and remove as one step: a code works once
         if read_password(ctx.secrets_dir) is not None:
             return _Resp(404, html.page("Not found", "<p>No such page.</p>", None))

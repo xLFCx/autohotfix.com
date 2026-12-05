@@ -17,16 +17,21 @@ OLDEST bucket that is not locked is evicted (an attacker churning addresses can 
 unlocked buckets, never a lock, its own included); if every tracked bucket is locked, the failure
 counts in one shared `overflow` window that NEVER locks. Locking it would refuse every newcomer,
 the admin included: exactly the global lockout this replaces. Reaching it needs `MAX_CLIENTS`
-buckets locked at once, i.e. at least `MAX_CLIENTS` scrypt failures a minute, which the two
-scrypt slots (`_login._HASH_SLOTS`) and nginx's per-address `limit_req` already bound; an
+buckets locked at once, i.e. at least `MAX_CLIENTS` scrypt failures a minute, which only the two
+scrypt slots (`_login._HASH_SLOTS`) bound; an
 overflow guess costs the same slot time as any other, so the attacker gains no guessing rate.
+nginx's `limit_req` does NOT bound this: it keys each full address, and a churning attacker has a
+new one for each try. Only the two scrypt slots bound it, so how close an attacker can get to the
+cap depends on how fast this machine runs scrypt (a slow appliance CPU puts it further away).
 
 The pre-login token (0067 r5 as amended 2026-12-05) is stateless: `<nonce>.<expiry>.<mac>`, an
 HMAC under the same per-process key, so minting holds no state and nothing can evict a token.
 It is set as the `ahf_login` cookie and posted back in the form, so only the browser holding the
-cookie can use it. One use is kept with a bounded set of SPENT nonces: only a POST whose token
-checked out (after the lock check and a scrypt slot) adds to it, and evicting an entry re-enables
-only that token, for the browser that already spent it.
+cookie can use it. One use is kept with a bounded set of SPENT nonces: a token is spent only by a
+POST that passed the lock check, holds a scrypt slot and goes on to the scrypt check (a claim
+whose two passwords differ, or are short, spends nothing), and evicting an entry re-enables only
+that token, for the browser that already spent it. An expired token that is otherwise this
+process's own is `expired`, not `bad`: the page comes back with a fresh token and EXPIRED_TEXT.
 """
 
 from __future__ import annotations
@@ -58,6 +63,7 @@ CHANNELS = ("front", "tunnel", "claim")  # 0077 r6, 0078 r1; front and claim per
 MAX_CLIENTS = 4096  # tracked client buckets per channel (about 1 MiB at most)
 LOGIN_TOKEN_TTL = timedelta(hours=1)
 MAX_SPENT_TOKENS = 4096
+EXPIRED_TEXT = "This page expired; enter it again."
 _UNKNOWN_KEY = "unknown"  # board._client.UNKNOWN: a front request with no usable address
 _OVERFLOW_KEY = "overflow"  # counts, never locks (module docstring)
 _RESERVED = (_UNKNOWN_KEY, _OVERFLOW_KEY)
@@ -413,30 +419,48 @@ class Sessions:
         mac = hmac.new(self._key, f"login\0{nonce}\0{exp}".encode("ascii"), hashlib.sha256)
         return base64.urlsafe_b64encode(mac.digest()).decode("ascii").rstrip("=")
 
-    def check_login_token(self, token: str | None) -> bool:
-        """True once per token this process minted, until it expires (consumed by the check).
-        The caller has already required the token to equal the `ahf_login` cookie."""
+    def token_state(self, token: str | None) -> str:
+        """`ok` (this process minted it, unexpired, unspent), `expired` (minted here, expired),
+        or `bad` (anything else, a spent token included). Spends nothing. The caller has already
+        required the token to equal the `ahf_login` cookie."""
         if not isinstance(token, str) or len(token) > 200 or not token.isascii():
-            return False
+            return "bad"
         parts = token.split(".")
         if len(parts) != 3 or not parts[1].isdigit() or len(parts[1]) > 12:
-            return False
+            return "bad"
         nonce, exp_text, mac = parts
+        if exp_text != str(int(exp_text)):  # canonical only: no leading zero
+            return "bad"
         exp = int(exp_text)
         if not hmac.compare_digest(
             mac.encode("ascii"), self._token_mac(nonce, exp).encode("ascii")
         ):
-            return False
+            return "bad"
         with self._lock:
             now = int(self._clock().timestamp())
             if now >= exp:
+                return "expired"
+            return "bad" if self._digest(f"nonce\0{nonce}") in self._spent else "ok"
+
+    def spend_login_token(self, token: str | None) -> bool:
+        """Spend an `ok` token: True once, then False (one use, 0067 r5)."""
+        if self.token_state(token) != "ok":
+            return False
+        nonce, exp_text, _ = token.split(".")  # type: ignore[union-attr]
+        with self._lock:
+            now = int(self._clock().timestamp())
+            if now >= int(exp_text):
                 return False
             while self._spent and next(iter(self._spent.values())) <= now:
-                self._spent.popitem(last=False)  # expired anyway: the check above refuses it
+                self._spent.popitem(last=False)  # expired anyway: token_state refuses it
             spent = self._digest(f"nonce\0{nonce}")
             if spent in self._spent:
                 return False
-            self._spent[spent] = exp
+            self._spent[spent] = int(exp_text)
             while len(self._spent) > MAX_SPENT_TOKENS:
                 self._spent.popitem(last=False)
             return True
+
+    def check_login_token(self, token: str | None) -> bool:
+        """True once per token this process minted, until it expires (consumed by the check)."""
+        return self.spend_login_token(token)

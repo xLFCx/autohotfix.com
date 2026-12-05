@@ -3,9 +3,12 @@
 """The per-client login and claim throttle on the front (launch review r1 / r9 I2; decisions
 0067 r3, 0077 r6, 0078 r1 as amended 2026-12-05).
 
-On the front, failures and the lock are kept per client address (IPv4 per address, IPv6 per
-/64), read from the header our nginx sets from `$remote_addr`. A device that keeps failing locks
+On the front, failures and the lock are kept per client address (IPv4 and IPv6 per full
+address), read from the header our nginx sets from `$remote_addr`. A device that keeps failing locks
 only itself. The tunnel keeps its one window, and ignores the header.
+
+Fix round 1 (ruling P27-1): IPv6 is keyed per FULL address, not per /64. Every SLAAC host on a
+LAN shares one /64, so /64 buckets let a neighbour lock the admin out again.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from tests.board.test_front_rules import FRONT_HOST, NAMES, FrontClient
 T0 = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
 ORIGIN = f"https://{FRONT_HOST}"
 ATTACKER, ADMIN = "192.0.2.66", "192.0.2.10"
+ATTACKER6, ADMIN6 = "2001:db8:1:2::66", "2001:db8:1:2::10"  # one SLAAC /64
 CODE = "7KQ4-M2X0"
 
 
@@ -174,9 +178,37 @@ def test_a_non_true_marker_never_reads_the_header(tmp_path, clock, fast):
     assert _client.client_of({FRONT_KEY: True, _client.ENVIRON_KEY: ADMIN}) == _client.parse(ADMIN)
 
 
+def test_r1_schedule_from_the_same_ipv6_64_never_locks_the_admin_out(tmp_path, clock, fast):
+    """P27-1 (review): attacker and admin on one SLAAC /64. Per-/64 buckets refused the admin
+    1028 of 1029 times; per full address it is never refused."""
+    ctx = _ctx(tmp_path, clock)
+    attacker, admin = AddrClient(ctx, ATTACKER6), AddrClient(ctx, ADMIN6)
+    seen = _attack_for_two_hours(
+        clock, lambda: _login(attacker, "wrong-password-guess"), lambda: _login(admin, PW)["status"]
+    )
+    assert len(seen) == 1029 and set(seen) == {303}
+    assert ctx.sessions.locked("front", _client.parse(ATTACKER6))
+
+
+def test_r1_schedule_from_the_same_ipv6_64_never_keeps_the_owner_from_claiming(
+    tmp_path, clock, fast
+):
+    ctx = _ctx(tmp_path, clock, password=False, code=CODE)
+    attacker, owner = AddrClient(ctx, ATTACKER6), AddrClient(ctx, ADMIN6)
+
+    def probe():
+        r = _claim(owner, CODE, pw2=PW + "-other")
+        return r["status"] if "differ" in r["body"] else -r["status"]
+
+    seen = _attack_for_two_hours(clock, lambda: _claim(attacker, "ZZZZ-ZZZZ"), probe)
+    assert len(seen) == 1029 and set(seen) == {200}
+    r = _claim(owner, CODE)
+    assert r["status"] == 303 and dict(r["headers"])["Location"] == "/setup"
+
+
 @pytest.mark.parametrize(
     "value",
-    [None, "", "x", "192.0.2.1, 192.0.2.2", " 192.0.2.1", "192.0.2.1 ", "192.0.2.256",
+    [None, "", "x", "2001:db8::1%eth0", "2001:db8::1%1", "192.0.2.1, 192.0.2.2", " 192.0.2.1", "192.0.2.1 ", "192.0.2.256",
      "2001:db8::1/64", "999.1.1.1", "192.0.2.1\n", "a" * 300],
 )  # fmt: skip
 def test_missing_or_garbled_header_is_the_shared_unknown_bucket(value):
@@ -195,14 +227,15 @@ def test_unknown_bucket_locks_only_itself(tmp_path, clock, fast):
     assert _login(AddrClient(ctx, ADMIN), PW)["status"] == 303
 
 
-def test_ipv4_per_address_ipv6_per_64(clock):
+def test_ipv4_and_ipv6_per_full_address(clock):
     s = auth.Sessions(clock)
     p = _client.parse
     for _ in range(5):
         s.login(False, "front", client=p("2001:db8:1:2::1"))
         s.login(False, "front", client=p(ATTACKER))
-    assert s.locked("front", p("2001:db8:1:2::ffff"))
-    assert s.locked("front", p("2001:db8:1:2:aaaa:bbbb:cccc:dddd"))
+    assert s.locked("front", p("2001:db8:1:2:0:0:0:1"))  # the same address, written longer
+    assert not s.locked("front", p("2001:db8:1:2::ffff"))  # same /64, another host
+    assert not s.locked("front", p("2001:db8:1:2:aaaa:bbbb:cccc:dddd"))
     assert not s.locked("front", p("2001:db8:1:3::1"))
     assert s.locked("front", p(ATTACKER))
     assert s.locked("front", p("::ffff:192.0.2.66"))  # IPv4-mapped is the IPv4 address
@@ -236,7 +269,7 @@ def test_churning_addresses_never_evicts_a_lock(clock, monkeypatch):
     a = _client.parse(ATTACKER)
     for _ in range(5):
         s.login(False, "front", client=a)
-    for i in range(200):  # IPv6 /64s, so every one is a new client
+    for i in range(200):  # IPv6 addresses: every one is a new client
         s.login(False, "front", client=_client.parse(f"2001:db8:{i:x}::1"))
     assert s.locked("front", a)
     assert len(s._buckets["front"]) <= 8 + 2  # the cap plus the unknown and overflow buckets
@@ -327,7 +360,7 @@ def test_token_is_bound_to_this_process_and_cannot_be_forged(clock):
     assert not other.check_login_token(t)  # another key (a restart)
     nonce, exp, mac = t.split(".")
     later = str(int(exp) + 3600)
-    for forged in (f"{nonce}.{later}.{mac}", f"{nonce}x.{exp}.{mac}", f"{nonce}.{exp}.{mac[:-2]}AA",
+    for forged in (f"{nonce}.0{exp}.{mac}", f"{nonce}.00{exp}.{mac}", f"{nonce}.{later}.{mac}", f"{nonce}x.{exp}.{mac}", f"{nonce}.{exp}.{mac[:-2]}AA",
                    f"{nonce}.{exp}", "", "a.b.c", f"{nonce}.-1.{mac}", t + "."):  # fmt: skip
         assert not s.check_login_token(forged), forged
     assert s.check_login_token(t)
@@ -366,3 +399,67 @@ def test_login_cookie_flags_unchanged(tmp_path, clock):
     (cookie,) = [v for k, v in r["headers"] if k == "Set-Cookie" and v.startswith("ahf_login=")]
     assert cookie.endswith(f"; {board_app.COOKIE_FLAGS}")
     assert all(f in cookie for f in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/"))
+
+
+def test_expired_token_rerenders_the_login_form_with_a_fresh_token(tmp_path, clock, fast):
+    """P27-1 minor 4: an expired token of this process, with its own cookie, is not a dead-end
+    403: the form comes back with a new token and a plain message, and that token works."""
+    ctx = _ctx(tmp_path, clock)
+    c = AddrClient(ctx, ADMIN)
+    c.call("GET", "/login")
+    old = c.cookies["ahf_login"]
+    clock.adv(seconds=auth.LOGIN_TOKEN_TTL.total_seconds() + 1)
+    r = c.call("POST", "/login", {"csrf": old, "password": PW})
+    assert r["status"] == 200 and auth.EXPIRED_TEXT in r["body"] and "<form" in r["body"]
+    new = c.cookies["ahf_login"]
+    assert new != old and new in r["body"]
+    assert c.call("POST", "/login", {"csrf": new, "password": PW})["status"] == 303
+
+
+def test_expired_token_rerenders_the_claim_form(tmp_path, clock, fast):
+    ctx = _ctx(tmp_path, clock, password=False, code=CODE)
+    c = AddrClient(ctx, ADMIN)
+    c.call("GET", "/")
+    old = c.cookies["ahf_login"]
+    clock.adv(seconds=auth.LOGIN_TOKEN_TTL.total_seconds() + 1)
+    form = {"code": CODE, "password": PW, "password2": PW, "token": old}
+    r = c.call("POST", "/claim", form)
+    assert r["status"] == 200 and auth.EXPIRED_TEXT in r["body"] and 'action="/claim"' in r["body"]
+    assert c.cookies["ahf_login"] != old
+    assert claim.read_claim(ctx.secrets_dir) is not None  # nothing claimed, nothing counted
+    assert ctx.sessions.failures("claim", _client.parse(ADMIN)) == 0
+    assert _claim(c, CODE)["status"] == 303
+
+
+@pytest.mark.parametrize("which", ["login", "claim"])
+def test_forged_or_foreign_token_stays_403(tmp_path, clock, fast, which):
+    ctx = _ctx(tmp_path, clock, password=which == "login", code=None if which == "login" else CODE)
+    c, other = AddrClient(ctx, ADMIN), auth.Sessions(clock)
+    foreign = other.login_token()  # well formed, another key: never "expired", always 403
+    clock.adv(seconds=auth.LOGIN_TOKEN_TTL.total_seconds() + 1)
+    if which == "login":
+        r = c.call(
+            "POST", "/login", {"csrf": foreign, "password": PW}, cookies={"ahf_login": foreign}
+        )
+    else:
+        form = {"code": CODE, "password": PW, "password2": PW, "token": foreign}
+        r = c.call("POST", "/claim", form, cookies={"ahf_login": foreign})
+    assert r["status"] == 403
+
+
+def test_mismatched_claim_passwords_do_not_spend_the_token(tmp_path, clock, fast):
+    """P27-1 minor 3: the token is spent only by a POST that goes on to the scrypt check, so the
+    spent set grows only with checked POSTs (0067 r5 as amended)."""
+    ctx = _ctx(tmp_path, clock, password=False, code=CODE)
+    c = AddrClient(ctx, ADMIN)
+    c.call("GET", "/")
+    token = c.cookies["ahf_login"]
+    for _ in range(3):
+        form = {"code": CODE, "password": PW, "password2": PW + "x", "token": token}
+        r = c.call("POST", "/claim", form, cookies={"ahf_login": token})
+        assert r["status"] == 200 and "differ" in r["body"]
+        form = {"code": CODE, "password": "short", "password2": "short", "token": token}
+        assert c.call("POST", "/claim", form, cookies={"ahf_login": token})["status"] == 200
+    assert len(ctx.sessions._spent) == 0
+    form = {"code": CODE, "password": PW, "password2": PW, "token": token}
+    assert c.call("POST", "/claim", form, cookies={"ahf_login": token})["status"] == 303

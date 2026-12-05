@@ -6,8 +6,10 @@
 nginx sets `X-Real-IP` from `$remote_addr` (the TCP peer) in every location that proxies, which
 replaces any value the client sent (`nginx_conf.render`). The board trusts it ONLY on a front
 request, i.e. one the board's own unix-socket handler marked (`FRONT_KEY is True`, 0077 r3); a
-tunnel request never reads it. An IPv4 client is one address; an IPv6 client is its /64 (one
-host commonly holds a whole /64); an IPv4-mapped IPv6 address is its IPv4 address. A missing or
+tunnel request never reads it. A client is its full address, IPv4 or IPv6 (/128); an IPv4-mapped
+IPv6 address is its IPv4 address. Not the /64: every SLAAC host on a LAN shares one /64, so a /64
+bucket let a neighbour lock the admin out again (fix round 1, ruling P27-1). A host that churns
+privacy addresses is a many-address client, bounded as `auth` describes. A missing or
 garbled header on the front is the one shared `UNKNOWN` bucket: it fails closed for that bucket
 only. The key returned here is still an address in text; `auth.Sessions` keeps only a keyed
 digest of it, and nothing logs it.
@@ -26,8 +28,8 @@ _MAX = 64  # longer than any address text nginx writes for $remote_addr
 
 
 def parse(value: object) -> str:
-    """`4:<address>` or `6:<first 64 bits, hex>`, else UNKNOWN. Exact text only: no spaces, no
-    list, no prefix length, no zone."""
+    """`4:<address>` or `6:<all 128 bits, hex>`, else UNKNOWN. Exact text only: no spaces, no
+    list, no prefix length, no zone id (`%`: UNKNOWN)."""
     if not isinstance(value, str) or not value or len(value) > _MAX or not value.isascii():
         return UNKNOWN
     if not all(c in "0123456789abcdefABCDEF.:" for c in value):
@@ -40,7 +42,7 @@ def parse(value: object) -> str:
         addr = addr.ipv4_mapped
     if isinstance(addr, ipaddress.IPv4Address):
         return f"4:{addr}"
-    return f"6:{int(addr) >> 64:016x}"
+    return f"6:{int(addr):032x}"
 
 
 def client_of(environ: dict) -> str | None:

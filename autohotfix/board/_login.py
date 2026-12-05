@@ -13,6 +13,7 @@ import threading
 
 from autohotfix.board import html
 from autohotfix.board._client import client_of
+from autohotfix.board.auth import EXPIRED_TEXT
 from autohotfix.board.serve import FRONT_KEY
 
 # Bounds the scrypt work (about 16 MiB each) that parallel POST /login and /claim requests can
@@ -71,7 +72,10 @@ def _check_login(ctx, environ: dict, stored: str, form: dict, channel: str, clie
     token = form.get("csrf")
     if not app._same(token, app._cookies(environ).get(app.LOGIN_COOKIE)):
         return app._Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
-    if not ctx.sessions.check_login_token(token):
+    state = ctx.sessions.token_state(token)
+    if state == "expired":  # this process's own token, with its own cookie: a fresh form
+        return _login_page(ctx, EXPIRED_TEXT)
+    if state != "ok" or not ctx.sessions.spend_login_token(token):
         return app._Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
     session = ctx.sessions.login(
         app.check_password(form.get("password", ""), stored),
