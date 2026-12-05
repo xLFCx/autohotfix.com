@@ -28,6 +28,7 @@ OLD_TEXT = b"flask==3.0.0\nexamplepkg==1.2.0  # pinned\n"
 NEW_TEXT = b"flask==3.0.0\nexamplepkg==1.2.3  # pinned\n"
 BASE_INSTALLED = {"examplepkg": "1.2.0", "flask": "3.0.0", "pip": "24.0"}
 PIP_ENV = ["env", "PIP_CONFIG_FILE=/dev/null"]
+NEW_FILE_SH = 'set -C && cat > "$1" && test -f "$1" && ! test -h "$1"'
 PIP_INDEX = ["--isolated", "--index-url", "https://pypi.org/simple/"]
 
 
@@ -120,7 +121,7 @@ class Cmd:
         return ["touch", "--", self.marker]
 
     def tee_hashes(self):
-        return ["sh", "-c", 'set -C && cat > "$1"', "sh", self.hashes]
+        return ["sh", "-c", NEW_FILE_SH, "sh", self.hashes]
 
     def provenance(self, *names):
         return [
@@ -378,7 +379,7 @@ def test_every_config_value_is_its_own_argv_element():
         for el in call.argv:
             if el in (FINGERPRINT_SNIPPET, DEPENDENTS_SNIPPET, METADATA_SNIPPET):
                 continue
-            if " " in el and el != 'set -C && cat > "$1"':
+            if " " in el and el != NEW_FILE_SH:
                 assert el.startswith(tp), (el, call.argv)
     assert ["test", "-x", "/srv/example app/venv/bin/python"] == r.calls[1].argv
     assert ["cp", "-p", "--", f"{tp}/requirements.txt", c.bak] in [x.argv for x in r.calls]

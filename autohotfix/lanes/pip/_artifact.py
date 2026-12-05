@@ -211,10 +211,14 @@ def provenance_check(
             lane.miss("provenance", f"PyPI lookup for {c.name}=={c.old} failed: {e}")
             raise _Stop("did_not_run") from e
         if got[1] not in info.metadata_sha256:
-            bad.append(f"{c.name} {c.old}: the installed copy is not a PyPI build of it")
+            bad.append(f"{c.name} {c.old}: the installed copy is not PyPI's build of it")
     if not bad:
         lane.step("provenance", True, "every replaced package is PyPI's build")
         return None
-    reason = "provenance: " + "; ".join(bad) + " (install from PyPI alone, or update it yourself)"
+    reason = (
+        "provenance: "
+        + "; ".join(bad)
+        + " (a private, locally built or source-built copy: update it yourself)"
+    )
     lane.step("provenance", False, reason)
     return reason

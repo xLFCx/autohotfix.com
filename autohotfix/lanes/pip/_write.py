@@ -99,7 +99,9 @@ def _write(lane: _Lane, plan: _Plan, decision: Decision, bak: str, marker: str) 
     return lane.result("passed", not lane.incomplete, decision)
 
 
-_NEW_FILE = ("sh", "-c", 'set -C && cat > "$1"', "sh")
+# noclobber, then the path must be a plain file and no link (a planted link to a FIFO
+# passes noclobber; B5 review round 3 N1)
+_NEW_FILE = ("sh", "-c", 'set -C && cat > "$1" && test -f "$1" && ! test -h "$1"', "sh")
 
 
 def _hashes_path(marker: str) -> str:

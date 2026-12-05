@@ -387,7 +387,7 @@ def test_a_private_build_of_the_installed_version_is_refused():
     st = step(res, "provenance")
     assert st.ok is False
     assert st.detail.startswith(
-        "provenance: examplepkg 1.2.0: the installed copy is not a PyPI build"
+        "provenance: examplepkg 1.2.0: the installed copy is not PyPI's build"
     )
     assert res.install_sent is False and not any(c.argv[0] == "cp" for c in r.calls)
 
@@ -397,7 +397,7 @@ def test_an_installed_version_pypi_does_not_have_is_refused():
     f.responses[url("examplepkg", "1.2.0")] = NotFoundError(url("examplepkg", "1.2.0"))
     res, _ = run(Script().stop_after("fp_after_plan"), fetcher=f)
     assert res.decision is not None and res.decision.verdict == "refuse"
-    assert "not a PyPI build" in step(res, "provenance").detail
+    assert "not PyPI's build" in step(res, "provenance").detail
 
 
 def test_installed_copy_missing_from_the_read_is_refused():
@@ -505,3 +505,21 @@ def test_harmless_source_settings_pass(conf):
 )
 def test_manifest_sources_shapes(line, source):
     assert bool(manifest_sources(line + "\n")) is source
+
+
+def test_hashes_file_refuses_a_link_to_a_fifo(tmp_path):
+    """Round 3 N1: noclobber alone lets a link to a FIFO through (a reader attached); the
+    plain-file check after the write refuses it."""
+    fifo = tmp_path / "pipe"
+    os.mkfifo(fifo)
+    link = tmp_path / ".autohotfix-hashes-run-7.txt"
+    link.symlink_to(fifo)
+    reader = subprocess.Popen(["cat", str(fifo)], stdout=subprocess.PIPE)
+    try:
+        out = subprocess.run(
+            [*Script().c.tee_hashes()[:-1], str(link)], input=b"x==1 --hash=sha256:0\n",
+            capture_output=True, timeout=30, check=False,
+        )  # fmt: skip
+    finally:
+        reader.communicate(timeout=30)
+    assert out.returncode != 0
