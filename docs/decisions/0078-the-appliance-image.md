@@ -87,13 +87,15 @@ choices 2026-12-04:
      that descriptor; temp names are random and `O_EXCL|O_NOFOLLOW`.
      Status files (`job-*.json`, `patch.json`, the readdress stamp) and the certificate are opened
      `O_NOFOLLOW|O_NONBLOCK`, checked regular on the descriptor and read at most 64 KiB; the marker
-     at most 256 bytes. Root's certificate read decodes its private copy in `/run/autohotfix-tls-decode`
-     (root 0700, never the shared temp dir). The one exception: before the marker exists (no board
+     at most 256 bytes. Root's certificate reads, and readdress's check of a certificate `tls.init`
+     just made (`private_decode`), decode their private copy in `/run/autohotfix-tls-decode` (root
+     0700, never the shared temp dir). The one exception: before the marker exists (no board
      has run on the disk), first boot copies `state/state.db` and its sides by path
      (`O_NOFOLLOW|O_NONBLOCK`, regular files only) up to 64 MiB into a private dir in `/run`.
      A link or a non-directory where a directory belongs, or another owner, stops with a "did not
      run" line and nothing written outside DATA. A TLS file with a second name (a hard link) is
-     never chowned or chmodded: the pair is re-issued under new inodes.
+     never chowned (its mode is only narrowed to 0600, as the old pair's `.bak`): the pair is
+     re-issued under new inodes.
    - Decided at boot, in this order:
      - no disk 2: stop at a console message;
      - no filesystem at all: format and run first boot (r5);

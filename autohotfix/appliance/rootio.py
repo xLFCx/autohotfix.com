@@ -31,6 +31,7 @@ __all__ = [
     "CAP",
     "Unreadable",
     "Unsafe",
+    "ascii_only",
     "gid_of",
     "open_dir",
     "open_dir_or_none",

@@ -171,3 +171,21 @@ def test_bad_ports_exit_2(d, capsys):
     assert cli.main([*base, "--http-port", "70000"]) == 2
     assert cli.main([*base, "--https-port", "80"]) == 2
     capsys.readouterr()
+
+
+def test_strict_render_reads_the_certificate_like_root(tmp_path, monkeypatch):
+    """p26 review round 2: readdress renders with strict=True (no link, private decode dir);
+    `board nginx-conf` keeps the default."""
+    from autohotfix.board import nginx_conf as nc
+    from autohotfix.board import tls as t
+
+    seen: list = []
+    monkeypatch.setattr(
+        nc,
+        "read_cert",
+        lambda d, **kw: (seen.append(kw), (_ for _ in ()).throw(t.CertProblem("x"))),
+    )
+    for kw in ({}, {"strict": True}):
+        with pytest.raises(t.CertProblem):
+            nc.render(tmp_path, tmp_path / "s.sock", **kw)
+    assert seen == [{"strict": False}, {"strict": True}]

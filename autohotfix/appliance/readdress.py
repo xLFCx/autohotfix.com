@@ -279,12 +279,13 @@ def _run(L, lr, hostname, conf: Path, now, start_nginx, tls_fd: int, status_fd: 
             pass  # unreadable: replace it
     if not cert_ok:
         try:
-            tls.init(tls_dir, names, ips, DAYS, exists, lr, now or datetime.now(UTC))
+            tls.init(tls_dir, names, ips, DAYS, exists, lr, now or datetime.now(UTC),
+                     private_decode=True)  # fmt: skip
         except tls.CertProblem as e:
             raise ReaddressProblem(e.reason) from None
     try:
         fp = tls.read_cert(tls_dir, strict=True).fingerprint
-        text = nginx_conf.render(tls_dir, Path(L.FRONT_SOCKET))
+        text = nginx_conf.render(tls_dir, Path(L.FRONT_SOCKET), strict=True)
     except tls.CertProblem as e:
         raise ReaddressProblem(e.reason) from None
     try:

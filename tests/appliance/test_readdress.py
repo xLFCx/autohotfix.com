@@ -603,3 +603,13 @@ def test_stamp_read_does_not_follow_a_symlink(env, tmp_path):
     # a symlinked stamp is no stamp: the run redoes the nginx side and writes a real file
     assert _go(env, Runner(conf)) == "repaired"
     assert not st.is_symlink()
+
+
+def test_issue_and_reissue_work_with_an_unusable_shared_tempdir(env, tmp_path, monkeypatch):
+    """p26 review round 2 m1: root never decodes in the shared temp dir, not even when tls.init
+    verifies the certificate it just made."""
+    L, conf, _ = env
+    monkeypatch.setattr(tls.tempfile, "tempdir", str(tmp_path / "no-such-tmp"))
+    assert _go(env, Runner(conf)) == "issued"
+    assert _go(env, Runner(conf), host="other") == "issued"
+    assert set(tls.read_cert(L.TLS_DIR, strict=True).dns) == {"other", "other.local"}

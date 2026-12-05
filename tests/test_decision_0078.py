@@ -101,5 +101,7 @@ def test_decision_0078_records_the_2026_12_05_root_boundary_amendments():
         "/run/autohotfix-tls-decode",
         "printable ASCII",
         "re-issued under new inodes",
+        "never chowned (its mode is only narrowed to 0600",
+        "`private_decode`",
     ):
         assert needle in text, needle

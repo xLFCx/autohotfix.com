@@ -234,7 +234,9 @@ def _decode_pem(pem: str, strict: bool = False) -> dict:
             pass
 
 
-def _read_crt(path: Path, strict: bool = False) -> CertInfo:
+def _read_crt(path: Path, strict: bool = False, *, decode_private: bool | None = None) -> CertInfo:
+    """`strict`: never through a link. `decode_private` (default: `strict`): decode in
+    PRIVATE_DECODE_DIR."""
     _decoder()
     raw = _read_bounded(path, strict)
     try:
@@ -246,7 +248,7 @@ def _read_crt(path: Path, strict: bool = False) -> CertInfo:
         raise CertProblem(f"{CRT_NAME} is not one readable certificate")
     try:
         der = ssl.PEM_cert_to_DER_cert(pem + "\n")
-        decoded = _decode_pem(pem + "\n", strict)
+        decoded = _decode_pem(pem + "\n", strict if decode_private is None else decode_private)
         san = decoded.get("subjectAltName", ())
         dns = tuple(v for k, v in san if k == "DNS")
         ips = tuple(str(ipaddress.ip_address(v.strip())) for k, v in san if k == "IP Address")
@@ -332,11 +334,15 @@ def init(
     replace: bool,
     lr: LocalRunner,
     now: datetime,
+    *,
+    private_decode: bool = False,
 ) -> CertInfo:
     """Make the key and certificate (0077 r1). Refuses an existing pair unless `replace`. With
     `replace`, the old pair is renamed to `*.bak.<YYYYMMDDTHHMMSSZ>` (0600) only after the new pair
     was made and verified, just before the new pair moves into place, so a failed openssl leaves
-    the old pair where it was."""
+    the old pair where it was. `private_decode` (root on the appliance, 0078 r4 amended
+    2026-12-05): the new certificate is verified in PRIVATE_DECODE_DIR, never the shared temp
+    dir; `board tls-init` off the appliance (the board user) leaves it off."""
     d = Path(secrets_dir)
     names = _check_names(list(names))
     ips = _check_ips(list(ips))
@@ -376,12 +382,16 @@ def init(
             key_written = os.lstat(tkey).st_size > 0
         except OSError:
             key_written = False
-        try:
-            info = _read_crt(tcrt)
-        except CertProblem:
-            info = None
-        if not key_written or info is None or (info.dns, info.ips) != (tuple(names), tuple(ips)):
+        if not key_written or _exists(tcrt) is None or os.lstat(tcrt).st_size == 0:
             raise CertProblem("openssl failed (exit 0)")
+        try:
+            info = _read_crt(tcrt, decode_private=private_decode)
+        except CertProblem as e:
+            raise CertProblem(f"cannot verify the new certificate: {e.reason}") from None
+        if (info.dns, info.ips) != (tuple(names), tuple(ips)):
+            raise CertProblem(
+                "cannot verify the new certificate: its names are not the ones asked for"
+            )
         try:
             _fsync(tkey, 0o600)
             _fsync(tcrt, 0o644)

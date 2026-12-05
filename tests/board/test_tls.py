@@ -590,3 +590,40 @@ def test_a_full_tmp_does_not_break_the_strict_read(d, tmp_path, monkeypatch):
     info = tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
     monkeypatch.setattr(tls.tempfile, "tempdir", str(tmp_path / "no-such-tmp"))
     assert tls.read_cert(d, strict=True).fingerprint == info.fingerprint
+
+
+# ---- p26 review round 2 m1: root's init verifies its new certificate in the private dir
+
+
+def _no_tempdir(monkeypatch, tmp_path):
+    monkeypatch.setattr(tls.tempfile, "tempdir", str(tmp_path / "no-such-tmp"))
+
+
+def test_private_decode_init_works_with_an_unusable_tempdir(d, tmp_path, monkeypatch):
+    """readdress (root) passes private_decode=True: the verify of the new certificate decodes in
+    PRIVATE_DECODE_DIR, so a full or hostile shared /tmp cannot stop a re-issue."""
+    _no_tempdir(monkeypatch, tmp_path)
+    info = tls.init(d, ["appliance.lan"], ["192.0.2.7"], 30, False, Recording(), NOW,
+                    private_decode=True)  # fmt: skip
+    assert info.dns == ("appliance.lan",) and info.ips == ("192.0.2.7",)
+    assert list(tls.PRIVATE_DECODE_DIR.iterdir()) == []
+
+
+def test_off_appliance_init_still_uses_the_shared_tempdir(d, monkeypatch):
+    """`board tls-init` (the board user, off the appliance) is unchanged: no private dir."""
+    seen: list = []
+    real = tls.tempfile.mkstemp
+    monkeypatch.setattr(
+        tls.tempfile, "mkstemp", lambda **kw: (seen.append(kw.get("dir")), real(**kw))[1]
+    )
+    tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    assert seen == [None] and not tls.PRIVATE_DECODE_DIR.exists()
+
+
+def test_a_verify_that_cannot_decode_says_so_not_openssl_failed(d, tmp_path, monkeypatch):
+    _no_tempdir(monkeypatch, tmp_path)
+    with pytest.raises(tls.CertProblem) as e:
+        tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    assert e.value.reason.startswith("cannot verify the new certificate")
+    assert "openssl failed" not in e.value.reason
+    assert sorted(p.name for p in d.iterdir()) == []  # temps removed, nothing installed
