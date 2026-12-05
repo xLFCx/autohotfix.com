@@ -127,6 +127,9 @@ choices 2026-12-04:
      board, a job, the patch job or readdress. Reading a candidate disk's `state.db` (resume),
      root copies it and opens the copy read-only (`immutable=1` when there is no `-wal`),
      `trusted_schema=OFF`, `cell_size_check=ON`, identifiers quoted (r9 M1).
+   - (amended 2026-12-05, p27 G5) The candidate disk's `state.db` copy is also opened with `SQLITE_DBCONFIG_DEFENSIVE`
+     (Python 3.12+), and its ledger is read bounded: one probe for any row that is not
+     `state_init` (a NULL kind counts) and at most 2 `state_init` rows, never the whole table.
    - (amended 2026-12-05, launch review r3) The image carries no `/etc/machine-id` (every clone
      would share it; the build refuses an image that has one). openrc's `machine-id` service, in
      the `boot` runlevel (it needs `root`, the read-write remount), writes a random id at the first

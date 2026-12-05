@@ -7,6 +7,7 @@ subdirectories, root's TLS pair and status in root's; a link where a directory b
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sqlite3
@@ -868,3 +869,64 @@ def test_adopt_refuses_a_root_directory_not_owned_by_root(w, monkeypatch, name):
 def test_subdir_owner_sets(w):
     assert firstboot._owners(firstboot.ROOT_USER) == (os.geteuid(),)
     assert firstboot._owners() == (os.geteuid(), os.geteuid())  # conftest: the board is us
+
+
+# ------------------------------------------- p27 G5: bounded ledger read, defensive SQLite
+
+
+def _ledger_db(L, rows):
+    L.STATE_DIR.mkdir(parents=True)
+    con = sqlite3.connect(L.STATE)
+    con.execute("CREATE TABLE ledger (id INTEGER PRIMARY KEY, at TEXT, kind TEXT, host_id TEXT, "
+                "payload TEXT)")  # fmt: skip
+    con.executemany("INSERT INTO ledger (at, kind, host_id, payload) VALUES ('x', ?, NULL, ?)",
+                    rows)  # fmt: skip
+    con.commit()
+    con.close()
+
+
+def _traced(monkeypatch):
+    seen: list[str] = []
+    cons: list = []
+    real = firstboot._query_db
+
+    def q(path, wal):
+        con = real(path, wal)
+        con.set_trace_callback(seen.append)
+        cons.append(con)
+        return con
+
+    monkeypatch.setattr(firstboot, "_query_db", q)
+    return seen, cons
+
+
+def test_read_db_reads_the_ledger_bounded(w, monkeypatch):
+    """B6 leftover (p27 G5 F): the copy's ledger is never read whole: one probe for any row that
+    is not `state_init` and at most 2 `state_init` payloads (more than one is never init's)."""
+    init = json.dumps({"state_id": "st_" + "a" * 32})
+    _ledger_db(w.L, [(firstboot.KIND_INIT, init)] * 3 + [("config_bootstrap", "{}")] * 50)
+    seen, _ = _traced(monkeypatch)
+    ids, rows = firstboot._read_db(w.L.STATE, w.L.RUN.parent)
+    assert rows is True and ids == ["st_" + "a" * 32] * 2
+    ledger_sql = [s for s in seen if "ledger" in s and s.lstrip().upper().startswith("SELECT")
+                  and "sqlite_master" not in s]  # fmt: skip
+    assert ledger_sql and all(" LIMIT " in s.upper() for s in ledger_sql), ledger_sql
+
+
+def test_read_db_counts_a_null_kind_as_data(w):
+    """A row whose kind is NULL is not init's: it is data (as the old Python `!=` read it)."""
+    _ledger_db(w.L, [(firstboot.KIND_INIT, json.dumps({"state_id": "s"})), (None, "{}")])
+    assert firstboot._read_db(w.L.STATE, w.L.RUN.parent) == (["s"], True)
+
+
+def test_query_db_is_defensive(w):
+    """p27 G5 E: the private copy is opened with SQLITE_DBCONFIG_DEFENSIVE where this Python has
+    `setconfig` (3.12+; the image's is 3.14)."""
+    if not hasattr(sqlite3, "SQLITE_DBCONFIG_DEFENSIVE"):
+        pytest.skip("this Python has no SQLITE_DBCONFIG_DEFENSIVE")
+    _ledger_db(w.L, [(firstboot.KIND_INIT, json.dumps({"state_id": "s"}))])
+    con = firstboot._query_db(w.L.STATE, False)
+    try:
+        assert con.getconfig(sqlite3.SQLITE_DBCONFIG_DEFENSIVE) is True
+    finally:
+        con.close()

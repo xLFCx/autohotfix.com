@@ -44,6 +44,44 @@ def test_subprocess_runner_exec_permission_error_is_rc_126(monkeypatch):
     def boom(*a, **k):
         raise PermissionError(13, "denied")
 
-    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
     r = SubprocessRunner().run(["tool-x"])
     assert r.rc == 126 and b"tool-x" in r.stderr
+
+
+def test_subprocess_runner_caps_each_stream_and_notes_it():
+    """p27 G5 E: each stream keeps at most MAX_OUTPUT bytes; more sets `overflow` (decision 0021:
+    a check that could not run) and the child is still drained, so it never blocks on a full
+    pipe. Output under the cap is whole and not flagged."""
+    from autohotfix import localrun
+
+    assert localrun.MAX_OUTPUT == 1024 * 1024
+    big = localrun.MAX_OUTPUT + 4096
+    code = f"import sys;sys.stdout.buffer.write(b'x'*{big});sys.stderr.buffer.write(b'e'*10)"
+    r = SubprocessRunner().run([sys.executable, "-c", code], timeout=30.0)
+    assert r.rc == 0 and r.overflow is True and not r.timed_out
+    assert r.stdout == b"x" * localrun.MAX_OUTPUT and r.stderr == b"e" * 10
+    r = SubprocessRunner().run(
+        [sys.executable, "-c", f"import sys;sys.stderr.buffer.write(b'e'*{big});print('ok')"],
+        timeout=30.0,
+    )
+    assert r.overflow is True and len(r.stderr) == localrun.MAX_OUTPUT and r.stdout == b"ok\n"
+    r = SubprocessRunner().run([sys.executable, "-c", "print('a'*1000)"])
+    assert r.overflow is False and r.stdout == b"a" * 1000 + b"\n"
+
+
+def test_subprocess_runner_passes_fds_and_env():
+    import os
+
+    rfd, wfd = os.pipe()
+    try:
+        r = SubprocessRunner().run(
+            [sys.executable, "-c", f"import os;os.write({wfd},b'via fd');print(os.environ['K'])"],
+            env={"K": "V", "PATH": "/usr/bin:/bin"},
+            pass_fds=(wfd,),
+        )
+        assert r.rc == 0 and r.stdout == b"V\n"
+        assert os.read(rfd, 100) == b"via fd"
+    finally:
+        os.close(rfd)
+        os.close(wfd)

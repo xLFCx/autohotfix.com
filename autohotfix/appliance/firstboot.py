@@ -371,10 +371,14 @@ def _query_db(path: Path, wal: bool) -> sqlite3.Connection:
     `cell_size_check=ON`. Without a write-ahead log it is opened `mode=ro&immutable=1`. With one
     it is opened `mode=ro` only: an immutable open IGNORES the log, so rows in it would be
     invisible and a DB holding data would read as init's leftovers and be removed. The copy is
-    root's own, in a private 0700 directory, so a -shm SQLite makes is never on the disk."""
+    root's own, in a private 0700 directory, so a -shm SQLite makes is never on the disk.
+    `SQLITE_DBCONFIG_DEFENSIVE` is on where this Python exposes `setconfig`."""
     q = "mode=ro" if wal else "mode=ro&immutable=1"
     con = sqlite3.connect(f"file:{quote(str(path))}?{q}", uri=True)
     try:
+        defensive = getattr(sqlite3, "SQLITE_DBCONFIG_DEFENSIVE", None)
+        if defensive is not None and hasattr(con, "setconfig"):  # Python 3.12+ (p27 G5 E)
+            con.setconfig(defensive, True)
         con.execute("PRAGMA trusted_schema = OFF")
         con.execute("PRAGMA cell_size_check = ON")
     except BaseException:
@@ -425,14 +429,19 @@ def _read_db(state: Path, tmp_parent: Path) -> tuple[list[str], bool] | None:
                 )
                 ids: list[str] = []
                 if "ledger" in tables:
-                    for kind, payload in con.execute("SELECT kind, payload FROM ledger"):
-                        if kind != KIND_INIT:
-                            rows = True
-                        else:
-                            try:
-                                ids.append(str(json.loads(payload).get("state_id")))
-                            except (ValueError, TypeError, AttributeError):
-                                ids.append("")
+                    # bounded (B6 leftover, p27 G5 F): one probe for a row that is not init's
+                    # (`IS NOT` counts a NULL kind too), and at most 2 init rows: init writes
+                    # one, so a second already means "not init's". The Store API cannot open
+                    # this private copy with these pragmas, so this stays raw SQL.
+                    other = "SELECT 1 FROM ledger WHERE kind IS NOT ? LIMIT 1"
+                    if con.execute(other, (KIND_INIT,)).fetchone() is not None:
+                        rows = True
+                    mine = "SELECT payload FROM ledger WHERE kind = ? ORDER BY id LIMIT 2"
+                    for (payload,) in con.execute(mine, (KIND_INIT,)):
+                        try:
+                            ids.append(str(json.loads(payload).get("state_id")))
+                        except (ValueError, TypeError, AttributeError):
+                            ids.append("")
             finally:
                 con.close()
         except sqlite3.Error:

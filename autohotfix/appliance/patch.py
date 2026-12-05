@@ -370,6 +370,8 @@ def _patch(L, lr, clock, fetch, out: _Out) -> int:
     sim, t = step(["apk", "upgrade", "--simulate"], 300.0)
     if sim.rc != 0:
         return fail(f"apk upgrade --simulate: {t}{_last_line(sim)}")
+    if sim.overflow:  # a cut-off list could hide a kernel (the runner caps output, p27 G5 E)
+        return fail("apk upgrade --simulate: output too large")
     changed = _changes(sim.stdout or b"")
     upgraded = bool(changed)
     kernel = any(_is_kernel(n) for n in changed)

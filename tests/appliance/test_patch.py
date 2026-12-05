@@ -729,3 +729,20 @@ def test_lock_blocked_nights_from_a_bad_previous_value(L, bad):
     (L.ROOT_STATUS / "patch.json").write_text(json.dumps(d))
     n = _locked_night(L)["lock_blocked_nights"]
     assert n == (patch.LOCK_BLOCKED_CAP if bad == 10**12 else 1)
+
+
+def test_simulate_output_over_the_cap_is_failed_and_upgrades_nothing(L):
+    """p27 G5 E: the runner caps output; a cut-off `--simulate` list could hide a kernel, so it is
+    a failure and `apk upgrade` never runs."""
+
+    class Big(Runner):
+        def run(self, argv, *a, **k):
+            r = super().run(argv, *a, **k)
+            if argv == ["apk", "upgrade", "--simulate"]:
+                return Result(0, r.stdout, b"", overflow=True)
+            return r
+
+    rc, lr = go(L, Big())
+    assert rc == 1 and "apk upgrade" not in lr.calls
+    d = status(L)
+    assert d["outcome"] == "failed" and d["reason"] == "apk upgrade --simulate: output too large"
