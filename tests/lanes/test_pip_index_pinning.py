@@ -555,7 +555,8 @@ def test_other_metadata_shapes_stay_did_not_run(bad):
 def test_metadata_snippet_reports_legacy_installs_as_null(tmp_path):
     """Run for real in a bare venv: a wheel install (dist-info + METADATA) is hashed; an
     .egg-info directory (PKG-INFO, no METADATA) and a single-file .egg-info are null; a
-    broken dist-info (METADATA a directory) still exits 4."""
+    broken dist-info (METADATA a directory, so importlib reads no name or version) still exits
+    4: a broken install is never reported as "legacy"."""
     d = tmp_path / "v"
     venv.EnvBuilder(with_pip=False, symlinks=True).create(d)
     site = next(d.glob("lib/python*/site-packages"))
@@ -583,7 +584,7 @@ def test_metadata_snippet_reports_legacy_installs_as_null(tmp_path):
         }
     }
     (whl / "METADATA").unlink()
-    (whl / "METADATA").mkdir()  # positive control: a read error is not "legacy"
+    (whl / "METADATA").mkdir()  # control: a broken dist-info stays exit 4, not null
     bad = subprocess.run(
         [str(py), "-I", "-B", "-c", METADATA_SNIPPET, json.dumps(["wheelpkg"])],
         capture_output=True, timeout=60, check=False, stdin=subprocess.DEVNULL,

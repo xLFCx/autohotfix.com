@@ -164,7 +164,8 @@ process.stdout.write(JSON.stringify(out) + "\\n");
 # from PyPI. The first distribution found per name wins (as FINGERPRINT_SNIPPET). Prints ONE
 # JSON line {"metadata": {name: [version, sha256hex | null]}}; null = the install has no
 # wheel METADATA file (an .egg-info or other legacy install: no file there, or a single-file
-# .egg-info); a name not installed is absent. Any other error exits 4 with nothing on stdout.
+# .egg-info; an .egg-info that does hold a METADATA file is hashed and compared like any copy);
+# a name not installed is absent. Any other error exits 4 with nothing on stdout.
 # Reads only (the lane also passes -B).
 METADATA_SNIPPET = """\
 import hashlib, json, os, re, sys
