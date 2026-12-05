@@ -113,3 +113,14 @@ def test_checklist_covers_the_ova_test_and_release_steps() -> None:
 
 def test_old_cron_text_is_gone() -> None:
     assert "Until the image ships its timer" not in README
+
+
+def test_static_address_reissues_certificate_and_patch_time_is_utc() -> None:
+    text = _install()
+    assert "only once the appliance has restarted" not in text
+    assert "new certificate issued" in text
+    assert "NEW certificate fingerprint" in text
+    assert "Network saved; setup finishes after a restart ([P], then start the VM)." in text
+    assert "03:40 local time" not in text
+    assert "UTC" in text
+    assert "local time" not in CHECKLIST.read_text()

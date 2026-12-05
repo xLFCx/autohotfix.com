@@ -115,10 +115,13 @@ anyone who can see the console can claim it, so claim right after the first boot
 
 By default the appliance takes an address from DHCP. To fix one, press `N` on the console, choose
 `S` (static IPv4) and answer the three prompts: address with prefix (for example `192.0.2.50/24`),
-gateway and DNS. `D` goes back to DHCP. The console shows the
-new address and the certificate fingerprint again. The certificate covers the address it had when
-it was made, so after a change the board answers on the new address only once the appliance has
-restarted: press `P`, then start the VM again, if the console says so.
+gateway and DNS. `D` goes back to DHCP.
+
+The appliance re-issues its certificate by itself for the new address and reloads its web
+server: the console says `Network applied; new certificate issued` and shows the new address and
+the NEW certificate fingerprint. The certificate changed, so compare the fingerprint in the browser
+with the console again. A restart is needed only if the console says
+`Network saved; setup finishes after a restart ([P], then start the VM).`
 
 ### Forgot the password
 
@@ -149,7 +152,7 @@ access to the hypervisor and to the data disk as you would any server's console.
 
 ### Reboot needed and the nightly patch
 
-At 03:40 local time the appliance patches its own operating system (Alpine packages), restarts
+At 03:40 on the appliance's clock, which is UTC (the image sets no timezone), the appliance patches its own operating system (Alpine packages), restarts
 the services that need it and verifies they work. The console's `OS updates:` line shows the last
 result. When a new kernel is installed, the console shows `reboot needed for a kernel update`;
 press `P` and start the VM when it suits you.
