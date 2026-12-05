@@ -12,6 +12,7 @@
   --heading: #ffffff;
   --on-accent: #0f1419;
   --border: #2b3746;
+  --field: #5b6b7e; /* a form field's outline: 3.39:1 on --bg (WCAG 1.4.11) */
   --error: #ff8a80;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono",
@@ -90,7 +91,7 @@ body.door footer { text-align: left; }
 /* Controls. */
 input, select, textarea {
   font: inherit; color: var(--text); background: var(--bg);
-  border: 1px solid var(--border); border-radius: var(--radius); padding: 0.3rem 0.5rem;
+  border: 1px solid var(--field); border-radius: var(--radius); padding: 0.3rem 0.5rem;
 }
 input:focus-visible, select:focus-visible, textarea:focus-visible {
   outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent);
