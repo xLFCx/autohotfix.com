@@ -159,6 +159,12 @@ def run(store: Store, ledger_id: int) -> dict:
     r = store.ledger_row(ledger_id)
     if r is None or r.kind != SUMMARY:  # never recorded, or pruned (launch review B6)
         raise KeyError(ledger_id)
+    return run_from_row(r)
+
+
+def run_from_row(r) -> dict:
+    """`run` of a `run_summary` row already read (one read: a prune between two reads of the
+    same id must not turn a page into "cannot tell", p27 G5 F)."""
     changes = r.payload.get("changes")
     if changes is None:  # only a missing key or null means "no changes"
         changes = []

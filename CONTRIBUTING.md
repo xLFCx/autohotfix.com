@@ -5,9 +5,9 @@ Thanks for your interest in improving autohotfix.
 ## Contributor License Agreement
 
 Before we can merge your first pull request, you need to sign the
-[Contributor License Agreement](CLA.md) (CLA). A bot comments on your pull
-request with a link; signing takes a minute and covers all your future
-contributions.
+[Contributor License Agreement](CLA.md) (CLA). The signing process is still
+being set up, so we cannot accept contributions yet: please wait until this
+section says how to sign. Issues and security reports are welcome now.
 
 **Why we ask:** autohotfix is released under the AGPL-3.0-only and is also
 offered under a commercial license by GIGDATA LLC. The CLA lets us include your
@@ -22,8 +22,8 @@ to use it however you like.
 - Start every new source file with this header:
 
   ```
-  # Copyright (C) 2026 GIGDATA LLC and contributors
   # SPDX-License-Identifier: AGPL-3.0-only
+  # Copyright (C) 2026 GIGDATA LLC
   ```
 
 - Do not include code copied from other projects unless its license is

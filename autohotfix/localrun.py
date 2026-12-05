@@ -5,6 +5,10 @@
 The seam exists so tests never start a real process and can assert what a call
 received (env, stdin, pass_fds), e.g. that a secret never appears there
 (decisions 0043, 0044).
+
+`SubprocessRunner` keeps at most MAX_OUTPUT bytes of each stream (p27 G5 E): more sets
+`Result.overflow` (decision 0021: a caller that reads output treats it as a check that could not
+run), and the rest is drained and dropped so the child never blocks on a full pipe.
 """
 
 from __future__ import annotations
@@ -14,8 +18,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
+from autohotfix.target._capture import collect
 from autohotfix.target.runner import Result
 
+MAX_OUTPUT = 1024 * 1024  # per stream
 CLEAN_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
 
 
@@ -42,22 +48,22 @@ class SubprocessRunner:
         if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
             raise ValueError("argv must be a non-empty list of str")
         try:
-            p = subprocess.run(
+            with subprocess.Popen(
                 argv,
-                check=False,
-                input=stdin,
-                capture_output=True,
-                timeout=timeout,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 env=dict(CLEAN_ENV) if env is None else env,
                 pass_fds=pass_fds,
-            )
-        except subprocess.TimeoutExpired as e:
-            return Result(124, e.stdout or b"", e.stderr or b"", timed_out=True)
+            ) as proc:
+                got = collect(proc, stdin, MAX_OUTPUT, timeout)
         except FileNotFoundError:
             return Result(127, b"", f"{argv[0]}: command not found".encode())
         except PermissionError:
             return Result(126, b"", f"{argv[0]}: permission denied".encode())
-        return Result(p.returncode, p.stdout, p.stderr)
+        if got.timed_out or got.rc is None:  # killed (SIGKILL) after `timeout`
+            return Result(124, got.stdout, got.stderr, timed_out=True, overflow=got.overflow)
+        return Result(got.rc, got.stdout, got.stderr, overflow=got.overflow)
 
 
 @dataclass(frozen=True)

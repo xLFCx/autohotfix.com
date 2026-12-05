@@ -44,6 +44,12 @@ reloads or reboots waits for a person. The rows stay visible as `watch`, with th
 
 (amended 2026-12-05, launch review B8: the host's board page shows `low_risk_during_watch`, one sentence on what turning it on does, and a button that proposes the other value (0060). The loader's default is unchanged here.)
 
+(amended 2026-12-05, launch review B7, ruling R2: `low_risk_during_watch` defaults to `false`, and
+an import writes `false` (0053 r7). The default `true` let the 15-minute `run` job patch an
+imported host before any person signed it off, against the onboarding text. A person turns the
+watch on per host (`proposals add`, or the board's toggle). 0.1.0 was unpublished, so no
+existing install relied on the old default; a config that sets the value keeps it.)
+
 ## Tests
 
 - A tree with no units and an inventory that agrees is applied.
@@ -52,3 +58,4 @@ reloads or reboots waits for a person. The rows stay visible as `watch`, with th
 - Risky apt waits and auto apt is applied.
 - A host under watch never reboots and never restarts stale units.
 - A host with the toggle off is skipped.
+- A host with no `low_risk_during_watch` loads with it off, and an import writes it off (B7).

@@ -13,7 +13,8 @@ It uses the person's one-time credential, like an import. In order:
    ``pin_host_key`` (discovery record AND a fresh strict re-scan) and is remembered after the
    verify. A fingerprint sent while a key is pinned is refused (forget it first).
 3. Login, the facts (``from_addr`` as the host sees the appliance now).
-4. ``install.inspect`` reads the lines commented ``autohotfix-<id>`` exactly as they are (split
+4. ``install.inspect`` reads the lines commented ``autohotfix-<id>`` or holding the appliance's
+   key (p27 G5: a line with an extra word or another comment is seen) exactly as they are (split
    on \n only). A line holding any other control character (a CRLF line's \r, \x0c, ...) is
    refused with nothing changed: the exact-line remove could not match it (fix round 1, I2).
    Then exactly one line, of the appliance's shape and holding the appliance's key for that id,
@@ -23,7 +24,8 @@ It uses the person's one-time credential, like an import. In order:
    - No line at all (a rebuilt host, r6): refused with the exact line to paste, UNLESS this same
      re-key carries the person's confirmed host-key fingerprint (the key was forgotten and is
      pinned by this action): then the line is INSTALLED (same id and key, current from=) and
-     proven like an import (I3).
+     proven like an import (I3), after the import's privilege check (root, or sudo NOPASSWD:
+     ALL: ``facts.privilege``, p27 G5).
 5. Already the new line: nothing is written (idempotent), the verify still runs.
 6. Otherwise the new line is APPENDED (``install.add``), proven by a fresh ssh with the key only
    (``install.verify``), and only then is the old line removed (``install.remove``: that exact
@@ -118,9 +120,11 @@ def _plan(found: list[str], new: str, pub: keys.PubKey, host_id: str, user: str,
     if len(found) > 1:
         raise _refuse(f"{len(found)} authorized_keys lines of user {user} are commented "
                       f"{comment}; nothing was changed; keep one of them by hand")  # fmt: skip
-    if not ours:
-        raise _refuse(f"the authorized_keys line commented {comment} holds another key or other "
-                      "options than the appliance installed; nothing was changed")  # fmt: skip
+    if not ours:  # p27 G5 (G3 a): our key with an extra word or another comment lands here too
+        raise _refuse(f"the authorized_keys line commented {comment} or holding the appliance's "
+                      "key is not the line the appliance installed (another key, other options, "
+                      "another comment or an extra word); nothing was changed; replace it by hand "
+                      f"with this one line: {new}")  # fmt: skip
     return found[0], ("same" if found[0] == new else "replace")
 
 
@@ -194,8 +198,10 @@ def _rekey(lr, store, host, cred, wanted, keys_dir, kh, make_session) -> tuple[R
                 new = install.authorized_line(got.from_addr, pub.line)
             except ValueError:
                 raise _refuse("the appliance address is not an IP address") from None
-            found = install.inspect(session, user, f"autohotfix-{host.id}")
+            found = install.inspect(session, user, f"autohotfix-{host.id}", pub.line.split()[1])
             old, mode = _plan(found, new, pub, host.id, user, remember is not None)
+            if mode == "install":  # an import of a configured host: the import's check (G3 b)
+                facts.privilege(session, user, got.uid)
             key = key_file(keys_dir, host.id)
             if mode in ("replace", "install"):
                 install.add(session, user, new)  # raises before or after a write

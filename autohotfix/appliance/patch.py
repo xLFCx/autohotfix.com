@@ -12,7 +12,10 @@ has booted again.
 
 The engine lock stays in the board's STATUS_DIR (board jobs and this job both lock it); root
 opens it only through STATUS_DIR's descriptor (O_DIRECTORY|O_NOFOLLOW, on the data disk), itself
-O_NOFOLLOW|O_NONBLOCK, checks S_ISREG, and never creates it.
+O_NOFOLLOW|O_NONBLOCK, checks S_ISREG, and never creates it. Root never steals it (ruling R6): it
+waits up to ENGINE_WAIT_S, then the night is did_not_run `engine pass running`, and
+`lock_blocked_nights` counts such nights in a row (any other result sets it to 0); the console
+warns from the second.
 """
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ from autohotfix.board import tls
 
 __all__ = ["main", "run"]
 
+LOCK_REASON = "engine pass running"  # did_not_run because a board engine pass held the lock
+LOCK_BLOCKED_CAP = 999  # `lock_blocked_nights` never counts past this
 ENGINE_WAIT_S = 1800.0
 RUN_LOCK_WAIT_S = 300.0
 VERIFY_S = 60.0
@@ -139,6 +144,11 @@ class _Out:
     ) -> int:  # fmt: skip
         now = utc_now_iso()
         pend = self.pending if pending is None else pending
+        blocked = 0
+        if outcome == "did_not_run" and reason == LOCK_REASON:
+            prev = self.prev.get("lock_blocked_nights")
+            ok = isinstance(prev, int) and not isinstance(prev, bool) and prev >= 0
+            blocked = min((prev if ok else 0) + 1, LOCK_BLOCKED_CAP)
         reboot = kernel or self.carried
         if outcome == "did_not_run" and self.prev.get("outcome") == "failed":
             doc = dict(self.prev)  # the failure stays, with the newer attempt beside it
@@ -147,6 +157,7 @@ class _Out:
             doc["reboot_needed"] = reboot
             doc["pending"] = pend
             doc["boot_id"] = self.boot
+            doc["lock_blocked_nights"] = blocked
         else:
             doc = {
                 "outcome": outcome,
@@ -156,6 +167,7 @@ class _Out:
                 "reboot_needed": reboot,
                 "pending": pend,
                 "boot_id": self.boot,
+                "lock_blocked_nights": blocked,
             }
         return rc if self._put(doc) else 2
 
@@ -330,7 +342,7 @@ def run(L, lr, clock, fetch=https_fetch) -> int:
     except OSError as e:
         return out.finish("did_not_run", f"engine lock: {e.strerror or e}", [], False, 2)
     if fd is None:
-        return out.finish("did_not_run", "engine pass running", [], False, 2)
+        return out.finish("did_not_run", LOCK_REASON, [], False, 2)
     try:
         return _patch(L, lr, clock, fetch, out)
     except Exception as e:  # noqa: BLE001 - never leave a stale "passed" behind
@@ -358,6 +370,8 @@ def _patch(L, lr, clock, fetch, out: _Out) -> int:
     sim, t = step(["apk", "upgrade", "--simulate"], 300.0)
     if sim.rc != 0:
         return fail(f"apk upgrade --simulate: {t}{_last_line(sim)}")
+    if sim.overflow:  # a cut-off list could hide a kernel (the runner caps output, p27 G5 E)
+        return fail("apk upgrade --simulate: output too large")
     changed = _changes(sim.stdout or b"")
     upgraded = bool(changed)
     kernel = any(_is_kernel(n) for n in changed)

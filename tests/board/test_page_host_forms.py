@@ -38,7 +38,7 @@ def test_host_page_has_the_unit_reboot_and_watch_forms(tmp_path):
     assert f'name="unit" value="{UNIT}"' in body
     assert "none: a restart or drain is refused" in body  # the missing precheck says so
     assert WATCH_TEXT.split(" (")[0].split(", ")[0] in body
-    assert 'name="watch" value="off"' in body  # the loader's default is on: the button turns off
+    assert 'name="watch" value="on"' in body  # default off (B7): the button turns it on
     # the configured precheck/command is never an input value
     assert 'name="check_cmd" type="text"' in body and 'name="check_cmd" value' not in body
 

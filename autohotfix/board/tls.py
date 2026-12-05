@@ -26,6 +26,7 @@ import ssl
 import stat
 import tempfile
 import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +51,8 @@ __all__ = [
 KEY_NAME = "board-tls.key"
 CRT_NAME = "board-tls.crt"
 TMP_PREFIX = ".board-tls-new-"
+CN_MAX = 64  # X.509 ub-common-name
+FIXED_CN = "autohotfix"  # the CN when the first name is longer; the SAN carries every name
 DEFAULT_DAYS = 3650
 MAX_DAYS = 36500
 OPENSSL_TIMEOUT_S = 60.0
@@ -375,7 +378,8 @@ def init(
             ) from None
         san = ",".join([*(f"DNS:{n}" for n in names), *(f"IP:{a}" for a in ips)])
         argv = ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"]
-        argv += ["-nodes", "-days", str(days), "-subj", f"/CN={names[0]}"]
+        cn = names[0] if len(names[0]) <= CN_MAX else FIXED_CN  # r1 minor (p27 G5 G)
+        argv += ["-nodes", "-days", str(days), "-subj", f"/CN={cn}"]
         argv += ["-addext", f"subjectAltName={san}", "-keyout", str(tkey), "-out", str(tcrt)]
         _openssl(lr, argv)
         try:
@@ -392,17 +396,30 @@ def init(
             raise CertProblem(
                 "cannot verify the new certificate: its names are not the ones asked for"
             )
+        moved: list[tuple[Path, Path, int]] = []
         try:
             _fsync(tkey, 0o600)
             _fsync(tcrt, 0o644)
             for p, bak in baks:
+                mode = stat.S_IMODE(os.lstat(p).st_mode)
                 os.rename(p, bak)
+                moved.append((p, bak, mode))
                 _fsync(bak, 0o600)
             os.rename(tkey, key)
             made.remove(tkey)
+            made.append(key)  # the new key, live: it goes if the certificate cannot follow
             os.rename(tcrt, crt)
             made.remove(tcrt)
+            made.remove(key)
         except OSError as e:
+            # r1 minor (p27 G5 G): the old pair goes back before the error, so a failed rename
+            # never leaves a new key with no certificate, or no pair at all
+            for p, bak, mode in reversed(moved):
+                with suppress(OSError):
+                    os.rename(bak, p)
+                    if p in made:
+                        made.remove(p)  # the old one is back in its place: keep it
+                    os.chmod(p, mode)  # fix round 1: its own mode, not the backup's 0600
             raise CertProblem(
                 f"cannot write the certificate files: {e.strerror or type(e).__name__}"
             ) from None

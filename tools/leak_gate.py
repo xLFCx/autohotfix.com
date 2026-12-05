@@ -68,6 +68,7 @@ ALLOWED_PATH_PREFIXES = (
     "/etc/fstab",
     "/etc/apk",
     "/etc/motd",
+    "/etc/sysctl.d/autohotfix.conf",  # the image's link protections
     "/etc/resolv.conf",  # the image's network setup writes it
     "/run/autohotfix",
 )

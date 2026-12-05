@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import shlex
 import subprocess
@@ -622,3 +623,28 @@ def test_reader_still_alive_after_the_join_is_overflow(monkeypatch):
         release.set()
     assert got.rc == 0 and got.stdout == b"partial"
     assert got.overflow is True
+
+
+def test_ssh_timeout_returns_promptly_when_a_stray_holds_the_pipes(keys, monkeypatch, tmp_path):
+    """G5 fix round 1: the ssh runner shares `collect`, so a stray grandchild holding stdout
+    after the timed-out ssh is killed no longer keeps the call (and Popen.__exit__) waiting."""
+    pid = tmp_path / "stray.pid"
+    code = (
+        "import subprocess,sys,time; "
+        "p=subprocess.Popen(['sleep','30']); "
+        f"open({str(pid)!r},'w').write(str(p.pid)); time.sleep(60)"
+    )
+    run = local(keys, code, connect_timeout=0)
+    monkeypatch.setattr(subprocess.Popen, "wait", _wait_short(subprocess.Popen.wait), raising=True)
+    t0 = time.monotonic()
+    try:
+        r = run.run(["id"], timeout=1)
+        took = time.monotonic() - t0
+    finally:
+        import os
+        import signal
+
+        with contextlib.suppress(OSError, ValueError):
+            os.kill(int(pid.read_text()), signal.SIGKILL)
+    assert r.timed_out and r.rc == -1
+    assert took < 4.0, took

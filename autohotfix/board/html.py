@@ -199,12 +199,14 @@ def set_password_page() -> str:
 def claim_page(token: str, error: str = "") -> str:
     """The front's claim form (0078 r1): the console's code and a new password twice. Nothing
     typed is ever echoed back; ``token`` is the one-use pre-login token (the CSRF stand-in)."""
+    from autohotfix.board import auth  # the one minimum (carry M5)
+
     err = f'<p class="message" role="status">{esc(error)}</p>' if error else ""
     pw = 'type="password" required autocomplete="new-password"'
     return page(
         "Claim this appliance",
         f"{err}<p>Type the claim code shown on the appliance's console and choose the admin "
-        "password (at least 12 characters).</p>"
+        f"password (at least {auth.MIN_LEN:d} characters).</p>"
         f'<form method="post" action="/claim">'
         f'<input type="hidden" name="token" value="{attr(token)}">'
         '<label>Claim code <input type="text" name="code" required maxlength="20" '

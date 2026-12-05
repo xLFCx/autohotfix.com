@@ -111,6 +111,10 @@ choices 2026-12-04:
      - anything else, including a file that is not autohotfix's: foreign; stop at a console message
        and touch nothing.
    - The README documents "upgrade = attach your old data disk to the new VM".
+   - (amended 2026-12-05, p27 G5) The image ships `/etc/sysctl.d/autohotfix.conf` with
+     `fs.protected_hardlinks = 1` and `fs.protected_symlinks = 1` (Alpine leaves both 0), and the
+     OpenRC `sysctl` service is in the boot runlevel: root's helpers work in directories the board
+     user can write.
 5. **First boot.** With no human input: DHCP, format disk 2 (r4), `init`, TLS key and certificate
    (`board tls-init`), the nginx config (`board nginx-conf`), services up. The marker
    `autohotfix-data v1 <state-id>` is written LAST, after `init` and TLS; the claim code is made by
@@ -123,6 +127,9 @@ choices 2026-12-04:
      board, a job, the patch job or readdress. Reading a candidate disk's `state.db` (resume),
      root copies it and opens the copy read-only (`immutable=1` when there is no `-wal`),
      `trusted_schema=OFF`, `cell_size_check=ON`, identifiers quoted (r9 M1).
+   - (amended 2026-12-05, p27 G5) The candidate disk's `state.db` copy is also opened with `SQLITE_DBCONFIG_DEFENSIVE`
+     (Python 3.12+), and its ledger is read bounded: one probe for any row that is not
+     `state_init` (a NULL kind counts) and at most 2 `state_init` rows, never the whole table.
    - (amended 2026-12-05, launch review r3) The image carries no `/etc/machine-id` (every clone
      would share it; the build refuses an image that has one). openrc's `machine-id` service, in
      the `boot` runlevel (it needs `root`, the read-write remount), writes a random id at the first
@@ -139,6 +146,9 @@ choices 2026-12-04:
      under the menu; leaving the menu applies nothing. Hostname `autohotfix`. Static IPv6 is out of
      scope.
    - Example address in code, tests and docs: `192.0.2.50`.
+   - (amended 2026-12-05, p27 G5) After a successful re-issue (nginx reloaded, stamp written)
+     root keeps only the newest 2 `board-tls.{key,crt}.bak.<stamp>` of each file in TLS_DIR,
+     through TLS_DIR's descriptor: only regular files are unlinked, never through a link.
 7. **The console.** One stdlib program draws plain text on tty1 and the first serial port,
    respawned from the init table (inittab). There is no login prompt, getty, shell or sshd. Ctrl-C, Ctrl-Z
    and Ctrl-\ do nothing; if the program dies it is respawned, never replaced by a shell.
@@ -147,6 +157,9 @@ choices 2026-12-04:
    - Actions: [N] network (r6), [R] reset admin password (removes the password, ends every
      session, makes a new claim code), [P] power off (a clean shutdown; the board gets its full
      stop timeout). They run root helpers with fixed arguments.
+   - (amended 2026-12-05, p27 ruling R7) The console waits at most 10 s for the claim-reset
+     child (the [R] reset and the first claim code alike), then SIGKILLs it and shows "claim reset
+     did not finish"; the console loop is never blocked longer.
    - (amended 2026-12-05, launch review r9 I1/M2) Every string the console draws that came from a
      file or a file name (a job's reason or time, a job name, the patch status, the stop and warn
      lines) has its control characters (C0, C1, ESC, DEL) removed, every other character outside
@@ -181,6 +194,11 @@ choices 2026-12-04:
      or more changes still sets "reboot needed". Every apk-tools 3 change verb counts (Installing,
      Upgrading, Downgrading, Replacing, Reinstalling, Purging): a kernel change of any kind sets
      it. `Updating pinning` and a skipped line are not changes (G1 fix round 1).
+   - (amended 2026-12-05, p27 ruling R6) The patch job never steals the engine lock: it waits up
+     to 30 minutes, then the night is `did_not_run` "engine pass running". `patch.json` counts such
+     nights in a row in `lock_blocked_nights` (any other result sets it to 0, capped at 999). From
+     the second, the console shows one warning line, read from root's `patch.json` only and drawn
+     through the same sanitiser.
 9. **Image build and manifest.** `alpine-make-vm-image` in a disposable Alpine build VM (tag
    `autohotfix-lab`, in: SSH from forge only; out: DNS and public 80/443 only). The image is BIOS
    and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF and a `.mf`). `manifest.json`

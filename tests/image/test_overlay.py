@@ -288,6 +288,7 @@ EXPECTED_MODES = {
     "etc/network/interfaces": "644",
     "etc/hostname": "644",
     "etc/motd": "644",
+    "etc/sysctl.d/autohotfix.conf": "644",
 }
 
 
@@ -391,3 +392,16 @@ def test_machine_id_is_generated_at_boot_never_baked():
     b = (IMAGE / "build.sh").read_text()
     assert re.search(r'\[ -e "\$MNT/etc/machine-id" \] && die ', b)
     assert b.index('"$MNT/etc/machine-id"') < b.index("deny_check\n\n")
+
+
+def test_sysctl_protects_hardlinks_and_symlinks_at_boot():
+    """p27 G5 D: root helpers work in directories the board user can write, so the kernel's
+    link protections are on (Alpine leaves both 0): the file ships, and the OpenRC `sysctl`
+    service that applies the sysctl.d files at boot is in the boot runlevel."""
+    conf = {
+        k.strip(): v.strip()
+        for k, v in (ln.split("=", 1) for ln in lines("etc/sysctl.d/autohotfix.conf"))
+    }
+    assert conf == {"fs.protected_hardlinks": "1", "fs.protected_symlinks": "1"}
+    s = (IMAGE / "setup.sh").read_text()
+    assert re.search(r"rc-update show boot \| grep -qw sysctl \|\| rc-update add sysctl boot", s)

@@ -208,3 +208,11 @@ def test_claim_session_survives_its_own_password_but_not_a_reset(tmp_path):
     auth.write_password(ctx.secrets_dir, "another-correct-horse-example")
     r = c.call("GET", "/setup")
     assert r["status"] == 303 and dict(r["headers"])["Location"] == "/login"
+
+
+def test_claim_page_states_the_real_minimum(monkeypatch):
+    """Carry M5: the claim form's "at least N characters" is auth.MIN_LEN, never a copy."""
+    from autohotfix.board import auth, html
+
+    monkeypatch.setattr(auth, "MIN_LEN", 17)
+    assert "(at least 17 characters)" in html.claim_page("t")

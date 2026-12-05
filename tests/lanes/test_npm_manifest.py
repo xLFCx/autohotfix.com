@@ -352,3 +352,39 @@ def test_r4_fix2_a_swap_of_the_real_package_is_refused(old_name, new_name, new_v
     old, new = {p: ent(old_name, "1.0.0")}, {p: ent(new_name, new_version)}
     got = lock_refusal(old, new)
     assert got == f"{p} changes its real package ({old_name or 'x'} -> {new_name or 'x'})", got
+
+
+_EVIL_V = "1.0.0/../../evil/-/evil-1.0.0"
+
+
+@pytest.mark.parametrize(
+    "version, resolved",
+    [
+        # the coordinator's case: the version smuggles a path, the URL is exactly `_canonical` of it
+        (_EVIL_V, f"{REG}x/-/x-{_EVIL_V}.tgz"),
+        ("1.0.0?x=1", f"{REG}x/-/x-1.0.0?x=1.tgz"),
+        ("1.0.0#x", f"{REG}x/-/x-1.0.0#x.tgz"),
+        ("1.0.0%2f..", f"{REG}x/-/x-1.0.0%2f...tgz"),
+        ("1.0", f"{REG}x/-/x-1.0.tgz"),
+        ("v1.0.0", f"{REG}x/-/x-v1.0.0.tgz"),
+        ("", f"{REG}x/-/x-.tgz"),
+    ],
+)
+def test_p27_g5_a_version_that_is_not_semver_or_holds_url_syntax_is_refused(version, resolved):
+    """p27 G5 H (coordinator): the canonical-URL check builds the URL from the lock's own
+    `version`, so a `version` carrying `/`, `?`, `#` or `%` (or anything that is not SemVer)
+    makes a path-traversing URL "canonical". Refused before the URL is compared, with or
+    without an alias name."""
+    for name in (None, "x"):
+        entry = LockEntry(version, resolved, False, name)
+        got = alias_refusal("node_modules/x", entry)
+        assert got is not None and got.startswith("node_modules/x: "), (version, name, got)
+        assert "not a SemVer version" in got
+        old = {"node_modules/x": LockEntry("0.9.0", REG + "x/-/x-0.9.0.tgz", False, name)}
+        assert lock_refusal(old, {"node_modules/x": entry}) == got
+
+
+def test_p27_g5_semver_prerelease_and_build_versions_still_pass():
+    for v in ("1.0.0", "1.0.0-rc.1", "2.0.0-beta.3+exp.sha.5114f85"):
+        entry = LockEntry(v, f"{REG}x/-/x-{v}.tgz", False)
+        assert alias_refusal("node_modules/x", entry) is None, v

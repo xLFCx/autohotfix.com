@@ -149,7 +149,7 @@ def test_a_second_proposal_for_the_same_path_is_refused(board):
 @pytest.mark.parametrize("case", ["csrf", "login"])
 def test_forms_need_csrf_and_login(board, case):
     env, c = board
-    for name, fields in [("unit_set", UNIT_FORM), ("watch_set", {"host": "web1", "watch": "off"}),
+    for name, fields in [("unit_set", UNIT_FORM), ("watch_set", {"host": "web1", "watch": "on"}),
                          ("reboot_policy", {"host": "web1", "reboot": "allowed",
                                             "reboot_window": ""}),
                          ("notify_remove", {"channel": "ops"}),
@@ -199,15 +199,15 @@ def test_reboot_policy_refusals(board, fields, why, code):
 
 def test_watch_toggle_proposes_the_value_and_does_not_change_the_default(board):
     """B8 point 5 (decision 0058): the toggle is a person proposal of
-    `hosts[<id>].low_risk_during_watch`; the config default is untouched here."""
+    `hosts[<id>].low_risk_during_watch`; the loader's default is off (B7, ruling R2)."""
     env, c = board
-    assert _load(env).hosts[0].low_risk_during_watch is True  # the loader's default (G5 flips it)
-    assert _act_onboard.NOTHING in _msg(c, _post(c, "watch_set", host="web1", watch="on"))
-    assert _msg(c, _post(c, "watch_set", host="web1", watch="off")).startswith("done: proposal")
+    assert _load(env).hosts[0].low_risk_during_watch is False  # the loader's default
+    assert _act_onboard.NOTHING in _msg(c, _post(c, "watch_set", host="web1", watch="off"))
+    assert _msg(c, _post(c, "watch_set", host="web1", watch="on")).startswith("done: proposal")
     (p,) = _props(env)
-    assert (p.path, p.value) == ("hosts[web1].low_risk_during_watch", False)
+    assert (p.path, p.value) == ("hosts[web1].low_risk_during_watch", True)
     _approve(c, env)
-    assert _load(env).hosts[0].low_risk_during_watch is False
+    assert _load(env).hosts[0].low_risk_during_watch is True
 
 
 def test_notify_remove_proposes_the_list_without_the_channel(board):

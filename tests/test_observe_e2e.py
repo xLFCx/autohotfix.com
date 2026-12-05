@@ -139,7 +139,7 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
     assert where == "(v1)"
     v, c = load_live(cfg)
     (h,) = c.hosts
-    assert (v, h.id, h.approved, h.low_risk_during_watch) == (1, hid, False, True)
+    assert (v, h.id, h.approved, h.low_risk_during_watch) == (1, hid, False, False)
     assert h.windows.deploy == (("01:00", "05:00"),) and h.trees == ()
 
     # 3. inventory: three trees (a unitless pip tree, a pip tree with a unit, an npm tree)
@@ -167,14 +167,18 @@ def test_init_import_inventory_observe_watch_signoff(tmp_path, monkeypatch, caps
         s.close()
     assert doc["importers"][TOOLS] == [] and doc["importers"][APP] == ["app-web.service"]
 
-    # the operator adds the unit's precheck with `proposals add` + approve (0016, 0060 r2)
+    # the operator adds the unit's precheck with `proposals add` + approve (0016, 0060 r2),
+    # and turns the watch on (off by default since launch review B7)
     pre = "/srv/app/venv/bin/python -c 'import app'"
     assert cli.main(["proposals", "add", *base, "--by", "alice", "--path",
                      f"hosts[{hid}].units[app-web.service].precheck", "--value",
                      json.dumps(pre)]) == 0  # fmt: skip
     (pid,) = [ln.split()[1] for ln in capsys.readouterr().out.splitlines()[:1]]
+    assert cli.main(["proposals", "add", *base, "--by", "alice", "--path",
+                     f"hosts[{hid}].low_risk_during_watch", "--value", "true"]) == 0  # fmt: skip
+    (wid,) = [ln.split()[1] for ln in capsys.readouterr().out.splitlines()[:1]]
     assert cli.main(["proposals", "approve", *base, "--base-version", "2", "--by", "alice",
-                     pid]) == 0  # fmt: skip
+                     pid, wid]) == 0  # fmt: skip
     capsys.readouterr()
     assert load_live(cfg)[0] == 3
     (unit,) = [u for u in load_live(cfg)[1].hosts[0].units if u.name == "app-web.service"]

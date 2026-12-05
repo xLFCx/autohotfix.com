@@ -35,6 +35,10 @@ when the address changes are the next slice.
      through `autohotfix.localrun`, with temp files in D, then fsync and rename into place. No key
      byte appears in argv, the environment, stdout, stderr, a log or a page. A missing or failing
      `openssl` is exit 2 with one fixed line; its stderr is not echoed.
+   - (amended 2026-12-05, p27 G5, launch review r1 minors) A first name longer than 64 characters
+     (the X.509 CN limit) gets the fixed CN `autohotfix`; the SAN still carries every name. With
+     `--replace`, a rename failure after the old pair moved to `.bak` renames the backups back
+     before the error, so the old pair stays live and no half pair is left.
    - It prints `fingerprint SHA256:<32 upper-case hex pairs joined by ":">` (SHA-256 of the
      certificate DER) and the names and addresses covered.
    - `tls-show` reads the fingerprint, the SANs and the expiry from `board-tls.crt` with the

@@ -50,8 +50,8 @@ def _load(store, ledger_id: int) -> dict | None:
     found = store.ledger_row(ledger_id)  # a pruned summary is gone: 404 (launch review B6)
     if found is None or found.kind != SUMMARY:
         return None
-    try:
-        run = pages.run(store, ledger_id)
+    try:  # from the row just read: a prune after this read cannot make it a 503 (p27 G5 F)
+        run = pages.run_from_row(found)
     except KeyError as e:
         raise ValueError("a run summary could not be read") from e
     check_outcome(run["outcome"])

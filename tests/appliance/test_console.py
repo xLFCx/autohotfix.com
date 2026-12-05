@@ -10,6 +10,7 @@ import pty
 import re
 import select
 import signal
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1028,3 +1029,81 @@ def test_console_id_shape_is_the_importers():
     from autohotfix.importer.keys import IMPORT_ID_RE
 
     assert console.IMPORT_ID_RE.pattern == IMPORT_ID_RE.pattern
+
+
+def test_lock_blocked_two_nights_shows_one_warning(tmp_path):
+    """Ruling R6: from the 2nd night in a row that the engine lock blocked the patch, root's
+    patch.json `lock_blocked_nights` draws one warning line; fewer, or a bad value, draw none."""
+    L = layout.under(tmp_path)
+    doc = {"outcome": "did_not_run", "reason": "engine pass running", "at": AT}
+    for n in (None, 0, 1, True, "2", -1):
+        _write(Path(L.PATCH_STATUS), doc | ({} if n is None else {"lock_blocked_nights": n}))
+        _line, notices = console.os_line(L)
+        assert not any("lock" in x and "nights" in x for x in notices), (n, notices)
+    for n, shown in ((2, "2"), (5, "5"), (10**6, "999+")):
+        _write(Path(L.PATCH_STATUS), doc | {"lock_blocked_nights": n})
+        line, notices = console.os_line(L)
+        assert line == f"OS updates: did not run {AT}"
+        warn = [x for x in notices if x.startswith("OS update blocked")]
+        assert warn == [console.LOCK_BLOCKED.format(n=shown)], notices
+    # beside a standing failure too
+    _write(Path(L.PATCH_STATUS), {"outcome": "failed", "reason": "x", "at": AT,
+                                  "lock_blocked_nights": 2,
+                                  "last_attempt": {"outcome": "did_not_run",
+                                                   "reason": "engine pass running"}})  # fmt: skip
+    _line, notices = console.os_line(L)
+    assert notices[0] == console.LOCK_BLOCKED.format(n="2")
+    s = _status(notices=(console.LOCK_BLOCKED.format(n="2"),))
+    assert "! " + console.LOCK_BLOCKED.format(n="2") in _plain(console.render(s))
+
+
+_STUCK = {
+    # ignores SIGTERM and never exits by itself
+    "ignores": "import os,signal,sys,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+    "open(sys.argv[1],'w').write(str(os.getpid()));time.sleep(120)",
+    # stops itself (as a job-control stop would)
+    "stops": "import os,signal,sys;open(sys.argv[1],'w').write(str(os.getpid()));"
+    "os.kill(os.getpid(),signal.SIGSTOP)",
+}
+
+
+@pytest.mark.parametrize("kind", sorted(_STUCK))
+def test_claim_reset_child_that_never_finishes_is_killed(tree, monkeypatch, tmp_path, kind):
+    """Ruling R7: the console waits at most CLAIM_RESET_WAIT_S (about 10 s) for claim-reset, then
+    the child is SIGKILLed and the reset says "claim reset did not finish"; the loop goes on."""
+    from autohotfix.localrun import SubprocessRunner
+
+    assert 0 < console.CLAIM_RESET_WAIT_S <= 10.0
+    L, _ = tree
+    pidf = tmp_path / "pid"
+    argv = [sys.executable, "-I", "-c", _STUCK[kind], str(pidf)]
+    monkeypatch.setattr(console, "claim_reset_argv", lambda L: argv)
+    monkeypatch.setattr(console, "CLAIM_RESET_WAIT_S", 1.5)
+    t0 = time.monotonic()
+    with pytest.raises(console.ClaimProblem) as ei:
+        console.new_claim(L, SubprocessRunner())
+    assert time.monotonic() - t0 < 6.0
+    assert ei.value.reason == console.CLAIM_RESET_SLOW == "claim reset did not finish"
+    pid = int(pidf.read_text())
+    with pytest.raises(ProcessLookupError):  # killed and reaped, not left stopped or running
+        os.kill(pid, 0)
+    assert not _stored(L).exists()
+
+
+def test_claim_reset_wait_is_passed_to_the_runner(tree):
+    """The bound is the runner's timeout, so a fake runner sees exactly CLAIM_RESET_WAIT_S; a
+    timed-out result reads "claim reset did not finish" in the reset flow."""
+    L, _ = tree
+    seen = []
+
+    class Slow(FakeLR):
+        def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
+            if "claim-reset" in argv:
+                seen.append(timeout)
+                return Result(124, b"", b"", timed_out=True)
+            return super().run(argv, stdin, timeout, env, pass_fds)
+
+    with pytest.raises(console.ClaimProblem) as ei:
+        console.new_claim(L, Slow())
+    assert seen == [console.CLAIM_RESET_WAIT_S]
+    assert ei.value.reason == "claim reset did not finish"

@@ -240,3 +240,57 @@ def test_nat_host_is_not_named_cut_off_after_a_rekey(imported):
         assert access.state(access.recorded(s)[w.host.id], {"203.0.113.9"}) == "nat"
     finally:
         s.close()
+
+
+# --- G3 re-review parked minors (p27 G5 H) -----------------------------------------------------
+
+
+@pytest.mark.parametrize("shape", ["extra-token", "renamed-comment"])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_a_line_with_our_key_in_another_shape_is_seen_and_refused(imported, shape, confirmed):
+    """(a): a line that carries the appliance's key but is not the shape it installed (a word
+    after the comment, or another comment) is SEEN, never reported as "none": refused with the
+    exact line to put in its place, nothing changed, never a second line (with or without a
+    confirmed fingerprint)."""
+    w = imported
+    mine = _line(w, OLD_FROM)
+    body = {
+        "extra-token": f"{OTHER}\n{mine} extra\n",
+        "renamed-comment": f"{OTHER}\n{mine.rsplit(' ', 1)[0]} my-old-key\n",
+    }[shape]
+    w.sess.ak.write_text(body)
+    wanted = None
+    if confirmed:
+        assert known_hosts.forget(w.world.kh, A) == 1
+        wanted = fingerprint(HOSTS[A])
+    with pytest.raises(ImportRefused) as e:
+        _go(w, wanted=wanted)
+    assert "nothing was changed" in e.value.why and _line(w, NEW_FROM) in e.value.why
+    assert "is commented" not in e.value.why  # never "it had none"
+    assert w.sess.ak.read_text() == body
+    assert _ledger(w.world.state, rekey.REKEYED) == []
+
+
+def test_install_mode_runs_the_imports_privilege_check(imported, monkeypatch):
+    """(b): installing a missing line is an import of a configured host: the login user must
+    still be root or have NOPASSWD: ALL sudo (facts.privilege), else refused, nothing written."""
+    from autohotfix.target.runner import Result
+
+    w = imported
+    w.sess.ak.write_text(f"{OTHER}\n")
+    assert known_hosts.forget(w.world.kh, A) == 1
+    real = w.sess.run
+
+    def run(argv, **kw):
+        if argv == ["id", "-u"]:
+            return Result(0, b"1000\n", b"")
+        if argv[:2] == ["sudo", "-n"]:
+            return Result(1, b"", b"sudo: a password is required\n")
+        return real(argv, **kw)
+
+    monkeypatch.setattr(w.sess, "run", run)
+    with pytest.raises(ImportRefused) as e:
+        _go(w, wanted=fingerprint(HOSTS[A]))
+    assert e.value.step == "privilege" and "sudo" in e.value.why
+    assert w.sess.ak.read_text() == f"{OTHER}\n"
+    assert _ledger(w.world.state, rekey.REKEYED) == []

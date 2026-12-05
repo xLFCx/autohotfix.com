@@ -454,7 +454,7 @@ def _host(node: Any, path: str) -> Host:
         trees=trees,
         units=units,
         web=web,
-        low_risk_during_watch=_bool(n, "low_risk_during_watch", path, True),
+        low_risk_during_watch=_bool(n, "low_risk_during_watch", path, False),
     )
 
 

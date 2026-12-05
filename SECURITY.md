@@ -19,4 +19,9 @@ disclosure date with you. We credit reporters who want to be credited.
 
 ## Supported versions
 
-autohotfix has no stable release yet. Fixes go into the `main` branch.
+Only the newest release gets security fixes. A fix ships as a new release:
+the appliance never updates autohotfix itself (its nightly patch covers its
+Alpine packages only, and it never contacts us), so it does not tell you about
+one. Watch the repository's releases, then upgrade as the README's "Upgrading"
+section says (a new VM from the new system disk, with a copy of your data disk
+taken first).

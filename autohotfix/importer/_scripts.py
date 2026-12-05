@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The constant ``sh -c`` texts of ``install`` (decision 0043): ``$1`` is the user, the
-authorized_keys line (for ``INSPECT_SCRIPT``, the ``autohotfix-<id>`` comment) arrives on stdin.
+authorized_keys line (for ``INSPECT_SCRIPT``, ``<autohotfix-<id> comment> <key base64>``) arrives
+on stdin.
 See ``install`` for what they guarantee.
 
 Exit 0 ends with one marker line on stdout; exit 3 is a refusal BEFORE any change (a fixed
@@ -138,12 +139,17 @@ grep -aqxF -e "$line" -- "$f"; rc=$?
 echo 'autohotfix-remove: removed'
 """
 )
-# Read-only (re-key, launch review B3): print every line holding the comment, then a marker.
-# Python keeps only the lines whose last field IS the comment.
+# Read-only (re-key, launch review B3): stdin is "<comment> <key base64>"; print every line
+# holding either, then a marker. Python keeps the lines with the comment or the key as a field
+# (p27 G5, G3 (a): a line with our key in another shape is seen, never taken for "none").
 INSPECT_SCRIPT = (
     _COMMON
-    + r"""[ -e "$f" ] || { echo 'autohotfix-inspect: none'; exit 0; }
-grep -aF -e "$line" -- "$f"; rc=$?
+    + r"""c=${line%% *}
+k=${line#* }
+case $c$k in *' '*) refuse bad-line ;; esac
+[ -n "$c" ] && [ -n "$k" ] && [ "$c" != "$line" ] || refuse bad-line
+[ -e "$f" ] || { echo 'autohotfix-inspect: none'; exit 0; }
+grep -aF -e "$c" -e "$k" -- "$f"; rc=$?
 [ "$rc" -le 1 ] || fail grep
 echo 'autohotfix-inspect: done'
 """

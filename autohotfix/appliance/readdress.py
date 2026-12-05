@@ -23,12 +23,13 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -107,6 +108,36 @@ def _multi_linked(tls_fd: int) -> bool:
         if stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
             return True
     return False
+
+
+BAK_KEEP = 2  # p27 G5 D: old pairs kept in TLS_DIR after a successful re-issue
+_BAK_STAMP = re.compile(r"\d{8}T\d{6}Z")
+
+
+def _prune_baks(tls_fd: int, keep: int = BAK_KEEP) -> None:
+    """Only the newest `keep` `<key|crt>.bak.<stamp>` of each file stay. Through TLS_DIR's
+    descriptor: each entry is lstat'ed and only a regular file is unlinked (unlink never follows
+    a link; a link or a directory with a backup's name is left alone). Best effort: the re-issue
+    already succeeded, so an error leaves a backup behind and nothing else."""
+    try:
+        entries = os.listdir(tls_fd)
+    except OSError:
+        return
+    for base in (tls.KEY_NAME, tls.CRT_NAME):
+        pre = base + ".bak."
+        olds: list[str] = []
+        for n in entries:
+            if not (n.startswith(pre) and _BAK_STAMP.fullmatch(n[len(pre) :])):
+                continue
+            try:
+                st = os.stat(n, dir_fd=tls_fd, follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                olds.append(n)
+        for n in sorted(olds, reverse=True)[keep:]:
+            with suppress(OSError):
+                os.unlink(n, dir_fd=tls_fd)
 
 
 def _settle_pair(tls_fd: int) -> None:
@@ -314,6 +345,8 @@ def _run(L, lr, hostname, conf: Path, now, start_nginx, tls_fd: int, status_fd: 
     if r.rc != 0 or r.timed_out:
         raise ReaddressProblem(f"nginx did not reload: {nginx_error_line(r.stderr or r.stdout)}")
     _write_stamp(status_fd, fp)
+    if not cert_ok:
+        _prune_baks(tls_fd)  # a successful re-issue: nginx serves the new pair
     return "issued" if not cert_ok else "repaired"
 
 

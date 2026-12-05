@@ -73,6 +73,7 @@ PARTIAL_LINE = (
 )
 _FAIL_RE = re.compile(r"\Aautohotfix-failed: ([a-z-]{1,20})\Z")
 _COMMENT_RE = re.compile(r"\Aautohotfix-h_[0-9a-f]{8}\Z")
+_KEY_RE = re.compile(r"\A[A-Za-z0-9+/]{68}\Z")
 
 
 def authorized_line(from_addr: str, pub_line: str) -> str:
@@ -208,17 +209,22 @@ def verify(
         raise ImportRefused("verify", f"the new key logged in as uid {int(text)}, not {uid}")
 
 
-def inspect(runner: Runner, user: str, comment: str) -> list[str]:
-    """The user's authorized_keys lines whose last field is ``comment`` (``autohotfix-<id>``),
-    read by a constant read-only script (re-key, launch review B3). Raises ImportRefused
-    (step ``rekey``); nothing is ever changed."""
+def inspect(runner: Runner, user: str, comment: str, key: str) -> list[str]:
+    """The user's authorized_keys lines that hold ``comment`` (``autohotfix-<id>``) or the key
+    blob ``key`` (base64) as a field, read by a constant read-only script (re-key, launch review
+    B3; p27 G5: matching on the key too, so a line with our key and a word after the comment, or
+    another comment, is seen). Raises ImportRefused (step ``rekey``); nothing is ever changed."""
     if not isinstance(user, str) or not _USER_RE.fullmatch(user):
         raise ValueError(f"not a POSIX username: {user!r}")
     if not isinstance(comment, str) or not _COMMENT_RE.fullmatch(comment):
         raise ValueError("not an autohotfix key comment")
+    if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
+        raise ValueError("not an ed25519 key blob")
     try:
         r = runner.run(
-            ["sh", "-c", INSPECT_SCRIPT, "--", user], input=(comment + "\n").encode(), timeout=60.0
+            ["sh", "-c", INSPECT_SCRIPT, "--", user],
+            input=f"{comment} {key}\n".encode(),
+            timeout=60.0,
         )
     except TargetUnreachable:
         raise ImportRefused("rekey", "the connection failed while reading authorized_keys",
@@ -230,7 +236,7 @@ def inspect(runner: Runner, user: str, comment: str) -> list[str]:
         # stays in the line, which then fails `_check_line` and is refused.
         text = r.stdout.decode("utf-8", "replace")
         lines = text.split("\n")[:-1]  # the output ends with the marker line and its \n
-        return [ln for ln in lines[:-1] if ln.split()[-1:] == [comment]]
+        return [ln for ln in lines[:-1] if comment in ln.split() or key in ln.split()]
     if why := _refusal(r, user):
         raise ImportRefused("rekey", f"{why}; nothing was changed")
     raise ImportRefused("rekey", f"authorized_keys could not be read ({_how(r)})", True)
