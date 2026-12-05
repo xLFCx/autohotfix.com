@@ -78,7 +78,8 @@ systemd services and timers, for the board's Hosts and Workers pages (decision 0
   as a single `sh -c` of a constant script with no argument; no config value is ever put in it.
   It has its own 20 s timeout and its own result (ok, or why not). A failed host-status read
   never changes the observation result, and a failed observation still stores a good host-status
-  read. Each sampled host can add up to 20 s to a pass in the worst case.
+  read. The read can take up to 20 s per host; hosts are read in parallel (at most 8 at once), so
+  this is not added up over the pass.
 - **Only reads, no sudo.** The script uses `cat`, `head` and `grep` on `/proc/stat`,
   `/proc/meminfo`, `/proc/loadavg` and `/proc/uptime`; `uname -r`; `getconf _NPROCESSORS_ONLN`;
   `systemd-detect-virt`; `systemctl list-units`, `systemctl list-timers` and `systemctl show`
@@ -86,13 +87,15 @@ systemd services and timers, for the board's Hosts and Workers pages (decision 0
   `ActiveEnterTimestampMonotonic`, `UnitFileState`, `TriggeredBy`, `Unit`, `LastTriggerUSec` and
   `NextElapseUSecRealtime`, for at most 400 units, timers and their services first);
   `test -e /run/reboot-required`; and the `ID` and `VERSION_ID` of `/etc/os-release`, read in a
-  subshell. It writes nothing on the host. On a host without systemd the unit sections are
-  empty and the page says "unknown", not an error.
+  subshell. It writes nothing on the host. On a host without systemd the unit sections come back
+  empty: the host's stored units are then left as they were (the unit list is unknown, not
+  empty), and a host that never had any shows "No workers stored." on its host page.
 - **Privacy.** No log text, command line, user name, client address or URL is stored. A template
   instance name is cut when each line is read: `vpn@wg0.service` becomes `vpn@….service` before
   anything is kept, logged or shown. What is kept per host is its latest resources, kernel,
-  distribution, kind, reboot flag and result, its latest unit rows, and a 24 h record of restart
-  increments (never the raw counter).
+  distribution, kind, reboot flag and result, its latest unit rows (each with its last restart
+  counter, used only to compute the increase between samples), and a 24 h record of those
+  increases.
 - **When it is recorded.** For each host that is read in a pass. A host that is paused, held, has
   no key or cannot be reached is recorded as not sampled with that reason (`paused`, `held`,
   `no key`, `unreachable`, or the error class). A host skipped because it was already sampled in

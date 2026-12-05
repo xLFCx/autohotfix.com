@@ -261,7 +261,7 @@ Each tile links to the Workers table on that host's page, `/hosts/<id>#workers`.
 the same units with state, active/sub state, since, restarts in 24 h, memory, last result, last
 and next run, and the command to read the unit on the host: `journalctl -u shop.service` for a
 service, `systemctl list-timers report.timer` for a timer, `systemctl list-units 'vpn@*'` for a
-template. The board never reads or shows a log itself. When the sample cut the unit list at 400
+template (`systemctl --failed 'vpn@*'` when the template's worst state is failed). The board never reads or shows a log itself. When the sample cut the unit list at 400
 units, the page says `units: truncated`.
 
 ## LAN access (HTTPS through nginx)
