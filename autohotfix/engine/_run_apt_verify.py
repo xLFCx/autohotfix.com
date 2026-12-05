@@ -12,6 +12,7 @@ raises, and the change does not start.
 - a unit not in config must be `active` after the change if it was before.
 Any failure makes the change `failed` (and so rolled back); a check that could not run is
 `failed` with all_checks_ran False (decision 0021).
+`reverify_units` runs the same checks again after a proven rollback (launch review r3).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from autohotfix.config.model import Health, Host
 from autohotfix.lanes.result import LaneResult, Step
 from autohotfix.pickup.run import PickupPlan
 
+AFTER_ROLLBACK = "after rollback: "
 WEB_UNITS = {"apache": "apache2.service", "nginx": "nginx.service"}
 
 
@@ -85,10 +87,8 @@ def _unconfigured(ctx, runner, unit, before) -> tuple[list[Step], bool]:
     return [Step(f"{unit}: active", ok, "" if ok else f"ActiveState={now.active}")], True
 
 
-def verify_units(ctx, cfg, host: Host, runner, before: dict, res: LaneResult) -> LaneResult:
-    """The apply's passed result, failed when any shipped unit does not verify."""
-    if res.outcome != "passed" or not before:
-        return res
+def _check(ctx, cfg, host: Host, runner, before: dict) -> tuple[list[Step], bool]:
+    """Every unit of ``before`` checked now: (steps, all checks ran). Never raises."""
     names = {u.name for u in host.units}
     steps: list[Step] = []
     ran = True
@@ -102,7 +102,26 @@ def verify_units(ctx, cfg, host: Host, runner, before: dict, res: LaneResult) ->
             got, r = [Step(f"{unit}: verify", False, f"could not run: {_exc(e)}")], False
         steps += got
         ran = ran and r
+    return steps, ran
+
+
+def verify_units(ctx, cfg, host: Host, runner, before: dict, res: LaneResult) -> LaneResult:
+    """The apply's passed result, failed when any shipped unit does not verify."""
+    if res.outcome != "passed" or not before:
+        return res
+    steps, ran = _check(ctx, cfg, host, runner, before)
     ok = ran and all(s.ok for s in steps)
     return replace(res, outcome="passed" if ok else "failed",
                    all_checks_ran=res.all_checks_ran and ran,
                    steps=(*res.steps, *steps))  # fmt: skip
+
+
+def reverify_units(ctx, cfg, host: Host, runner, before: dict) -> tuple[bool, bool, tuple]:
+    """Launch review r3 (decision 0022 "...then verify again"): after a proven apt rollback,
+    the same checks as `verify_units` on the old packages, against the PRE-CHANGE states (a
+    unit active before must be active again, with its listeners and health). Returns (ok, all
+    checks ran, steps named ``after rollback: <unit>: <step>``). Never raises; a check that
+    could not run is never ok (0021), so the caller holds the host (0026)."""
+    steps, ran = _check(ctx, cfg, host, runner, before)
+    out = tuple(replace(s, name=f"{AFTER_ROLLBACK}{s.name}") for s in steps)
+    return ran and all(s.ok for s in steps), ran, out

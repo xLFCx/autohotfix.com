@@ -8,7 +8,9 @@ The apply_now batch, then the window row with the deploy window read again right
 immediately before the first write, the hold row first when the rollback is not proven
 (0026), then `change_apt`. A failed apply is rolled back from the saved packages
 (`rollback_apt`, decision 0028). A risky window change also verifies the services its
-packages ship (`_run_apt_verify`, decision 0019): a failure there is rolled back too.
+packages ship (`_run_apt_verify`, decision 0019): a failure there is rolled back too, and
+after a proven rollback the same units are verified again on the old packages; a failure or a
+check that could not run holds the host (0022, 0026; launch review r3).
 A risky window change takes the host's safety net first (`_run_net.take_and_record`, 0048):
 the `safety_net` row comes before `change_started`; a failed take sends nothing and is
 did_not_run with `refused_before_write` (0024, 0047).
@@ -17,11 +19,12 @@ did_not_run with `refused_before_write` (0024, 0047).
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 
 from autohotfix.apt.preview import AptPlan, AptRow
 from autohotfix.config.model import Host
 from autohotfix.engine._run_apt import APT, BUSY, _exc
-from autohotfix.engine._run_apt_verify import shipped, units_before, verify_units
+from autohotfix.engine._run_apt_verify import reverify_units, shipped, units_before, verify_units
 from autohotfix.engine._run_change import WAIVERS, RunState, next_tag, settle
 from autohotfix.engine._run_net import take_and_record
 from autohotfix.engine.change import ChangeResult
@@ -64,7 +67,8 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
         window = group[0].status == "apply_in_window"
         before = units_before(ctx, runner, shipped(rows) if window else ())  # raises: not run
         res = ctx.apt.apply(runner, rows, tag, on_start)
-        return _change(ctx, runner, verify_units(ctx, cfg, host, runner, before, res), rows)
+        again = partial(reverify_units, ctx, cfg, host, runner, before)  # after a rollback
+        return _change(ctx, runner, verify_units(ctx, cfg, host, runner, before, res), rows, again)
 
     name = " ".join(r.name for r in group)
     outcome, p, hold = settle(ctx, store, st, host.id, "change_apt", APT, name, tag, change, wrote)
@@ -79,9 +83,11 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
     return [replace(r, why=f"{r.why}; change {tag} {outcome}") for r in group], outcome, tag, hold
 
 
-def _change(ctx, runner, res: LaneResult, rows: list[AptRow]) -> ChangeResult:
+def _change(ctx, runner, res: LaneResult, rows: list[AptRow], reverify=None) -> ChangeResult:
     """The apply's LaneResult as a change; a failed write is rolled back (0028, 0026).
-    Ruling R1: apt has no lane decision, so one is built from the rows."""
+    Ruling R1: apt has no lane decision, so one is built from the rows. ``reverify()`` ->
+    (ok, ran, steps): after a PROVEN package rollback, the units checked again on the old
+    packages (launch review r3, decision 0022); not ok or not run holds the host (0026)."""
     changes = tuple(Change(a.up.qualified, a.up.old, a.up.new) for a in rows)
     lane = replace(res, decision=Decision("apply", "apt", None, changes))
     if res.outcome == "did_not_run":
@@ -100,5 +106,12 @@ def _change(ctx, runner, res: LaneResult, rows: list[AptRow]) -> ChangeResult:
         rb = RollbackResult(False, False, (Step("rollback", False, _exc(e)),))
     steps = (Step("cause", True, cause), *rb.steps)
     ran = res.all_checks_ran and rb.all_checks_ran
-    return ChangeResult("failed", ran, lane, (), "ok" if rb.ok else "failed", steps, None,
-                        not rb.ok)  # fmt: skip
+    ok = rb.ok
+    if ok and reverify is not None:  # an unknown package state is never probed again (0046)
+        try:
+            ok, again_ran, again = reverify()
+        except Exception as e:  # noqa: BLE001 - never raises after a write; holds (0026)
+            ok, again_ran, again = False, False, (Step("after rollback: verify", False, _exc(e)),)
+        steps, ran = (*steps, *again), ran and again_ran
+    return ChangeResult("failed", ran, lane, (), "ok" if ok else "failed", steps, None,
+                        not ok)  # fmt: skip

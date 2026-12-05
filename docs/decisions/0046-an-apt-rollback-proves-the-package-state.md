@@ -32,6 +32,12 @@ changed outside dpkg, is the limit of a package-based rollback.
 2. `configure -a` before the reinstall only after a possibly interrupted apply; after it only on a
    dirty audit. Its result is recorded, never decisive on its own.
 3. The rollback result says plainly that script side effects outside dpkg are not verified.
+4. (amended 2026-12-05, launch review r3) A proven package state is necessary, not sufficient, for
+   the change's rollback to be `ok`. After it, every unit the change verified (a risky window
+   change's shipped units, 0019) is verified again on the old packages, as on the pip/npm path
+   (0022): a unit active before must be active again, a configured unit with its listeners and
+   health. A failure, or a check that could not run, makes the rollback `failed` and holds the
+   host (0026). An unproven package state is never probed again: it holds the host as before.
 
 ## Tests
 
@@ -40,3 +46,5 @@ changed outside dpkg, is the limit of a package-based rollback.
 - An interrupted apply (no exit code) runs `configure -a` first.
 - A dirty audit, a wrong version or a changed package anywhere is "not proven", whatever configure
   returned.
+- (r4) A proven package rollback with a unit still down, or a re-verify that could not run, holds
+  the host; a unit back up does not.
