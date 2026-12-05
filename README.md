@@ -1033,7 +1033,9 @@ nginx -t && nginx -s reload
 ```
 
 - Without `--out` it prints the config; with it the file is written atomically, mode `0644`.
-  The config is generated: do not edit it by hand, make it again.
+  The config is generated: do not edit it by hand, make it again. Make it again after every
+  upgrade of autohotfix too: the per-device login throttle needs the `X-Real-IP` line a newer
+  config carries (see **Logins** below).
 - Port 80 only redirects to HTTPS. One `default_server` on 443 presents the board certificate
   for every request (a browser sends no server name for `https://<IP>/`), TLS 1.2 and later, and
   passes the request to the socket with its `Host` unchanged. There is no HSTS: with a
@@ -1067,14 +1069,17 @@ requests only. On the tunnel they stay off unless `--import-without-tls` is also
 enabling the front never opens them on the loopback port.
 
 **Logins.** The LAN and the tunnel count wrong passwords separately. On the LAN they are counted
-per device (per address; IPv6 per /64), as nginx passes the address to the board in `X-Real-IP`:
+per device (per full address, IPv4 or IPv6), as nginx passes the address to the board in `X-Real-IP`:
 five wrong in 15 minutes lock that device's logins for a minute (HTTP 429 "Too many attempts"),
 and the right password from any other device still logs in. The appliance's claim page is
 counted the same way. nginx also allows each address 10 `POST /login` or `/claim` a minute
 (a burst of 5), then answers 429. On the tunnel, five wrong in 15 minutes lock tunnel logins for
 a minute, and a device on the LAN never locks them. A failed LAN login logs
 `board: login failed on the front (<n> in window)`, with no address; the board keeps addresses
-only as a keyed hash in memory.
+only as a keyed hash in memory. After upgrading an install that is not the appliance, run
+`board nginx-conf` again and reload nginx: a config generated before this version sets no
+`X-Real-IP`, so every LAN device lands in one shared bucket and one of them can lock the others
+out (the appliance regenerates its config itself).
 
 **Rotating the certificate.** To add a name or an address, or before the certificate expires:
 

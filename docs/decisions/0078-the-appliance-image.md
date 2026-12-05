@@ -53,7 +53,7 @@ choices 2026-12-04:
    - Failed claims use their own throttle channel `claim`: 5 failures within 15 minutes, then 60
      seconds, as 0067 r3. It never touches the `front` or `tunnel` counters.
    - (amended 2026-12-05, op ruling R1, launch review r9 I2) The `claim` window and lock are per
-     client address, as 0077 r6 amended for the front: a device that keeps entering wrong codes
+     client address (the full address, IPv4 or IPv6), as 0077 r6 amended for the front: a device that keeps entering wrong codes
      locks only itself, and never keeps the owner at another address from claiming. nginx also
      limits `POST /claim` per address (0077 r2). The appliance has no tunnel, so 0077 r6's
      "recovery path" does not exist here; the per-client windows replace it.

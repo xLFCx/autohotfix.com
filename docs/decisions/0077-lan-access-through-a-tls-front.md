@@ -105,13 +105,18 @@ when the address changes are the next slice.
      tunnel, so the front is the only way in and the tunnel is no recovery path there. The front's
      window (and 0078's `claim` window) is therefore kept PER CLIENT: the board reads the address
      from `X-Real-IP` (r2) on a front request only (r3's marker; a tunnel request never reads it),
-     IPv4 per address, IPv6 per /64, a missing or garbled header one shared `unknown` bucket. A
+     the full address, IPv4 or IPv6 (/128; IPv4-mapped is IPv4; a zone id is garbled), a
+     missing or garbled header one shared `unknown` bucket. (Not the IPv6 /64, fix round 1,
+     ruling P27-1: every SLAAC host on a LAN shares one /64, so a neighbour could lock the admin
+     out. A host churning privacy addresses is a many-address attacker, bounded below.) A
      device that keeps failing locks only itself; the admin from another address logs in. At most
      4096 client buckets per channel: when full, idle ones go first, then the oldest one not
      locked (a lock is never evicted); if all are locked, a new address counts in an `overflow`
-     window that never locks, because locking it would refuse everyone, and the two scrypt slots
-     and nginx's `limit_req` bound it. The tunnel keeps one window, unchanged. The addresses are
-     kept only as a keyed digest in memory and never logged.
+     window that never locks, because locking it would refuse everyone. Only the two scrypt slots
+     bound guessing there (nginx's `limit_req` keys each full address, so it does not bound
+     address churn), and that margin depends on how fast the machine runs scrypt. The tunnel
+     keeps one window, unchanged. The addresses are kept only as a keyed digest in memory and
+     never logged.
 7. **Logs.** The front writes counts only, never a name, address, Host or certificate detail.
    - One start line carries the number of certificate names and addresses.
    - A failed login on the front logs `board: login failed on the front (<n> in window)`; one on
@@ -153,7 +158,8 @@ when the address changes are the next slice.
 - Throttle: 5 failures on the front make the front's 6th a 429 while a tunnel login with the right
   password succeeds, and the reverse; no client address stored.
 - Per-client throttle (2026-12-05): an attacker failing once a minute for 2 h never refuses the
-  admin at another address (login and claim); the tunnel ignores the header; IPv6 /64 grouping;
+  admin at another address (login and claim), also from the same IPv6 /64; the tunnel ignores
+  the header; IPv6 keyed per full address;
   a missing or garbled header is one bucket; a lock survives address churn past the cap; the
   rendered config sets `X-Real-IP` in every proxying location and `limit_req` on `/login` and
   `/claim`; 1000+ token mints never invalidate an earlier token.
