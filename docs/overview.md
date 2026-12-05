@@ -126,7 +126,11 @@ whose fingerprint the console shows (decision 0077). It shows no secret and, out
 page, no host address (decision 0067). Every action needs who and why, and is recorded
 (decision 0069). See [Board](reference/board.md).
 
-<!-- SCREENSHOT PENDING: the board Home page, launch build -->
+![The board Home page after the first run on three imported hosts](images/board-home.png)
+
+![A host page: each row of the newest run with its status, the reason and the vulnerabilities it would fix](images/board-host.png)
+
+![Proposals: what inventory found on two hosts, waiting for approval](images/board-proposals.png)
 
 ## What the appliance never does
 

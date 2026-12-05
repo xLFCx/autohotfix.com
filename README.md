@@ -21,6 +21,8 @@ package updates, restarts of services left running on stale libraries, and kerne
 Only the newest release gets fixes; see [SECURITY.md](SECURITY.md) for how a fix reaches an
 appliance.
 
+![The board Home page after the first run on three imported hosts: the Needs you table](docs/images/board-home.png)
+
 ## Quick links
 
 - Download: [autohotfix.com/download](https://autohotfix.com/download) (free account) or

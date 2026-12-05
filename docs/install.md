@@ -50,7 +50,7 @@ Each release is published in two places, with the same files:
 
 The first published release is 0.1.1.
 
-<!-- SCREENSHOT PENDING: the autohotfix.com download page with the release files -->
+![The autohotfix.com download page for 0.1.1: each release file with its size and SHA-256, then the verify steps](images/download-page.png)
 
 Take these files from the release page for the version you want (`V` stands for its version,
 for example `0.1.0`):
@@ -131,7 +131,7 @@ OS updates: not run yet
 [N] network settings    [R] reset admin password    [P] power off
 ```
 
-<!-- SCREENSHOT PENDING: the appliance console after the first boot, showing the address, fingerprint and claim code -->
+![The appliance console after the first boot: the address to open, the certificate fingerprint, the claim code and the network line](images/appliance-console.png)
 
 If it says it is setting up the data disk, wait: the claim code appears when it is ready.
 Any line that starts with a notice (a failed job, an unreadable status file) says what to look at.
@@ -154,13 +154,13 @@ Setup, where you begin onboarding (see [Onboarding](reference/onboarding.md) and
 [Board](reference/board.md) reference). Until it is claimed, anyone who can see the
 console can claim it, so claim right after the first boot.
 
-<!-- SCREENSHOT PENDING: the claim page (claim code and the new password twice), launch build -->
+![The claim page: the claim code from the console and the new admin password twice](images/board-claim.png)
 
-<!-- SCREENSHOT PENDING: the board login page, launch build -->
+![The board login page: the admin password only](images/board-login.png)
 
-<!-- SCREENSHOT PENDING: the Setup page right after the claim, launch build -->
+![The Setup page right after the claim: Discover, Scan, Import and Hypervisors, nothing imported yet](images/board-setup-after-claim.png)
 
-<!-- SCREENSHOT PENDING: the board Home page with a few imported hosts, launch build -->
+![The board Home page after the first run on three imported hosts: the Needs you table](images/board-home.png)
 
 ## A static address
 
