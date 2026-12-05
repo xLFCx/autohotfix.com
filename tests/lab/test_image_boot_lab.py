@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import http.client
+import json
 import os
 import re
 import shutil
@@ -312,6 +313,30 @@ def _sha256(p: Path) -> str:
     return h.hexdigest()
 
 
+def _guest_file(disk: Path, path: str, scratch: Path) -> str | None:
+    """Read one file from a powered-off qcow2's root filesystem, never mounting or booting it:
+    qemu-img makes a raw copy, debugfs reads the ext4 at the first partition's offset (0 when the
+    disk has no partition table). None when the file is not there; any other failure raises."""
+    raw = scratch / (disk.stem + ".read.raw")
+    subprocess.run(["qemu-img", "convert", "-O", "raw", str(disk), str(raw)], check=True,
+                   capture_output=True, timeout=120)  # fmt: skip
+    try:
+        offset = 0
+        pt = subprocess.run(["sfdisk", "--json", str(raw)], capture_output=True, text=True,
+                            timeout=30, check=False)  # fmt: skip
+        if pt.returncode == 0 and pt.stdout.strip():
+            parts = json.loads(pt.stdout)["partitiontable"]["partitions"]
+            offset = parts[0]["start"] * 512
+        r = subprocess.run(["debugfs", "-R", f"cat {path}", f"{raw}?offset={offset}"],
+                           capture_output=True, text=True, timeout=60, check=False)  # fmt: skip
+        if "File not found" in r.stderr:
+            return None
+        assert r.returncode == 0, r.stderr
+        return r.stdout
+    finally:
+        raw.unlink(missing_ok=True)
+
+
 class Lab:
     def __init__(self, d: Path):
         self.dir = d
@@ -326,6 +351,7 @@ class Lab:
         self.fp: str | None = None
         self.code: str | None = None
         self.session: _Browser | None = None
+        self.machine_id: str | None = None
 
     def boot(self, system: Path, data: Path | None) -> VM:
         if self.vm is not None:
@@ -571,6 +597,26 @@ def test_reboot_keeps_claim(lab):
     assert st == 303 and h["Location"] == "/"
 
 
+_MACHINE_ID = re.compile(r"[0-9a-f]{32}\n?")
+
+
+def test_machine_id_made_at_first_boot_kept_across_restarts(lab):
+    """launch review r3: the reboot self-guard (decision 0049) reads the machine-id file. The
+    release image has none (every clone would share it); the first boot wrote one, a restart
+    keeps it."""
+    assert _guest_file(_image("system"), "/etc/machine-id", lab.dir) is None
+    lab.poweroff()
+    mid = _guest_file(lab.system, "/etc/machine-id", lab.dir)
+    assert mid and _MACHINE_ID.fullmatch(mid), repr(mid)
+    lab.machine_id = mid
+    vm = lab.boot(lab.system, lab.data)
+    vm.wait(_ready, BOOT_S, "the screen after reading the machine-id")
+    lab.poweroff()
+    assert _guest_file(lab.system, "/etc/machine-id", lab.dir) == mid, "a restart keeps the id"
+    vm = lab.boot(lab.system, lab.data)
+    vm.wait(_ready, BOOT_S, "the screen after the machine-id check")
+
+
 def test_fresh_system_disk_adopts_data_disk(lab):
     lab.poweroff()
     fresh = _copy(_image("system"), lab.dir / "system-fresh.qcow2")
@@ -583,6 +629,9 @@ def test_fresh_system_disk_adopts_data_disk(lab):
     st, h, _ = lab.browser().login()
     assert st == 303 and h["Location"] == "/", "the old password logs in"
     lab.poweroff()
+    mid = _guest_file(fresh, "/etc/machine-id", lab.dir)
+    assert mid and _MACHINE_ID.fullmatch(mid), repr(mid)
+    assert mid != lab.machine_id, "a fresh system disk makes its own id, never a shared one"
 
 
 def test_foreign_data_disk_stops_untouched(lab):
