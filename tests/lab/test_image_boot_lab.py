@@ -39,7 +39,7 @@ import pytest
 
 from autohotfix.appliance import console
 from autohotfix.board import tls
-from autohotfix.board.app import LOGIN_COOKIE, SESSION_COOKIE, WRONG_CLAIM
+from autohotfix.board.app import _CLAIM_LOCKED, LOGIN_COOKIE, SESSION_COOKIE, WRONG_CLAIM
 from tests.lab.test_tls_front_lab import PW, _Browser
 
 IMAGE_DIR = os.environ.get("AUTOHOTFIX_LAB_IMAGE", "")
@@ -274,6 +274,28 @@ def served_fp(port: int) -> str:
         return tls.fingerprint(s.getpeercert(binary_form=True))
 
 
+RELOAD_S = 20.0
+
+
+def served_fp_after_reissue(port: int, want: str) -> str:
+    """The served certificate after a re-issue. readdress ends with `nginx -s reload`, which only
+    signals the master: new connections reach the new workers a moment later. Polls until the
+    served fingerprint is `want` or RELOAD_S passes, and returns the last one seen, so a reload that
+    never takes effect still fails the caller's equality check."""
+    deadline = time.monotonic() + RELOAD_S
+    while True:
+        try:
+            got = served_fp(port)
+        except (OSError, ssl.SSLError) as e:  # a connection cut by the reload itself
+            if time.monotonic() > deadline:
+                raise AssertionError(f"no certificate served after the re-issue: {e}") from None
+            time.sleep(0.5)
+            continue
+        if got == want or time.monotonic() > deadline:
+            return got
+        time.sleep(0.5)
+
+
 def _ready(s: str) -> bool:
     """The main screen with a fingerprint and a jobs line (first boot or a restart finished)."""
     return screen_fp(s) is not None and "Jobs:" in s
@@ -283,11 +305,31 @@ def _claimable(s: str) -> bool:
     return _ready(s) and screen_code(s) is not None
 
 
+# The front's nginx lets 10 POSTs a minute to /login and /claim through per client (burst 5;
+# decision 0077 r6) and every lab request comes from one address. Its 429 is nginx's own page; the
+# board's claim lock answers 429 with its own page, which the tests must still see.
+FRONT_LIMIT_RETRY_S, FRONT_LIMIT_WAIT_S = 7.0, 120.0
+
+
+_NGINX_PAGE = re.compile(r"<center>nginx(/[0-9.]+)?</center>")  # server_tokens off or on
+
+
+def _front_limited(st: int, page: str) -> bool:
+    return st == 429 and _NGINX_PAGE.search(page) is not None and _CLAIM_LOCKED[0] not in page
+
+
 def claim(b: _Browser, code: str, pw: str = PW):
-    st, _, page = b.go("GET", "/")
-    assert st == 200 and "Claim this appliance" in page, (st, page[:400])
-    form = {"token": b.jar[LOGIN_COOKIE], "code": code, "password": pw, "password2": pw}
-    return b.go("POST", "/claim", form)
+    """One claim; the front's rate limit (never the board's claim lock) is waited out."""
+    deadline = time.monotonic() + FRONT_LIMIT_WAIT_S
+    while True:
+        st, _, page = b.go("GET", "/")
+        assert st == 200 and "Claim this appliance" in page, (st, page[:400])
+        form = {"token": b.jar[LOGIN_COOKIE], "code": code, "password": pw, "password2": pw}
+        r = b.go("POST", "/claim", form)
+        if not _front_limited(r[0], r[2]):
+            return r
+        assert time.monotonic() < deadline, "the front's limit never let this claim in"
+        time.sleep(FRONT_LIMIT_RETRY_S)
 
 
 def _image(name: str) -> Path:
@@ -544,7 +586,7 @@ def test_static_address_reissues_cert(lab):
     assert new != old
     assert screen_url(s) == f"https://{STATIC}/"
     assert "Network: static (eth0)" in s
-    assert served_fp(lab.ports["static"]) == new
+    assert served_fp_after_reissue(lab.ports["static"], new) == new
     b = lab.browser(new, "static", STATIC)
     st, h, _ = b.login()
     assert st == 303 and h["Location"] == "/"
@@ -557,7 +599,7 @@ def test_static_address_reissues_cert(lab):
     assert "Network applied" in s, s
     s = vm.wait(lambda s: _ready(s) and f"DHCP (eth0)  {GUEST}" in s, 120, "DHCP again")
     lab.fp = screen_fp(s)
-    assert served_fp(lab.ports["https"]) == lab.fp
+    assert served_fp_after_reissue(lab.ports["https"], lab.fp) == lab.fp
 
 
 def test_no_shell_no_sshd(lab):
