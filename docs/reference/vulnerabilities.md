@@ -1,0 +1,65 @@
+# Vulnerabilities
+
+Each `run` checks every installed package of every enabled pip and npm tree against
+[OSV](https://osv.dev) (decision 0064): for pip every distribution in the tree's venv, for
+npm every entry of the lock, nested ones included.
+
+**What is sent.** Only the ecosystem (`PyPI` or `npm`), the package name and the version,
+to `global.cve.osv_url` (default `https://api.osv.dev`, https only): `POST /v1/querybatch`,
+then `GET /v1/vulns/<id>` once per id per run. No host id, address, path or tree name is
+sent. To turn it off:
+
+```json
+"global": {"cve": {"enabled": false}}
+```
+
+Then nothing is sent and no row mentions vulnerabilities. `osv_url` points it at a mirror.
+
+**What the rows mean** (decision 0065). Every row of a vulnerable package carries `vulns`,
+each an OSV id followed by its CVE alias when there is one, for example
+`GHSA-aaaa-bbbb-cccc (CVE-2099-0001)`, and its `why` names them.
+
+- A package the manifest names keeps its normal row and target. The why ends
+  `; fixes <ids>` when the target fixes them, or says what stays open: a fix younger than
+  the age floor (with the command below), a fix only in a new major (the `major` row), or
+  `no fixed release for <ids>`. A vulnerable package with no other row and no fix is
+  `needs_you`.
+- A pip package the manifest does not name (a transitive one) with a known fix gets its own
+  row, targeting the smallest same-major release at least `min_release_age_h` old that
+  fixes it. It is previewed, applied, picked up, verified and rolled back like any other
+  row; the manifest is not changed. A fix that is only young is `wait`, one only in a major
+  is `major`, no known fix is `needs_you`.
+- An npm package that is not direct is never fixed automatically: a `needs_you` row naming
+  its lock path and the fixed version, to be fixed by updating the package that requires it.
+- When OSV cannot be read (down, an error, an answer of the wrong shape or too large, more
+  than 10 pages), the tree gets one row with an empty name, status `did_not_run` and why
+  `vulnerability lookup failed: <why> (decision 0004)`, and the run exits 2. It is never
+  read as "no vulnerabilities"; the tree's updates are still planned and applied.
+  A tree whose packages could not be listed gets the why `vulnerability check could not
+  read the tree: <why> (decision 0021)` instead; `vulnerability lookup failed` is used only
+  when OSV itself failed.
+
+`autohotfix explain --config-dir C --state S --vulnerable` shows only the last run's rows
+with `vulns` (with `--host` / `--name` as usual).
+
+**Installing a young fix by hand** (decision 0066). `run` never waives the age floor. A
+`wait` row's why carries the command; a person runs it with who and why:
+
+```sh
+autohotfix lane pip --config-dir C --state S --keys-dir K --known-hosts F \
+  --host web1 --tree /srv/app --pkg examplecore==2.0.1 \
+  --waive-age --by admin --reason "CVE-2099-0001"
+```
+
+It waives the age floor for that one run and nothing else: yanked or missing releases,
+downgrades, new packages, majors and range holds are still refused. Every ledger row of the
+run records `waivers.waive_age: true` with `by` and `reason`. Without `--by` and `--reason`
+it is refused before anything runs.
+
+**Known limits in v1.**
+
+- apt packages are not checked.
+- An npm tree whose lock has workspace entries (paths outside `node_modules`) cannot be
+  read, so its check is `did_not_run` on every run: the lock reader refuses such a lock,
+  the tree gets one `did_not_run` row (`inventory failed: … invalid lock path …`), and its
+  updates are not planned either.

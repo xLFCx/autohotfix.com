@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="48" viewBox="0 0 200 48" role="img" aria-label="autohotfix">
+  <rect width="200" height="48" rx="8" fill="#ffffff"/>
+  <g transform="translate(8 8)">
+    <rect x="1.25" y="1.25" width="29.5" height="29.5" rx="6" fill="none" stroke="#0b7a4b" stroke-width="2.5"/>
+    <path d="M8 11 l6 5 -6 5" fill="none" stroke="#0b7a4b" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M16 22 h8" fill="none" stroke="#0b7a4b" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+  <text x="50" y="31.5" fill="#0f1419" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="20" font-weight="600" letter-spacing="-0.3">autohotfix</text>
+</svg>

@@ -33,7 +33,7 @@ def test_example_loads_as_the_live_version(tmp_path):
 def test_readme_points_at_the_example_and_its_steps():
     """decision 0060: the README's steps are `proposals add` + `approve`; a hand-written
     version still loads, and the token secret file is still placed by hand."""
-    readme = (ROOT / "README.md").read_text()
+    readme = (ROOT / "docs" / "reference" / "onboarding.md").read_text()
     assert "docs/examples/config-next-version.json" in readme
     assert "Writing the next config version by hand" not in readme
     for step in ("proposals add", "hypervisors[lab]", "hosts[h_1a2b3c4d].approved",
