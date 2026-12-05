@@ -25,7 +25,10 @@ entered only where the credential forms are offered, as `hv_add`, 0077 r5), the 
      that name (a rejected or removed channel's leftover) is never reused for a new receiver;
    - an open `global.notify` proposal, or a list that does not change with no secret given.
    A changed live channel that needs a secret none is stored for is proposed, with a note to
-   enter it after approval.
+   enter it after approval; one that keeps a stored secret is proposed with a note that the
+   secret stays in use for the new settings (enter the new receiver's after approval, or use a
+   new name). A name that differs from a live one only in case is refused (its secret file is
+   another one: p27 G5, G4 N1).
 3. A changed list is ONE `person` proposal `global.notify` through `actions.person_propose`
    (`_act_onboard.propose`, the `proposals add` path, 0060): the channel goes live when the
    person approves it on Proposals. The proposal never holds the secret (0060 r3).
@@ -84,6 +87,14 @@ LIVE_CHANGE = (
     "channel {} is live: its secret is not replaced together with a change of its settings (the "
     "new secret would go to the configured receiver before approval). Leave the secret empty, "
     "approve the change first, then enter the new secret; or use a new name"
+)
+CASE_ONLY = (
+    "channel {} differs from the configured {} only in case: use the configured name, or a new "
+    "name (its secret file would be another one)"
+)
+KEPT_SECRET = (
+    "; its stored secret stays in use for the new settings once approved: if the receiver "
+    "changes, enter the secret of the new receiver right after approval, or use a new name instead"
 )
 NO_SECRET_USE = "secret"  # the 400 field: this channel uses no secret
 
@@ -178,13 +189,15 @@ def _run(ctx, store, chan: dict, secret, who) -> tuple[str, str]:
     _, doc = _current(ctx.config_dir)
     g = doc.get("global") if isinstance(doc.get("global"), dict) else {}
     old = list(g.get("notify") or [])
-    new, put = [], False
+    new, put, live_name = [], False, None
     for c in old:
         if isinstance(c, dict) and str(c.get("name")).lower() == name.lower():
             new.append(chan)
-            put = True
+            put, live_name = True, str(c.get("name"))
         else:
             new.append(c)
+    if put and live_name != name:  # G4 N1: the secret file is per exact name
+        return "refused", "refused: " + CASE_ONLY.format(name, live_name)
     if not put:
         new.append(chan)
     model = _notify._channel(chan, "$")
@@ -194,8 +207,11 @@ def _run(ctx, store, chan: dict, secret, who) -> tuple[str, str]:
         return "refused", "refused: " + LIVE_CHANGE.format(name)
     if secret is None and needed and not put:  # fix round 1 M1: never a leftover file
         return "refused", "refused: " + NEEDS_SECRET.format(name)
-    if secret is None and needed and not _stored(ctx, name):  # a live channel, changed
-        later = "; enter its secret once the proposal is approved (sends fail until then)"
+    if secret is None and needed and new != old:  # a live channel, changed (exact name)
+        if not _stored(ctx, name):
+            later = "; enter its secret once the proposal is approved (sends fail until then)"
+        else:  # G4 N2: the stored secret goes to the new settings
+            later = KEPT_SECRET
     pid = None
     if new != old:
         r = _act_onboard.propose(store, ctx, who, [(_act_onboard.NOTIFY, new)], doc)

@@ -1417,9 +1417,12 @@ their proposals on the Proposals page.
   settings unchanged, replaces it and needs no proposal. A secret together with a change of a
   configured channel is refused: the file is read at send time, so it would reach the old
   receiver before approval. Leave the secret empty, approve the change, then enter the new
-  secret (or use a new name). A name that is not configured always needs its own secret: a file
-  left by a removed or rejected channel of that name stays in the secrets directory but is
-  never reused. One `notify_channel_set` row records who, why, the proposal and
+  secret (or use a new name). A change that keeps the stored secret (the secret left empty)
+  says so: after approval that secret goes to the new settings, so when the receiver changes,
+  enter its secret right after approval, or better, add the new receiver under a new name. A
+  name that is not configured always needs its own secret: a file left by a removed or rejected
+  channel of that name stays in the secrets directory but is never reused. A name that differs
+  from a configured one only in case is refused. One `notify_channel_set` row records who, why, the proposal and
   whether the secret was written.
 
 Reboot now, Revert and the channel form need the board's credential forms (its HTTPS front, as

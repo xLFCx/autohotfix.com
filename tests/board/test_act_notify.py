@@ -234,3 +234,29 @@ def test_a_stored_secret_is_never_reused_for_a_name_that_is_not_live(live):
     assert msg.startswith("refused: ") and "channel new1 needs a secret" in msg
     assert _props(env) == []
     assert _file(c, "new1").read_bytes() == b"dummy-secret-for-a"  # documented leftover
+
+
+# --- G4 re-review parked minors (p27 G5 H) -----------------------------------------------------
+
+
+def test_a_case_only_rename_of_a_live_channel_is_refused(live):
+    """N1: `Ops` for the live `ops` would read another file (`notify-Ops.secret`, maybe a
+    leftover) after approval; a case-only rename is refused, with or without a secret."""
+    env, c, f = live
+    leftover = _file(c, "Ops")
+    leftover.write_bytes(b"leftover-dummy")
+    leftover.chmod(0o600)
+    for secret in ("", "new-dummy-secret"):
+        msg = _msg(c, _post(c, CHANGED | {"name": "Ops"}, secret=secret))
+        assert msg.startswith("refused: ") and _act_notify.CASE_ONLY.format("Ops", "ops") in msg
+    assert _props(env) == [] and env.rows(_act_notify.KIND) == []
+    assert f.read_bytes() == b"old-dummy-secret" and leftover.read_bytes() == b"leftover-dummy"
+
+
+def test_a_changed_live_channel_keeping_its_stored_secret_says_so(live):
+    """N2: the stored secret stays in use for the new settings after approval: the message says
+    to enter the receiver's secret once approved, or to use a new name."""
+    _env, c, _f = live
+    msg = _msg(c, _post(c, CHANGED, secret=""))
+    assert msg.startswith("done: alert channel ops: proposal #")
+    assert _act_notify.KEPT_SECRET in msg
