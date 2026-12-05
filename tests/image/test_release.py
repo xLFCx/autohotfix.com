@@ -605,6 +605,87 @@ def test_build_sh_t13_minors():
     assert pt.index("rm -f /etc/apk/cache") < pt.index("abuild")
 
 
+def _patchtest() -> str:
+    s = code(build_sh())
+    seg = s[s.index("make_patchtest() {") :]
+    return seg[: seg.index("\n}") + 2]
+
+
+def _block(body: str, start: str, end: str) -> str:
+    i = body.index(start)
+    return body[i : body.index(end, i) + len(end)]
+
+
+@pytest.mark.parametrize(
+    "apkbuild, want",
+    [
+        ('pkgname=chrony\noptions="net"\n', 'options="!check net"'),
+        ("pkgname=chrony\n", 'options="!check"'),
+    ],
+)
+def test_patchtest_skips_chronys_own_checks(tmp_path, apkbuild, want):
+    """R30: the APKBUILD gets !check after the pkgrel bump (chrony's system tests fail in a VM)."""
+    pt = _patchtest()
+    block = _block(pt, "\tif grep -q '^options=\"'", "\tfi\n")
+    assert pt.index("pkgrel=$((pkgrel + 1))") < pt.index(block) < pt.index("abuild -F -r")
+    f = tmp_path / "APKBUILD"
+    f.write_text(apkbuild)
+    r = subprocess.run(["sh", "-euc", block], env={"apkbuild": str(f), "PATH": os.environ["PATH"]},
+                       capture_output=True, text=True, check=False, timeout=30)  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    rows = [ln for ln in f.read_text().splitlines() if ln.startswith("options=")]
+    assert rows == [want]
+
+
+def _key_block() -> str:
+    return _block(_patchtest(), '\tset -- "$ABUILD_USERDIR"/*.rsa.pub\n', "\tHOSTKEY=\n")
+
+
+@pytest.mark.parametrize("abuild_rc", [0, 1])
+def test_patchtest_trusts_the_throwaway_key_only_during_abuild(tmp_path, abuild_rc):
+    """R30: the key sits in the host's /etc/apk/keys while abuild runs, and is gone afterwards on
+    success AND on failure (where the script dies)."""
+    keys, user, bin_ = tmp_path / "keys", tmp_path / "abuild-conf", tmp_path / "bin"
+    for d in (keys, user, bin_, tmp_path / "ab/aports/main/chrony"):
+        d.mkdir(parents=True)
+    (user / "throwaway-1.rsa.pub").write_text("PUB\n")
+    seen = tmp_path / "seen"
+    (bin_ / "abuild").write_text(f"#!/bin/sh\nls {keys} > {seen}\nexit {abuild_rc}\n")
+    (bin_ / "abuild").chmod(0o755)
+    block = _key_block().replace("/etc/apk/keys", str(keys))
+    script = 'die() { echo "die: $*" >&2; exit 1; }\nHOSTKEY=\n' + block + "echo done\n"
+    r = subprocess.run(
+        ["sh", "-euc", script],
+        env={"ABUILD_USERDIR": str(user), "ab": str(tmp_path / "ab"),
+             "PATH": f"{bin_}:{os.environ['PATH']}"},
+        capture_output=True, text=True, check=False, timeout=30,
+    )  # fmt: skip
+    assert seen.read_text().split() == ["throwaway-1.rsa.pub"], "trusted while abuild ran"
+    assert list(keys.iterdir()) == [], "the host key is removed"
+    if abuild_rc:
+        assert r.returncode == 1 and "chrony rebuild failed" in r.stderr
+    else:
+        assert r.returncode == 0 and r.stdout.strip() == "done", r.stderr
+
+
+def test_patchtest_host_key_never_replaces_and_cleanup_removes_it():
+    blk = _key_block()
+    assert "already exists" in blk and blk.index("already exists") < blk.index('cp "$1"')
+    s = code(build_sh())
+    cleanup = s[s.index("cleanup() {") :]
+    cleanup = cleanup[: cleanup.index("\n}")]
+    assert '[ -n "$HOSTKEY" ] && rm -f "$HOSTKEY"' in cleanup  # killed mid-abuild too
+    assert re.search(r"(?m)^HOSTKEY=$", s[: s.index("cleanup() {")])
+
+
+def test_patchtest_keeps_only_the_local_repo():
+    """R28/R33: the lab boot has no egress; remote repos would fail apk update and the job."""
+    pt = _patchtest()
+    assert 'echo /srv/patchtest >"$MNT/etc/apk/repositories"' in pt
+    assert '>>"$MNT/etc/apk/repositories"' not in pt
+    assert "R33" in build_sh()
+
+
 def test_deny_scan_pipeline_ignores_symlinks_and_finds_regular_files(tmp_path):
     """The exact find/grep shape of deny_check, on the host's GNU grep (the builder has busybox)."""
     img, outside = tmp_path / "img", tmp_path / "outside"

@@ -97,12 +97,14 @@ WORK=$OUTDIR/.work-$VERSION
 NBD=
 MNT=
 CACHE_LINKED=0
+HOSTKEY=
 cleanup() {
 	rc=$?
 	set +e
 	[ -n "$MNT" ] && umount "$MNT"
 	[ -n "$NBD" ] && qemu-nbd --disconnect "$NBD" >/dev/null
 	[ "$CACHE_LINKED" = 1 ] && rm -f /etc/apk/cache
+	[ -n "$HOSTKEY" ] && rm -f "$HOSTKEY"
 	if [ -n "$MNT" ] && mountpoint -q "$MNT"; then
 		echo "build.sh: $MNT is still mounted; the work dir $WORK was kept" >&2
 	else
@@ -335,17 +337,33 @@ make_patchtest() {
 	grep -qx "chrony=$pkgver-r$pkgrel" "$INSTALLED" ||
 		die "aports chrony $pkgver-r$pkgrel is not the image's chrony; the branch moved on"
 	sed -i "s/^pkgrel=$pkgrel\$/pkgrel=$((pkgrel + 1))/" "$apkbuild"
+	# R30: the test-only rebuild skips chrony's own system tests (they need a real system;
+	# 8 of 17 fail in a VM)
+	if grep -q '^options="' "$apkbuild"; then
+		sed -i 's/^options="/options="!check /' "$apkbuild"
+	else
+		echo 'options="!check"' >>"$apkbuild"
+	fi
 	export ABUILD_USERDIR="$ab/conf"
 	mkdir -p "$ABUILD_USERDIR"
 	abuild-keygen -a -n >/dev/null
-	(cd "$ab/aports/main/chrony" && REPODEST="$ab/repo" abuild -F -r) || die "chrony rebuild failed"
 	set -- "$ABUILD_USERDIR"/*.rsa.pub
 	[ -f "$1" ] || die "abuild-keygen wrote no public key"
+	# R30: abuild indexes the repo with the HOST's apk, which must trust the throwaway key for the
+	# run; it is removed right after, on failure too (and by cleanup if the script is killed)
+	[ ! -e "/etc/apk/keys/${1##*/}" ] || die "/etc/apk/keys/${1##*/} already exists"
+	HOSTKEY=/etc/apk/keys/${1##*/}
+	cp "$1" "$HOSTKEY"
+	(cd "$ab/aports/main/chrony" && REPODEST="$ab/repo" abuild -F -r) || { rm -f "$HOSTKEY"; HOSTKEY=; die "chrony rebuild failed"; }
+	rm -f "$HOSTKEY"
+	HOSTKEY=
 	attach "$PT" rw
 	mkdir -p "$MNT/srv/patchtest"
 	cp -R "$ab/repo/main/." "$MNT/srv/patchtest/"
 	cp "$1" "$MNT/etc/apk/keys/"
-	echo /srv/patchtest >>"$MNT/etc/apk/repositories"
+	# R28/R33: the lab boot has no egress, so the image's remote repositories would fail `apk update`
+	# and the patch job; the test image keeps ONLY the local repo
+	echo /srv/patchtest >"$MNT/etc/apk/repositories"
 	echo '@reboot sleep 120; /usr/bin/autohotfix appliance patch' >>"$MNT/etc/crontabs/root"
 	detach
 }
