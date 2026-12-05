@@ -45,6 +45,7 @@ Status: accepted (op 2026-11-28) · Area: G. Alerts and visibility
    - Redirects are never followed.
    - Timeouts are 10 s for HTTP and 20 s for SMTP.
    - A send is accepted on HTTP 2xx, or when SMTP accepts every recipient. Anything else fails with the status code or the exception type, never the response body.
+   - (amended 2026-12-05, launch review r7) An email that SMTP took for some recipients and refused for others is not accepted, but it was delivered: it is recorded as sent to those who got it (0063 r2), never re-sent to them every pass.
 
 ## Tests
 

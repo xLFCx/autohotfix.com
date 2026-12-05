@@ -139,7 +139,10 @@ def read_lock(text: str) -> dict[str, LockEntry]:
 
 
 def _touched(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> list[str]:
-    return sorted(p for p, e in new.items() if old.get(p) != e)
+    """Added or changed entries; `name` counts too (LockEntry equality ignores it)."""
+    return sorted(
+        p for p, e in new.items() if old.get(p) != e or (p in old and old[p].name != e.name)
+    )
 
 
 def lock_changes(
@@ -159,10 +162,75 @@ def _origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+_TARBALL_RE = re.compile(
+    r"\A(@[a-z0-9][^/%?#]*(?:/|%2[fF])[^/%?#]+|[^@/%?#][^/%?#]*)/-/([^/%?#]+)\Z"
+)
+
+
+def _canonical(real: str, version: str) -> tuple[str, ...]:
+    """The URLs npm writes for `<real>@<version>` from the registry: `<registry><real>/-/<base>-
+    <version>.tgz`; a scoped name also as `@scope%2f<name>` (either case)."""
+    base = real.rsplit("/", 1)[-1]
+    tail = f"/-/{base}-{version}.tgz"
+    out = [f"{_REGISTRY}{real}{tail}"]
+    if real.startswith("@"):
+        scope, name = real.split("/", 1)
+        out += [f"{_REGISTRY}{scope}%2f{name}{tail}", f"{_REGISTRY}{scope}%2F{name}{tail}"]
+    return tuple(out)
+
+
+def _tarball(resolved: str) -> tuple[str, str] | None:
+    """(package name, file) of a plain registry tarball URL `<registry><name>/-/<file>`, only to
+    word a refusal: no query, fragment, dot segment or encoded byte (but a scope's `%2f`)."""
+    if not resolved.startswith(_REGISTRY):
+        return None
+    m = _TARBALL_RE.match(resolved[len(_REGISTRY) :])
+    if m is None:
+        return None
+    name = m.group(1).replace("%2f", "/").replace("%2F", "/")
+    try:
+        npm_package_name(name)
+    except ValueError:
+        return None
+    return name, m.group(2)
+
+
+def real_package(path: str, entry: LockEntry) -> str:
+    """The package a lock path really holds: an alias (`"x": "npm:<real>@<range>"`) has the
+    real name in the entry's `name`; otherwise the path's last segment. Launch review r4: the
+    registry facts are looked up for THIS name. Call it only on an entry `lock_refusal`
+    passed (`alias_refusal` is None)."""
+    return entry.name if entry.name is not None else path.rsplit("node_modules/", 1)[-1]
+
+
+def alias_refusal(path: str, entry: LockEntry) -> str | None:
+    """Launch review r4 (and G1 fix round 1): a reason unless the entry resolves to exactly the
+    canonical registry tarball of its real package and version (`_canonical`), with or without
+    a `name`. npm writes no other shape for a registry package, so anything else (a query, a
+    dot segment, an encoded byte, another package or version) is refused."""
+    real = real_package(path, entry)
+    try:
+        npm_package_name(real)
+    except ValueError:
+        return f"{path}: cannot tell the real package (name {entry.name!r})"
+    if (entry.resolved or "") in _canonical(real, entry.version):
+        return None
+    tgz = _tarball(entry.resolved or "")
+    if tgz is not None and tgz[0] != real:
+        return f"{path}: the lock names {real} but resolves {tgz[0]}"
+    if tgz is not None and tgz[1].endswith(".tgz"):
+        return f"{path}: resolves {tgz[1]}, not version {entry.version}"
+    return (
+        f"{path}: cannot tell the real package ({entry.resolved} is not the registry tarball "
+        f"of {real}@{entry.version})"
+    )
+
+
 def lock_refusal(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> str | None:
     """A reason when an added or changed entry is a link, has no `resolved` (final review
     I2c), resolves outside the registry, or resolves from another origin (scheme + host)
-    than the old entry at the same path (I2b)."""
+    than the old entry at the same path (I2b), or its real package cannot be told (an
+    alias, launch review r4: `alias_refusal`)."""
     for path in _touched(old, new):
         entry = new[path]
         if entry.link:
@@ -176,4 +244,11 @@ def lock_refusal(old: Mapping[str, LockEntry], new: Mapping[str, LockEntry]) -> 
             a, b = _origin(was.resolved), _origin(entry.resolved)
             if a != b:
                 return f"{path} changes origin ({a} -> {b})"
+        if was is not None and real_package(path, was) != real_package(path, entry):
+            # G1 fix round 1: another package at this path (an alias retargeted), same version
+            # or not, is a new package (0006), not a version move decide can judge
+            a, b = real_package(path, was), real_package(path, entry)
+            return f"{path} changes its real package ({a} -> {b})"
+        if (why := alias_refusal(path, entry)) is not None:
+            return why
     return None

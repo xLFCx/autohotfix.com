@@ -81,10 +81,15 @@ cd /etc
 grep -q 'LABEL=ahf-data' fstab || grep -v '^#' "$O/etc/fstab.autohotfix" >> fstab
 # Alpine's nginx welcome site must not answer on 80/443 next to ours
 rm -f nginx/http.d/default.conf
+# no machine-id in the image: every clone would share it. The machine-id service below writes a
+# random one at the first boot (the reboot self-guard reads it, decision 0049; launch review r3)
+rm -f machine-id
 
 # --- services ---
 rc-update add networking boot
 rc-update add syslog boot
+# boot, not sysinit: the service `need`s root (the rw remount), which is a boot service
+rc-update add machine-id boot
 rc-update add autohotfix-firstboot default
 rc-update add nginx default
 rc-update add autohotfix-board default

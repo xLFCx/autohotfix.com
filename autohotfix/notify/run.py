@@ -7,7 +7,8 @@ loads the live config, takes the `_notify` lock (0063 r4, beside the host locks 
 no wait, derives the open alerts, sends what `deliver.due` returns and records each send only
 after the transport returned (0063 r2). A state, config or lock problem, or a failure to
 derive the alerts, is `did_not_run` (0021), never "nothing to send". A send that fails is
-`failed` and recorded as `notify_failed`; an exception that is not `SendFailed` is recorded by
+`failed` and recorded as `notify_failed` (an email that some recipients took is recorded as
+`notify_sent` naming who got it and is listed under failed: launch review r7); an exception that is not `SendFailed` is recorded by
 its type name only (0044). `ctx.transport` None means `transports.send`, looked up when each
 send runs, never bound as a default. `notify test` appends `notify_test` and never touches the
 `notify_sent` window; `status` reads the DB through a read-only connection.
@@ -69,16 +70,26 @@ def _gate(ctx: NotifyCtx):
         raise _NotRun(f"config: {type(e).__name__}: {e}") from None
 
 
-def _deliver(ctx: NotifyCtx, ch: Channel, send: deliver.Send, at: str) -> str:
-    """'' when accepted, else the why. Never raises for a transport failure."""
+def _attempt(
+    ctx: NotifyCtx, ch: Channel, send: deliver.Send, at: str
+) -> tuple[str, transports.PartlySent | None]:
+    """('', None) when accepted, else (why, the partial delivery when some recipients got it).
+    Never raises for a transport failure."""
     fn = ctx.transport if ctx.transport is not None else transports.send
     try:
         fn(ch, send, ctx.secrets_dir, at)
+    except transports.PartlySent as e:
+        return e.why or "send failed", e
     except transports.SendFailed as e:
-        return e.why or "send failed"
+        return e.why or "send failed", None
     except Exception as e:  # noqa: BLE001 - only the type leaves (0044)
-        return f"transport error ({type(e).__name__})"
-    return ""
+        return f"transport error ({type(e).__name__})", None
+    return "", None
+
+
+def _deliver(ctx: NotifyCtx, ch: Channel, send: deliver.Send, at: str) -> str:
+    """'' when accepted, else the why (a partial delivery is not accepted)."""
+    return _attempt(ctx, ch, send, at)[0]
 
 
 def _id(s: deliver.Send) -> dict:
@@ -100,13 +111,19 @@ def _pass(ctx: NotifyCtx, store: Store, cfg) -> NotifyReport:
     at = now.isoformat(timespec="seconds")
     sent, failed = [], []
     for s in to_send:
-        why = _deliver(ctx, by_name[s.channel], s, at)
+        why, part = _attempt(ctx, by_name[s.channel], s, at)
+        extra: dict = {}
         try:
-            deliver.record(store, s, not why, why)
+            if part is not None:  # launch review r7: who got it is recorded, the window moves
+                deliver.record(store, s, True, why, delivered=part.delivered, refused=part.refused)
+                why = f"{why}; delivered to the others and recorded as sent"
+                extra = {"refused": list(part.refused)}
+            else:
+                deliver.record(store, s, not why, why)
         except Exception as e:  # noqa: BLE001 - not recorded: due again next pass
             why = (f"{why}; " if why else "accepted but ") + f"not recorded ({type(e).__name__})"
         if why:
-            failed.append(_id(s) | {"why": why})
+            failed.append(_id(s) | {"why": why} | extra)
         else:
             sent.append(_id(s) | {"title": s.title})
     dfr = tuple(_id(s) for s in deferred)
@@ -189,9 +206,10 @@ def status(ctx: NotifyCtx) -> tuple[int, dict | str]:
     for (name, key), row in sorted(last.items()):
         if name in channels:
             p = row.payload
-            channels[name].append(
-                {"key": key, "event": p.get("event"), "title": p.get("title"), "at": row.at}
-            )
+            entry = {"key": key, "event": p.get("event"), "title": p.get("title"), "at": row.at}
+            if p.get("refused"):  # a partial delivery (launch review r7)
+                entry["refused"] = p.get("refused")
+            channels[name].append(entry)
     keep = ("key", "title", "since", "priority")
     return 0, {
         "open": [{k: getattr(a, k) for k in keep} for a in open_.values()],

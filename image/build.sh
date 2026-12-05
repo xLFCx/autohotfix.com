@@ -312,6 +312,8 @@ while IFS= read -r line; do
 	printf '%s=%s\n' "$name" "$have" >>"$PINS"
 done <"$SRC/image/packages.txt"
 
+# the first boot writes the id (setup.sh); one baked in here would be shared by every clone
+[ -e "$MNT/etc/machine-id" ] && die "the image contains /etc/machine-id; no outputs written"
 deny_check
 
 (cd "$SRC" && python3 -m tools.release manifest "$WORK/out" --alpine-branch "$ALPINE_BRANCH" \

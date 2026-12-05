@@ -518,9 +518,9 @@ def test_unit_verify_failure_or_not_run_fails_and_rolls_back(mk, ok, ran):
     "states, outcome, ran",
     [
         (("active", "active"), "passed", True),
-        (("active", "failed"), "failed", True),
+        (("active", "failed", "active"), "failed", True),  # 3rd: after the rollback (r3)
         (("inactive", "inactive"), "passed", True),
-        (("active", RuntimeError("ssh dropped")), "failed", False),
+        (("active", RuntimeError("ssh dropped"), "active"), "failed", False),
     ],
 )
 def test_unit_not_in_config_must_stay_active(mk, states, outcome, ran):
@@ -679,3 +679,92 @@ def test_refresh_evidence_records_the_run_time(mk):
     env.run(apt=FakeApt([_auto("examplelib")]).fns())
     (row,) = env.rows("apt_index_refresh")
     assert row.payload["at"] == NOW.isoformat(timespec="seconds")
+
+
+class SeqPickup(FakePickup):
+    """The forward verify's result, then the rollback re-verify's (ok, ran) pairs in order."""
+
+    def __init__(self, *seq):
+        super().__init__()
+        self.seq = list(seq)
+
+    def __call__(self, runner, plan, owner, before, health, sleep=None, clock=None,
+                 check_ports=False, ports=None):  # fmt: skip
+        self.ok, self.ran = self.seq.pop(0)
+        return super().__call__(runner, plan, owner, before, health, sleep, clock,
+                                check_ports, ports)  # fmt: skip
+
+
+def _hold_rows(env):
+    return [r.payload for r in env.rows("host_hold")]
+
+
+def test_r3_apt_rollback_reverifies_a_unit_back_up_and_does_not_hold(mk):
+    """launch review r3 (decision 0022 "...then verify again"): after a proven apt rollback the
+    units that were active before are checked again on the old packages; back up: rollback ok,
+    no hold, the re-verify recorded in the rollback steps."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_svc((OTHER_UNIT,))])
+    env.run(apt=replace(apt.fns(), pickup=FakePickup()),
+            probe=_states("active", "failed", "active"))  # fmt: skip
+    (ch,) = env.rows("change_apt")
+    p = ch.payload
+    assert p["outcome"] == "failed" and len(apt.rolled) == 1
+    assert p["rollback"] == "ok" and p["host_hold"] is False and p["all_checks_ran"] is True
+    assert {"name": f"after rollback: {OTHER_UNIT}: active", "ok": True, "detail": ""} in (
+        p["rollback_steps"]
+    )
+    assert _hold_rows(env) == []
+
+
+@pytest.mark.parametrize(
+    "after, ran",
+    [("failed", True), (RuntimeError("ssh dropped"), False)],
+)
+def test_r3_apt_rollback_with_a_unit_still_down_holds_the_host(mk, after, ran):
+    """launch review r3 (decisions 0022, 0026): the packages are back but a unit that was active
+    before is still down, or the check could not run: the rollback is not proven, the hold row
+    is written first, and the next run does not touch the host."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_svc((OTHER_UNIT,))])
+    rep = env.run(apt=replace(apt.fns(), pickup=FakePickup()),
+                  probe=_states("active", "failed", after))  # fmt: skip
+    (ch,) = env.rows("change_apt")
+    p = ch.payload
+    assert p["outcome"] == "failed" and p["rollback"] == "failed" and p["host_hold"] is True
+    assert p["all_checks_ran"] is ran
+    (hold,) = _hold_rows(env)
+    assert hold["reason"].startswith(f"rollback not proven: after rollback: {OTHER_UNIT}: active")
+    assert rep.outcome == "failed"
+    rep2 = env.run(apt=apt.fns())
+    assert [(r.tree, r.status) for r in rep2.rows] == [("", "held")]
+    assert len(apt.applied) == 1
+
+
+@pytest.mark.parametrize("again, hold", [((True, True), False), ((False, True), True),
+                                         ((True, False), True)])  # fmt: skip
+def test_r3_apt_rollback_reverifies_a_configured_unit_through_the_pickup_verify(mk, again, hold):
+    """launch review r3: a configured unit is checked again with the same pickup verify as the
+    forward path (action none, listeners required, its health); a failure or a check that could
+    not run holds the host (0026)."""
+    env = mk(_apt_doc(hv="none", trees=(SVC,)))
+    apt = FakeApt([_svc(("exampleapp.service",))])
+    pick = SeqPickup((False, True), again)
+    env.run(apt=replace(apt.fns(), pickup=pick))
+    assert pick.calls == [("exampleapp.service", "none", True, ())] * 2
+    (ch,) = env.rows("change_apt")
+    p = ch.payload
+    assert p["outcome"] == "failed" and p["host_hold"] is hold
+    assert p["rollback"] == ("failed" if hold else "ok")
+    assert len(_hold_rows(env)) == hold
+
+
+def test_r3_an_unproven_package_rollback_still_holds_without_a_reverify(mk):
+    """decision 0046: a package state that is not proven holds the host as before; nothing is
+    probed again on an unknown package state."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_svc((OTHER_UNIT,))], rollback_ok=False)
+    env.run(apt=replace(apt.fns(), pickup=FakePickup()), probe=_states("active", "failed"))
+    p = env.rows("change_apt")[0].payload
+    assert p["host_hold"] is True and p["rollback"] == "failed"
+    assert not any(s["name"].startswith("after rollback") for s in p["rollback_steps"])

@@ -7,7 +7,8 @@
 - HTTP is one `http.client` request: a redirect is never followed (a 3xx is `http 3xx`). https
   verifies CA and host name with `ssl.create_default_context()`, or with `tls_fingerprint` the
   0050 r5 pin (`PinnedHttps`), checked before any request byte. Auth or a pin over http fails.
-- SMTP: `SMTP_SSL`, or `SMTP` plus `starttls` (never a plain fallback), both verified.
+- SMTP: `SMTP_SSL`, or `SMTP` plus `starttls` (never a plain fallback), both verified. Some
+  recipients refused and the rest accepted is `PartlySent` (launch review r7).
 - A failure is `SendFailed(why)`: a status code, an exception TYPE or a fixed text, never a
   response body, a header or the secret. It is raised outside every `except` block, so no
   `__cause__` / `__context__` carries the original exception.
@@ -57,6 +58,21 @@ class SendFailed(Exception):
 
     def __repr__(self) -> str:
         return f"SendFailed({self.why!r})"
+
+
+class PartlySent(SendFailed):
+    """SMTP took the message for some recipients and refused the others (launch review r7).
+    Not accepted (0062 r6: every recipient), but delivered: the caller records who got it, so
+    the alert is not sent to them again every pass. `delivered` and `refused` are addresses from
+    the channel's config, never a server reply."""
+
+    def __init__(self, why: str, delivered: tuple[str, ...], refused: tuple[str, ...]) -> None:
+        super().__init__(why)
+        self.delivered = delivered
+        self.refused = refused
+
+    def __repr__(self) -> str:
+        return f"PartlySent({self.why!r}, {self.delivered!r}, {self.refused!r})"
 
 
 def notify_secret_path(secrets_dir: Path, ch: Channel) -> Path:
@@ -179,6 +195,29 @@ def _message(ch: Email, send: Send, at: str) -> email.message.EmailMessage | str
     return msg
 
 
+def _split_refused(to: tuple[str, ...], refused: dict) -> tuple[tuple, tuple] | None:
+    """(delivered, refused) config entries, or None when that cannot be told (G1 fix round 1:
+    fail closed). smtplib's refused keys come from parsing the To header, so every config
+    entry must parse to exactly one address, and each refused key must be the address of
+    exactly one entry; an entry like `a,ok@x.com` is two recipients and is never guessed."""
+    one: list[str] = []
+    for entry in to:
+        got = email.utils.getaddresses([entry])
+        if len(got) != 1 or not got[0][1]:
+            return None
+        one.append(got[0][1])
+    gone: set[int] = set()
+    for key in refused:
+        hits = [i for i, a in enumerate(one) if a == key]
+        if len(hits) != 1:
+            return None
+        gone.add(hits[0])
+    return (
+        tuple(e for i, e in enumerate(to) if i not in gone),
+        tuple(e for i, e in enumerate(to) if i in gone),
+    )
+
+
 def _send_email(ch: Email, send: Send, secrets_dir: Path | None, at: str) -> None:
     if ch.user is not None and ch.tls == "none":
         raise SendFailed("a user needs tls 'starttls' or 'tls'")
@@ -188,6 +227,7 @@ def _send_email(ch: Email, send: Send, secrets_dir: Path | None, at: str) -> Non
     secret = _read_secret(ch, secrets_dir)
     smtp = None
     why = ""
+    partly: tuple[tuple[str, ...], tuple[str, ...]] | None = None
     try:
         ctx = ssl.create_default_context()
         # EHLO names the sender's domain: no getfqdn() reverse lookup, no local host name sent.
@@ -202,8 +242,9 @@ def _send_email(ch: Email, send: Send, secrets_dir: Path | None, at: str) -> Non
             smtp.login(ch.user, secret or "")
         secret = None
         refused = smtp.send_message(msg)
-        if refused:
+        if refused:  # the rest were accepted (all refused raises SMTPRecipientsRefused)
             why = f"recipients refused: {len(refused)}"
+            partly = _split_refused(ch.to, refused)
         try:
             smtp.quit()
         except Exception:  # noqa: BLE001, S110 - the message was already accepted or refused
@@ -221,13 +262,15 @@ def _send_email(ch: Email, send: Send, secrets_dir: Path | None, at: str) -> Non
         if smtp is not None:
             smtp.close()
         smtp = None  # smtplib keeps the password on the object
+    if why and partly is not None and partly[0]:
+        raise PartlySent(why, *partly)
     if why:
         raise SendFailed(why)
 
 
 def send(ch: Channel, send: Send, secrets_dir: Path | None, at: str) -> None:
     """Deliver `send` on `ch`; returns when accepted (HTTP 2xx, every recipient), else
-    SendFailed."""
+    SendFailed (`PartlySent` when some SMTP recipients got it)."""
     if isinstance(ch, Email):
         _send_email(ch, send, secrets_dir, at)
     elif isinstance(ch, Ntfy | Webhook):

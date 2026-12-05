@@ -623,3 +623,51 @@ def test_status_dir_not_the_boards_is_did_not_run(L, monkeypatch):
     d = status(L)
     assert d["outcome"] == "did_not_run" and "owned by" in d["reason"]
     assert any(p == "appliance" and o and dev is not None for p, o, dev in seen)
+
+
+def _apk_sim(names: list[str]) -> bytes:
+    """apk's own counter: the index is right-aligned to the width of the total, "( 1/12)" and
+    "(  7/100)" (launch review r5: a 2-digit total hid items 1-9 from the parse)."""
+    n = len(names)
+    w = len(str(n))
+    return b"".join(
+        f"({i:>{w}}/{n}) Upgrading {name} (1-r0 -> 2-r0)\n".encode()
+        for i, name in enumerate(names, 1)
+    )
+
+
+@pytest.mark.parametrize("total", [9, 10, 12, 27, 100, 123])
+@pytest.mark.parametrize("kernel_at", ["first", "late"])
+def test_padded_apk_counter_finds_every_change_and_the_kernel(L, total, kernel_at):
+    names = [f"pkg{i}" for i in range(total - 1)]
+    names.insert(0 if kernel_at == "first" else total - 2, "linux-virt")
+    rc, _ = go(L, Runner(sim=_apk_sim(names)))
+    d = status(L)
+    assert rc == 0
+    assert d["changed"] == names
+    assert d["reboot_needed"] is True
+
+
+def test_padded_counter_parse_directly():
+    assert patch._changes(b"( 1/12) Upgrading linux-virt (1-r0 -> 2-r0)\n") == ["linux-virt"]
+    assert patch._changes(b"(  3/100) Installing zlib (1-r0)\n") == ["zlib"]
+
+
+@pytest.mark.parametrize("verb", ["Upgrading", "Downgrading", "Replacing", "Reinstalling",
+                                  "Installing", "Purging"])  # fmt: skip
+def test_every_apk_change_verb_counts_and_a_kernel_one_sets_reboot_needed(L, verb):
+    """G1 fix round 1 (launch review r5): apk-tools 3.0.11's change verbs (read with `strings`
+    from the cached libapk.so.3.0.0): Installing, Upgrading, Downgrading, Replacing,
+    Reinstalling, Purging. A kernel change of any kind sets reboot_needed."""
+    sim = SIM.replace(b"/3)", b"/4)") + f"(4/4) {verb} linux-virt (1-r0 -> 1-r0)\n".encode()
+    rc, _ = go(L, Runner(sim=sim))
+    d = status(L)
+    assert rc == 0 and "linux-virt" in d["changed"] and d["reboot_needed"] is True
+
+
+def test_pinning_only_and_skipped_lines_are_not_changes():
+    """`Updating pinning` changes no installed file, and a `[APK unavailable, skipped]` line
+    did not run: neither is a change."""
+    sim = (b"(1/2) Updating pinning linux-virt (1-r0)\n"
+           b"(2/2) [APK unavailable, skipped] Reinstalling linux-virt (1-r0)\n")  # fmt: skip
+    assert patch._changes(sim) == []

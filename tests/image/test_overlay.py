@@ -376,3 +376,18 @@ def test_no_secret_or_default_credential_in_overlay():
             assert "authorized_keys" not in t and "known_hosts" not in t.replace(
                 "--known-hosts", ""
             ).replace(str(layout.KNOWN_HOSTS), "")
+
+
+def test_machine_id_is_generated_at_boot_never_baked():
+    """launch review r3: without /etc/machine-id the reboot self-guard (decision 0049) is
+    did_not_run forever. openrc's machine-id service writes a random id when the file is missing
+    or empty; it `need`s root (the rw remount), which belongs to the boot runlevel, so it is
+    enabled there. The image itself must carry no id: every clone would share it."""
+    s = (IMAGE / "setup.sh").read_text()
+    assert re.search(r"(?m)^rc-update add machine-id boot$", s)
+    assert not re.search(r"rc-update add machine-id (sysinit|default)", s)
+    # nothing the build ran may leave an id behind, and build.sh refuses an image that has one
+    assert re.search(r"(?m)^rm -f machine-id$", s)
+    b = (IMAGE / "build.sh").read_text()
+    assert re.search(r'\[ -e "\$MNT/etc/machine-id" \] && die ', b)
+    assert b.index('"$MNT/etc/machine-id"') < b.index("deny_check\n\n")

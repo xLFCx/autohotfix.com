@@ -242,12 +242,17 @@ def test_email_starttls_login_uses_secret(cert, trust, secrets):
 
 
 def test_email_refused_recipient_fails():
-    """decision 0062 r6, decision 0041: one refused recipient is a failure, with the count."""
+    """decision 0062 r6, decision 0041: one refused recipient is a failure, with the count.
+    Launch review r7: when the others accepted, it is `PartlySent`, naming who got it."""
     s = Smtp(refuse=frozenset({"b@mail.example"})).start()
     try:
-        assert _fail(_email(s.port)).why == "recipients refused: 1"
+        e = _fail(_email(s.port))
+        assert isinstance(e, tr.PartlySent) and e.why == "recipients refused: 1"
+        assert e.delivered == ("a@mail.example",) and e.refused == ("b@mail.example",)
+        assert e.__cause__ is None and e.__context__ is None
+        assert [m[1] for m in s.messages] == [["a@mail.example"]]
         e = _fail(_email(s.port, to=("b@mail.example",)))
-        assert e.why == "recipients refused: 1"
+        assert e.why == "recipients refused: 1" and not isinstance(e, tr.PartlySent)
     finally:
         s.close()
 
@@ -359,3 +364,26 @@ def test_hypervisor_secret_unchanged():
         timeout=120,
     )
     assert r.returncode == 0, r.stdout[-2000:]
+
+
+@pytest.mark.parametrize(
+    "to, refuse",
+    [
+        # G1 review PoC: a config address with a comma is two SMTP recipients; "a" maps to
+        # no config entry, so who got it cannot be told
+        (("a,ok@mail.example", "c@mail.example"), {"a"}),
+        # one refused key that two config entries name
+        (("b@mail.example", "<b@mail.example>", "c@mail.example"), {"b@mail.example"}),
+    ],
+)
+def test_partly_sent_only_when_every_refused_key_maps_to_one_config_entry(to, refuse):
+    """G1 fix round 1 (launch review r7): PartlySent names config entries, so each refused RCPT
+    key must map to exactly one entry (each entry one address); otherwise it is a plain
+    SendFailed: fail closed, the alert is sent again next pass."""
+    s = Smtp(refuse=frozenset(refuse)).start()
+    try:
+        e = _fail(_email(s.port, to=to))
+        assert type(e) is tr.SendFailed and e.why.startswith("recipients refused: 1"), repr(e)
+        assert e.__cause__ is None and e.__context__ is None
+    finally:
+        s.close()
