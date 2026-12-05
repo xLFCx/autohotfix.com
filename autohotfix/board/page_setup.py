@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The Setup page (decision 0072): what discover found, what import did, the hypervisors and
-what each host still needs. Read-only. The one page that shows this environment's own addresses
+"""The Setup page (decision 0072): what discover found, what import did, the hypervisors, the
+alert channels (launch review B8, `page_setup_notify`) and what each host still needs. Read-only. The one page that shows this environment's own addresses
 (`html.Shown`, never address-redacted); `?mask=1` swaps each for a numbered label first.
 Free text (a why, a reason, an OS guess) stays `html.Free`, so it is still redacted (0068 r7)."""
 
@@ -12,7 +12,14 @@ import re
 from collections.abc import Sequence
 from urllib.parse import parse_qs, urlsplit
 
-from autohotfix.board import _hostaccess, html, page_setup_hv, page_setup_import, page_setup_net
+from autohotfix.board import (
+    _hostaccess,
+    html,
+    page_setup_hv,
+    page_setup_import,
+    page_setup_net,
+    page_setup_notify,
+)
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
 from autohotfix.inventory import batch
@@ -349,6 +356,7 @@ def _body(
         + _inventory(v, ctx, cfg, store, csrf)
         + (_hostaccess.section(ctx, store, cfg, mask, csrf, v.addr) if ctx is not None else "")
         + _hypervisors(d, v, proposed, hv_form, page_setup_net.table(d, v, csrf=csrf))
+        + (page_setup_notify.section(ctx, cfg, csrf) if ctx is not None else "")  # B8
     )
     return page + _names(named, v) + _next(d, v), v
 

@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The Hosts pages (decision 0068 r3): one row per host (id, never the address) and one
-host's rows, open proposals with their approve/reject form, and its sign-off (0070 r1, r3, r7)."""
+host's rows, open proposals with their approve/reject form, and its sign-off (0070 r1, r3, r7);
+then its onboarding forms (launch review B8, `page_host_forms`): units, reboot, the watch toggle
+and the snapshots it can be reverted to."""
 
 from __future__ import annotations
 
 from autohotfix import _commands
-from autohotfix.board import html, page_proposals
+from autohotfix.board import html, page_host_forms, page_proposals
 from autohotfix.board._guard import read
 from autohotfix.board._shape import check_last_run, check_rows
 from autohotfix.board.html import esc
@@ -54,6 +56,19 @@ def _sign_off(host: str, csrf: str, back: str) -> str:
     approves. The second click is Approve on the proposals page."""
     form = html.action_form("sign_off", {"host": host}, "Sign off (adds a proposal)", csrf, back)
     return f"<h2>Sign off</h2>{form}"
+
+
+def _forms(ctx, store, cfg, host_id: str, csrf: str, back: str) -> str:
+    """The onboarding forms of launch review B8 (`page_host_forms`)."""
+    h = next(h for h in cfg.hosts if h.id == host_id)
+    can_run = getattr(ctx, "importer", None) is not None  # the Reboot / Revert buttons
+    snaps = read(lambda: page_host_forms.revertable(store, cfg, h))
+    return (
+        page_host_forms.units(h, csrf, back)
+        + page_host_forms.reboot(h, csrf, back, can_run)
+        + page_host_forms.watch(h, csrf, back)
+        + page_host_forms.snapshots(h, snaps, csrf, back, can_run)
+    )
 
 
 def _ledger_hosts(cfg, store, now) -> set[str]:
@@ -112,4 +127,5 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     body += page_proposals.form(props, cfg.version, params["csrf"], back)  # 0070 r3
     if not this["approved"] and all(p.path != f"hosts[{host}].approved" for p in props):
         body += _sign_off(host, params["csrf"], back)  # 0070 r7
+    body += _forms(ctx, store, cfg, host, params["csrf"], back)
     return 200, html.page(f"Host {host}", body, params["csrf"], params.get("message"))
