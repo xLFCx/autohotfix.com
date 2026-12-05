@@ -189,3 +189,46 @@ def test_strict_render_reads_the_certificate_like_root(tmp_path, monkeypatch):
         with pytest.raises(t.CertProblem):
             nc.render(tmp_path, tmp_path / "s.sock", **kw)
     assert seen == [{"strict": False}, {"strict": True}]
+
+
+# ---- the client address and limit_req (launch review r1 / r9 I2, 0077 r2 amended 2026-12-05) ----
+
+
+def _blocks(out: str) -> dict[str, str]:
+    """Each `location <match> { ... }` body of the HTTPS server, keyed by its match."""
+    return {
+        m.group(1): m.group(2)
+        for m in re.finditer(r"location ([^{]+?) \{(.*?)\n    \}", out, re.DOTALL)
+    }
+
+
+@needs_openssl
+def test_every_proxied_location_overwrites_the_client_header(d):
+    """The board reads the client from X-Real-IP on the front only; nginx sets it from the TCP
+    peer in EVERY location that proxies, so a client-sent value never reaches the board."""
+    from autohotfix.board import _client
+
+    out = nginx_conf.render(d, Path(SOCK))
+    blocks = _blocks(out)
+    assert set(blocks) == {"/", "= /login", "= /claim"}
+    for match, body in blocks.items():
+        assert f"proxy_set_header {_client.HEADER} $remote_addr;" in body, match
+        assert "proxy_pass http://unix:/run/autohotfix/front.sock:;" in body, match
+        assert 'proxy_set_header X-Forwarded-For "";' in body, match
+    assert out.count("proxy_pass ") == out.count(f"proxy_set_header {_client.HEADER} $remote_addr;")
+    assert "underscores_in_headers off;" in out and "ignore_invalid_headers on;" in out
+    assert _client.ENVIRON_KEY == "HTTP_" + _client.HEADER.upper().replace("-", "_")
+
+
+@needs_openssl
+def test_limit_req_on_login_and_claim_posts_only(d):
+    out = nginx_conf.render(d, Path(SOCK))
+    head = out.split("server {", 1)[0]  # http context: before any server block
+    assert "map $request_method $autohotfix_auth_key {" in head
+    assert "POST $binary_remote_addr;" in head and 'default "";' in head
+    assert "limit_req_zone $autohotfix_auth_key zone=autohotfix_auth:1m rate=10r/m;" in head
+    blocks = _blocks(out)
+    for match in ("= /login", "= /claim"):
+        assert "limit_req zone=autohotfix_auth burst=5 nodelay;" in blocks[match], match
+        assert "limit_req_status 429;" in blocks[match], match
+    assert "limit_req " not in blocks["/"]

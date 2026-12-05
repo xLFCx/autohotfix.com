@@ -1,10 +1,37 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Board admin password, login throttle and sessions (decisions 0067 r1-r4 r8, 0044).
+"""Board admin password, login throttle and sessions (decisions 0067 r1-r5 r8, 0044).
 
 The password is stored only as `scrypt$16384$8$1$<salt b64>$<hash b64>` in
 `<secrets_dir>/board-admin.scrypt`, written 0600 through a temp name and an atomic rename.
 Sessions live in memory only. Nothing here logs or raises a password, a hash or a token.
+
+The throttle (0067 r3, 0077 r6, 0078 r1, as amended 2026-12-05; launch review r1 / r9 I2) keeps
+one failure window per CLIENT on the `front` and `claim` channels, and the one window it always
+had on the `tunnel`. A device that keeps failing locks only itself. Client keys come from
+`board._client` and are kept only as a keyed digest (a per-process random key), never as text.
+
+Per-client state is bounded, `MAX_CLIENTS` buckets per channel. When a new client fails and the
+table is full: buckets with no failure left in the window and no lock are dropped first; then the
+OLDEST bucket that is not locked is evicted (an attacker churning addresses can only push out
+unlocked buckets, never a lock, its own included); if every tracked bucket is locked, the failure
+counts in one shared `overflow` window that NEVER locks. Locking it would refuse every newcomer,
+the admin included: exactly the global lockout this replaces. Reaching it needs `MAX_CLIENTS`
+buckets locked at once, i.e. at least `MAX_CLIENTS` scrypt failures a minute, which only the two
+scrypt slots (`_login._HASH_SLOTS`) bound; an
+overflow guess costs the same slot time as any other, so the attacker gains no guessing rate.
+nginx's `limit_req` does NOT bound this: it keys each full address, and a churning attacker has a
+new one for each try. Only the two scrypt slots bound it, so how close an attacker can get to the
+cap depends on how fast this machine runs scrypt (a slow appliance CPU puts it further away).
+
+The pre-login token (0067 r5 as amended 2026-12-05) is stateless: `<nonce>.<expiry>.<mac>`, an
+HMAC under the same per-process key, so minting holds no state and nothing can evict a token.
+It is set as the `ahf_login` cookie and posted back in the form, so only the browser holding the
+cookie can use it. One use is kept with a bounded set of SPENT nonces: a token is spent only by a
+POST that passed the lock check, holds a scrypt slot and goes on to the scrypt check (a claim
+whose two passwords differ, or are short, spends nothing), and evicting an entry re-enables only
+that token, for the browser that already spent it. An expired token that is otherwise this
+process's own is `expired`, not `bad`: the page comes back with a fresh token and EXPIRED_TEXT.
 """
 
 from __future__ import annotations
@@ -32,8 +59,14 @@ ABSOLUTE = timedelta(hours=12)
 FAILS = 5
 WINDOW = timedelta(minutes=15)
 LOCKOUT = timedelta(seconds=60)
-CHANNELS = ("front", "tunnel", "claim")  # one failure window each (0077 r6, 0078 r1)
-MAX_LOGIN_TOKENS = 1000
+CHANNELS = ("front", "tunnel", "claim")  # 0077 r6, 0078 r1; front and claim per client
+MAX_CLIENTS = 4096  # tracked client buckets per channel (about 1 MiB at most)
+LOGIN_TOKEN_TTL = timedelta(hours=1)
+MAX_SPENT_TOKENS = 4096
+EXPIRED_TEXT = "This page expired; enter it again."
+_UNKNOWN_KEY = "unknown"  # board._client.UNKNOWN: a front request with no usable address
+_OVERFLOW_KEY = "overflow"  # counts, never locks (module docstring)
+_RESERVED = (_UNKNOWN_KEY, _OVERFLOW_KEY)
 _N, _R, _P, _SALT, _DK = 16384, 8, 1, 16, 32
 _PREFIX = f"scrypt${_N}${_R}${_P}$"
 
@@ -156,21 +189,31 @@ class Session:
     stamp: str = field(default="", repr=False)  # password_stamp of the line it was made under
 
 
+@dataclass
+class _Bucket:
+    """One client's failure window (the times of failures still inside WINDOW) and lock."""
+
+    fails: list[datetime] = field(default_factory=list)
+    until: datetime | None = None
+
+
 class Sessions:
-    """In-memory sessions, the login throttle and the pre-login tokens (decision 0067 r2-r4)."""
+    """In-memory sessions, the login throttle and the pre-login tokens (decision 0067 r2-r5)."""
 
     def __init__(self, clock: Callable[[], datetime]) -> None:
         self._clock = clock
         self._lock = threading.Lock()
+        self._key = secrets.token_bytes(32)  # this process only: digests and token MACs
         self._sessions: dict[str, Session] = {}
-        self._fail_log: dict[str, list[datetime]] = {c: [] for c in CHANNELS}
-        self._locked_until: dict[str, datetime | None] = {c: None for c in CHANNELS}
-        self._login_tokens: OrderedDict[str, None] = OrderedDict()
+        # per channel: bucket key -> bucket, oldest failure first (move_to_end on each failure)
+        self._buckets: dict[str, OrderedDict[str, _Bucket]] = {c: OrderedDict() for c in CHANNELS}
+        self._spent: OrderedDict[str, int] = OrderedDict()  # spent nonce digest -> expiry
 
     @property
     def _fails(self) -> list[datetime]:
         """The tunnel's failure window (the name the pre-0077 tests read)."""
-        return self._fail_log["tunnel"]
+        b = self._buckets["tunnel"].get("")
+        return [] if b is None else list(b.fails)
 
     @staticmethod
     def _channel(channel: str) -> str:
@@ -178,38 +221,88 @@ class Sessions:
             raise ValueError(f"unknown login channel: {channel!r}")
         return channel
 
-    def _is_locked(self, now: datetime, channel: str) -> bool:
-        until = self._locked_until[channel]
-        return until is not None and now < until
+    def _digest(self, text: str) -> str:
+        return hmac.new(self._key, text.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
 
-    def locked(self, channel: str = "tunnel") -> bool:
-        """Is this listener's login throttled (decisions 0067 r3, 0077 r6)?"""
+    def _bucket_key(self, channel: str, client: str | None) -> str:
+        """The tunnel is one window whatever `client` says; on the front and the claim a missing
+        client (or board._client.UNKNOWN) is the shared unknown bucket, any other a digest."""
+        if channel == "tunnel":
+            return ""
+        if client is None or client == _UNKNOWN_KEY:
+            return _UNKNOWN_KEY
+        return "c" + self._digest(f"client\0{client}")
+
+    @staticmethod
+    def _is_locked(b: _Bucket | None, now: datetime) -> bool:
+        return b is not None and b.until is not None and now < b.until
+
+    def _stale(self, b: _Bucket, now: datetime) -> bool:
+        return not self._is_locked(b, now) and all(now - t >= WINDOW for t in b.fails)
+
+    def _bucket_for_failure(self, channel: str, key: str, now: datetime) -> tuple[str, _Bucket]:
+        """The bucket a new failure goes in; makes room under MAX_CLIENTS (module docstring)."""
+        table = self._buckets[channel]
+        b = table.get(key)
+        if b is not None or key in _RESERVED or key == "":
+            return key, table.setdefault(key, _Bucket()) if b is None else b
+        tracked = [k for k in table if k not in _RESERVED]
+        if len(tracked) >= MAX_CLIENTS:
+            for k in tracked:
+                if self._stale(table[k], now):
+                    del table[k]
+            tracked = [k for k in table if k not in _RESERVED]
+        if len(tracked) >= MAX_CLIENTS:
+            oldest = next((k for k in tracked if not self._is_locked(table[k], now)), None)
+            if oldest is None:
+                return _OVERFLOW_KEY, table.setdefault(_OVERFLOW_KEY, _Bucket())
+            del table[oldest]
+        return key, table.setdefault(key, _Bucket())
+
+    def locked(self, channel: str = "tunnel", client: str | None = None) -> bool:
+        """Is this client's login throttled on this channel (decisions 0067 r3, 0077 r6)? A
+        client with no failures of its own is never locked (on the tunnel: the one window)."""
         self._channel(channel)
         with self._lock:
-            return self._is_locked(self._clock(), channel)
+            b = self._buckets[channel].get(self._bucket_key(channel, client))
+            return self._is_locked(b, self._clock())
 
-    def login(self, pw_ok: bool, channel: str = "tunnel", stamp: str = "") -> str | None:
-        """A new session token, or None (wrong password, or locked: even the right one).
+    def failures(self, channel: str = "tunnel", client: str | None = None) -> int:
+        """How many failures of this client are inside the window (for tests and checks)."""
+        self._channel(channel)
+        with self._lock:
+            b = self._buckets[channel].get(self._bucket_key(channel, client))
+            now = self._clock()
+            return 0 if b is None else sum(1 for t in b.fails if now - t < WINDOW)
 
-        Failures are counted and throttled per channel, `front` or `tunnel` (0077 r6, amending
-        0067 r3): a LAN guesser cannot lock the SSH-tunnel login.
+    def login(
+        self, pw_ok: bool, channel: str = "tunnel", stamp: str = "", client: str | None = None
+    ) -> str | None:
+        """A new session token, or None (wrong password, or this client locked: even the right
+        one).
+
+        Failures are counted and throttled per channel (0077 r6, amending 0067 r3) and, on the
+        front and the claim, per client (amended 2026-12-05): one LAN device locks only itself.
         """
         self._channel(channel)
         with self._lock:
             now = self._clock()
-            if self._is_locked(now, channel):
+            key = self._bucket_key(channel, client)
+            table = self._buckets[channel]
+            if self._is_locked(table.get(key), now):
                 return None  # does not extend the lock
             if not pw_ok:
-                fails = [t for t in self._fail_log[channel] if now - t < WINDOW] + [now]
-                self._fail_log[channel] = fails
+                key, b = self._bucket_for_failure(channel, key, now)
+                b.fails = [t for t in b.fails if now - t < WINDOW][-(FAILS - 1) :] + [now]
+                table.move_to_end(key)
                 what = "claim failed" if channel == "claim" else "login failed"
                 where = " on the front" if channel == "front" else ""
-                sys.stderr.write(f"board: {what}{where} ({len(fails)} in window)\n")
-                if len(fails) >= FAILS:
-                    self._locked_until[channel] = now + LOCKOUT
+                n = len(b.fails)
+                sys.stderr.write(f"board: {what}{where} ({n} in window)\n")
+                if n >= FAILS and key != _OVERFLOW_KEY:
+                    b.until = now + LOCKOUT
                 return None
-            self._fail_log[channel] = []
-            self._locked_until[channel] = None
+            table.pop(key, None)
             s = Session(secrets.token_urlsafe(32), secrets.token_urlsafe(32), now, now, stamp=stamp)
             self._sessions[s.token] = s
             return s.token
@@ -316,16 +409,58 @@ class Sessions:
             self._sessions.pop(token, None) if isinstance(token, str) else None
 
     def login_token(self) -> str:
-        t = secrets.token_urlsafe(32)
+        """A fresh pre-login token, `<nonce>.<expiry>.<mac>` (0067 r5 as amended 2026-12-05).
+        Stateless: minting stores nothing, so no number of mints can evict an earlier token."""
+        nonce = secrets.token_urlsafe(32)
+        exp = int((self._clock() + LOGIN_TOKEN_TTL).timestamp())
+        return f"{nonce}.{exp}.{self._token_mac(nonce, exp)}"
+
+    def _token_mac(self, nonce: str, exp: int) -> str:
+        mac = hmac.new(self._key, f"login\0{nonce}\0{exp}".encode("ascii"), hashlib.sha256)
+        return base64.urlsafe_b64encode(mac.digest()).decode("ascii").rstrip("=")
+
+    def token_state(self, token: str | None) -> str:
+        """`ok` (this process minted it, unexpired, unspent), `expired` (minted here, expired),
+        or `bad` (anything else, a spent token included). Spends nothing. The caller has already
+        required the token to equal the `ahf_login` cookie."""
+        if not isinstance(token, str) or len(token) > 200 or not token.isascii():
+            return "bad"
+        parts = token.split(".")
+        if len(parts) != 3 or not parts[1].isdigit() or len(parts[1]) > 12:
+            return "bad"
+        nonce, exp_text, mac = parts
+        if exp_text != str(int(exp_text)):  # canonical only: no leading zero
+            return "bad"
+        exp = int(exp_text)
+        if not hmac.compare_digest(
+            mac.encode("ascii"), self._token_mac(nonce, exp).encode("ascii")
+        ):
+            return "bad"
         with self._lock:
-            self._login_tokens[t] = None
-            while len(self._login_tokens) > MAX_LOGIN_TOKENS:
-                self._login_tokens.popitem(last=False)
-        return t
+            now = int(self._clock().timestamp())
+            if now >= exp:
+                return "expired"
+            return "bad" if self._digest(f"nonce\0{nonce}") in self._spent else "ok"
+
+    def spend_login_token(self, token: str | None) -> bool:
+        """Spend an `ok` token: True once, then False (one use, 0067 r5)."""
+        if self.token_state(token) != "ok":
+            return False
+        nonce, exp_text, _ = token.split(".")  # type: ignore[union-attr]
+        with self._lock:
+            now = int(self._clock().timestamp())
+            if now >= int(exp_text):
+                return False
+            while self._spent and next(iter(self._spent.values())) <= now:
+                self._spent.popitem(last=False)  # expired anyway: token_state refuses it
+            spent = self._digest(f"nonce\0{nonce}")
+            if spent in self._spent:
+                return False
+            self._spent[spent] = int(exp_text)
+            while len(self._spent) > MAX_SPENT_TOKENS:
+                self._spent.popitem(last=False)
+            return True
 
     def check_login_token(self, token: str | None) -> bool:
-        """True once per issued pre-login token (consumed by the check)."""
-        if not isinstance(token, str):
-            return False
-        with self._lock:
-            return self._login_tokens.pop(token, 1) is None
+        """True once per token this process minted, until it expires (consumed by the check)."""
+        return self.spend_login_token(token)

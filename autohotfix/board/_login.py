@@ -12,9 +12,12 @@ from __future__ import annotations
 import threading
 
 from autohotfix.board import html
+from autohotfix.board._client import client_of
+from autohotfix.board.auth import EXPIRED_TEXT
 from autohotfix.board.serve import FRONT_KEY
 
-# Bounds the scrypt work (about 16 MiB each) that parallel POST /login requests can start.
+# Bounds the scrypt work (about 16 MiB each) that parallel POST /login and /claim requests can
+# start, whoever sends them: the per-client throttle never widens it (launch review r1 / r9 I2).
 _HASH_SLOTS = threading.BoundedSemaphore(2)
 
 
@@ -52,32 +55,36 @@ def _post_login(ctx, environ: dict, stored: str):
     )  # the body is read BEFORE a hash slot is taken: a slow body holds none
     if form is None:
         return app._Resp(*_bad_form(environ))
-    channel = _channel(environ)
-    # 0067 r3: before scrypt, and before the one-use token is spent
-    if ctx.sessions.locked(channel):
+    channel, client = _channel(environ), client_of(environ)
+    # 0067 r3: before scrypt, and before the one-use token is spent; this client's lock only
+    if ctx.sessions.locked(channel, client):
         return app._Resp(429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None))
     if not _HASH_SLOTS.acquire(blocking=False):  # before the token is spent and before scrypt
         return app._Resp(429, html.page("Busy", "<p>Try again shortly.</p>", None))
     try:
-        return _check_login(ctx, environ, stored, form, channel)
+        return _check_login(ctx, environ, stored, form, channel, client)
     finally:
         _HASH_SLOTS.release()
 
 
-def _check_login(ctx, environ: dict, stored: str, form: dict, channel: str):
+def _check_login(ctx, environ: dict, stored: str, form: dict, channel: str, client: str | None):
     app = _app()
     token = form.get("csrf")
     if not app._same(token, app._cookies(environ).get(app.LOGIN_COOKIE)):
         return app._Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
-    if not ctx.sessions.check_login_token(token):
+    state = ctx.sessions.token_state(token)
+    if state == "expired":  # this process's own token, with its own cookie: a fresh form
+        return _login_page(ctx, EXPIRED_TEXT)
+    if state != "ok" or not ctx.sessions.spend_login_token(token):
         return app._Resp(403, html.page("Forbidden", "<p>Bad or missing login token.</p>", None))
     session = ctx.sessions.login(
         app.check_password(form.get("password", ""), stored),
         channel,
         app.password_stamp(stored),
+        client,
     )
     if session is None:
-        if ctx.sessions.locked(channel):
+        if ctx.sessions.locked(channel, client):
             return app._Resp(
                 429, html.page("Too many attempts", "<p>Try again in a minute.</p>", None)
             )

@@ -89,7 +89,7 @@ def test_wrong_code_counts_claim_channel_only(tmp_path):
     assert _claim(c)["status"] == 429  # locked: even the right code
     assert ctx.sessions.locked("claim")
     assert not ctx.sessions.locked("front") and not ctx.sessions.locked("tunnel")
-    assert ctx.sessions._fail_log["front"] == [] and ctx.sessions._fail_log["tunnel"] == []
+    assert not ctx.sessions._buckets["front"] and not ctx.sessions._buckets["tunnel"]
     assert auth.read_password(ctx.secrets_dir) is None
     auth.write_password(ctx.secrets_dir, PW)
     assert Client(ctx).login()["status"] == 303  # the tunnel login is not throttled
@@ -104,7 +104,7 @@ def test_passwords_differ_or_short_not_counted(tmp_path):
         assert r["status"] == 200 and "The two passwords differ." in r["body"]
         r = _claim(c, pw="short")
         assert r["status"] == 200 and "at least 12 characters" in r["body"]
-    assert ctx.sessions._fail_log["claim"] == []
+    assert not ctx.sessions._buckets["claim"]
     assert (ctx.secrets_dir / claim.CLAIM_FILE).exists()
     assert _claim(c)["status"] == 303
 
@@ -120,7 +120,7 @@ def test_claim_csrf_and_origin(tmp_path):
     r = c.call("POST", "/claim", form, {"HTTP_ORIGIN": "https://evil.example"})
     assert r["status"] == 403
     assert (ctx.secrets_dir / claim.CLAIM_FILE).exists()
-    assert ctx.sessions._fail_log["claim"] == []
+    assert not ctx.sessions._buckets["claim"]
 
 
 def test_old_code_after_reset_refused(tmp_path):
@@ -129,7 +129,7 @@ def test_old_code_after_reset_refused(tmp_path):
     c = FrontClient(ctx, origin=ORIGIN)
     r = _claim(c)
     assert r["status"] == 200 and "Wrong or used claim code." in r["body"]
-    assert len(ctx.sessions._fail_log["claim"]) == 1
+    assert ctx.sessions.failures("claim") == 1  # no header: the unknown bucket
     assert auth.read_password(ctx.secrets_dir) is None
     assert _claim(c, code="aaaa bbbb")["status"] == 303
 

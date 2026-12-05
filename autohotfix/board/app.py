@@ -28,6 +28,7 @@ from urllib.parse import parse_qs
 from autohotfix._ids import HOST_ID_RE
 from autohotfix._secret import SecretProblem
 from autohotfix.board import _import_body, _redact, claim, html
+from autohotfix.board._client import client_of
 from autohotfix.board._guard import _cookies, read
 from autohotfix.board._login import _HASH_SLOTS, _bad_form, _login_page, _post_login
 from autohotfix.board._origin import _host_ok, _origin_ok, front_host_ok
@@ -35,6 +36,7 @@ from autohotfix.board._reasons import _reason, _state_reason
 
 # read by board._login at call time (app.check_password), so tests can patch it here
 from autohotfix.board.auth import (  # noqa: F401
+    EXPIRED_TEXT,
     MIN_LEN,
     Sessions,
     check_password,
@@ -431,38 +433,45 @@ def _unclaimed(ctx: BoardCtx, environ: dict, scheme: str) -> _Resp:
     form = _form(environ)
     if form is None:
         return _Resp(*_bad_form(environ))
-    if ctx.sessions.locked("claim"):  # before scrypt and before the one-use token is spent
+    client = client_of(environ)  # a front request: the per-client claim window (r9 I2)
+    if ctx.sessions.locked("claim", client):  # before scrypt and before the token is spent
         return _Resp(429, html.page(*_CLAIM_LOCKED, None))
     if not _HASH_SLOTS.acquire(blocking=False):
         return _Resp(429, html.page("Busy", "<p>Try again shortly.</p>", None))
     try:
-        return _check_claim(ctx, environ, form)
+        return _check_claim(ctx, environ, form, client)
     finally:
         _HASH_SLOTS.release()
 
 
-def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
+def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str], client: str | None) -> _Resp:
     token = form.get("token")
-    if not _same(token, _cookies(environ).get(LOGIN_COOKIE)) or not ctx.sessions.check_login_token(
-        token
-    ):
-        return _Resp(403, html.page("Forbidden", "<p>Bad or missing claim token.</p>", None))
+    bad = _Resp(403, html.page("Forbidden", "<p>Bad or missing claim token.</p>", None))
+    if not _same(token, _cookies(environ).get(LOGIN_COOKIE)):
+        return bad
+    state = ctx.sessions.token_state(token)
+    if state == "expired":  # this process's own token, with its own cookie: a fresh form
+        return _claim_page(ctx, EXPIRED_TEXT)
+    if state != "ok":
+        return bad
     pw = form.get("password", "")
-    if pw != form.get("password2", ""):
+    if pw != form.get("password2", ""):  # spends nothing: no scrypt follows (0067 r5)
         return _claim_page(ctx, "The two passwords differ.")
     if len(pw) < MIN_LEN:
         return _claim_page(ctx, f"The password must be at least {MIN_LEN} characters.")
+    if not ctx.sessions.spend_login_token(token):  # one use, just before the scrypt check
+        return bad
     with claim.LOCK:  # check, write and remove as one step: a code works once
         if read_password(ctx.secrets_dir) is not None:
             return _Resp(404, html.page("Not found", "<p>No such page.</p>", None))
         stored, refusal = _claim_stored(ctx)  # read again: a reset may have replaced it
         if refusal is not None:
             return refusal
-        if ctx.sessions.locked("claim"):
+        if ctx.sessions.locked("claim", client):
             return _Resp(429, html.page(*_CLAIM_LOCKED, None))
         if not claim.check_claim(form.get("code", ""), stored):
-            ctx.sessions.login(False, "claim")  # counted on the claim channel only
-            if ctx.sessions.locked("claim"):
+            ctx.sessions.login(False, "claim", client=client)  # claim channel, this client only
+            if ctx.sessions.locked("claim", client):
                 return _Resp(429, html.page(*_CLAIM_LOCKED, None))
             return _claim_page(ctx, WRONG_CLAIM)
         if not claim.consume(ctx.secrets_dir, pw):
@@ -475,7 +484,9 @@ def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str]) -> _Resp:
         written = read_password(ctx.secrets_dir)
     except SecretProblem:
         written = None
-    session = ctx.sessions.login(True, "claim", password_stamp(written) if written else "")
+    session = ctx.sessions.login(
+        True, "claim", password_stamp(written) if written else "", client=client
+    )
     clear = f"{LOGIN_COOKIE}=; Max-Age=0; {COOKIE_FLAGS}"
     if session is None:  # cannot happen after the checks above; the password is set either way
         return _redirect("/login", clear)
