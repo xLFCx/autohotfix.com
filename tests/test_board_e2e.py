@@ -247,7 +247,7 @@ def test_board_end_to_end(board):
         assert status == 200, path
         assert h["Content-Security-Policy"].startswith("default-src 'none'")
         assert h["X-Content-Type-Options"] == "nosniff" and h["Cache-Control"] == "no-store"
-        assert h["Referrer-Policy"] == "no-referrer"
+        assert h["Referrer-Policy"] == "same-origin"
         assert "Content-Type" in h and "<html" in body
     old = dict(b.jar)
     status, _, page = b.go("GET", "/about")
@@ -624,7 +624,7 @@ def test_parser_errors_carry_headers_and_echo_nothing(board):
         assert head.startswith(("HTTP/1.0 400", "HTTP/1.0 505")), head
         low = head.lower()
         for want in ("content-security-policy:", "x-content-type-options: nosniff",
-                     "referrer-policy: no-referrer", "cache-control: no-store"):  # fmt: skip
+                     "referrer-policy: same-origin", "cache-control: no-store"):  # fmt: skip
             assert want in low
         assert "sentinel" not in data and "GARBAGE" not in data and "CPython" not in data
     long = _raw(board.port, b"GET /" + b"a" * 70000 + b" HTTP/1.0\r\n\r\n").decode("latin-1")

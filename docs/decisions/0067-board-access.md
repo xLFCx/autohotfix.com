@@ -40,8 +40,11 @@ every board page needs a logged-in admin session. A session ends after 30 minute
 6. **Headers on every response.**
    - `Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`
    - `X-Content-Type-Options: nosniff`
-   - `Referrer-Policy: no-referrer`
+   - `Referrer-Policy: same-origin`
    - `Cache-Control: no-store`
+   - (amended 2026-12-04, op: was `no-referrer`. Under `no-referrer` a browser sends `Origin: null` on the board's
+     own form POSTs (Fetch: the request's origin is serialized as `null` for that policy), and r5 refuses `null`, so no
+     browser could log in. `same-origin` still sends no referrer to any other site. r5 keeps refusing `null`.)
 7. **Bind.** `board serve` listens on `127.0.0.1` or `::1` only. Any other address is refused before binding.
    - (amended 2026-12-02, op: the board also serves a unix socket for the TLS front, `--front-socket` (0077 r3); it never listens on a network address.)
 8. **Logs.** A failed login logs one line, `board: login failed (n in window)`, with no password, address or session token. No secret ever appears in a page, a log or an error.

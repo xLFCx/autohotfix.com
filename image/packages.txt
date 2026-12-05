@@ -17,3 +17,5 @@ open-vm-tools=13.0.0-r1
 ifupdown-ng=0.13.0-r0
 iproute2-minimal=7.3.0-r0
 su-exec=0.3-r0
+# zoneinfo for host windows.tz: without it even ZoneInfo("UTC") fails and no host config loads
+tzdata=2026f-r0

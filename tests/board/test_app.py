@@ -255,7 +255,7 @@ def test_every_response_has_security_headers(authed):
     for r in responses:
         assert hdr(r, "Content-Security-Policy") == [CSP]
         assert hdr(r, "X-Content-Type-Options") == ["nosniff"]
-        assert hdr(r, "Referrer-Policy") == ["no-referrer"]
+        assert hdr(r, "Referrer-Policy") == ["same-origin"]
         assert hdr(r, "Cache-Control") == ["no-store"]
 
 
