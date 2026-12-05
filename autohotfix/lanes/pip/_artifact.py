@@ -159,8 +159,9 @@ def _facts(fetcher: Fetcher, changes: tuple[Change, ...]) -> dict:
 
 
 def installed_metadata(lane: _Lane, py: str, changes: tuple[Change, ...]) -> dict[str, tuple]:
-    """A preview read (before the 0015 proof): name -> (installed version, METADATA sha256)
-    for every package the row replaces. Raises _Stop when it could not be read."""
+    """A preview read (before the 0015 proof): name -> (installed version, METADATA sha256,
+    or None for an install without wheel METADATA) for every package the row replaces.
+    Raises _Stop when it could not be read."""
     names = sorted(
         {c.name for c in changes if c.old is not None and not same_version(c.old, c.new)}
     )
@@ -178,8 +179,8 @@ def installed_metadata(lane: _Lane, py: str, changes: tuple[Change, ...]) -> dic
             raise TypeError("no metadata object")
         out: dict[str, tuple] = {}
         for k, v in got.items():
-            ok = isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v)
-            if not ok or not _SHA256.fullmatch(v[1]):
+            ok = isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)
+            if not ok or not (v[1] is None or (isinstance(v[1], str) and _SHA256.fullmatch(v[1]))):
                 raise ValueError(f"bad entry for {k!r}")
             out[k] = (v[0], v[1])
     except (ValueError, TypeError, KeyError) as e:
@@ -204,6 +205,12 @@ def provenance_check(
         got = meta.get(c.name)
         if got is None or not same_version(got[0], c.old):
             bad.append(f"{c.name} {c.old}: the installed copy could not be read")
+            continue
+        if got[1] is None:  # no PyPI lookup can prove a copy without wheel METADATA
+            bad.append(
+                f"{c.name} {c.old}: installed without a wheel's METADATA (an .egg-info or "
+                "legacy install), so it cannot be shown to be PyPI's build"
+            )
             continue
         try:
             info = pypi_release(fetcher, c.name, c.old)

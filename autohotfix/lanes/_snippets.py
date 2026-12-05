@@ -162,8 +162,11 @@ process.stdout.write(JSON.stringify(out) + "\\n");
 # review R1): the sha256 of each one's installed METADATA file, which pip copies byte for byte
 # from the wheel, so it equals the core-metadata digest PyPI publishes for a wheel installed
 # from PyPI. The first distribution found per name wins (as FINGERPRINT_SNIPPET). Prints ONE
-# JSON line {"metadata": {name: [version, sha256hex]}}; a name not installed is absent. Any
-# error exits 4 with nothing on stdout. Reads only (the lane also passes -B).
+# JSON line {"metadata": {name: [version, sha256hex | null]}}; null = the install has no
+# wheel METADATA file (an .egg-info or other legacy install: no file there, or a single-file
+# .egg-info; an .egg-info that does hold a METADATA file is hashed and compared like any copy);
+# a name not installed is absent. Any other error exits 4 with nothing on stdout.
+# Reads only (the lane also passes -B).
 METADATA_SNIPPET = """\
 import hashlib, json, os, re, sys
 from importlib import metadata
@@ -188,7 +191,12 @@ try:
         if base is None:
             raise ValueError("%s: no dist-info path" % key)
         h = hashlib.sha256()
-        with open(os.path.join(str(base), "METADATA"), "rb") as f:
+        try:
+            f = open(os.path.join(str(base), "METADATA"), "rb")
+        except (FileNotFoundError, NotADirectoryError):
+            out[key] = [v, None]
+            continue
+        with f:
             for b in iter(lambda: f.read(65536), b""):
                 h.update(b)
         out[key] = [v, h.hexdigest()]
