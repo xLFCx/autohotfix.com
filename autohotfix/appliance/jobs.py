@@ -5,6 +5,12 @@
 Before the first config import every job would exit 2 ("no config version exists"); the wrapper
 reports `waiting` instead (exit 0, silent) so cron mails nothing. A missing config dir is NOT
 waiting: it is a broken image, reported did_not_run (exit 2). `run` holds the engine flock.
+
+After `notify`, its status also carries `cut_off` (launch review B3): the ids of the imported
+hosts whose key line allows only an address this machine no longer has (`importer.access`), or
+null when that cannot be told. This job runs as the board user, which may read the state DB;
+the root console never opens it and reads only this field, through `rootio` (decision 0078 r7
+as amended 2026-12-05).
 """
 
 from __future__ import annotations
@@ -19,7 +25,9 @@ from pathlib import Path
 
 from autohotfix._time import utc_now_iso
 from autohotfix.appliance import datadisk
-from autohotfix.config.write import config_dir_versions
+from autohotfix.config.write import config_dir_versions, load_live
+from autohotfix.importer import access
+from autohotfix.state.readonly import open_read_only
 
 JOBS = ("sample", "notify", "run")
 
@@ -75,6 +83,22 @@ def _flock(path: Path, timeout_s: float):
             time.sleep(0.05)
 
 
+def cut_off(L, lr) -> list[str] | None:
+    """The imported hosts cut off by an address change, in config order; None: cannot tell."""
+    try:
+        _, cfg = load_live(L.CONFIG)
+        store = open_read_only(L.STATE)
+        try:
+            rows = access.recorded(store)
+            if not any(h.id in rows for h in cfg.hosts):
+                return []
+            return [m.host for m in access.mismatched(cfg, store, access.own_addresses(lr))]
+        finally:
+            store.close()
+    except Exception:  # noqa: BLE001 - null: the console says it cannot tell
+        return None
+
+
 def main(job: str, L, lr, lock_timeout_s: float = 600.0) -> int:
     name = f"job-{job}.json"
     if not datadisk.marker_ok(Path(L.MARKER)):
@@ -103,5 +127,8 @@ def main(job: str, L, lr, lock_timeout_s: float = 600.0) -> int:
     if res.rc != 0 and res.stderr:
         sys.stderr.write(res.stderr.decode(errors="replace"))  # cron mails a failure
     outcome = {0: "passed", 1: "failed"}.get(res.rc, "did_not_run")
-    write_status(L, name, {"outcome": outcome, "rc": res.rc, "at": utc_now_iso()})
+    doc = {"outcome": outcome, "rc": res.rc, "at": utc_now_iso()}
+    if job == "notify":
+        doc["cut_off"] = cut_off(L, lr)
+    write_status(L, name, doc)
     return res.rc

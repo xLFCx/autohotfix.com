@@ -47,6 +47,8 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
    - Nothing about request content or clients is stored or shown.
    - (amended 2026-11-28 (plan 13), redaction: a configured host or hypervisor address is shown as "<address of <id>>". An addr equal to a host or hypervisor id is never redacted. A single-label addr (no dot, not an IP literal) is redacted only in free text (whys, reasons, by, messages, alert titles and the needs-human outcome), bounded by start or end, whitespace, @, :, quotes, brackets or a comma; /, ., -, ;, !, ?, = and | are not boundaries. The state file and its -wal, -shm and -journal paths are always redacted; the state directory only when no configured tree path lies under it (the same directory or a whole-segment child, compared as written and resolved).) (amended 2026-11-29 (plan 18): `/setup` is the one exception: it shows this environment's own addresses unredacted, with a one-click mask (0072 r3, r4).)
 
+(amended 2026-12-05, launch review B3 / r6: Home starts with a banner when imported hosts no longer accept the appliance's key after an address change. It names the hosts by id, never an address, and the recovery on Setup. When this machine's addresses cannot be read it says cannot tell. Reading them runs `ip -j addr` locally and contacts no host.)
+
 ## Tests
 
 - Each Home section lists its statuses and nothing else.

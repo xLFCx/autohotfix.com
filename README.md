@@ -124,6 +124,13 @@ the NEW certificate fingerprint. The certificate changed, so compare the fingerp
 with the console again. A restart is needed only if the console says
 `Network saved; setup finishes after a restart ([P], then start the VM).`
 
+**Fix the address before you import hosts.** Each imported host accepts the appliance's key only
+from the address the appliance had at import (the `from="..."` part of its authorized_keys line,
+below). If the appliance's address changes after an import, those hosts refuse it and nothing runs
+on them. So choose the address first: a static address here, or a DHCP reservation for the VM's
+MAC address on your DHCP server. If the address does change, see
+[When the appliance's address changed](#when-the-appliances-address-changed).
+
 ### Forgot the password
 
 Press `R` on the console and confirm. This logs everyone out and makes a new claim code; claim
@@ -141,7 +148,34 @@ The new VM usually has a new MAC address, so with DHCP it usually gets a new add
 appliance then makes a new certificate with a new fingerprint. Read the address and the
 `Certificate SHA-256:` line on the new VM's console and compare the fingerprint in the browser
 again, as on the first boot. To keep the old address, give the new VM the old VM's MAC address
-(only once the old VM is off), or set a static address (`N`, then `S`).
+(only once the old VM is off), keep the DHCP reservation pointing at that MAC, or set the same
+static address (`N`, then `S`). Keep the address: every imported host accepts the appliance's key
+only from the old address, so with a new address they all refuse it until you re-key them.
+
+#### When the appliance's address changed
+
+The appliance notices when none of its current addresses is the one an imported host's key line
+allows:
+
+- the board's Home page shows a banner naming those hosts (by id) and how to recover;
+- the console shows one line, `! address changed; re-key on board Setup: <host ids>`, after the
+  notify job's next run (`! cannot tell whether imported hosts accept this key` when the job could
+  not tell);
+- the notify job raises a high alert `autohotfix: address changed, key refused by <host id>` per
+  host, repeated like any open alert (once per 23 hours) until it is fixed.
+
+The best fix is to give the appliance its old address back. Otherwise, on Setup under
+**Host access**, either re-key each host (the board logs in once with the login you give it,
+like an import, see [Importing hosts from the board](#importing-hosts-from-the-board)), or put the
+line shown there for the host into its `authorized_keys` by hand, in place of the line commented
+`autohotfix-<id>`.
+
+A host that reaches the appliance through NAT sees, and its line allows, the NAT address, which is
+never one of the appliance's own. The import and the re-key record both addresses, so such a host
+is shown on Setup as `through NAT: not checked` and is never named in the banner, the console line
+or the alert: the appliance cannot see the address the host sees. If the NAT address changes, the
+host's runs fail (did not run); re-key it then. A host imported before this was recorded is
+checked the plain way until it is re-keyed once.
 
 ### What the appliance never does
 
@@ -276,8 +310,8 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
      run's open proposals stale.
 
    Rejecting an imported host's `hosts[<id>]` proposal does not remove its key: `reject` prints
-   the steps (the `authorized_keys` line commented `autohotfix-<id>`, the key files in `K`, the
-   host's line in the known_hosts file).
+   the steps (the `authorized_keys` line commented `autohotfix-<id>` on the host, then Forget host
+   key on the board's Setup page; the key files in `K` are then unused).
 
 **Values only a person chooses: `proposals add`.** Some things are never proposed by the
 appliance: approving a host (`hosts[<id>].approved: true`, without which nothing is patched),
@@ -1149,6 +1183,33 @@ action is refused. The import form then has one more box to tick: "I approve the
 configuration (v1) with the hosts that import successfully". The hosts that import become config
 v1, approved by the form's `by`. Once a config exists, each imported host is a `hosts[<id>]`
 proposal instead: approve it on the Proposals page.
+
+**Host access: re-key a host, forget a host key.** Setup has a **Host access** section (unmasked
+view only) when the import is on or a host is cut off. It lists each host, the address its key
+line allows (or `through NAT: not checked`) and the host key types pinned for it, and, for every
+imported host, the exact line to paste into its `authorized_keys` by hand (for a host cut off by
+an address change, one per address the appliance has now).
+
+- **Re-key** (`POST /act/rekey`) re-imports one configured host. Pick the host, give the login
+  (password or private key, as for an import) and tick the confirmation. The board logs in as the
+  host's configured user and finds the host's own line, commented `autohotfix-<id>`. It adds the
+  same key for the appliance's current address, proves it with a fresh login, and only then removes
+  the old line. No other line is touched. It is refused, naming the reason and changing nothing,
+  when there is more than one such line, when it holds another key, or when it holds a control
+  character (a Windows line ending, for example); the refusal quotes the line to put there. A
+  host whose line already allows the current address is left unchanged, and one that already has
+  both the old and the new line (an earlier re-key that stopped) is finished: the new line is
+  proven and the old one removed. When the line is missing (a rebuilt host), the re-key is
+  refused with the line to paste, unless you first used Forget host key and now choose the host's
+  new fingerprint in the same form: then the line is installed, like an import, and the key is
+  pinned. Each attempt writes a `host_rekeyed` row (with `installed` and `resumed`) or a
+  `host_rekey_failed` row, with `by`, `reason` and `"via": "board"`.
+- **Forget host key for <address>** (`POST /act/forget_host_key`) is for a host that was rebuilt,
+  so its SSH host key changed and every run refuses it. It removes that address's lines from the
+  board's known_hosts, all key types, and nothing else (a line shared with another host is refused).
+  It writes a `host_key_forgotten` row. The next re-key or import of that host shows the new
+  fingerprint that discovery recorded for you to confirm, and pins it. Run a discover first if the
+  host's new key was never seen.
 
 **Where the outcome shows.** After the import the board goes back to Setup with one message, for
 example `import: 2 imported (h_1a2b3c4d, h_5e6f7a8b), 0 refused, 0 did not run, 0 failed, 0 not

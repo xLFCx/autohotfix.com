@@ -228,6 +228,41 @@ def jobs_line(L) -> tuple[str, tuple[str, ...]]:
     return "Jobs: not run yet", tuple(notices)
 
 
+# One line, cut to the 80 drawn columns by `_screen` (M7): the hosts refuse this appliance's key
+# because its address changed since they were imported (launch review B3).
+CUT_OFF = "address changed; re-key on board Setup: {ids}"
+CUT_OFF_UNKNOWN = "cannot tell whether imported hosts accept this key"
+MAX_IDS = 3
+# an imported host's id (importer.keys.IMPORT_ID_RE, kept equal by a test; the console imports no
+# importer code): anything else in `cut_off` is "cannot tell", never drawn (fix round 1, M1)
+IMPORT_ID_RE = re.compile(r"\Ah_[0-9a-f]{8}\Z")
+
+
+def access_line(L) -> str | None:
+    """One warning when the notify job found imported hosts cut off by an address change
+    (launch review B3): the `cut_off` field of STATUS_DIR/job-notify.json, read through
+    `rootio` like the Jobs line. The console never opens the board's state DB: only the board
+    user's job knows which host was imported or re-keyed from which address."""
+    sd = _open_status_dir(L)
+    if sd is None:
+        return None
+    try:
+        doc = _read_status_doc("job-notify.json", dir_fd=sd)
+    finally:
+        os.close(sd)
+    if not isinstance(doc, dict) or "cut_off" not in doc:
+        return None
+    ids = doc["cut_off"]
+    if not isinstance(ids, list) or not all(isinstance(i, str) and IMPORT_ID_RE.fullmatch(i)
+                                            for i in ids):  # fmt: skip
+        return CUT_OFF_UNKNOWN
+    if not ids:
+        return None
+    shown = [_clean(i, NAME_CAP) for i in ids[:MAX_IDS]]
+    more = f" +{len(ids) - MAX_IDS}" if len(ids) > MAX_IDS else ""
+    return CUT_OFF.format(ids=", ".join(shown) + more)
+
+
 def os_line(L) -> tuple[str, tuple[str, ...]]:
     """The `OS updates:` line from ROOT_STATUS/patch.json (root's; the board cannot write it),
     plus notices."""
@@ -421,7 +456,8 @@ def gather(
     jobs, jn = jobs_line(L)
     osl, on = os_line(L)
     if stop is None:
-        notices += list(on) + list(jn)
+        cut = access_line(L)  # first, so the notice cap never hides it
+        notices = ([cut] if cut else []) + notices + list(on) + list(jn)
     return Status(
         version=__version__,
         url=None if stop else url,

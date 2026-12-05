@@ -946,3 +946,85 @@ def test_status_dir_on_another_device_is_not_read(tree, monkeypatch):
 
     monkeypatch.setattr(rootio, "open_dir", elsewhere)
     assert console.jobs_line(L) == ("Jobs: not run yet", ())
+
+
+# ---------------------------------------------------------------- host access (launch review B3)
+
+
+def test_cut_off_hosts_are_one_warning_line_first(tree):
+    """B3: the notify job's `cut_off` ids become ONE warning, first among the notices, that fits
+    80 columns; the console reads it through rootio and never opens the state DB."""
+    L, etc = tree
+    sd = Path(L.STATUS_DIR)
+    _write(sd / "job-run.json", {"outcome": "failed", "rc": 1, "at": AT})
+    ids = ["h_0000000a", "h_0000000b", "h_0000000c", "h_0000000d"]
+    _write(sd / "job-notify.json", {"outcome": "passed", "rc": 0, "at": AT, "cut_off": ids})
+    want = "address changed; re-key on board Setup: h_0000000a, h_0000000b, h_0000000c +1"
+    assert console.access_line(L) == want
+    s = console.gather(L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert s.notices[0] == want
+    drawn = _plain(console.render(s)).splitlines()
+    (line,) = [x for x in drawn if "address changed" in x]
+    assert line == f" ! {want}" and len(line) <= 80
+
+
+@pytest.mark.parametrize(
+    "cut, want",
+    [
+        ([], None),
+        (None, console.CUT_OFF_UNKNOWN),
+        ("h_1", console.CUT_OFF_UNKNOWN),
+        ([1], console.CUT_OFF_UNKNOWN),
+    ],
+)
+def test_cut_off_empty_or_unknown(tree, cut, want):
+    L, _ = tree
+    _write(Path(L.STATUS_DIR) / "job-notify.json", {"outcome": "passed", "cut_off": cut})
+    assert console.access_line(L) == want
+
+
+def test_no_cut_off_field_no_line(tree):
+    L, _ = tree
+    assert console.access_line(L) is None  # no status dir
+    _write(Path(L.STATUS_DIR) / "job-notify.json", {"outcome": "passed", "rc": 0})
+    assert console.access_line(L) is None
+
+
+def test_escape_in_a_cut_off_id_is_never_drawn_raw(tree):
+    L, etc = tree
+    _write(Path(L.STATUS_DIR) / "job-notify.json", {"outcome": "passed", "cut_off": [ESC_REASON]})
+    line = console.access_line(L)
+    assert "\x1b" not in line and line.isprintable() and line.isascii()
+    s = console.gather(L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert "\x1b" not in _drawn(s)
+
+
+def test_console_never_opens_the_state_db(tree, monkeypatch):
+    """B3: the console reads the job status only; any sqlite connect is a failure."""
+    import sqlite3
+
+    def no(*a, **k):
+        raise AssertionError("the console opened a database")
+
+    monkeypatch.setattr(sqlite3, "connect", no)
+    L, etc = tree
+    _write(Path(L.STATUS_DIR) / "job-notify.json", {"outcome": "passed", "cut_off": ["h_00000001"]})
+    s = console.gather(L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert s.notices[0].endswith("h_00000001")
+
+
+@pytest.mark.parametrize("bad", ["web1", "h_0000000", "H_0000000A", "h_00000001 ", "../x"])
+def test_a_cut_off_id_not_of_the_import_shape_is_cannot_tell(tree, bad):
+    """M1: the board user writes job-notify.json; an id that is not an import id is not drawn."""
+    L, _ = tree
+    _write(
+        Path(L.STATUS_DIR) / "job-notify.json",
+        {"outcome": "passed", "cut_off": ["h_00000001", bad]},
+    )
+    assert console.access_line(L) == console.CUT_OFF_UNKNOWN
+
+
+def test_console_id_shape_is_the_importers():
+    from autohotfix.importer.keys import IMPORT_ID_RE
+
+    assert console.IMPORT_ID_RE.pattern == IMPORT_ID_RE.pattern

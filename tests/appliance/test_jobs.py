@@ -182,3 +182,33 @@ def test_a_0_1_0_disk_runs_no_job(tmp_path, job):
     lr = FakeRunner()
     assert jobs.main(job, L, lr) == 0 and lr.calls == []
     assert [p.name for p in L.DATA.iterdir()] == [".autohotfix-data"]
+
+
+def test_notify_status_carries_the_cut_off_hosts(L, monkeypatch):
+    """B3: after notify, job-notify.json names the imported hosts cut off by an address change
+    (the console's warning); null when that cannot be told; other jobs do not carry it."""
+    add_version(L)
+    monkeypatch.setattr(jobs, "cut_off", lambda L_, lr: ["h_00000001"])
+    assert jobs.main("notify", L, FakeRunner()) == 0
+    assert status(L, "notify")["cut_off"] == ["h_00000001"]
+    assert jobs.main("sample", L, FakeRunner()) == 0
+    assert "cut_off" not in status(L, "sample")
+
+
+def test_cut_off_reads_the_ledger_and_this_machines_addresses(L, monkeypatch):
+    from autohotfix.config.write import load_live  # noqa: F401 - patched below
+    from autohotfix.importer import access
+    from autohotfix.state.store import Store
+
+    s = Store(L.STATE)
+    s.ledger_append(access.IMPORTED, "h_00000001", {"host": "h_00000001", "from_addr": "192.0.2.5"})
+    s.close()
+    cfg = type("C", (), {"hosts": [type("H", (), {"id": "h_00000001", "addr": "192.0.2.10"})]})
+    monkeypatch.setattr(jobs, "load_live", lambda d: (1, cfg))
+    monkeypatch.setattr(access, "own_addresses", lambda lr: frozenset({"192.0.2.6"}))
+    assert jobs.cut_off(L, FakeRunner()) == ["h_00000001"]
+    monkeypatch.setattr(access, "own_addresses", lambda lr: frozenset({"192.0.2.5"}))
+    assert jobs.cut_off(L, FakeRunner()) == []
+    assert (
+        jobs.cut_off(type("X", (), {"CONFIG": L.CONFIG, "STATE": L.STATE / "nope"}), None) is None
+    )

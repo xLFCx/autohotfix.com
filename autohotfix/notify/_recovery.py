@@ -26,6 +26,7 @@ OWNED: dict[str, tuple[str, ...]] = {
     "kill_switch": ("kill_switch",),
     "observe": ("observe/",),
     "vulnerability_lookup": ("vulnerability_lookup",),
+    "appliance_address": ("appliance_address/",),  # launch review B3
 }
 _ALSO = {"needs_human": ("hold/",)}  # hold reads needs_human to fold; unreadable: hold back
 

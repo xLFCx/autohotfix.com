@@ -187,6 +187,8 @@ def ledger_imported(
         "key_sha256": key_sha256,
         "from_addr": facts.from_addr,
     }
+    if isinstance(facts.appliance_addr, str):  # fix round 1, I1: NAT is told apart
+        payload["appliance_addr"] = facts.appliance_addr
     store.ledger_append("host_imported", doc["id"], payload | (extra or {}))
 
 

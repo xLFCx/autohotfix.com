@@ -38,7 +38,7 @@ import re
 from pathlib import Path
 
 from autohotfix.importer import ImportRefused, LoginKey
-from autohotfix.importer._scripts import ADD_SCRIPT, REMOVE_SCRIPT
+from autohotfix.importer._scripts import ADD_SCRIPT, INSPECT_SCRIPT, REMOVE_SCRIPT
 from autohotfix.importer.known_hosts import remember as remember_host_key  # noqa: F401
 from autohotfix.importer.session import LoginSession
 from autohotfix.localrun import LocalRunner
@@ -72,6 +72,7 @@ PARTIAL_LINE = (
     "the undo FAILED; a partial autohotfix line may remain in authorized_keys; remove it by hand"
 )
 _FAIL_RE = re.compile(r"\Aautohotfix-failed: ([a-z-]{1,20})\Z")
+_COMMENT_RE = re.compile(r"\Aautohotfix-h_[0-9a-f]{8}\Z")
 
 
 def authorized_line(from_addr: str, pub_line: str) -> str:
@@ -205,3 +206,40 @@ def verify(
         raise ImportRefused("verify", f"id -u over the new key did not answer ({_how(r)})")
     if int(text) != uid:
         raise ImportRefused("verify", f"the new key logged in as uid {int(text)}, not {uid}")
+
+
+def inspect(runner: Runner, user: str, comment: str) -> list[str]:
+    """The user's authorized_keys lines whose last field is ``comment`` (``autohotfix-<id>``),
+    read by a constant read-only script (re-key, launch review B3). Raises ImportRefused
+    (step ``rekey``); nothing is ever changed."""
+    if not isinstance(user, str) or not _USER_RE.fullmatch(user):
+        raise ValueError(f"not a POSIX username: {user!r}")
+    if not isinstance(comment, str) or not _COMMENT_RE.fullmatch(comment):
+        raise ValueError("not an autohotfix key comment")
+    try:
+        r = runner.run(
+            ["sh", "-c", INSPECT_SCRIPT, "--", user], input=(comment + "\n").encode(), timeout=60.0
+        )
+    except TargetUnreachable:
+        raise ImportRefused("rekey", "the connection failed while reading authorized_keys",
+                            True) from None  # fmt: skip
+    if _ok(r, "autohotfix-inspect: done", "autohotfix-inspect: none"):
+        # split on \n ONLY, as sshd does: str.splitlines() would drop a CRLF line's \r (and split
+        # on \x0b \x0c \x1c-\x1e \x85), so the line read would not be the line in the file and
+        # the exact-line remove would miss it (fix round 1, I2). Any other control character
+        # stays in the line, which then fails `_check_line` and is refused.
+        text = r.stdout.decode("utf-8", "replace")
+        lines = text.split("\n")[:-1]  # the output ends with the marker line and its \n
+        return [ln for ln in lines[:-1] if ln.split()[-1:] == [comment]]
+    if why := _refusal(r, user):
+        raise ImportRefused("rekey", f"{why}; nothing was changed")
+    raise ImportRefused("rekey", f"authorized_keys could not be read ({_how(r)})", True)
+
+
+def line_key(line: str) -> str | None:
+    """The ``ssh-ed25519 <base64> autohotfix-<id>`` part of an appliance line, else None."""
+    try:
+        _check_line(line)
+    except ValueError:
+        return None
+    return line.split(",restrict ", 1)[1]

@@ -77,9 +77,13 @@ class LocalFake:
     def __init__(self, verify_uid="0\n"):
         self.calls: list[LocalCall] = []
         self.verify_uid = verify_uid
+        self.prefsrc: str | None = None  # None: no NAT, the address the host sees (CONN)
 
     def run(self, argv, stdin=b"", timeout=30.0, env=None, pass_fds=()):
         self.calls.append(LocalCall(list(argv), stdin, timeout, env, pass_fds))
+        if argv[:4] == ["ip", "-j", "route", "get"]:  # the appliance's own source address (I1)
+            src = self.prefsrc or CONN.split()[0]
+            return Result(0, f'[{{"dst":"{argv[4]}","prefsrc":"{src}"}}]'.encode(), b"")
         if argv[0] == "ssh-keyscan":
             a = argv[-1]
             b64 = base64.b64encode(HOSTS[a]).decode()
@@ -282,8 +286,8 @@ def test_ctrl_c_on_the_next_host_reports_the_installed_one(world, monkeypatch, c
     assert row.payload["addr"] == "192.0.2.5" and row.payload["step"] == "write"
     why = row.payload["why"]
     assert why.startswith("interrupted (Ctrl-C); the key SHA256:") and "is still installed on " \
-        f"192.0.2.5 for user {USER}. To remove it: delete the authorized_keys line commented " \
-        f"autohotfix-{hid}; delete {world.keys}/host-{hid}.key" in why  # fmt: skip
+        f"192.0.2.5 for user {USER}. To remove it: on the host, delete the authorized_keys " \
+        f"line commented autohotfix-{hid}; then forget the host key of 192.0.2.5" in why  # fmt: skip
     assert f"192.0.2.5: refused at step write: {why}\n" in err
     assert err.endswith("autohotfix: interrupted\n") and SECRET not in err
     assert not (world.cfg / "v1.json").exists()
@@ -354,7 +358,8 @@ def _boom(*a, **k):
 
 def _assert_removal_instructions(err, addr, world):
     assert addr in err and "SHA256:" in err and "autohotfix-h_" in err
-    assert "authorized_keys" in err and f"{world.keys}/host-h_" in err and str(world.kh) in err
+    assert "authorized_keys" in err and f"in {world.keys} are no longer used" in err
+    assert str(world.kh) in err and "Forget host key" in err
     assert "Traceback" not in err
 
 
@@ -437,7 +442,8 @@ def test_rejecting_an_imported_host_prints_how_to_remove_its_key(world, monkeypa
                      pid[:-1]]) == 0  # fmt: skip
     assert capsys.readouterr().out == (
         f"rejected 1 proposal(s)\nproposal {pid[:-1]}: the key {sha} is still installed on "
-        f"192.0.2.6 for user {USER}. To remove it: delete the authorized_keys line commented "
-        f"autohotfix-{hid}; delete {world.keys}/host-{hid}.key and host-{hid}.key.pub; remove "
-        f"the 192.0.2.6 line from {world.kh}\n"
+        f"192.0.2.6 for user {USER}. To remove it: on the host, delete the authorized_keys "
+        f"line commented autohotfix-{hid}; then forget the host key of 192.0.2.6 (the board's "
+        f"Setup page: Forget host key; without the board, remove its lines from {world.kh}). "
+        f"The key files host-{hid}.key(.pub) in {world.keys} are no longer used\n"
     )

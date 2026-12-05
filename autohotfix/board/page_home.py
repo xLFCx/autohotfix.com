@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The Home page (decision 0068 r2): needs you, open proposals (a count, 0070 r1), did not run,
-automatic, applied, held, open alerts."""
+"""The Home page (decision 0068 r2): the host-access banner (launch review B3), needs you, open
+proposals (a count, 0070 r1), did not run, automatic, applied, held, open alerts."""
 
 from __future__ import annotations
 
 from autohotfix import _commands
-from autohotfix.board import html
+from autohotfix.board import _hostaccess, html
 from autohotfix.board._guard import read
 from autohotfix.board._shape import check_last_run, check_rows
 from autohotfix.board.html import esc
@@ -168,7 +168,8 @@ def render(ctx, store, cfg, params) -> tuple[int, str]:
     known = {h.id for h in cfg.hosts}  # a host out of the config would only get a 400
     props = params["proposals"]  # the count only (0070 r1)
     body = (
-        _last_run(data["last_run"])
+        _hostaccess.banner(ctx, store, cfg)  # launch review B3: hosts cut off by an address change
+        + _last_run(data["last_run"])
         + "<h2>Needs you</h2>"
         + needs_you_table(data["needs_you"])
         + _needs_human(data["needs_human"], params["csrf"], known)

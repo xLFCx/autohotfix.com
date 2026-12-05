@@ -153,6 +153,9 @@ class BoardCtx:
     front_names: tuple[str, ...] | Callable[[], tuple[str, ...]] = ()
     # the appliance image's patch status file (0078 r8); None on every other install: no strip
     appliance_status: Path | None = None
+    # this machine's addresses (launch review B3); None reads them with `ip` (_hostaccess.own)
+    own_addresses: Callable[[], frozenset[str]] | None = None
+    own_cache: list = field(default_factory=list)  # [monotonic, addresses] (M5, 10 s)
 
 
 def _match(path: str) -> dict[str, str] | None:
@@ -272,6 +275,21 @@ def _post_import(ctx: BoardCtx, environ: dict, session) -> _Resp:
         ctx, environ, session, "import",
         lambda e: _import_body.read(e),  # the import's fields and limit (0073 r4, r5)
         lambda c, s, f, now: importlib.import_module("autohotfix.board._act_import").handle(
+            c, s, f, now
+        ),
+    )  # fmt: skip
+
+
+def _post_rekey(ctx: BoardCtx, environ: dict, session) -> _Resp:
+    """`POST /act/rekey` (launch review B3; 0073 as amended 2026-12-05): 404 without the serve
+    flags (body unread); the setup lock shared with the import; the import's secret-form reader;
+    CSRF; the handler, which runs the re-key inside the request."""
+    if ctx.importer is None:
+        return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
+    return _with_setup_lock(
+        ctx, environ, session, "rekey",
+        lambda e: _import_body.read(e),
+        lambda c, s, f, now: importlib.import_module("autohotfix.board._act_rekey").handle(
             c, s, f, now
         ),
     )  # fmt: skip
@@ -533,6 +551,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
         return _post_hv(ctx, environ, session, path)
     if method == "POST" and path == "/act/import":  # before the shared parser (0073 r5)
         return _post_import(ctx, environ, session)
+    if method == "POST" and path == "/act/rekey":  # before the shared parser (B3)
+        return _post_rekey(ctx, environ, session)
     if method == "POST" and path == "/act/discover":  # before the shared parser (0076 r2)
         return _post_discover(ctx, environ, session)
     if method == "POST" and path == "/act/inventory":  # before the shared parser (0076 r3)

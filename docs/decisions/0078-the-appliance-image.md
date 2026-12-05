@@ -222,6 +222,8 @@ admin.
   Deferred to a later upgrade of A.
 - **Packer on Proxmox.** Slow, hypervisor-bound, least reproducible. Rejected.
 
+(amended 2026-12-05, launch review B3 / r6: (1) the console shows ONE warning line, `address changed; re-key on board Setup: <ids>` (at most 3 ids, then `+N`; the drawn line is cut to 80 columns like every console line; an id that is not an import id makes it the cannot-tell line, fix round 1 M1/M7), or `cannot tell whether imported hosts accept this key`. It is the first notice. Data source: the `cut_off` field that the notify job wrapper (`jobs.main`, run as the board user) adds to `job-notify.json` (ids, or null for cannot tell). The console reads it through `rootio` like the Jobs line, and draws it through `_clean`. It never opens the state DB. A root-owned stamp (`readdress.json`) cannot know when a host was re-keyed, so it would warn forever. A lying board can only change one sanitised line. (2) The README tells the person to keep the address (a static address, a DHCP reservation, the old MAC) before importing and across an upgrade.)
+
 ## Tests
 
 - Claim: input normalised (`7kq4 m2xd`, `7KQ4M2XD`, `7KQ4-M2XO` accepted); a code from before a
