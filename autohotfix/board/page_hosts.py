@@ -6,14 +6,14 @@ counts, load, CPU and RAM bars, uptime, kernel and badges; nothing on it is an a
 has the host's state, windows and did_not_run whys, its rows, its pause and hold forms, open
 proposals with their approve/reject form, and its sign-off (0070 r1, r3, r7); then its onboarding
 forms (launch review B8, `page_host_forms`): units, reboot, the watch toggle and the snapshots it
-can be reverted to."""
+can be reverted to; last its Workers table (0079 r7, `page_workers.host_section`)."""
 
 from __future__ import annotations
 
 from datetime import datetime
 
 from autohotfix import _commands
-from autohotfix.board import html, page_host_forms, page_proposals
+from autohotfix.board import html, page_host_forms, page_proposals, page_workers
 from autohotfix.board._guard import read
 from autohotfix.board._shape import check_last_run, check_rows
 from autohotfix.board.html import esc
@@ -267,4 +267,6 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     if not this["approved"] and all(p.path != f"hosts[{host}].approved" for p in props):
         body += _sign_off(host, params["csrf"], back)  # 0070 r7
     body += _forms(ctx, store, cfg, host, params["csrf"], back)
+    snaps, units = read(lambda: _latest(store, {host}))  # inside read: 503 when unreadable
+    body += page_workers.host_section(snaps.get(host), units.get(host, []), ctx.clock())  # r7
     return 200, html.page(f"Host {host}", body, params["csrf"], params.get("message"))

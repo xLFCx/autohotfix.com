@@ -188,6 +188,11 @@ def _bytes(n: int) -> str:
     return f"{n / 1024**2:.1f} MiB"
 
 
+def size(n: int) -> str:
+    """A memory amount in binary units (MiB, GiB), one decimal."""
+    return _bytes(n)
+
+
 def detail(u: UnitSnap, now: datetime) -> str:
     """One detail line for a tile or table row (decision 0079 r7)."""
     if u.kind == "timer":
