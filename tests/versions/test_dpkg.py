@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
+from pathlib import Path
+
 import pytest
 
 from autohotfix.versions.dpkg import DpkgVersion, DpkgVersionError
@@ -92,3 +94,38 @@ def test_huge_digit_runs_compare_without_int():
     assert a < b and b > a and a != b
     assert P("1" + "0" * 5000) > P("9" * 5000)
     assert P("0" * 6000 + "7") == P("7")
+
+
+def _golden_rows():
+    path = Path(__file__).parent / "fixtures" / "dpkg_pairs.tsv"
+    return [ln.split("\t") for ln in path.read_text().splitlines() if ln]
+
+
+def test_golden_fixture_is_substantial():
+    rows = _golden_rows()
+    assert len(rows) >= 400 and {r[2] for r in rows} == {"lt", "eq", "gt"}
+
+
+@pytest.mark.parametrize(("a", "b", "rel"), _golden_rows())
+def test_matches_dpkg_compare_versions(a, b, rel):
+    # Fixture recorded with `dpkg --compare-versions a lt|eq b`; dpkg is not called here.
+    x, y = P(a), P(b)
+    assert (x < y) is (rel == "lt")
+    assert (x > y) is (rel == "gt")
+    assert (x == y) is (rel == "eq")
+    if rel == "eq":
+        assert hash(x) == hash(y)
+
+
+@pytest.mark.parametrize(
+    ("lo", "hi"),
+    [("1.0a", "1.1"), ("0.0", "1.0"), ("1.0.0", "1.01"), ("1.0-0a", "1.0-1"), ("0a", "1.0")],
+)
+def test_zero_digit_runs_do_not_vanish(lo, hi):
+    assert P(lo) < P(hi)
+
+
+def test_zero_runs_keep_alternation():
+    assert P("1.0-a") != P("1.0-0a")
+    assert P("1.0-.") != P("1.0-0.0")
+    assert P("1.0-0") == P("1.0") and P("1.0-00") == P("1.0")

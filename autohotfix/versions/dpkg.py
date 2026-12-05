@@ -9,7 +9,7 @@ alternating non-digit and digit runs; a non-digit run orders `~` before the end 
 the end before letters, letters before every other character; a digit run orders numerically.
 
 `parse` canonicalises (epoch default 0, leading zeros of every digit run dropped, a zero digit
-run empty, so an absent revision and "0" coincide) so that values dpkg calls equal ("1.0",
+run kept as one "0"; an all-zero revision is the absent one) so that values dpkg calls equal ("1.0",
 "1.00", "1.0-0", "0:1.0") are == and hash alike; `str` still shows the spelling parsed.
 """
 
@@ -64,8 +64,13 @@ def _verrevcmp(a: str, b: str) -> int:
 
 
 def _canon(part: str) -> str:
-    """Drop leading zeros of every digit run (a zero run becomes empty): dpkg-equal parts match."""
-    return re.sub(r"[0-9]+", lambda m: m[0].lstrip("0"), part)
+    """Drop leading zeros of each digit run; a run of zeros stays one "0" (runs never vanish)."""
+    return re.sub(r"[0-9]+", lambda m: m[0].lstrip("0") or "0", part)
+
+
+def _canon_revision(rev: str) -> str:
+    """An all-zero revision ("0", "00") is the absent revision; nothing else changes."""
+    return "" if rev and not rev.strip("0") else _canon(rev)
 
 
 @dataclass(frozen=True)
@@ -94,7 +99,7 @@ class DpkgVersion:
         allowed = _UPSTREAM_RE if colon else _UPSTREAM_NO_COLON_RE
         if allowed.fullmatch(upstream) is None:
             raise DpkgVersionError(s)
-        return cls(epoch, _canon(upstream), _canon(revision), s)
+        return cls(epoch, _canon(upstream), _canon_revision(revision), s)
 
     def __str__(self) -> str:
         if self.raw:
