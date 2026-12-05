@@ -13,11 +13,13 @@ change.
 3. Boot (BIOS). The console screen is readable: header `autohotfix <ver> - appliance`, the
    address, the certificate SHA-256, the claim code, the network line.
 4. From a browser on that machine, open the address, compare the certificate fingerprint with the
-   console, claim with the code (try it in lower case with a space), land on Setup, set a password.
+   console, and claim: the claim page asks for the code (try it in lower case with a space) and
+   the new admin password twice. After the claim the browser lands on Setup.
 5. Reboot the VM. The claim code is gone from the console; log in with the password.
 6. Import a second copy of the OVA. Detach its blank data disk, attach the first VM's data disk
    in its place, boot: the data disk is adopted, and the first VM's login works with the same
-   password (same password, same hosts).
+   password (same password, same hosts). The new VM has a new MAC, so with DHCP expect a new
+   address and a new certificate fingerprint: compare it with the console again.
 7. Optional: attach a foreign disk (another label) as the data disk; the console says why it was
    left untouched.
 

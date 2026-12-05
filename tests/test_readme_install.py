@@ -124,3 +124,61 @@ def test_static_address_reissues_certificate_and_patch_time_is_utc() -> None:
     assert "03:40 local time" not in text
     assert "UTC" in text
     assert "local time" not in CHECKLIST.read_text()
+
+
+def test_claim_page_asks_for_code_and_password_then_lands_on_setup() -> None:
+    """Final review I2: the claim page (board/html.py claim_page) takes the code AND the new
+    password twice; Setup comes after, it does not ask for the password."""
+    text = _install()
+    claim = text[text.index("### Claiming the appliance") : text.index("### A static address")]
+    assert "claim code and for the new admin\npassword, typed twice" in claim
+    assert "lands on\nSetup" in claim
+    assert "choose the admin password and begin" not in claim
+    src = (REPO / "autohotfix" / "board" / "html.py").read_text()
+    for field in ('name="code"', 'name="password"', 'name="password2"'):
+        assert field in src
+    check = CHECKLIST.read_text()
+    assert "set a password." not in check
+    assert "the new admin password twice. After the claim the browser lands on Setup." in check
+
+
+def test_sample_screen_network_line_matches_the_console() -> None:
+    """Final review M3: the console renders `Network: DHCP (eth0)  <address>` (no prefix)."""
+    from autohotfix.appliance import console
+
+    text = _install()
+    s = console.Status(
+        version="0.1.0", url="https://192.0.2.50/", fingerprint=None, claim=None,
+        net_mode="dhcp", iface="eth0", addresses=("192.0.2.50",), stop=None, notices=(),
+        jobs="Jobs: not run yet", os_updates="OS updates: not run yet",
+    )  # fmt: skip
+    line = console._net_line(s)
+    assert line == "Network: DHCP (eth0)  192.0.2.50"
+    assert f"\n{line}\n" in text
+    assert "dhcp (eth0)" not in text
+
+
+def test_outbound_list_names_the_preconfigured_mirror_and_ntp_pool() -> None:
+    """Final review M2: besides what the user configures, the Alpine mirror (nightly patch) and
+    chrony's default NTP pool are contacted."""
+    text = _install()
+    never = text[text.index("### What the appliance never does") : text.index("### The bootloader")]
+    assert "only outbound" not in never.replace("\n", " ")
+    for s in ("dl-cdn.alpinelinux.org", "/etc/apk/repositories", "pool.ntp.org", "chrony"):
+        assert s in never, s
+    setup = (REPO / "image" / "setup.sh").read_text()
+    assert "repositories" not in setup  # the image keeps alpine-make-vm-image's default mirror
+    assert "chrony.conf" not in setup  # and chrony's default pool
+    build = (REPO / "image" / "build.sh").read_text()
+    assert "--mirror-uri" not in build and "--repositories-file" not in build
+
+
+def test_upgrade_warns_of_a_new_address_and_fingerprint() -> None:
+    """Final review M4: a new VM usually has a new MAC, so a new lease, address and certificate."""
+    text = _install()
+    up = text[text.index("### Upgrading") : text.index("### What the appliance never does")]
+    flat = " ".join(up.split())
+    assert "new MAC address" in flat
+    assert "new certificate with a new fingerprint" in flat
+    assert "compare the fingerprint in the browser again" in flat
+    assert "MAC address" in flat and "static address" in flat

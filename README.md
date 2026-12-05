@@ -85,7 +85,7 @@ Open in a browser:   https://192.0.2.50/
 Certificate SHA-256: <the certificate fingerprint>
 Claim code:          ABCD-1234   (one use; gone once claimed)
 
-Network: dhcp (eth0)  192.0.2.50/24
+Network: DHCP (eth0)  192.0.2.50
 Jobs: not run yet
 OS updates: not run yet
 
@@ -105,11 +105,12 @@ something is between you and it.
 
 ### Claiming the appliance
 
-Open the address from the console. The first page asks for the claim code. Type it as the console
-shows it: case and spaces do not matter, and `O` is read as `0` and `I` or `L` as `1`. The code
-works once; when the claim succeeds the code disappears from the console and the browser lands on
-Setup, where you choose the admin password and begin onboarding (see below). Until it is claimed,
-anyone who can see the console can claim it, so claim right after the first boot.
+Open the address from the console. The first page asks for the claim code and for the new admin
+password, typed twice (at least 12 characters). Type the code as the console shows it: case and
+spaces do not matter, and `O` is read as `0` and `I` or `L` as `1`. The code works once; when the
+claim succeeds the code disappears from the console, the password is set, and the browser lands on
+Setup, where you begin onboarding (see below). Until it is claimed, anyone who can see the
+console can claim it, so claim right after the first boot.
 
 ### A static address
 
@@ -136,11 +137,21 @@ to it instead of the new blank one. On first boot the appliance adopts the data 
 password, same hosts. A disk with another label is treated as foreign and left untouched; the
 console says why it did not use it. Keep the old VM until the new one has shown a good run.
 
+The new VM usually has a new MAC address, so with DHCP it usually gets a new address, and the
+appliance then makes a new certificate with a new fingerprint. Read the address and the
+`Certificate SHA-256:` line on the new VM's console and compare the fingerprint in the browser
+again, as on the first boot. To keep the old address, give the new VM the old VM's MAC address
+(only once the old VM is off), or set a static address (`N`, then `S`).
+
 ### What the appliance never does
 
 - It has no shell on the console and no SSH server: there is no way in except the browser.
-- It has no phone-home: no telemetry, no update check against our servers. Its only outbound
-  connections are to the hosts, repositories and notification targets you configure.
+- It has no phone-home: no telemetry, no update check against our servers. Its outbound
+  connections are to the hosts, repositories and notification targets you configure, plus two
+  that come preconfigured with Alpine: the Alpine package mirror (`dl-cdn.alpinelinux.org`, in
+  `/etc/apk/repositories`), which the nightly patch fetches signed packages from, and the public
+  NTP pool (`pool.ntp.org`, chrony's default), which keeps the clock right. It also asks the DHCP
+  server for an address and the DNS servers it is given for names.
 - It does not reboot itself. A restart happens only when you press `P` and start the VM.
 
 ### The bootloader limit
