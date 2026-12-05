@@ -160,8 +160,9 @@ section below:
     approve failed in any other way once it had started, it says "cannot tell: the new config
     version may exist; reload the proposals page before retrying".
   - Reject writes one `proposals_rejected` row. Rejecting an imported host's `hosts[<id>]`
-    proposal leaves its key installed on the host: remove it by hand with the steps above (or run
-    `proposals reject` on the CLI, which prints them).
+    proposal leaves its key installed on the host: remove it by hand with the steps in
+    [Onboarding](onboarding.md) (step 4, Proposals; or run `proposals reject` on
+    the CLI, which prints them).
   - A garbled choice (no box, more than 50, a field that is not `p<id>` with the value 1) is a bad
     request (HTTP 400 naming `ids`) and writes nothing.
 - **Sign-off takes two clicks.** A configured host that is not approved, with no approval
@@ -186,7 +187,7 @@ opens it for writing only inside an action.
 
 ## LAN access (HTTPS through nginx)
 
-The appliance image does all of this for you: it makes the certificate, the socket directory and the nginx front on first boot, and the console shows the address and fingerprint (see "Install the appliance"). The steps below are for a machine you set up yourself.
+The appliance image does all of this for you: it makes the certificate, the socket directory and the nginx front on first boot, and the console shows the address and fingerprint (see [Install the appliance](../install.md)). The steps below are for a machine you set up yourself.
 
 A person on the LAN can reach the board at `https://<appliance>/` (decision 0077). nginx
 terminates TLS with a self-signed certificate the board makes, and talks to the board over a unix

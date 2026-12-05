@@ -63,7 +63,7 @@ anything is patched.
    Disruptive work happens only inside the host's approved window (decision 0029), and before
    a risky apt change, a reboot or a container restart the appliance takes the host's safety
    net: a hypervisor snapshot or a Proxmox backup, after proving it is acting on the right guest
-   (decision 0048).
+   (decision 0048), unless you set that host to take none (`pre_risky: "none"`, set explicitly).
 7. **Pick up and verify.** A service is reloaded gracefully where it supports it, otherwise
    drained or restarted (decision 0018). A restart needs a precheck first, a command that fails
    when the new code would not start; a failed precheck means no restart (decision 0016). Then
