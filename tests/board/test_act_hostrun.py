@@ -84,6 +84,30 @@ def test_reboot_button_refuses_before_anything_runs(mk, tmp_path, monkeypatch, c
     assert ran == [] and e.rows("change_started") == []
 
 
+def test_reboot_button_with_the_kill_switch_runs_nothing(mk, tmp_path):  # noqa: F811
+    """Fix round 1: the kill switch (0034) stops the board's reboot as it stops the CLI's."""
+    from autohotfix.state.controls import KILL_SET
+
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    e.append(KILL_SET, None, {"by": "op", "reason": "incident"})
+    c = _board(e, tmp_path)
+    msg = _msg(c, _post(c, "reboot_now", host="web1", outside="no"))
+    assert msg.startswith("reboot web1: did_not_run") and "kill" in msg
+    assert e.rig.calls == [] and e.rows("change_started") == []
+
+
+def test_a_second_reboot_click_while_one_runs_runs_nothing(mk, tmp_path):  # noqa: F811
+    """Fix round 1: a second click while the first holds the host lock (0032) is not run."""
+    from autohotfix.state.lock import host_lock
+
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    c = _board(e, tmp_path)
+    with host_lock(e.state, "web1", timeout_s=0.0):  # the first click's turn holds it
+        msg = _msg(c, _post(c, "reboot_now", host="web1", outside="no"))
+    assert msg.startswith("reboot web1: did_not_run") and "lock" in msg
+    assert e.rig.calls == [] and e.rows("change_started") == []
+
+
 @pytest.mark.parametrize(
     ("fields", "bad"),
     [({"host": "web9", "outside": "no"}, "host"), ({"host": "web1", "outside": "maybe"}, "outside"),

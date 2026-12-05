@@ -111,6 +111,8 @@ def test_unit_set_uses_the_proposals_add_function(board, monkeypatch):
         ({"how": "drain"}, "pickup drain needs seconds"),
         ({"how": "drain", "how_arg": "soon"}, "the config would not load"),
         ({"how": "graceful"}, "pickup graceful needs a command"),
+        ({"how": "reload", "how_arg": "30"}, "pickup reload takes no seconds or command"),
+        ({"how": "keep", "how_arg": "30"}, "pickup keep takes no seconds or command"),
         ({"unit": "other.service", "check_cmd": "true"}, "unit other.service is not in the config"),
         ({"health_url": "ftp://example.test/"}, "the config would not load"),
     ],
@@ -253,3 +255,20 @@ def test_notify_test_for_real_records_its_row_with_no_network(board, monkeypatch
     monkeypatch.setattr(transports, "send", lambda ch, s, d, at: None)
     assert _msg(c, _post(c, "notify_test", channel="ops")).endswith("accepted")
     assert env.rows("notify_test")[-1].payload == {"channel": "ops", "accepted": True, "why": ""}
+
+
+def test_notify_test_sends_outside_the_board_writer_lock(board, monkeypatch):
+    """M3 (fix round 1): a test alert's network delivery never holds `_act._LOCK`, so a slow
+    channel cannot stall every other board write."""
+    from autohotfix.board import _act
+
+    held = []
+
+    def spy(ctx, name):
+        held.append(_act._LOCK.locked())
+        return 0, {"channel": name, "accepted": True, "why": ""}
+
+    monkeypatch.setattr(nr, "notify_test", spy)
+    _env, c = board
+    assert _msg(c, _post(c, "notify_test", channel="ops")).endswith("accepted")
+    assert held == [False]

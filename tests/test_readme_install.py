@@ -213,7 +213,9 @@ def test_install_section_says_first_what_the_board_cannot_do() -> None:
     text = _install()
     head = text[: text.index("### Download the files")]
     assert "What the board cannot do yet" in head
-    for item in ("VMware or Hyper-V", "rotate a Proxmox API token", "board password"):
+    for item in ("VMware or Hyper-V", "rotate a Proxmox API token", "board password",
+                 "remove or change a hypervisor connection", "un-approve or remove a host",
+                 "clear a unit's precheck"):  # fmt: skip
         assert item in head
     for done in ("pickup, precheck and health", "reboot policy", "Reboot now", "watch",
                  "alert channels", "snapshot revert"):  # fmt: skip

@@ -205,6 +205,13 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
         raise _Bad("host")  # a host not in the config is a malformed request (0069 r4)
     if bad := check_state(ctx.state, ctx.config_dir, busy_timeout=BOARD_BUSY_TIMEOUT):
         return "cannot tell", f"cannot tell: {_state_reason(bad)}", cfg, []
+    if name in _ob.NO_LOCK:  # a network send never holds the writer lock (B8 fix round 1, M3)
+        try:
+            r = _ob.call(name, f, None, ctx, cfg, who)
+        except Exception as e:  # noqa: BLE001 - the type only
+            return "cannot tell", f"cannot tell: {_why(e)}", cfg, []
+        outcome, msg = _ob.outcome(name, r)
+        return outcome, msg, cfg, []
     props: list = []
     with _LOCK:
         try:

@@ -16,14 +16,26 @@ entered only where the credential forms are offered, as `hv_add`, 0077 r5), the 
    field is HTTP 400 naming it, never its value.
 2. The writable state check and the store, then under the board's writer lock: the live
    config's channel list with this channel added (or the one of the same name, ignoring case,
-   replaced). An open `global.notify` proposal, a list that does not change with no secret
-   given, or a channel that needs a secret with none given and none stored, is refused.
+   replaced). Refused, nothing written (fix round 1, ruling P27-3):
+   - a secret together with a change of a LIVE channel: the file is read at send time, so the
+     new secret would reach the configured (old) receiver until approval, and a rejection would
+     leave it there. A secret is accepted only for a name that is not live, or alone for an
+     unchanged live channel (a rotation: no proposal);
+   - a name that is not live and needs a secret, with none given: a file already stored under
+     that name (a rejected or removed channel's leftover) is never reused for a new receiver;
+   - an open `global.notify` proposal, or a list that does not change with no secret given.
+   A changed live channel that needs a secret none is stored for is proposed, with a note to
+   enter it after approval.
 3. A changed list is ONE `person` proposal `global.notify` through `actions.person_propose`
    (`_act_onboard.propose`, the `proposals add` path, 0060): the channel goes live when the
    person approves it on Proposals. The proposal never holds the secret (0060 r3).
 4. Then the secret, when given: `notify-<name>.secret`, 0600, atomic (`_hv_secret`), the file
-   the notify transports read at send time, as the CLI user writes it by hand. A replaced secret
-   of a configured channel is live at once (the file is not config).
+   the notify transports read at send time, as the CLI user writes it by hand. A rotated secret
+   of an unchanged live channel is live at once (the file is not config). Leftover: a removed
+   or rejected channel's file stays in the secrets dir (approval is the generic proposal
+   machinery, with no per-path hook to delete it; deleting it at the remove submit would break
+   the live channel before approval). It is never reused: a new channel of that name must be
+   given its own secret, which replaces the file.
 5. One `notify_channel_set` ledger row {channel, kind, proposal, secret: "written" |
    "unchanged" | "not written", by, reason, via}: never the secret or the channel's address.
 
@@ -67,7 +79,12 @@ _USES = {
     "email": ("smtp_host", "port", "tls", "user", "from", "to"),
 }
 ALL_FIELDS = tuple(sorted({f for fs in _USES.values() for f in fs}))
-NEEDS_SECRET = "channel {} needs a secret: enter it (none is stored)"
+NEEDS_SECRET = "channel {} needs a secret: enter it"
+LIVE_CHANGE = (
+    "channel {} is live: its secret is not replaced together with a change of its settings (the "
+    "new secret would go to the configured receiver before approval). Leave the secret empty, "
+    "approve the change first, then enter the new secret; or use a new name"
+)
 NO_SECRET_USE = "secret"  # the 400 field: this channel uses no secret
 
 
@@ -171,8 +188,14 @@ def _run(ctx, store, chan: dict, secret, who) -> tuple[str, str]:
     if not put:
         new.append(chan)
     model = _notify._channel(chan, "$")
-    if secret is None and _notify.secret_needed(model) and not _stored(ctx, name):
+    needed = _notify.secret_needed(model)
+    later = ""
+    if new != old and put and secret is not None:  # fix round 1 I1
+        return "refused", "refused: " + LIVE_CHANGE.format(name)
+    if secret is None and needed and not put:  # fix round 1 M1: never a leftover file
         return "refused", "refused: " + NEEDS_SECRET.format(name)
+    if secret is None and needed and not _stored(ctx, name):  # a live channel, changed
+        later = "; enter its secret once the proposal is approved (sends fail until then)"
     pid = None
     if new != old:
         r = _act_onboard.propose(store, ctx, who, [(_act_onboard.NOTIFY, new)], doc)
@@ -201,7 +224,7 @@ def _run(ctx, store, chan: dict, secret, who) -> tuple[str, str]:
     if state == "written":
         parts.append("its secret is stored")
     word = "done" if state != "not written" else "failed"
-    return word, f"{word}: alert channel {name}: " + "; ".join(parts) + note
+    return word, f"{word}: alert channel {name}: " + "; ".join(parts) + later + note
 
 
 def handle(ctx, session, form: ImportForm, now: datetime) -> _Resp:

@@ -8,7 +8,7 @@ decision 0069 as amended 2026-12-05), dispatched by `_act` beside the control ac
 - `watch_set`: a host's `low_risk_during_watch` (decision 0058);
 - `notify_remove`: drop one alert channel from `global.notify`;
 - `notify_test`: one test message on a configured channel (`notify.run.notify_test`, the
-  function `autohotfix notify test` calls).
+  function `autohotfix notify test` calls), run outside the writer lock (`NO_LOCK`).
 
 The first four are `person` proposals made by `actions.person_propose`, the function `proposals
 add` uses (0060): the person approves them on the proposals page like every other proposal.
@@ -33,6 +33,9 @@ from autohotfix._ids import HOST_ID_RE
 from autohotfix.config import _path
 
 NAMES = ("unit_set", "reboot_policy", "watch_set", "notify_remove", "notify_test")
+# run by `_act` with no store and outside its writer lock: `notify_test` opens its own store
+# for its one row, and its network send must not stall every other board write (fix round 1)
+NO_LOCK = ("notify_test",)
 NOTIFY = "global.notify"
 PICKUPS = ("keep", "restart", "reload", "drain", "graceful", "never")
 REBOOTS = ("keep", "allowed", "ask", "never")
@@ -98,6 +101,8 @@ def _unit_changes(f: dict[str, str], doc: dict) -> list[tuple[str, Any]] | str:
     base = f"hosts[{host}].units[{name}]"
     out: list[tuple[str, Any]] = []
     kind, arg = f["how"], f["how_arg"].strip()
+    if arg and kind not in ("drain", "graceful"):  # fix round 1 M6: never silently ignored
+        return f"pickup {kind} takes no seconds or command: leave that field empty"
     if kind != "keep":
         if kind in ("drain", "graceful") and not arg:
             return f"pickup {kind} needs " + ("seconds" if kind == "drain" else "a command")

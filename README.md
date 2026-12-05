@@ -20,6 +20,10 @@ CLI):
 
 - add a VMware or Hyper-V connection (only Proxmox has a board form);
 - rotate a Proxmox API token (the connection form refuses an id that is already configured);
+- remove or change a hypervisor connection, or set or clear a host's `hypervisor` block by hand
+  (the board only picks a safety net from what inventory found);
+- un-approve or remove a host;
+- clear a unit's precheck (propose `true` instead);
 - edit a proposal's value, roll the config back, or set a host's `windows.deploy`, `apt` block
   or `reboot_group`;
 - grant a waiver (`--allow-new`, `--allow-major`, `--waive-age`) or run a single lane;
@@ -1350,7 +1354,9 @@ their proposals on the Proposals page.
 - **Units** (a host's page). For each unit in the config: pickup (restart, reload, drain with
   seconds, graceful with a command, or never), precheck and one health check (URL and expected
   status), or remove the health check. Empty fields keep the configured value, and the
-  configured command or URL is never put back into the form. A restart or drain needs a
+  configured command or URL is never put back into the form, so a precheck cannot be cleared
+  from the board (propose `true` to disable it). The seconds-or-command field is for drain and
+  graceful only; it is refused with any other pickup. A restart or drain needs a
   precheck (decision 0016): a unit inventory proposed with `restart` and no precheck is
   completed here. A unit that is only in an open inventory proposal has no form yet: approve
   that proposal first.
@@ -1360,7 +1366,9 @@ their proposals on the Proposals page.
   once for a host that is not approved, has `reboot: never`, or is outside its reboot window
   without "outside the reboot window: yes". It then runs in the background (a reboot can take
   up to 15 minutes to come back); the result replaces the message and is in the host's rows,
-  with who, why and `via: board`.
+  with who, why and `via: board`. Like every reboot it needs the appliance's own `/etc/machine-id`
+  (the self-guard, [Reboots](#reboots)); the appliance release that ships this button has one.
+  The kill switch, a hold and a second click while one runs (the host lock) run nothing.
 - **Changes during the watch** (a host's page). Turn `low_risk_during_watch` on or off
   ([Watch mode](#watch-mode)).
 - **Snapshots** (a host's page). Each snapshot `revert show` accepts, with what reverting loses
@@ -1374,8 +1382,13 @@ their proposals on the Proposals page.
   [Alerts](#alerts) lists, and its secret (the token for `auth: yes`, the SMTP password for a
   user). The channel is a `global.notify` proposal; the secret is stored at once as
   `notify-<name>.secret` (mode 0600) in the secrets directory, never shown again and never in the
-  proposal, the ledger or the log. Re-entering only the secret of a configured channel replaces
-  it and needs no proposal. One `notify_channel_set` row records who, why, the proposal and
+  proposal, the ledger or the log. Re-entering only the secret of a configured channel, with its
+  settings unchanged, replaces it and needs no proposal. A secret together with a change of a
+  configured channel is refused: the file is read at send time, so it would reach the old
+  receiver before approval. Leave the secret empty, approve the change, then enter the new
+  secret (or use a new name). A name that is not configured always needs its own secret: a file
+  left by a removed or rejected channel of that name stays in the secrets directory but is
+  never reused. One `notify_channel_set` row records who, why, the proposal and
   whether the secret was written.
 
 Reboot now, Revert and the channel form need the board's credential forms (its HTTPS front, as
