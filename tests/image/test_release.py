@@ -903,3 +903,13 @@ def test_sums_needs_the_third_party_notice(tmp_path, nodeny):
     (b["out"] / release.THIRD_PARTY).unlink()
     assert release.main(["sums", str(b["out"])]) == 2
     assert not (b["out"] / "SHA256SUMS").exists()
+
+
+def test_build_sh_publishes_the_third_party_notice():
+    """p27 G5 I: build.sh refuses an outdir that already has THIRD-PARTY.txt and moves the one
+    `release.py manifest` wrote into the outdir with the other release files."""
+    s = code(build_sh())
+    guard = re.search(r'for f in "\$SYS_NAME"[^\n]*SHA256SUMS\.sig; do', s)
+    assert guard and "THIRD-PARTY.txt" in guard.group(0)
+    move = re.search(r'for f in "\$SYS_NAME" "\$DATA_NAME" "\$OVA_NAME" manifest\.json[^\n]*', s)
+    assert move and "THIRD-PARTY.txt" in move.group(0)

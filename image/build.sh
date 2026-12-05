@@ -6,7 +6,7 @@
 #
 # Usage: build.sh [--write-pins] [--patchtest] <version> <outdir> [<apk-cache-dir>]
 #   <version>        MAJOR.MINOR.PATCH
-#   <outdir>         gets autohotfix-<v>-system.qcow2, -data.qcow2, .ova and manifest.json
+#   <outdir>         gets autohotfix-<v>-system.qcow2, -data.qcow2, .ova, manifest.json, THIRD-PARTY.txt
 #                    (and -system-patchtest.qcow2 with --patchtest: TEST-ONLY, never in SHA256SUMS)
 #   <apk-cache-dir>  keeps every .apk the image installed and the pinned alpine-make-vm-image
 #   --write-pins     first build only: write the resolved versions into image/packages.txt
@@ -87,7 +87,7 @@ SYS_NAME=autohotfix-$VERSION-system.qcow2
 DATA_NAME=autohotfix-$VERSION-data.qcow2
 OVA_NAME=autohotfix-$VERSION.ova
 PT_NAME=autohotfix-$VERSION-system-patchtest.qcow2
-for f in "$SYS_NAME" "$DATA_NAME" "$OVA_NAME" "$PT_NAME" manifest.json SHA256SUMS SHA256SUMS.sig; do
+for f in "$SYS_NAME" "$DATA_NAME" "$OVA_NAME" "$PT_NAME" manifest.json THIRD-PARTY.txt SHA256SUMS SHA256SUMS.sig; do
 	[ ! -e "$OUTDIR/$f" ] || die "$OUTDIR/$f already exists; use a new outdir"
 done
 WORK=$OUTDIR/.work-$VERSION
@@ -376,7 +376,7 @@ make_patchtest() {
 [ "$PATCHTEST" = 1 ] && make_patchtest
 
 # --- every check passed: the outputs move into <outdir> ---
-for f in "$SYS_NAME" "$DATA_NAME" "$OVA_NAME" manifest.json; do
+for f in "$SYS_NAME" "$DATA_NAME" "$OVA_NAME" manifest.json THIRD-PARTY.txt; do
 	mv "$WORK/out/$f" "$OUTDIR/$f"
 done
 [ "$PATCHTEST" = 1 ] && mv "$WORK/out/$PT_NAME" "$OUTDIR/$PT_NAME"
