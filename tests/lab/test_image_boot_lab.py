@@ -284,7 +284,13 @@ def served_fp_after_reissue(port: int, want: str) -> str:
     never takes effect still fails the caller's equality check."""
     deadline = time.monotonic() + RELOAD_S
     while True:
-        got = served_fp(port)
+        try:
+            got = served_fp(port)
+        except (OSError, ssl.SSLError) as e:  # a connection cut by the reload itself
+            if time.monotonic() > deadline:
+                raise AssertionError(f"no certificate served after the re-issue: {e}") from None
+            time.sleep(0.5)
+            continue
         if got == want or time.monotonic() > deadline:
             return got
         time.sleep(0.5)
@@ -305,8 +311,11 @@ def _claimable(s: str) -> bool:
 FRONT_LIMIT_RETRY_S, FRONT_LIMIT_WAIT_S = 7.0, 120.0
 
 
+_NGINX_PAGE = re.compile(r"<center>nginx(/[0-9.]+)?</center>")  # server_tokens off or on
+
+
 def _front_limited(st: int, page: str) -> bool:
-    return st == 429 and "<center>nginx</center>" in page and _CLAIM_LOCKED[0] not in page
+    return st == 429 and _NGINX_PAGE.search(page) is not None and _CLAIM_LOCKED[0] not in page
 
 
 def claim(b: _Browser, code: str, pw: str = PW):
