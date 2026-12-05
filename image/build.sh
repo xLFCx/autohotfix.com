@@ -234,11 +234,15 @@ detach() {
 }
 
 # --- the denylist (the build VM gets a copy beside the repo, or $AUTOHOTFIX_DENYLIST): its
-# lines are never printed, only the file they were found in ---
+# lines are never printed, only the file they were found in. The same rule as tools/release.py
+# (final review I3): an unreadable denylist stops the build unless AUTOHOTFIX_LEAK_NO_DENYLIST=1
+# is set, which skips the check with a WARNING. A readable denylist is always checked. ---
 DENY=${AUTOHOTFIX_DENYLIST:-$REPO/../autohotfix-private/denylist.txt}
 deny_check() {
 	if [ ! -r "$DENY" ]; then
-		echo "build.sh: WARNING: no readable denylist; the denylist check of the image was skipped" >&2
+		[ "${AUTOHOTFIX_LEAK_NO_DENYLIST:-}" = 1 ] ||
+			die "the denylist is not readable: $DENY (set AUTOHOTFIX_LEAK_NO_DENYLIST=1 to build without the check)"
+		echo "build.sh: WARNING: no readable denylist; the denylist check of the image was skipped (AUTOHOTFIX_LEAK_NO_DENYLIST=1)" >&2
 		return 0
 	fi
 	pat=$WORK/deny.pat

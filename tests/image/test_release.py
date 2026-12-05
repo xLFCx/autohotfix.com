@@ -831,3 +831,43 @@ def test_setup_sh_compileall_checked_hash():
 
 def test_gitignore_has_image_out():
     assert "/image/out/" in (REPO / ".gitignore").read_text().splitlines()
+
+
+# --- final review I3: an unreadable denylist stops the build (the same rule as release.py) ---
+
+
+def _deny_check_run(tmp_path, env_extra):
+    body = deny_check_body()
+    script = 'die() { echo "build.sh: $*" >&2; exit 1; }\n' + body + "\ndeny_check\necho done\n"
+    env = {"PATH": os.environ["PATH"], "DENY": str(tmp_path / "missing" / "denylist.txt"),
+           "WORK": str(tmp_path)}  # fmt: skip
+    env.update(env_extra)
+    return subprocess.run(
+        ["sh", "-euc", script], env=env, capture_output=True, text=True, check=False, timeout=30
+    )
+
+
+def test_unreadable_denylist_stops_the_build(tmp_path):
+    r = _deny_check_run(tmp_path, {})
+    assert r.returncode == 1 and "done" not in r.stdout
+    assert "the denylist is not readable" in r.stderr
+    assert "AUTOHOTFIX_LEAK_NO_DENYLIST=1" in r.stderr  # says how to build without it
+
+
+def test_unreadable_denylist_with_the_opt_out_warns_and_goes_on(tmp_path):
+    r = _deny_check_run(tmp_path, {"AUTOHOTFIX_LEAK_NO_DENYLIST": "1"})
+    assert r.returncode == 0 and r.stdout.strip() == "done", r.stderr
+    assert "WARNING" in r.stderr and "skipped" in r.stderr
+
+
+@pytest.mark.parametrize("value", ["0", "", "yes", "true"])
+def test_only_the_exact_opt_out_value_skips(tmp_path, value):
+    r = _deny_check_run(tmp_path, {"AUTOHOTFIX_LEAK_NO_DENYLIST": value})
+    assert r.returncode == 1 and "the denylist is not readable" in r.stderr
+
+
+def test_build_sh_static_denylist_rule():
+    seg = deny_check_body()
+    assert '"${AUTOHOTFIX_LEAK_NO_DENYLIST:-}" = 1' in seg
+    assert 'die "the denylist is not readable' in seg
+    assert seg.index('[ ! -r "$DENY" ]') < seg.index("AUTOHOTFIX_LEAK_NO_DENYLIST")
