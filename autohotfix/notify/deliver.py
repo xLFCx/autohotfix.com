@@ -10,7 +10,8 @@ unless `_recovery.held_back` holds it: its source could not be read this pass (a
 `source_failed/<source>` alert, 0021: not cleared, only unknown) or it is `covered` (still open
 under another key). A held key keeps its last event `alert`, so it recovers once really cleared.
 `notify_failed` rows never move the window and never count as sent, so a failed send is due
-again on the next pass. At most `CAP` sends per channel per pass: alerts first (oldest
+again on the next pass. An email that some recipients took and others refused is `notify_sent`
+naming both (launch review r7): it moves the window, so the others are not re-sent every pass. At most `CAP` sends per channel per pass: alerts first (oldest
 `since` first, `UNKNOWN_SINCE` oldest of all, then by key), then recovered; the rest are
 returned as `deferred`, never dropped. Channel identity is its name: a removed channel gets
 nothing, a renamed one is new. `record` writes `notify_sent` / `notify_failed` with no host id
@@ -136,10 +137,23 @@ def due(
     return to_send, deferred
 
 
-def record(store: Store, send: Send, accepted: bool, why: str) -> None:
-    """Append `notify_sent` (accepted) or `notify_failed` (decision 0063 r2)."""
+def record(
+    store: Store,
+    send: Send,
+    accepted: bool,
+    why: str,
+    *,
+    delivered: tuple[str, ...] = (),
+    refused: tuple[str, ...] = (),
+) -> None:
+    """Append `notify_sent` (accepted) or `notify_failed` (decision 0063 r2). A partial email
+    delivery (launch review r7) is `notify_sent` with `why`, `delivered_to` and `refused`: the
+    recipients who got it, so its 23 h window moves and they are not sent it every pass."""
     base = {"key": send.key, "channel": send.channel, "event": send.event}
-    if accepted:
+    if accepted and refused:
+        part = {"why": why, "delivered_to": list(delivered), "refused": list(refused)}
+        store.ledger_append(SENT, None, base | {"title": send.title} | part)
+    elif accepted:
         store.ledger_append(SENT, None, base | {"title": send.title})
     else:
         store.ledger_append(FAILED, None, base | {"why": why})

@@ -14,6 +14,7 @@ from autohotfix.notify import run as nr
 from autohotfix.state.lock import NOTIFY_LOCK, named_lock
 from autohotfix.state.store import Store
 from tests.notify._run_fx import NOW, NTFY, FakeTransport, make_pair, rows, set_kill
+from tests.notify.servers import Smtp
 
 
 def _ctx(state, cfg, transport=None, now=NOW, secrets_dir=None):
@@ -239,3 +240,54 @@ def test_status_does_not_migrate_older_db(pair):
     con = sqlite3.connect(f"file:{state}?mode=ro", uri=True)
     assert con.execute("SELECT max(version) FROM schema_migrations").fetchone()[0] == "0006"
     con.close()
+
+
+def _mail(port: int) -> dict:
+    return {"name": "ops-mail", "kind": "email", "smtp_host": "127.0.0.1", "port": port,
+            "tls": "none", "from": "ahf@mail.example",
+            "to": ["ops@mail.example", "typo@mail.example"]}  # fmt: skip
+
+
+def test_r7_a_partly_refused_email_is_recorded_as_sent_to_who_got_it(tmp_path, clock):
+    """launch review r7 (decisions 0061, 0063 r2): one refused recipient must not re-send the
+    open alert to the others every pass. The partial delivery is a `notify_sent` row that names
+    who got it and who refused, so the 23 h window moves; the pass says so (failed, exit 1) once,
+    and the next passes are quiet until the repeat is due."""
+    smtp = Smtp(refuse=frozenset({"typo@mail.example"})).start()
+    try:
+        state, cfg = make_pair(tmp_path / "a", channels=(_mail(smtp.port),))
+        set_kill(state)
+        reps = [nr.send_once(_ctx(state, cfg, now=NOW + timedelta(minutes=m)))
+                for m in (0, 15, 30, 45)]  # fmt: skip
+        assert [m[1] for m in smtp.messages] == [["ops@mail.example"]]
+        assert reps[0].outcome == "failed" and reps[0].sent == ()
+        (f,) = reps[0].failed
+        assert f["key"] == "kill_switch" and f["refused"] == ["typo@mail.example"]
+        assert f["why"].startswith("recipients refused: 1")
+        assert [(r.outcome, r.reason) for r in reps[1:]] == [("passed", "nothing due")] * 3
+        (row,) = rows(state, deliver.SENT)
+        assert row.payload["delivered_to"] == ["ops@mail.example"]
+        assert row.payload["refused"] == ["typo@mail.example"]
+        assert rows(state, deliver.FAILED) == []
+        # the repeat at 23 h goes to every recipient again (0061 / 0063 r1)
+        late = nr.send_once(_ctx(state, cfg, now=NOW + timedelta(hours=23)))
+        kill = [m for m in smtp.messages if b"key: kill_switch" in m[2]]
+        assert late.outcome == "failed" and len(kill) == 2
+    finally:
+        smtp.close()
+
+
+def test_r7_a_partial_delivery_shows_who_refused_in_status(tmp_path, clock):
+    """launch review r7 / 0063 r8: `notify status` names the refused recipients of the last
+    send, so the bad address is visible after the pass that met it."""
+    smtp = Smtp(refuse=frozenset({"typo@mail.example"})).start()
+    try:
+        state, cfg = make_pair(tmp_path / "a", channels=(_mail(smtp.port),))
+        set_kill(state)
+        nr.send_once(_ctx(state, cfg))
+    finally:
+        smtp.close()
+    code, out = nr.status(_ctx(state, cfg))
+    assert code == 0
+    (entry,) = out["channels"]["ops-mail"]
+    assert entry["refused"] == ["typo@mail.example"]

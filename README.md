@@ -768,6 +768,9 @@ alert of that source until it is read again (a hold reported inside an open need
 alert is not cleared either). A send the channel accepted but that could not be recorded
 is reported failed and sent again next pass. An alert that can never be delivered fails
 on every pass (exit 1) and keeps taking one of that channel's 20 slots.
+An email that some recipients refused counts as sent to the ones that took it: that pass
+lists it under `failed` with the refused addresses (exit 1) and `notify status` shows them,
+but the others get the alert again only at the 23 h repeat, not every pass.
 At most 20 sends per channel per pass; the rest are `deferred` and go out on the next
 pass. One pass runs at a time: a pass that finds
 another running does not wait and is did-not-run.

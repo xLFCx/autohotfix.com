@@ -242,12 +242,17 @@ def test_email_starttls_login_uses_secret(cert, trust, secrets):
 
 
 def test_email_refused_recipient_fails():
-    """decision 0062 r6, decision 0041: one refused recipient is a failure, with the count."""
+    """decision 0062 r6, decision 0041: one refused recipient is a failure, with the count.
+    Launch review r7: when the others accepted, it is `PartlySent`, naming who got it."""
     s = Smtp(refuse=frozenset({"b@mail.example"})).start()
     try:
-        assert _fail(_email(s.port)).why == "recipients refused: 1"
+        e = _fail(_email(s.port))
+        assert isinstance(e, tr.PartlySent) and e.why == "recipients refused: 1"
+        assert e.delivered == ("a@mail.example",) and e.refused == ("b@mail.example",)
+        assert e.__cause__ is None and e.__context__ is None
+        assert [m[1] for m in s.messages] == [["a@mail.example"]]
         e = _fail(_email(s.port, to=("b@mail.example",)))
-        assert e.why == "recipients refused: 1"
+        assert e.why == "recipients refused: 1" and not isinstance(e, tr.PartlySent)
     finally:
         s.close()
 
