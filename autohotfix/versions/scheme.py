@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from autohotfix.versions import pep440, semver
+from autohotfix.versions import dpkg, pep440, semver
 from autohotfix.versions.pep440 import Version, is_major_bump, normalize_name
 
 
@@ -31,4 +31,7 @@ class Scheme:
 PEP440 = Scheme("pep440", Version.parse, is_major_bump, normalize_name, pep440.is_prerelease)
 NPM = Scheme(
     "semver", semver.SemVer.parse, semver.is_major_bump, semver.npm_normalize, semver.is_prerelease
+)
+DPKG = Scheme(
+    "dpkg", dpkg.DpkgVersion.parse, lambda a, b: False, dpkg.apt_normalize, lambda v: False
 )
