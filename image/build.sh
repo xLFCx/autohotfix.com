@@ -56,7 +56,7 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=$REPO/image
 
 # --- pins: read, never sourced; a PLACEHOLDER is refused (R24) ---
-grep -q PLACEHOLDER "$IMAGE/alpine.env" && die "image/alpine.env still holds PLACEHOLDER pins: pin the alpine-make-vm-image commit and sha256 first"
+grep -v '^[[:space:]]*#' "$IMAGE/alpine.env" | grep -q PLACEHOLDER && die "image/alpine.env still holds PLACEHOLDER pins: pin the alpine-make-vm-image commit and sha256 first"
 env_get() { sed -n "s/^$1=//p" "$IMAGE/alpine.env" | tail -n 1; }
 ALPINE_BRANCH=$(env_get ALPINE_BRANCH)
 ALPINE_MAKE_VM_IMAGE_COMMIT=$(env_get ALPINE_MAKE_VM_IMAGE_COMMIT)
