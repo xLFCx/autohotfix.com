@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from autohotfix import cli
+from autohotfix import __version__, cli
 from autohotfix.board import nginx_conf, serve, tls
 from autohotfix.localrun import SubprocessRunner
 
@@ -39,6 +39,7 @@ def d(tmp_path):
 def _normalised(text: str, secrets_dir: Path) -> str:
     assert len(_FP.findall(text)) == 1
     text = _FP.sub("# certificate fingerprint: <FINGERPRINT>", text)
+    text = text.replace(f"autohotfix {__version__}, free", "autohotfix <VERSION>, free")
     return text.replace(str(secrets_dir), "/srv/secrets")
 
 
@@ -63,7 +64,37 @@ def test_non_443_redirect_carries_port(d):
 def test_no_hsts(d):
     out = nginx_conf.render(d, Path(SOCK))
     assert "strict-transport-security" not in out.lower()
-    assert "add_header" not in out
+    # nginx adds headers only to its own limit page (the board sets them everywhere else)
+    blocks = _blocks(out)
+    assert out.count("add_header") == blocks["@limited"].count("add_header")
+
+
+@needs_openssl
+def test_limit_page_is_the_board_page_with_the_board_headers(d):
+    """The limit's 429 is the branded page (html.limited_page), served by nginx itself with the
+    board's own headers; the board's 429s are not intercepted."""
+    from autohotfix.board import html
+    from autohotfix.board.app import HEADERS
+
+    out = nginx_conf.render(d, Path(SOCK))
+    assert "    error_page 429 @limited;" in out
+    assert "proxy_intercept_errors" not in out
+    body = _blocks(out)["@limited"]
+    assert f"return 429 '{html.limited_page()}';" in body
+    assert html.LIMITED_TITLE in body and "/static/board.css" in body
+    for k, v in HEADERS:
+        assert f'add_header {k} "{v}" always;' in body
+    assert "proxy_pass" not in body
+
+
+def test_limit_page_refuses_text_nginx_would_read(monkeypatch):
+    """A quote, backslash, newline or `$` (an nginx variable) in the page is refused, never written."""
+    from autohotfix.board import html
+
+    for bad in ("'", "\\", "$host", "\n"):
+        monkeypatch.setattr(html, "limited_page", lambda b=bad: f"<p>{b}</p>")
+        with pytest.raises(nginx_conf.CertProblem):
+            nginx_conf._limited_location()
 
 
 @needs_openssl
@@ -210,7 +241,8 @@ def test_every_proxied_location_overwrites_the_client_header(d):
 
     out = nginx_conf.render(d, Path(SOCK))
     blocks = _blocks(out)
-    assert set(blocks) == {"/", "= /login", "= /claim"}
+    assert set(blocks) == {"/", "= /login", "= /claim", "@limited"}
+    assert "proxy_pass" not in blocks.pop("@limited")  # nginx's own page: nothing proxied
     for match, body in blocks.items():
         assert f"proxy_set_header {_client.HEADER} $remote_addr;" in body, match
         assert "proxy_pass http://unix:/run/autohotfix/front.sock:;" in body, match

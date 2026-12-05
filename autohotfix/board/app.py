@@ -216,9 +216,19 @@ def _redirect(to: str, *cookies: str) -> _Resp:
     return r
 
 
-def _static() -> _Resp:
-    css = resources.files("autohotfix.board").joinpath("static/board.css").read_bytes()
-    return _Resp(200, css, "text/css; charset=utf-8")
+# Served before the password check (0067): the stylesheet and the brand mark, which is also the
+# tab icon (browsers ask for /favicon.ico whatever the page links).
+STATIC = {
+    "/static/board.css": ("board.css", "text/css; charset=utf-8"),
+    "/static/mark.svg": ("mark.svg", "image/svg+xml"),
+    "/favicon.ico": ("mark.svg", "image/svg+xml"),
+}
+
+
+def _static(path: str) -> _Resp:
+    name, ctype = STATIC[path]
+    body = resources.files("autohotfix.board").joinpath("static", name).read_bytes()
+    return _Resp(200, body, ctype)
 
 
 def _live_or_none(cfg_dir: Path) -> Config | None:
@@ -561,8 +571,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     if ctx.importer is not None and not front and not ctx.importer.tunnel_ok:
         ctx = replace(ctx, importer=None)  # 0077 r5: no credential form on this tunnel request
     method, path = environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "")
-    if path == "/static/board.css" and method == "GET":  # before the password check: 0067
-        return _static()
+    if path in STATIC and method == "GET":  # before the password check: 0067
+        return _static(path)
     try:
         stored = read_password(ctx.secrets_dir)
     except SecretProblem as e:  # 0044 rejected file: cannot tell, never the set-password page

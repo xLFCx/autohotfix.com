@@ -791,7 +791,7 @@ def test_build_sh_version_check_reads_pyproject_without_importing():
 
 def test_pyproject_version_is_the_release_version():
     text = (REPO / "pyproject.toml").read_text()
-    assert re.search(r'(?m)^version = "0\.1\.0"$', text)
+    assert re.search(r'(?m)^version = "0\.1\.1"$', text)
 
 
 def test_build_sh_stages_the_version_for_setup_sh():
