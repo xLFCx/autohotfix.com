@@ -181,6 +181,11 @@ choices 2026-12-04:
      or more changes still sets "reboot needed". Every apk-tools 3 change verb counts (Installing,
      Upgrading, Downgrading, Replacing, Reinstalling, Purging): a kernel change of any kind sets
      it. `Updating pinning` and a skipped line are not changes (G1 fix round 1).
+   - (amended 2026-12-05, p27 ruling R6) The patch job never steals the engine lock: it waits up
+     to 30 minutes, then the night is `did_not_run` "engine pass running". `patch.json` counts such
+     nights in a row in `lock_blocked_nights` (any other result sets it to 0, capped at 999). From
+     the second, the console shows one warning line, read from root's `patch.json` only and drawn
+     through the same sanitiser.
 9. **Image build and manifest.** `alpine-make-vm-image` in a disposable Alpine build VM (tag
    `autohotfix-lab`, in: SSH from forge only; out: DNS and public 80/443 only). The image is BIOS
    and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF and a `.mf`). `manifest.json`

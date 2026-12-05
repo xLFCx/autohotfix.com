@@ -1028,3 +1028,29 @@ def test_console_id_shape_is_the_importers():
     from autohotfix.importer.keys import IMPORT_ID_RE
 
     assert console.IMPORT_ID_RE.pattern == IMPORT_ID_RE.pattern
+
+
+def test_lock_blocked_two_nights_shows_one_warning(tmp_path):
+    """Ruling R6: from the 2nd night in a row that the engine lock blocked the patch, root's
+    patch.json `lock_blocked_nights` draws one warning line; fewer, or a bad value, draw none."""
+    L = layout.under(tmp_path)
+    doc = {"outcome": "did_not_run", "reason": "engine pass running", "at": AT}
+    for n in (None, 0, 1, True, "2", -1):
+        _write(Path(L.PATCH_STATUS), doc | ({} if n is None else {"lock_blocked_nights": n}))
+        _line, notices = console.os_line(L)
+        assert not any("lock" in x and "nights" in x for x in notices), (n, notices)
+    for n, shown in ((2, "2"), (5, "5"), (10**6, "999+")):
+        _write(Path(L.PATCH_STATUS), doc | {"lock_blocked_nights": n})
+        line, notices = console.os_line(L)
+        assert line == f"OS updates: did not run {AT}"
+        warn = [x for x in notices if x.startswith("OS update blocked")]
+        assert warn == [console.LOCK_BLOCKED.format(n=shown)], notices
+    # beside a standing failure too
+    _write(Path(L.PATCH_STATUS), {"outcome": "failed", "reason": "x", "at": AT,
+                                  "lock_blocked_nights": 2,
+                                  "last_attempt": {"outcome": "did_not_run",
+                                                   "reason": "engine pass running"}})  # fmt: skip
+    _line, notices = console.os_line(L)
+    assert notices[0] == console.LOCK_BLOCKED.format(n="2")
+    s = _status(notices=(console.LOCK_BLOCKED.format(n="2"),))
+    assert "! " + console.LOCK_BLOCKED.format(n="2") in _plain(console.render(s))

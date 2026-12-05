@@ -671,3 +671,61 @@ def test_pinning_only_and_skipped_lines_are_not_changes():
     sim = (b"(1/2) Updating pinning linux-virt (1-r0)\n"
            b"(2/2) [APK unavailable, skipped] Reinstalling linux-virt (1-r0)\n")  # fmt: skip
     assert patch._changes(sim) == []
+
+
+def _locked_night(L, clock=None):
+    """One nightly run while a board engine pass holds the lock the whole time."""
+    fd = os.open(L.ENGINE_LOCK, os.O_RDWR)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        rc, lr = go(L, clock=clock or Clock())
+        # R6: root never steals the lock: the holder still has it after root gave up
+        probe = os.open(L.ENGINE_LOCK, os.O_RDONLY)
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(probe)
+    finally:
+        os.close(fd)
+    assert rc == 2 and lr.calls == []
+    return status(L)
+
+
+def test_lock_blocked_nights_count_and_reset(L):
+    """Ruling R6: each night the engine lock blocks the patch adds one to `lock_blocked_nights`;
+    any other result (passed, failed, another did_not_run) sets it back to 0."""
+    assert _locked_night(L)["lock_blocked_nights"] == 1
+    assert _locked_night(L)["lock_blocked_nights"] == 2
+    assert _locked_night(L)["lock_blocked_nights"] == 3
+    go(L, Runner(sim=b""))
+    d = status(L)
+    assert d["outcome"] == "passed" and d["lock_blocked_nights"] == 0
+    assert _locked_night(L)["lock_blocked_nights"] == 1
+    L.ENGINE_LOCK.unlink()  # another did_not_run reason breaks the streak
+    go(L)
+    assert status(L)["reason"] == "not set up yet" and status(L)["lock_blocked_nights"] == 0
+    L.ENGINE_LOCK.write_bytes(b"")
+    _locked_night(L)
+    go(L, Runner(fail={"apk update": b"down\n"}))
+    assert status(L)["outcome"] == "failed" and status(L)["lock_blocked_nights"] == 0
+
+
+def test_lock_blocked_nights_kept_beside_a_standing_failure(L):
+    """A failure stays on the file (did_not_run adds last_attempt); the count still moves."""
+    go(L, Runner(fail={"apk update": b"down\n"}))
+    assert _locked_night(L)["lock_blocked_nights"] == 1
+    d = _locked_night(L)
+    assert d["outcome"] == "failed" and d["lock_blocked_nights"] == 2
+    assert d["last_attempt"]["reason"] == "engine pass running"
+
+
+@pytest.mark.parametrize("bad", [True, -3, "7", 1.5, None, 10**12])
+def test_lock_blocked_nights_from_a_bad_previous_value(L, bad):
+    """A malformed previous count is never trusted: it restarts at 1 (a huge one is capped)."""
+    _locked_night(L)
+    d = status(L)
+    d["lock_blocked_nights"] = bad
+    (L.ROOT_STATUS / "patch.json").write_text(json.dumps(d))
+    n = _locked_night(L)["lock_blocked_nights"]
+    assert n == (patch.LOCK_BLOCKED_CAP if bad == 10**12 else 1)

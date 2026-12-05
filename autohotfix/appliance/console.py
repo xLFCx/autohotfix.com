@@ -58,6 +58,8 @@ CLAIM_RETRY_S = 30.0
 AUTO_MENU_S = 60.0
 FOOTER = "[N] network settings    [R] reset admin password    [P] power off"
 STOP_FOOTER = "[P] power off"
+LOCK_BLOCKED = "OS update blocked {n} nights in a row: an engine pass held the lock"
+LOCK_BLOCKED_MIN = 2  # ruling R6: warn from the second night in a row
 REBOOT_NOTICE = "reboot needed for a kernel update: [P] power off, then start the VM"
 RESET_PROMPT = "Reset the admin password? This logs out everyone. [y/N]"
 POWER_PROMPT = "Power off? [y/N]"
@@ -289,6 +291,9 @@ def os_line(L) -> tuple[str, tuple[str, ...]]:
         notices.append("patch.json unreadable")
     if doc.get("reboot_needed") is True:
         notices.append(REBOOT_NOTICE)
+    n = doc.get("lock_blocked_nights")
+    if isinstance(n, int) and not isinstance(n, bool) and n >= LOCK_BLOCKED_MIN:
+        notices.insert(0, LOCK_BLOCKED.format(n=str(n) if n < 1000 else "999+"))
     return line, tuple(notices)
 
 

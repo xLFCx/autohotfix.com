@@ -235,6 +235,12 @@ the services that need it and verifies they work. The console's `OS updates:` li
 result. When a new kernel is installed, the console shows `reboot needed for a kernel update`;
 press `P` and start the VM when it suits you.
 
+The patch never interrupts a `run` job: it waits up to 30 minutes for the run to finish, and if
+the run is still going it does not patch that night (`OS updates: did not run`, `engine pass
+running`). From the second such night in a row the console adds
+`! OS update blocked <n> nights in a row: an engine pass held the lock`: look at the `Jobs:` line
+for a run that never ends.
+
 ## Onboarding: discover, import, inventory, proposals
 
 A host reaches the config in four steps. Only `import` logs in with a person's credential,
