@@ -5,6 +5,9 @@
 `record` writes one sample in one transaction: the host row (CPU % against the previous
 sample), the unit rows (a unit absent from the sample is deleted, with its ring entries), the
 restart increments and the busy counter, then prunes ring entries older than RESTART_WINDOW.
+When the units or show section is missing, the stored units and their ring are left untouched
+(the unit list is unknown, not empty); a truncated sample updates the units present and deletes
+none. Rows of hosts removed from the config are kept; consumers filter by configured host ids.
 `record_failure` keeps the last data and marks the host not ok with its reason. `latest` reads
 everything back for the pages; it writes nothing, so it works on a read-only store.
 """
@@ -21,6 +24,7 @@ from autohotfix.state.store import Store
 
 RESTART_WINDOW = timedelta(hours=24)
 _BUSY = frozenset({"activating", "reloading"})  # decision 0079 r4: the "stuck" states
+_UNITS_UNKNOWN = frozenset({"units", "show"})  # sections whose loss leaves units unknown
 
 
 @dataclass(frozen=True)
@@ -180,14 +184,18 @@ def record(store: Store, host_id: str, at: datetime, stat: HostStat) -> None:
                 json.dumps(list(stat.missing)),
             ),
         )
-        gone = set(prev_units) - set(names)
-        for name in sorted(gone):  # absent: deleted; if it comes back it starts fresh
-            c.execute("DELETE FROM hoststat_units WHERE host_id = ? AND name = ?", (host_id, name))
-            c.execute(
-                "DELETE FROM hoststat_restarts WHERE host_id = ? AND name = ?", (host_id, name)
-            )
-        for u in stat.units:
-            _write_unit(c, host_id, when, u, prev_units.get(u.name), stat.uptime_s)
+        if not _UNITS_UNKNOWN & set(stat.missing):  # else: the stored units stay as they are
+            # absent: deleted, and it comes back fresh; past a truncated cap it is unknown
+            gone = set() if stat.truncated else set(prev_units) - set(names)
+            for name in sorted(gone):
+                c.execute(
+                    "DELETE FROM hoststat_units WHERE host_id = ? AND name = ?", (host_id, name)
+                )
+                c.execute(
+                    "DELETE FROM hoststat_restarts WHERE host_id = ? AND name = ?", (host_id, name)
+                )
+            for u in stat.units:
+                _write_unit(c, host_id, when, u, prev_units.get(u.name), stat.uptime_s)
         c.execute("DELETE FROM hoststat_restarts WHERE at < ?", (cutoff,))
 
 

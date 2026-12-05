@@ -354,3 +354,33 @@ def test_sentinel_instance_names_never_stored(tmp_path):
     for blob in [dump, *rows]:
         for sentinel in ("192.0.2.7", "alice", "example.com", "x2duuid", "1234"):
             assert sentinel not in blob
+
+
+@pytest.mark.parametrize("section", ["units", "show"])
+def test_missing_units_read_leaves_units_and_ring(store, section):
+    """decision 0079 r1, r5: a failed units read is unknown, not "every unit gone": the stored
+    units and their ring stay as they were; the host metrics still update."""
+    hoststat.record(store, H, AT, _host([_unit(restarts=1, active="activating")]))
+    hoststat.record(store, H, AT + MIN5, _host([_unit(restarts=4, active="activating")]))
+    before = _units(store)
+    hoststat.record(
+        store, H, AT + 2 * MIN5, _host([_unit("x.service")], missing=(section,), kernel="6.2")
+    )
+    assert _units(store) == before
+    assert before["shop.service"].restarts_24h == 3 and before["shop.service"].busy_samples == 2
+    h = hoststat.latest(store)[0][H]
+    assert h.kernel == "6.2" and h.missing == (section,) and h.ok is True
+    hoststat.record(store, H, AT + 3 * MIN5, _host([_unit(restarts=5)]))
+    assert _units(store)["shop.service"].restarts_24h == 4  # deltas against the kept counter
+
+
+def test_truncated_sample_keeps_absent_units(store):
+    """decision 0079 r1, r5: units past the cap are unknown, not deleted; present ones update."""
+    hoststat.record(store, H, AT, _host([_unit(restarts=0), _unit("tail.service", restarts=0)]))
+    hoststat.record(
+        store, H, AT + MIN5, _host([_unit(restarts=1), _unit("tail.service", restarts=2)])
+    )
+    hoststat.record(store, H, AT + 2 * MIN5, _host([_unit(restarts=3)], truncated=True))
+    units = _units(store)
+    assert set(units) == {"shop.service", "tail.service"}
+    assert units["shop.service"].restarts_24h == 3 and units["tail.service"].restarts_24h == 2
