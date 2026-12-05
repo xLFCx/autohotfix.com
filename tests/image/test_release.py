@@ -361,7 +361,7 @@ def test_sign_runs_exactly_the_documented_argv(tmp_path, monkeypatch):
     monkeypatch.setattr(release.shutil, "which", lambda _n: "/usr/bin/ssh-keygen")
     assert release.main(["sign", str(tmp_path), "--key", "K"]) == 0
     assert seen["argv"] == [
-        "ssh-keygen", "-Y", "sign", "-n", "autohotfix-release", "-f", "K", "SHA256SUMS",
+        "ssh-keygen", "-Y", "sign", "-n", "autohotfix-release", "-f", str(Path("K").resolve()), "SHA256SUMS",
     ]  # fmt: skip
     assert Path(seen["cwd"]) == tmp_path
 
@@ -515,12 +515,73 @@ def test_build_sh_guards():
     assert "--image-size 2G" in s and "--image-format qcow2" in s
 
 
-def test_build_sh_never_prints_denylist_lines():
+def deny_check_body() -> str:
     s = code(build_sh())
-    seg = s[s.index("deny_check") :]
-    seg = seg[: seg.index("\n}") + 2]
-    assert "grep -rlF" in seg or "grep -rFl" in seg or "grep -rliF" in seg or "grep -rFil" in seg
+    seg = s[s.index("deny_check() {") :]
+    return seg[: seg.index("\n}") + 2]
+
+
+def test_build_sh_never_prints_denylist_lines():
+    seg = deny_check_body()
+    assert "grep -lFi -f" in seg
     assert "cat " not in seg
+
+
+def test_deny_check_scans_regular_files_and_fails_closed():
+    seg = deny_check_body()
+    assert "find $dirs -type f -exec grep -lFi -f" in seg
+    assert "grep -r" not in seg and "grep -rl" not in seg
+    assert not re.search(r"find\s+-L|\s-L\s|-follow", seg)
+    assert "2>" in seg and "deny.err" in seg and "-s " in seg
+    assert "the denylist check did not run" in seg
+    assert "positive control" in seg and "probe" in seg
+    assert seg.index("positive control") < seg.index("-type f")
+
+
+def test_build_sh_t13_minors():
+    s = code(build_sh())
+    assert "mountpoint -q" in s and "was kept" in s
+    assert "| tar -x" not in s and "git archive of HEAD failed" in s
+    pt = s[s.index("make_patchtest() {") :]
+    assert pt.index("rm -f /etc/apk/cache") < pt.index("abuild")
+
+
+def test_deny_scan_pipeline_ignores_symlinks_and_finds_regular_files(tmp_path):
+    """The exact find/grep shape of deny_check, on the host's GNU grep (the builder has busybox)."""
+    img, outside = tmp_path / "img", tmp_path / "outside"
+    (img / "etc").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "leak").write_text("SECRETWORD here\n")
+    (img / "etc" / "mtab").symlink_to("../proc/self/mounts")  # dangling
+    (img / "etc" / "link").symlink_to(outside / "leak")
+    (img / "etc" / "hit").write_text("has secretword inside\n")
+    pat = tmp_path / "pat"
+    pat.write_text("SecretWord\n")
+    r = subprocess.run(
+        ["sh", "-c", 'cd "$1" && find etc -type f -exec grep -lFi -f "$2" {} +', "sh", str(img), str(pat)],
+        check=False, capture_output=True, text=True,
+    )  # fmt: skip
+    assert r.stdout.split() == ["etc/hit"]
+    assert r.stderr == ""
+
+
+def test_sign_resolves_relative_key(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "SHA256SUMS").write_text("x  y\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(release.subprocess, "run", fake_run)
+    monkeypatch.setattr(release.shutil, "which", lambda _n: "/usr/bin/ssh-keygen")
+    assert release.main(["sign", str(out), "--key", "k/id"]) == 0
+    assert seen["argv"][seen["argv"].index("-f") + 1] == str(elsewhere / "k" / "id")
 
 
 def test_setup_sh_compileall_checked_hash():

@@ -98,7 +98,11 @@ cleanup() {
 	[ -n "$MNT" ] && umount "$MNT"
 	[ -n "$NBD" ] && qemu-nbd --disconnect "$NBD" >/dev/null
 	[ "$CACHE_LINKED" = 1 ] && rm -f /etc/apk/cache
-	rm -rf "$WORK"
+	if [ -n "$MNT" ] && mountpoint -q "$MNT"; then
+		echo "build.sh: $MNT is still mounted; the work dir $WORK was kept" >&2
+	else
+		rm -rf "$WORK"
+	fi
 	exit "$rc"
 }
 trap cleanup EXIT
@@ -133,7 +137,11 @@ chmod 700 "$TOOL"
 # --- the source: committed HEAD only ---
 SRC=$WORK/src
 mkdir -p "$SRC"
-git -C "$REPO" archive --format=tar HEAD autohotfix tools image LICENSE | tar -x -C "$SRC"
+git -C "$REPO" archive --format=tar -o "$WORK/src.tar" HEAD autohotfix tools image LICENSE ||
+	die "git archive of HEAD failed"
+tar -x -C "$SRC" -f "$WORK/src.tar"
+rm -f "$WORK/src.tar"
+[ -f "$SRC/image/setup.sh" ] || die "the source archive has no image/setup.sh"
 
 # --- packages: names to install; pins compared after the build ---
 PKG_LINES=$(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$SRC/image/packages.txt")
@@ -227,22 +235,36 @@ deny_check() {
 	pat=$WORK/deny.pat
 	(umask 077 && sed -e '/^#/d' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$DENY" >"$pat")
 	[ -s "$pat" ] || die "the denylist has no entries"
+	# POSITIVE CONTROL: the first pattern, written to a 0600 file in a 0700 dir, must be reported by
+	# the very same grep, or the scan below proves nothing.
+	ctl=$WORK/deny.ctl
+	(umask 077 && mkdir "$ctl" && sed -n '1p' "$pat" >"$ctl/probe")
+	if [ "$(grep -lFi -f "$pat" "$ctl/probe" 2>/dev/null || true)" != "$ctl/probe" ]; then
+		rm -rf "$ctl" "$pat"
+		die "the denylist check did not run (positive control failed)"
+	fi
+	rm -rf "$ctl"
 	dirs=
 	for d in opt etc root; do [ -d "$MNT/$d" ] && dirs="$dirs $d"; done
+	[ -n "$dirs" ] || die "the denylist check did not run (no opt, etc or root in the image)"
+	# Regular files only: find does not follow symlinks, so a dangling link (etc/mtab in the unbooted
+	# image) or a link out of the tree is never opened. Decision: a MATCH is a non-empty deny.found
+	# (grep -l lists it); an ERROR is a non-empty deny.err (grep or find said something). find's own
+	# exit status is not used: with -exec {} + it is non-zero whenever any grep batch found nothing,
+	# which is the normal clean case. Neither => pass; the positive control proved grep matches.
+	: >"$WORK/deny.err"
 	set +e
 	# shellcheck disable=SC2086 # $dirs is a list of fixed names
-	(cd "$MNT" && grep -rlFi -f "$pat" $dirs) >"$WORK/deny.found"
-	grc=$?
+	(cd "$MNT" && find $dirs -type f -exec grep -lFi -f "$pat" {} +) >"$WORK/deny.found" 2>"$WORK/deny.err"
 	set -e
 	rm -f "$pat"
-	case $grc in
-	0)
+	if [ -s "$WORK/deny.err" ]; then
+		die "the denylist check did not run ($(sed -n '1p' "$WORK/deny.err"))"
+	fi
+	if [ -s "$WORK/deny.found" ]; then
 		while IFS= read -r f; do echo "build.sh: denylisted text found in /$f" >&2; done <"$WORK/deny.found"
 		die "denylisted text in the image; no outputs written"
-		;;
-	1) ;;
-	*) die "the denylist check did not run (grep exit $grc)" ;;
-	esac
+	fi
 }
 
 attach "$SYS" ro
@@ -277,6 +299,11 @@ detach
 # --- TEST-ONLY patch image: the same system disk plus a local repo holding chrony at pkgrel+1
 # and a root @reboot line, so the boot test can watch the patch job upgrade something ---
 make_patchtest() {
+	# abuild's build dependencies must not land in the release apk cache
+	if [ "$CACHE_LINKED" = 1 ]; then
+		rm -f /etc/apk/cache
+		CACHE_LINKED=0
+	fi
 	PT=$WORK/out/$PT_NAME
 	cp "$SYS" "$PT"
 	ab=$WORK/abuild

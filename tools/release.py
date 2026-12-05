@@ -453,7 +453,7 @@ def cmd_sign(a: argparse.Namespace) -> int:
     if (outdir / SIG).exists():
         raise DidNotRun(f"{outdir / SIG} already exists")
     _ssh_keygen()
-    argv = ["ssh-keygen", "-Y", "sign", "-n", NAMESPACE, "-f", a.key, SUMS]
+    argv = ["ssh-keygen", "-Y", "sign", "-n", NAMESPACE, "-f", str(Path(a.key).resolve()), SUMS]
     r = subprocess.run(argv, cwd=outdir, check=False)
     if r.returncode != 0:
         raise Refused(f"ssh-keygen -Y sign failed (exit {r.returncode})")
