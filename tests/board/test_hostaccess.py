@@ -14,6 +14,7 @@ from autohotfix import _cli_import
 from autohotfix.config.load import load_config
 from autohotfix.discover.scan import fingerprint
 from autohotfix.importer import known_hosts, rekey
+from autohotfix.notify import alerts
 from tests.board.test_act_import import BW, A, _loc
 from tests.importer.test_install import OTHER, pub
 from tests.test_cli_import import HOSTS, world  # noqa: F401
@@ -34,6 +35,8 @@ def moved(world, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(_cli_import, "_make_session", lambda lr, addr, u, c, kh: b.sess)
     monkeypatch.setattr(tci, "CONN", f"{NEW_FROM} 51234 {A} 22\n")
     b.ctx.own_addresses = lambda: frozenset({NEW_FROM})
+    # Home's Open alerts reads the same addresses through the alert source's seam
+    monkeypatch.setattr(alerts, "OWN_ADDRESSES", lambda: b.ctx.own_addresses())
     return b
 
 

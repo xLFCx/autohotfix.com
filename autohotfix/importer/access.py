@@ -78,7 +78,7 @@ def mismatched(cfg: Config, store: Store, own: Collection[str]) -> list[Mismatch
             continue
         frm = canonical(r.payload["from_addr"])
         if frm not in have:
-            out.append(Mismatch(h.id, h.addr, frm, r.at))
+            out.append(Mismatch(h.id, getattr(h, "addr", ""), frm, r.at))
     return out
 
 

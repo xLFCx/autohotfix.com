@@ -17,6 +17,9 @@ Sources (priority): `needs_human/<host>/<tag>` (high, 0023), `breaker` (high, a 
 (`_vuln_source`, default), `kill_switch` (low, 0034),
 `observe/<host>` (an `observe_failed` row with no later `observe_recovered`, at least
 `OBSERVE_AFTER` old, for a host in the live config, 0056). "Later" is by ledger row id.
+`appliance_address/<host>` (high, launch review B3): an imported host whose key line allows
+only an address this machine no longer has (`importer.access.mismatched`); this machine's
+addresses are read only when some live host has an import record (`OWN_ADDRESSES`, a seam).
 Not alerted: needs-you rows, watch rows, paused hosts, skipped rows.
 
 Bodies name the command that closes the alert with its real flags; paths the alert cannot
@@ -32,6 +35,8 @@ from datetime import datetime, timedelta
 
 from autohotfix._commands import EXPLAIN, breaker_resume, hold_release, kill_clear, needs_human_ack
 from autohotfix.config.model import Config
+from autohotfix.importer import access
+from autohotfix.localrun import SubprocessRunner
 from autohotfix.notify import BODY_MAX, TITLE_MAX, Alert, build
 from autohotfix.notify._run_sources import NO_RUN_AFTER, did_not_run, no_run, row_at
 from autohotfix.notify._vuln_source import vulnerability_lookup
@@ -131,6 +136,34 @@ def observe(store: Store, cfg: Config, now: datetime) -> dict[str, Alert]:
     return out
 
 
+def _own_addresses() -> frozenset[str]:
+    return access.own_addresses(SubprocessRunner())
+
+
+OWN_ADDRESSES: Callable[[], frozenset[str]] = _own_addresses  # tests replace it
+ADDRESS_REASON = (
+    "the host's authorized_keys line allows the appliance's key only from the address the "
+    "appliance had when the host was imported; the appliance no longer has that address, so the "
+    "host refuses it and nothing runs there"
+)
+ADDRESS_CLOSE = (
+    "re-key the host on the board (Setup, Host access: Re-key), or paste the line shown there "
+    "into the host's authorized_keys; then keep the appliance's address fixed"
+)
+
+
+def appliance_address(store: Store, cfg: Config) -> dict[str, Alert]:
+    rows = access.recorded(store)
+    if not any(h.id in rows for h in cfg.hosts):
+        return {}
+    out = {}
+    for m in access.mismatched(cfg, store, OWN_ADDRESSES()):
+        key = f"appliance_address/{m.host}"
+        out[key] = build(key, "address changed, key refused by", m.host, ADDRESS_REASON, m.since,
+                         ADDRESS_CLOSE, "high")  # fmt: skip
+    return out
+
+
 _Found = dict[str, Alert] | tuple[dict[str, Alert], frozenset[str]]  # (alerts, covered)
 _Source = Callable[[Store, Config, datetime], _Found]
 SOURCES: tuple[tuple[str, _Source], ...] = (
@@ -142,6 +175,7 @@ SOURCES: tuple[tuple[str, _Source], ...] = (
     ("kill_switch", lambda s, c, n: kill(s)),
     ("observe", observe),
     ("vulnerability_lookup", lambda s, c, n: vulnerability_lookup(s)),
+    ("appliance_address", lambda s, c, n: appliance_address(s, c)),  # launch review B3
 )
 
 
