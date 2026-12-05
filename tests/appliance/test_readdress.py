@@ -407,3 +407,121 @@ def test_nginx_t_reason_is_the_error_line_not_syntax_ok(env):
 )
 def test_nginx_error_line(out, want):
     assert readdress.nginx_error_line(out) == want
+
+
+# ------------------------------------------------- final review I1: root never follows a symlink
+
+
+def _nobody_group():
+    import grp
+    import pwd
+
+    return grp.getgrgid(pwd.getpwnam("nobody").pw_gid).gr_name
+
+
+def _victim(tmp_path, name="victim"):
+    v = tmp_path / name
+    v.write_text("root-owned target\n")
+    st = v.stat()
+    return v, (st.st_uid, st.st_gid)
+
+
+@pytest.mark.parametrize("which", [tls.KEY_NAME, tls.CRT_NAME])
+def test_symlinked_tls_file_is_never_chowned(env, tmp_path, which):
+    """A compromised board process owns secrets/: it can swap the key or the certificate for a
+    symlink to a root file. With the stamp gone the run chowns the pair; it must refuse instead."""
+    L, conf, chowned = env
+    _go(env, Runner(conf))
+    chowned.clear()
+    real = L.SECRETS / which
+    keep = tmp_path / f"keep-{which}"
+    os.rename(real, keep)
+    victim, owner = _victim(tmp_path)
+    if which == tls.CRT_NAME:
+        victim.write_bytes(keep.read_bytes())  # still a valid certificate for the wanted names
+    os.symlink(victim, real)
+    (L.STATUS_DIR / "readdress.json").unlink()
+    rn = Runner(conf)
+    with pytest.raises(readdress.ReaddressProblem, match="not a regular file"):
+        readdress.run(L, rn, HOST, conf_path=conf, chown=chowned.append)
+    assert chowned == []
+    assert real.is_symlink()
+    assert (victim.stat().st_uid, victim.stat().st_gid) == owner
+    assert not any(c[0] == "nginx" for c in rn.calls)
+    assert not (L.STATUS_DIR / "readdress.json").exists()
+
+
+def test_hardlinked_tls_file_is_refused(env, tmp_path):
+    L, conf, chowned = env
+    _go(env, Runner(conf))
+    chowned.clear()
+    os.link(L.SECRETS / tls.KEY_NAME, tmp_path / "second-name")
+    (L.STATUS_DIR / "readdress.json").unlink()
+    with pytest.raises(readdress.ReaddressProblem, match="more than one name"):
+        _go(env, Runner(conf))
+    assert chowned == []
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
+def test_chown_board_never_follows_a_symlink(tmp_path):
+    victim, owner = _victim(tmp_path)
+    link = tmp_path / "board-tls.key"
+    os.symlink(victim, link)
+    with pytest.raises(readdress.ReaddressProblem, match="not a regular file"):
+        readdress._chown_board(link, user="nobody", group=_nobody_group())
+    assert (victim.stat().st_uid, victim.stat().st_gid) == owner
+    assert os.lstat(link).st_uid == 0  # the link itself is not handed over either
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
+def test_chown_board_hands_over_a_regular_file(tmp_path):
+    import pwd
+
+    f = tmp_path / "board-tls.crt"
+    f.write_text("x")
+    readdress._chown_board(f, user="nobody", group=_nobody_group())
+    nobody = pwd.getpwnam("nobody")
+    assert f.stat().st_uid == nobody.pw_uid
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="chown needs root")
+def test_run_with_real_chown_refuses_a_symlinked_key(env, tmp_path):
+    import functools
+
+    L, conf, _ = env
+    readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=lambda p: None)
+    victim, owner = _victim(tmp_path)
+    (L.SECRETS / tls.KEY_NAME).unlink()
+    os.symlink(victim, L.SECRETS / tls.KEY_NAME)
+    (L.STATUS_DIR / "readdress.json").unlink()
+    chown = functools.partial(readdress._chown_board, user="nobody", group=_nobody_group())
+    with pytest.raises(readdress.ReaddressProblem, match="not a regular file"):
+        readdress.run(L, Runner(conf), HOST, conf_path=conf, chown=chown)
+    assert (victim.stat().st_uid, victim.stat().st_gid) == owner
+
+
+def test_stamp_write_ignores_a_planted_symlink_at_the_old_temp_name(env, tmp_path):
+    """The stamp's temp file lives in the board-owned STATUS_DIR: its name is random and it is
+    created O_EXCL|O_NOFOLLOW, so nothing planted there can redirect root's write."""
+    L, conf, _ = env
+    L.STATUS_DIR.mkdir(parents=True, exist_ok=True)
+    victim, _owner = _victim(tmp_path)
+    before = victim.read_bytes()
+    planted = L.STATUS_DIR / f".readdress.json.new-{os.getpid()}"
+    os.symlink(victim, planted)
+    assert _go(env, Runner(conf)) == "issued"
+    assert victim.read_bytes() == before
+    assert _stamp(L)["fingerprint"] == tls.read_cert(L.SECRETS).fingerprint
+
+
+def test_stamp_read_does_not_follow_a_symlink(env, tmp_path):
+    L, conf, _ = env
+    _go(env, Runner(conf))
+    st = L.STATUS_DIR / "readdress.json"
+    good = tmp_path / "good-stamp"
+    good.write_bytes(st.read_bytes())
+    st.unlink()
+    os.symlink(good, st)
+    # a symlinked stamp is no stamp: the run redoes the nginx side and writes a real file
+    assert _go(env, Runner(conf)) == "repaired"
+    assert not st.is_symlink()

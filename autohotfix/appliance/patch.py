@@ -15,8 +15,10 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
+import stat
 import sys
 import time
 from contextlib import suppress
@@ -50,24 +52,36 @@ def _boot_id() -> str:
 
 
 def _read(path: Path) -> dict:
+    """STATUS_DIR is board-owned: never read through a symlink planted there (M1's class)."""
     try:
-        d = json.loads(path.read_text())
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return {}
+    try:
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return {}
+            d = json.loads(f.read(1 << 20))
     except (OSError, ValueError):
         return {}
     return d if isinstance(d, dict) else {}
 
 
 def _write(L, doc: dict) -> None:
-    """Atomic (temp + fsync + rename), 0644 (the board and console read it as other users)."""
+    """Atomic (temp + fsync + rename), 0644 (the board and console read it as other users).
+
+    STATUS_DIR is board-owned (final review M1): the temp name is random and created
+    O_CREAT|O_EXCL|O_NOFOLLOW, and the mode is set through the descriptor, so nothing a board
+    process planted there can redirect root's write or chmod."""
     d = Path(L.STATUS_DIR)
-    final, tmp = d / NAME, d / f".{NAME}.tmp{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    final, tmp = d / NAME, d / f".{NAME}.{secrets.token_hex(8)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
     try:
         with os.fdopen(fd, "w") as f:
+            os.fchmod(f.fileno(), 0o644)
             f.write(json.dumps(doc, sort_keys=True) + "\n")
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, 0o644)
         os.replace(tmp, final)
     except BaseException:
         with suppress(OSError):

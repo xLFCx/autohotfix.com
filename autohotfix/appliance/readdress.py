@@ -14,9 +14,12 @@ board picks the new certificate up by itself (CertWatch); it is not restarted.
 from __future__ import annotations
 
 import fcntl
+import grp
 import json
 import os
-import shutil
+import pwd
+import secrets
+import stat
 import sys
 import tempfile
 import time
@@ -51,8 +54,42 @@ def wanted(hostname: str, lr: LocalRunner) -> tuple[list[str], list[str]]:
     return tls.default_names(hostname), tls.default_ips(lr, v6=True)
 
 
-def _chown_board(path: Path, user: str = BOARD_USER) -> None:
-    shutil.chown(path, user, user)
+def _board_file(path: Path) -> None:
+    """Final review I1: secrets/ belongs to the board user, so whatever sits there may have been
+    put there by a compromised board process. Root hands over only a plain file with one name:
+    never a symlink (it would chown its target, e.g. /usr/bin/autohotfix) and never a hard link."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        raise ReaddressProblem(f"did not run: cannot check {path.name}: {e.strerror}") from None
+    _check_board_stat(path, st)
+
+
+def _check_board_stat(path: Path, st: os.stat_result) -> None:
+    if not stat.S_ISREG(st.st_mode):
+        raise ReaddressProblem(f"did not run: {path.name} is not a regular file; nothing changed")
+    if st.st_nlink != 1:
+        raise ReaddressProblem(f"did not run: {path.name} has more than one name; nothing changed")
+
+
+def _chown_board(path: Path, user: str = BOARD_USER, group: str | None = None) -> None:
+    """chown through a descriptor opened O_NOFOLLOW, after checking that descriptor is a plain
+    file with one name: nothing swapped in between the check and the chown can redirect it."""
+    uid = pwd.getpwnam(user).pw_uid
+    gid = grp.getgrnam(group or user).gr_gid
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        if os.path.islink(path):
+            raise ReaddressProblem(
+                f"did not run: {path.name} is not a regular file; nothing changed"
+            ) from None
+        raise
+    try:
+        _check_board_stat(path, os.fstat(fd))
+        os.fchown(fd, uid, gid)
+    finally:
+        os.close(fd)
 
 
 def _first_line(b: bytes) -> str:
@@ -131,17 +168,29 @@ def _locked(path: Path, timeout_s: float):
 
 
 def _stamp_fingerprint(path: Path) -> str | None:
+    """STATUS_DIR is board-owned: a symlinked stamp is no stamp (root never reads through it)."""
     try:
-        return json.loads(path.read_text()).get("fingerprint")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return json.loads(f.read(65536)).get("fingerprint")
     except (OSError, ValueError, AttributeError):
         return None
+    finally:
+        os.close(fd)
 
 
 def _write_stamp(path: Path, fingerprint: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.new-{os.getpid()}")
+    # STATUS_DIR is board-owned: a random name, created O_EXCL|O_NOFOLLOW, so nothing planted
+    # there can redirect root's write (final review M1's class)
+    tmp = path.with_name(f".{path.name}.new-{secrets.token_hex(8)}")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         try:
             os.fchmod(fd, 0o644)
             os.write(fd, json.dumps({"fingerprint": fingerprint, "at": utc_now_iso()}).encode())
@@ -217,6 +266,8 @@ def _run(L, lr, hostname, conf: Path, chown, now, start_nginx: bool = True) -> s
         raise ReaddressProblem(f"cannot read {conf.name}: {e.strerror}") from None
     if cert_ok and old == text.encode() and _stamp_fingerprint(stamp) == fp:
         return "unchanged"
+    for n in (tls.KEY_NAME, tls.CRT_NAME):
+        _board_file(secrets_dir / n)  # I1: refuse before ANY chown, whatever `chown` is
     try:
         for n in (tls.KEY_NAME, tls.CRT_NAME):
             chown(secrets_dir / n)

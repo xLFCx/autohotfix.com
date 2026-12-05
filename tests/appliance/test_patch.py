@@ -442,3 +442,53 @@ def test_cli_registers_patch():
 
     a = cli._parser().parse_args(["appliance", "patch"])
     assert a.appliance_cmd == "patch"
+
+
+# ------------------------------------- final review M1: the temp file cannot be redirected
+
+
+def test_planted_symlink_at_a_temp_name_cannot_redirect_the_write(L, tmp_path, monkeypatch):
+    """STATUS_DIR is board-owned. root's patch.json temp name is random and created
+    O_CREAT|O_EXCL|O_NOFOLLOW, mode set through the descriptor: a symlink planted at the old
+    predictable name (or any name) is neither written through nor chmodded."""
+    victim = tmp_path / "victim"
+    victim.write_text("root file\n")
+    os.chmod(victim, 0o600)
+    planted = L.STATUS_DIR / f".patch.json.tmp{os.getpid()}"
+    os.symlink(victim, planted)
+    chmods: list = []
+    real_chmod = os.chmod
+    monkeypatch.setattr(os, "chmod", lambda *a, **k: (chmods.append(a), real_chmod(*a, **k)))
+    patch._write(L, {"outcome": "passed"})
+    assert status(L) == {"outcome": "passed"}
+    assert victim.read_text() == "root file\n" and (victim.stat().st_mode & 0o777) == 0o600
+    assert chmods == []  # never a chmod by path
+    assert planted.is_symlink()  # left alone
+    assert (os.stat(L.STATUS_DIR / "patch.json").st_mode & 0o777) == 0o644
+    names = {p.name for p in L.STATUS_DIR.iterdir() if "patch.json" in p.name}
+    assert names == {"patch.json", planted.name}  # no temp left behind
+
+
+def test_write_uses_a_random_temp_name(L, monkeypatch):
+    seen: list[str] = []
+    real_open = os.open
+
+    def spy(path, flags, *a, **k):
+        seen.append((str(path), flags))
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(os, "open", spy)
+    patch._write(L, {"outcome": "passed"})
+    patch._write(L, {"outcome": "passed"})
+    tmps = [(p, f) for p, f in seen if ".patch.json." in p]
+    assert len(tmps) == 2 and tmps[0][0] != tmps[1][0]
+    for _p, f in tmps:
+        assert f & os.O_EXCL and f & os.O_NOFOLLOW and f & os.O_CREAT
+
+
+def test_previous_status_is_not_read_through_a_symlink(L, tmp_path):
+    """root reads the previous patch.json in the board-owned STATUS_DIR without following a link."""
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps({"outcome": "failed", "pending": True, "reboot_needed": True}))
+    os.symlink(other, L.STATUS_DIR / "patch.json")
+    assert patch._read(L.STATUS_DIR / "patch.json") == {}
