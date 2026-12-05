@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""The README's "Install the appliance" section and the release checklist (decision 0078)."""
+"""The install guide (docs/install.md, once the README's "Install the appliance" section), the
+README's "What the appliance never does" and the release checklist (decision 0078)."""
 
 from __future__ import annotations
 
@@ -11,6 +12,12 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 README = (REPO / "README.md").read_text()
+INSTALL = (REPO / "docs" / "install.md").read_text()
+OVERVIEW = (REPO / "docs" / "overview.md").read_text()
+ALL_DOCS = "\n".join(
+    [README]
+    + [p.read_text() for p in sorted((REPO / "docs").rglob("*.md")) if "decisions" not in p.parts]
+)
 CHECKLIST = REPO / "docs" / "release-checklist.md"
 
 VERIFY = (
@@ -20,32 +27,43 @@ VERIFY = (
 
 # The order the brief fixes.
 HEADINGS = [
-    "## Install the appliance",
-    "### Download the files",
-    "### Verify the download",
-    "### Proxmox",
-    "### VMware and VirtualBox",
-    "### First boot and the console",
-    "### The certificate warning",
-    "### Claiming the appliance",
-    "### A static address",
-    "### Forgot the password",
-    "### Upgrading",
-    "### What the appliance never does",
-    "### The bootloader limit",
-    "### Reboot needed and the nightly patch",
+    "# Install the appliance",
+    "## Download the files",
+    "## Verify the download",
+    "## Proxmox",
+    "## VMware and VirtualBox",
+    "## First boot and the console",
+    "## The certificate warning",
+    "## Claiming the appliance",
+    "## A static address",
+    "## Forgot the password",
+    "## Upgrading",
+    "## The bootloader limit",
+    "## Reboot needed and the nightly patch",
 ]
 
 
 def _install() -> str:
-    start = README.index("## Install the appliance")
-    return README[start : README.index("\n## Onboarding", start)]
+    return INSTALL
 
 
-def test_headings_present_in_order_before_onboarding() -> None:
-    assert README.index("## Install the appliance") < README.index("## Onboarding")
-    pos = [README.index(h) for h in HEADINGS]
+def _never(text: str) -> str:
+    start = text.index("## What the appliance never does")
+    return text[start : text.index("\n## ", start + 1)]
+
+
+def test_headings_present_in_order_and_linked_from_the_readme() -> None:
+    pos = [INSTALL.index(f"\n{h}\n") if i else INSTALL.index(h) for i, h in enumerate(HEADINGS)]
     assert pos == sorted(pos)
+    assert "](docs/install.md)" in README
+    assert "## What the appliance never does" in README
+
+
+def test_never_does_is_the_same_in_the_readme_and_the_overview() -> None:
+    """The README and docs/overview.md carry the same list; only the Vulnerabilities link
+    target differs (each relative to its own file)."""
+    readme = _never(README).replace("(docs/reference/vulnerabilities.md)", "(#vulnerabilities)")
+    assert readme == _never(OVERVIEW)
 
 
 def test_verify_commands_match_release_py() -> None:
@@ -78,17 +96,17 @@ def test_proxmox_and_limits_stated() -> None:
     assert text.index("-system.qcow2 <storage>") < text.index("-data.qcow2 <storage>")
     for s in ("BIOS", "virtio", "scsi0", "scsi1", "[N]", "[R]", "ahf-data", "03:40"):
         assert s in text, s
-    assert "no phone-home" in text
+    assert "no phone-home" in _never(README)
     assert "boot something else" in text
 
 
 def test_allowed_signers_line_matches_the_real_key() -> None:
     m = re.search(
         r"^(release@autohotfix\.com namespaces=\"autohotfix-release\" ssh-ed25519 \S+)$",
-        README,
+        INSTALL,
         re.MULTILINE,
     )
-    assert m, "allowed_signers line missing from the README"
+    assert m, "allowed_signers line missing from the install guide"
     pub = Path("/root") / ("autohotfix" + "-private") / "release-signing" / "autohotfix-release.pub"
     if not pub.is_file():
         pytest.skip("the signing public key is not on this machine")
@@ -112,7 +130,7 @@ def test_checklist_covers_the_ova_test_and_release_steps() -> None:
 
 
 def test_old_cron_text_is_gone() -> None:
-    assert "Until the image ships its timer" not in README
+    assert "Until the image ships its timer" not in ALL_DOCS
 
 
 def test_static_address_reissues_certificate_and_patch_time_is_utc() -> None:
@@ -130,7 +148,7 @@ def test_claim_page_asks_for_code_and_password_then_lands_on_setup() -> None:
     """Final review I2: the claim page (board/html.py claim_page) takes the code AND the new
     password twice; Setup comes after, it does not ask for the password."""
     text = _install()
-    claim = text[text.index("### Claiming the appliance") : text.index("### A static address")]
+    claim = text[text.index("## Claiming the appliance") : text.index("## A static address")]
     assert "claim code and for the new admin\npassword, typed twice" in claim
     assert "lands on\nSetup" in claim
     assert "choose the admin password and begin" not in claim
@@ -161,8 +179,7 @@ def test_sample_screen_network_line_matches_the_console() -> None:
 def test_outbound_list_names_the_preconfigured_mirror_and_ntp_pool() -> None:
     """Final review M2: besides what the user configures, the Alpine mirror (nightly patch) and
     chrony's default NTP pool are contacted."""
-    text = _install()
-    never = text[text.index("### What the appliance never does") : text.index("### The bootloader")]
+    never = _never(README)
     assert "only outbound" not in never.replace("\n", " ")
     for s in ("dl-cdn.alpinelinux.org", "/etc/apk/repositories", "pool.ntp.org", "chrony"):
         assert s in never, s
@@ -176,7 +193,7 @@ def test_outbound_list_names_the_preconfigured_mirror_and_ntp_pool() -> None:
 def test_upgrade_warns_of_a_new_address_and_fingerprint() -> None:
     """Final review M4: a new VM usually has a new MAC, so a new lease, address and certificate."""
     text = _install()
-    up = text[text.index("### Upgrading") : text.index("### What the appliance never does")]
+    up = text[text.index("## Upgrading") : text.index("## The bootloader limit")]
     flat = " ".join(up.split())
     assert "new MAC address" in flat
     assert "new certificate with a new fingerprint" in flat
@@ -189,9 +206,9 @@ def test_keep_the_address_before_importing_and_the_recovery() -> None:
     so the static-address and upgrade sections say to keep the address, and the README names
     the warning and the recovery."""
     text = _install()
-    static = " ".join(text[text.index("### A static address") : text.index("### Forgot")].split())
+    static = " ".join(text[text.index("## A static address") : text.index("## Forgot")].split())
     assert "Fix the address before you import hosts." in static and "DHCP reservation" in static
-    up = " ".join(text[text.index("### Upgrading") : text.index("### What the appliance")].split())
+    up = " ".join(text[text.index("## Upgrading") : text.index("## The bootloader")].split())
     assert "Keep the address" in up and "same static address" in up
     assert "! address changed; re-key on board Setup: <host ids>" in up
     assert "autohotfix: address changed, key refused by <host id>" in up
@@ -199,10 +216,10 @@ def test_keep_the_address_before_importing_and_the_recovery() -> None:
     # fix round 1, I1: a NAT host is shown, never named; no claim that a re-key clears it
     assert "`through NAT: not checked`" in up and "never named in the banner" in up
     assert "re-key it once to record" not in up
-    flat0 = " ".join(README.split())
+    flat0 = " ".join(ALL_DOCS.split())
     assert "for every imported host, the exact line to paste" in flat0
     assert "then the line is installed, like an import" in flat0
-    flat = " ".join(README.split())
+    flat = " ".join(ALL_DOCS.split())
     assert "**Forget host key for `<address>`** (`POST /act/forget_host_key`)" in flat
     assert "**Re-key** (`POST /act/rekey`)" in flat
 
@@ -211,7 +228,7 @@ def test_install_section_says_first_what_the_board_cannot_do() -> None:
     """Launch review B8: the top of the install section lists what an appliance user still
     cannot do from the board, and the board no longer calls its onboarding forms CLI-only."""
     text = _install()
-    head = text[: text.index("### Download the files")]
+    head = text[: text.index("## Download the files")]
     assert "What the board cannot do yet" in head
     for item in ("VMware or Hyper-V", "rotate a Proxmox API token", "board password",
                  "remove or change a hypervisor connection", "un-approve or remove a host",
@@ -220,5 +237,6 @@ def test_install_section_says_first_what_the_board_cannot_do() -> None:
     for done in ("pickup, precheck and health", "reboot policy", "Reboot now", "watch",
                  "alert channels", "snapshot revert"):  # fmt: skip
         assert done in head
-    assert "`proposals add` (other than sign-off)" not in README
-    assert "### Finishing onboarding from the board" in README
+    assert "`proposals add` (other than sign-off)" not in ALL_DOCS
+    board = (REPO / "docs" / "reference" / "board.md").read_text()
+    assert "\n## Finishing onboarding from the board\n" in board
