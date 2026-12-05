@@ -4,12 +4,16 @@
 
 published_at is the upload time of the release's NEWEST file (decision 0002): a wheel added
 today to an old release is a day-old artifact, so the age floor starts from it. yanked is the
-release-level flag, or any file's flag.
+release-level flag, or any file's flag. sha256 is every file's published digest: the pip lane
+installs only an artifact whose digest is one of them; metadata_sha256 is every wheel's
+core-metadata digest, which proves an installed copy came from PyPI (decision 0002, amended
+2026-12-05).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import quote
 
@@ -36,6 +40,13 @@ class ReleaseInfo:
     published_at: datetime | None
     yanked: bool
     exists: bool
+    sha256: frozenset[str] = field(default=frozenset(), compare=False)
+    # each wheel's core-metadata (PEP 658/714) sha256: an installed METADATA file matches one
+    # of them when that copy came from PyPI (0002, amended 2026-12-05, B5 review R1)
+    metadata_sha256: frozenset[str] = field(default=frozenset(), compare=False)
+
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def _parse_time(value: object) -> datetime:
@@ -85,6 +96,8 @@ def _facts(body: object, name: str, version: str, want: Version) -> ReleaseInfo:
     if not isinstance(yanked, bool):
         raise LookupFailed(name, version, "info.yanked is not a boolean")
     times = []
+    digests: set[str] = set()
+    meta: set[str] = set()
     for f in urls:
         if not isinstance(f, dict):
             raise LookupFailed(name, version, "file entry is not an object")
@@ -93,4 +106,13 @@ def _facts(body: object, name: str, version: str, want: Version) -> ReleaseInfo:
             raise LookupFailed(name, version, "file yanked is not a boolean")
         yanked = yanked or fy
         times.append(_parse_time(f.get("upload_time_iso_8601")))
-    return ReleaseInfo(name, version, max(times), yanked, True)
+        d = f.get("digests")
+        h = d.get("sha256") if isinstance(d, dict) else None
+        if type(h) is str and _SHA256.fullmatch(h):
+            digests.add(h)
+        for key in ("core-metadata", "data-dist-info-metadata"):
+            cm = f.get(key)
+            mh = cm.get("sha256") if isinstance(cm, dict) else None
+            if type(mh) is str and _SHA256.fullmatch(mh):
+                meta.add(mh)
+    return ReleaseInfo(name, version, max(times), yanked, True, frozenset(digests), frozenset(meta))

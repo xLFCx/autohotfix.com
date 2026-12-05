@@ -157,6 +157,40 @@ def parse_artifacts(stdout: bytes) -> dict[str, str]:
     return out
 
 
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def parse_hashes(stdout: bytes) -> dict[str, str]:
+    """pip --report JSON -> {normalised name: install[].download_info.archive_info sha256}.
+    Strict like parse_artifacts: only a 64-hex lowercase `hashes.sha256` (or a legacy
+    `hash: "sha256=<hex>"`) is taken; anything else is omitted, never raised on."""
+    out: dict[str, str] = {}
+    try:
+        body = _json(stdout)
+    except Malformed:
+        return out
+    install = body.get("install") if isinstance(body, dict) else None
+    for item in install if isinstance(install, list) else ():
+        md = item.get("metadata") if isinstance(item, dict) else None
+        info = item.get("download_info") if isinstance(item, dict) else None
+        name = md.get("name") if isinstance(md, dict) else None
+        arch = info.get("archive_info") if isinstance(info, dict) else None
+        if not isinstance(name, str) or not isinstance(arch, dict):
+            continue
+        hashes = arch.get("hashes")
+        h = hashes.get("sha256") if isinstance(hashes, dict) else None
+        if h is None:
+            legacy = arch.get("hash")
+            if type(legacy) is str and legacy.startswith("sha256="):
+                h = legacy[len("sha256=") :]
+        if type(h) is str and _SHA256.fullmatch(h):
+            try:
+                out[normalize_name(name)] = h
+            except ValueError:
+                continue
+    return out
+
+
 def _logical_lines(text: str) -> list[str]:
     out: list[str] = []
     buf = ""

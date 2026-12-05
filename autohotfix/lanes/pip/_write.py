@@ -15,13 +15,19 @@ import posixpath
 from datetime import UTC, datetime
 
 from autohotfix.engine.decide import Change, Decision
-from autohotfix.lanes._common import _exc, _Lane, _short
+from autohotfix.lanes._common import _T_SHORT, _exc, _Lane, _short
 from autohotfix.lanes._pipparse import pin_check, verify_install
 from autohotfix.lanes.pins import PinSyncRefused, sync_requirements
-from autohotfix.lanes.pip._consts import _LEFT_AT_NEW, _PIP_QUIET, _T_INSTALL
+from autohotfix.lanes.pip._consts import (
+    _LEFT_AT_NEW,
+    _PIP_ENV,
+    _PIP_INDEX,
+    _PIP_QUIET,
+    _T_INSTALL,
+)
 from autohotfix.lanes.pip._deps import dependency_check
 from autohotfix.lanes.pip._preview import _Plan, fingerprint
-from autohotfix.lanes.result import LaneResult, Outcome
+from autohotfix.lanes.result import LaneResult, Outcome, Step
 
 
 def write(lane: _Lane, plan: _Plan, decision: Decision, now: datetime, tag: str) -> LaneResult:
@@ -33,6 +39,7 @@ def write(lane: _Lane, plan: _Plan, decision: Decision, now: datetime, tag: str)
         lane.incomplete = True
         lane.step("unexpected_error", False, _exc(e))
         if lane.marker_sent:
+            _drop(lane, _hashes_path(marker))
             lane.cleanup(marker)
         outcome: Outcome = "failed" if lane.backups else "did_not_run"
         return lane.result(outcome, False, decision)
@@ -77,7 +84,8 @@ def _write(lane: _Lane, plan: _Plan, decision: Decision, bak: str, marker: str) 
         return stop()
     lane.step("marker", True, marker)
 
-    ok = _install(lane, plan, decision)
+    hashes = _hashes_path(marker)
+    ok = _install(lane, plan, decision, hashes)
     if lane.after is not None:  # 0020: the re-read ran; now did the install break a range?
         ok = dependency_check(lane, plan.py, plan.baseline) and ok
     if ok:
@@ -91,16 +99,52 @@ def _write(lane: _Lane, plan: _Plan, decision: Decision, bak: str, marker: str) 
     return lane.result("passed", not lane.incomplete, decision)
 
 
-def _install(lane: _Lane, plan: _Plan, decision: Decision) -> bool:
+# noclobber, then the path must be a plain file and no link (a planted link to a FIFO
+# passes noclobber; B5 review round 3 N1)
+_NEW_FILE = ("sh", "-c", 'set -C && cat > "$1" && test -f "$1" && ! test -h "$1"', "sh")
+
+
+def _hashes_path(marker: str) -> str:
+    return marker.replace(".autohotfix-marker-", ".autohotfix-hashes-", 1) + ".txt"
+
+
+def _drop(lane: _Lane, path: str) -> None:
+    """Best effort, like the marker cleanup: recorded, never changes the outcome."""
+    try:
+        res = lane.r.run(["rm", "-f", "--", path], as_user=lane.tree.owner, timeout=_T_SHORT)
+        good = not res.timed_out and res.rc == 0
+    except Exception:  # noqa: BLE001 - best effort: only recorded
+        good = False
+    lane.steps.append(Step("hashes_cleanup", good, "removed" if good else f"may be left: {path}"))
+
+
+def _install(lane: _Lane, plan: _Plan, decision: Decision, hashes: str) -> bool:
+    # 0002 (amended 2026-12-05, B5): install exactly the files the artifact check accepted. The
+    # owner writes `name==version --hash=sha256:<digest>` lines to a file in the tree and pip
+    # installs it with --require-hashes from pypi.org alone: another file fails. pip records
+    # an index install, so `pip freeze` still prints `name==version`.
     reqs = [f"{c.name}=={c.new}" for c in decision.changes]
-    argv = [plan.py, "-I", "-m", "pip", "install", "--no-deps", "--only-binary=:all:"]
-    argv += _PIP_QUIET
+    body = "".join(
+        f"{q} --hash=sha256:{plan.artifacts[c.name][1]}\n"
+        for q, c in zip(reqs, decision.changes, strict=True)
+    )
+    # noclobber: never write through a file or symlink already at that path (review M2)
+    res = lane.call("hashes_file", [*_NEW_FILE, hashes], input=body.encode(), check=False)
+    if res is None or res.rc != 0:
+        if res is not None:
+            lane.step("hashes_file", False, f"write exited {res.rc}: {_short(res.stderr)}")
+        _drop(lane, hashes)
+        return False  # pip never ran: the venv is unchanged
+    lane.step("hashes_file", True, hashes)
+    argv = [*_PIP_ENV, plan.py, "-I", "-m", "pip", "install", "--no-deps"]
+    argv += ["--only-binary=:all:", *_PIP_INDEX, "--require-hashes", *_PIP_QUIET, "-r", hashes]
     lane.install_sent = True  # from here the install may have run, whatever comes back
-    res = lane.call("install", [*argv, *reqs], timeout=_T_INSTALL, check=False)
+    res = lane.call("install", argv, timeout=_T_INSTALL, check=False)
     sent_ok = res is not None and res.rc == 0
     if res is not None:
         detail = " ".join(reqs) if res.rc == 0 else f"pip exited {res.rc}: {_short(res.stderr)}"
         lane.step("install", res.rc == 0, detail)
+    _drop(lane, hashes)
     after = fingerprint(lane, "verify_install", plan.py)
     if after is None:
         return False

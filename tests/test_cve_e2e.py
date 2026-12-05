@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 
 from autohotfix import _cli_run, cli
 from autohotfix.approve import bootstrap
-from autohotfix.lanes._snippets import DEPENDENTS_SNIPPET
+from autohotfix.lanes._snippets import DEPENDENTS_SNIPPET, METADATA_SNIPPET
 from autohotfix.state import store as store_mod
 from autohotfix.state.store import Store
 from tests.engine.test_run import Env, _doc, _host
@@ -30,9 +30,11 @@ from tests.lanes.test_pip_lane import (
     CHECK_CLEAN,
     NOT_BLOCKED,
     OWNER,
+    PIP_ENV,
     Cmd,
     FakeFetcher,
     fp,
+    meta_out,
     ok,
     pypi_body,
     report,
@@ -46,8 +48,8 @@ HOST, ADDR, TREE = "web1", "192.0.2.10", "/srv/app"
 LIB, CORE, CORE_FIX = "examplelib", "examplecore", "2.0.1"
 MANIFEST = b"examplelib==1.0.0\n"  # examplecore is not named: it is transitive
 C = Cmd(tree_path=TREE)
-PIP = [C.py, "-I", "-B", "-m", "pip", "install", "--dry-run", "--quiet"]
-INSTALL = [C.py, "-I", "-m", "pip", "install", "--no-deps"]
+PIP = [*PIP_ENV, C.py, "-I", "-B", "-m", "pip", "install", "--dry-run", "--quiet"]
+INSTALL = [*PIP_ENV, C.py, "-I", "-m", "pip", "install", "--no-deps"]
 TOOLS = ("systemctl", "ss", "curl", "timeout", "cat", "find")  # run_change's preflight
 
 
@@ -79,7 +81,7 @@ class Venv(HostFake):
         if a[:2] == ["cat", "--"]:
             body = self.manifest if a[2] == C.man else self.files.get(a[2])
             return ok(body) if body is not None else ok(rc=1)
-        if a[:8] == PIP:
+        if a[: len(PIP)] == PIP:
             return report(*_reqs(a))
         if a[:5] == [C.py, "-I", "-B", "-c", DEPENDENTS_SNIPPET]:
             return NOT_BLOCKED
@@ -95,8 +97,17 @@ class Venv(HostFake):
         if a[:2] == ["touch", "--"]:
             self.files[a[2]] = b""
             return ok()
-        if a[:6] == INSTALL:
-            self.installed.update(_reqs(a))
+        if a[: len(INSTALL)] == INSTALL:  # the versions are in the hashes file (-r <file>)
+            body = self.files[a[-1]].decode()
+            self.installed.update(_reqs([ln.split(" ", 1)[0] for ln in body.splitlines()]))
+            return ok()
+        if a[:4] == C.tee_hashes()[:4]:  # the owner's hashes file (noclobber write)
+            self.files[a[-1]] = input
+            return ok()
+        if a[:5] == [C.py, "-I", "-B", "-c", METADATA_SNIPPET]:  # PyPI copies (B5 review R1)
+            have = {n: self.installed[n] for n in json.loads(a[5]) if n in self.installed}
+            return meta_out(**have)
+        if a == C.sources():
             return ok()
         if a == C.tee():
             self.manifest = input

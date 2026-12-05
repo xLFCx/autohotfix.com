@@ -20,6 +20,7 @@ from autohotfix.lanes._pipparse import (
     no_wheel,
     parse_artifacts,
     parse_fingerprint,
+    parse_hashes,
     parse_report,
     parse_requires,
     requirements,
@@ -32,10 +33,11 @@ from autohotfix.lanes.pins import (
     pinned_names,
     sync_requirements,
 )
+from autohotfix.lanes.pip import _artifact as _a
 from autohotfix.lanes.pip import _deps
-from autohotfix.lanes.pip._consts import _PIP_QUIET, _T_FP, _T_PLAN
+from autohotfix.lanes.pip._consts import _PIP_ENV, _PIP_INDEX, _PIP_QUIET, _T_FP, _T_PLAN
 from autohotfix.lanes.result import LaneResult
-from autohotfix.registry import Fetcher, FetchError, LookupFailed, ReleaseInfo, pypi_release
+from autohotfix.registry import Fetcher, LookupFailed
 from autohotfix.versions import normalize_name
 
 
@@ -46,7 +48,11 @@ class _Plan:
     changes: tuple[Change, ...]
     requires: dict[str, tuple[str, ...]] = field(default_factory=dict)  # new requires_dist
     baseline: tuple[str, ...] = ()  # `pip check` lines before install (0020)
-    pin_precheck: str | None = None  # why the pin pre-check (0010) refused; None = it did not
+    # why a pre-write check refused (artifact check 0002, pin pre-check 0010); None = none did
+    pin_precheck: str | None = None
+    # name -> the exact checked file: (files.pythonhosted.org url, sha256) (0002, 2026-12-05)
+    artifacts: dict[str, tuple[str, str]] = field(default_factory=dict)
+    meta: dict[str, tuple] = field(default_factory=dict)  # installed METADATA digests, 0002
 
 
 def fingerprint(lane: _Lane, name: str, py: str) -> Fingerprint | None:
@@ -71,6 +77,7 @@ def plan(lane: _Lane, row: Row) -> _Plan:
 def dry_run(lane: _Lane, row: Row) -> _Plan:
     """venv, fingerprint before, pip's dry run. Every python read runs -I -B (no bytecode)."""
     py = _venv(lane)
+    _a.source_check(lane, py)  # 0002 (B5 review C1): PyPI-only trees; raises before the dry run
     reqs = requirements(row)
     if reqs is None:
         lane.miss("plan", "unparseable name or version in the row")
@@ -80,8 +87,8 @@ def dry_run(lane: _Lane, row: Row) -> _Plan:
         raise _Stop("did_not_run")
     lane.before = before.versions()
     lane.step("fingerprint_before", True, f"manifest sha256 {before.sha256[:12]}")
-    argv = [py, "-I", "-B", "-m", "pip", "install", "--dry-run", "--quiet"]
-    argv += ["--only-binary=:all:"]
+    argv = [*_PIP_ENV, py, "-I", "-B", "-m", "pip", "install", "--dry-run", "--quiet"]
+    argv += ["--only-binary=:all:", *_PIP_INDEX]
     argv += ["--report", "-", *_PIP_QUIET]
     res = lane.call("plan", [*argv, *reqs], timeout=_T_PLAN)
     if res is None:
@@ -103,6 +110,7 @@ def dry_run(lane: _Lane, row: Row) -> _Plan:
         items = parse_report(res.stdout)
         requires = parse_requires(res.stdout)
         lane.artifacts = parse_artifacts(res.stdout)
+        hashes = parse_hashes(res.stdout)
         installed = before.versions()
         changes = tuple(
             Change(normalize_name(n), installed.get(normalize_name(n)), v) for n, v in items
@@ -117,7 +125,10 @@ def dry_run(lane: _Lane, row: Row) -> _Plan:
         lane.miss("plan", f"pip report unreadable: {e}")
         raise _Stop("did_not_run") from e
     lane.step("plan", True, ", ".join(f"{c.name} {c.old} -> {c.new}" for c in changes) or "-")
-    return _Plan(py, before, changes, requires)
+    arts = {
+        k: (u, hashes[k]) for k, u in lane.artifacts.items() if k in hashes and _a._pypi_file(u)
+    }
+    return _Plan(py, before, changes, requires, artifacts=arts)
 
 
 def prove_unchanged(lane: _Lane, p: _Plan) -> _Plan:
@@ -149,20 +160,6 @@ def _venv(lane: _Lane) -> str:
     raise _Stop("did_not_run")
 
 
-def _facts(fetcher: Fetcher, changes: tuple[Change, ...]) -> dict:
-    facts: dict[tuple[str, str], ReleaseInfo | LookupFailed] = {}
-    for c in changes:
-        if c.old is not None and same_version(c.old, c.new):
-            continue  # a no-op installs nothing; decide needs no facts for it
-        try:
-            facts[(c.name, c.new)] = pypi_release(fetcher, c.name, c.new)
-        except LookupFailed as e:
-            facts[(c.name, c.new)] = e
-        except FetchError as e:
-            facts[(c.name, c.new)] = LookupFailed(c.name, c.new, f"fetch failed: {e.reason}")
-    return facts
-
-
 def _pin_precheck(lane: _Lane, decision: Decision) -> str | None:
     """0010: refuse before any write a manifest whose pins cannot be synced safely.
 
@@ -179,10 +176,13 @@ def _pin_precheck(lane: _Lane, decision: Decision) -> str | None:
         lane.miss("pin_precheck", "manifest is not UTF-8")
         raise _Stop("did_not_run") from None
     reason: str | None = None
+    sources = _a.manifest_sources(text)  # 0002 (B5 review C1): PyPI-only trees
+    if sources:
+        reason = f"source: the manifest names a package source other than PyPI ({sources[0]})"
     try:
         sync_requirements(text, {c.name: c.new for c in decision.changes})
     except (PinSyncRefused, ValueError) as e:
-        reason = f"manifest: {e}"
+        reason = reason or f"manifest: {e}"
     if reason is None:
         include = first_include_line(text)
         pinned = pinned_names(text)
@@ -220,22 +220,30 @@ def _decide_phase(
         try:
             if _deps.real_changes(p.changes):  # nothing to install: no range or baseline check
                 blocked = _deps.blocked_by(lane, p.py, p.changes, p.requires)
-                p = replace(p, baseline=_deps.baseline(lane, p.py))
+                base, meta = (
+                    _deps.baseline(lane, p.py),
+                    _a.installed_metadata(lane, p.py, p.changes),
+                )
+                p = replace(p, baseline=base, meta=meta)
         except Exception as e:  # _Stop included: the dry run still needs its proof (0015)
             if not isinstance(e, _Stop):
                 lane.miss("unexpected_error", _exc(e))
             prove_unchanged(lane, p)  # 0015: a changed target raises _Stop("failed")
             raise _Stop(e.outcome if isinstance(e, _Stop) else "did_not_run") from e
         p = prove_unchanged(lane, p)
-        facts = _facts(fetcher, p.changes)
+        facts = _a._facts(fetcher, p.changes)
         failed = sorted(f"{k[0]}=={k[1]}" for k, v in facts.items() if isinstance(v, LookupFailed))
         lane.step("registry", not failed, "lookup failed: " + ", ".join(failed) if failed else "ok")
         decision = decide(row, p.changes, facts, now, min_age_h, waivers, blocked_by=blocked)
         if decision.verdict == "apply":
             lane.step("decide", True, f"apply: {decision.reason}")
-            p = replace(p, pin_precheck=_pin_precheck(lane, decision))
+            why = _a.provenance_check(lane, p.meta, decision, fetcher)
+            why = why or _a._artifact_check(lane, p.artifacts, decision, facts)
+            p = replace(p, pin_precheck=why or _pin_precheck(lane, decision))
             if p.pin_precheck is not None:
                 decision = Decision("refuse", p.pin_precheck, None, decision.changes)
+    except _a.SourceRefused as s:  # a complete verdict before any write, as the pin pre-check
+        return lane.result("did_not_run", True, Decision("refuse", s.reason, None, ()))
     except _Stop as s:
         return lane.result(s.outcome, False, None)
     except Exception as e:  # noqa: BLE001 - nothing written yet: did_not_run, never escape
