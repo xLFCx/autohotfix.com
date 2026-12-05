@@ -110,6 +110,7 @@ def test_board_service_stop_timeout_150_and_user():
     assert re.search(r"need\b.*autohotfix-firstboot", body)
     start_pre = body[body.index("start_pre()") :]
     assert str(layout.MARKER) in start_pre and "return 1" in start_pre
+    assert "grep -q '^autohotfix-data v2 '" in start_pre  # a 0.1.0 disk never starts the board
 
 
 def test_board_service_paths_come_from_layout():
@@ -118,10 +119,11 @@ def test_board_service_paths_come_from_layout():
         "--config-dir": layout.CONFIG,
         "--state": layout.STATE,
         "--secrets-dir": layout.SECRETS,
+        "--tls-dir": layout.TLS_DIR,  # root's: the board reads the certificate (0078 r4)
         "--front-socket": layout.FRONT_SOCKET,
         "--keys-dir": layout.KEYS,
         "--known-hosts": layout.KNOWN_HOSTS,
-        "--appliance-status": layout.STATUS_DIR / "patch.json",
+        "--appliance-status": layout.PATCH_STATUS,  # root's: the board cannot fake it
     }
     assert args[:2] == ["board", "serve"]
     for flag, path in want.items():

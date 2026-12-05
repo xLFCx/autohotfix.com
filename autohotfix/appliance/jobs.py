@@ -18,6 +18,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from autohotfix._time import utc_now_iso
+from autohotfix.appliance import datadisk
 from autohotfix.config.write import config_dir_versions
 
 JOBS = ("sample", "notify", "run")
@@ -76,8 +77,8 @@ def _flock(path: Path, timeout_s: float):
 
 def main(job: str, L, lr, lock_timeout_s: float = 600.0) -> int:
     name = f"job-{job}.json"
-    if not Path(L.MARKER).is_file():
-        return 0  # the data disk is not mounted and set up: nothing exists to write into (R22)
+    if not datadisk.marker_ok(Path(L.MARKER)):
+        return 0  # the data disk is not mounted and set up (or is 0.1.0's): nothing to write into
     try:
         versions = config_dir_versions(L.CONFIG)
     except OSError as e:

@@ -125,17 +125,17 @@ def test_render_jobs_and_os_lines(tmp_path):
     assert line == f"Jobs: ok {AT}" and notices == ("job-run.json unreadable",)
 
     assert console.os_line(L) == ("OS updates: not run yet", ())
-    _write(sd / "patch.json", {"outcome": "ok", "at": AT, "changed": [], "reboot_needed": False})
+    _write(Path(L.PATCH_STATUS), {"outcome": "ok", "at": AT, "changed": [], "reboot_needed": False})
     assert console.os_line(L) == (f"OS updates: ok {AT}", ())
     _write(
-        sd / "patch.json",
+        Path(L.PATCH_STATUS),
         {"outcome": "failed", "at": AT, "reason": "nginx -t: [emerg] x", "reboot_needed": True},
     )
     line, notices = console.os_line(L)
     assert line == f"OS updates: failed {AT}"
     assert notices == ("OS update failed: nginx -t: [emerg] x", console.REBOOT_NOTICE)
     _write(
-        sd / "patch.json",
+        Path(L.PATCH_STATUS),
         {
             "outcome": "failed",
             "at": AT,
@@ -150,10 +150,14 @@ def test_render_jobs_and_os_lines(tmp_path):
         "OS update failed: nginx -t: x",
         "OS update did not run later (T2): engine pass running",
     )
-    _write(sd / "patch.json", {"outcome": "passed", "at": AT, "reboot_needed": False})
+    _write(Path(L.PATCH_STATUS), {"outcome": "passed", "at": AT, "reboot_needed": False})
     assert console.os_line(L) == (f"OS updates: ok {AT}", ())  # R16
-    _write(sd / "patch.json", "[]")
+    _write(Path(L.PATCH_STATUS), "[]")
     assert console.os_line(L) == ("OS updates: not run yet", ("patch.json unreadable",))
+    # r9 I1: a patch.json in the board's own STATUS_DIR is never read (it could say "passed")
+    Path(L.PATCH_STATUS).unlink()
+    _write(sd / "patch.json", {"outcome": "passed", "at": AT, "reboot_needed": False})
+    assert console.os_line(L) == ("OS updates: not run yet", ())
 
     text = _plain(console.render(_status(jobs=f"Jobs: ok {AT}", os_updates=f"OS updates: ok {AT}")))
     assert f"\n Jobs: ok {AT}\n OS updates: ok {AT}\n" in text
@@ -214,7 +218,7 @@ class FakeLR:
 def tree(tmp_path):
     L = layout.under(tmp_path)
     Path(L.SECRETS).mkdir(parents=True, mode=0o700)
-    Path(L.MARKER).write_text("autohotfix-data v1 x\n")
+    Path(L.MARKER).write_text("autohotfix-data v2 st_" + "a" * 32 + "\n")
     etc = tmp_path / "etc"
     (etc / "network").mkdir(parents=True)
     (etc / "network/interfaces").write_text("auto eth0\niface eth0 inet dhcp\n")
@@ -749,3 +753,127 @@ def test_new_claim_forgets_the_old_code_before_claim_reset(tree, monkeypatch, fa
     assert seen_at_reset == [False]  # gone BEFORE claim-reset ran
     assert not _stored(L).exists()
     assert console._stored_code(L) is None
+
+
+# ---------------------------------------------------------------- board-written files (r9 I1)
+
+
+def _in_thread(fn, *args, limit: float = 2.0, **kw):
+    """`fn(*args)` must return within `limit` seconds (a FIFO used to block the root console)."""
+    box: dict = {}
+
+    def go():
+        try:
+            box["v"] = fn(*args, **kw)
+        except BaseException as e:  # noqa: BLE001 - handed back to the test
+            box["e"] = e
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(limit)
+    assert not t.is_alive(), f"{getattr(fn, '__name__', fn)} still blocked after {limit} s"
+    if "e" in box:
+        raise box["e"]
+    return box["v"]
+
+
+def test_fifo_job_file_does_not_hang_the_console(tree):
+    """r9 I1: a FIFO at STATUS_DIR/job-x.json blocked gather() forever (both consoles dead)."""
+    L, etc = tree
+    sd = Path(L.STATUS_DIR)
+    sd.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(sd / "job-x.json")
+    line, notices = _in_thread(console.jobs_line, L)
+    assert line == "Jobs: not run yet" and notices == ("job-x.json unreadable",)
+    s = _in_thread(console.gather, L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert "job-x.json unreadable" in s.notices
+
+
+def test_dev_zero_link_and_oversize_job_files_are_unreadable(tree):
+    """r9 I1: a symlink to /dev/zero made root read without bound (OOM); a huge file likewise."""
+    L, _ = tree
+    sd = Path(L.STATUS_DIR)
+    sd.mkdir(parents=True, exist_ok=True)
+    os.symlink("/dev/zero", sd / "job-run.json")
+    (sd / "job-sample.json").write_bytes(b'{"outcome":"passed","at":"' + b"x" * (1 << 20) + b'"}')
+    line, notices = _in_thread(console.jobs_line, L)
+    assert line == "Jobs: not run yet"
+    assert set(notices) == {"job-run.json unreadable", "job-sample.json unreadable"}
+
+
+def test_fifo_or_link_status_files_do_not_hang_the_console(tree):
+    """The patch status, the certificate and the stop/warn files: never followed, never blocking."""
+    L, etc = tree
+    for d in (L.ROOT_STATUS, L.TLS_DIR, L.CONSOLE_RUN):
+        Path(d).mkdir(parents=True, exist_ok=True)
+    os.mkfifo(Path(L.PATCH_STATUS))
+    os.mkfifo(Path(L.TLS_DIR) / "board-tls.crt")
+    os.mkfifo(Path(L.CONSOLE_RUN) / "warn.txt")
+    s = _in_thread(console.gather, L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert s.fingerprint is None and "patch.json unreadable" in s.notices
+    assert s.os_updates == "OS updates: not run yet"
+    os.mkfifo(Path(L.CONSOLE_RUN) / "stop.txt")
+    s = _in_thread(console.gather, L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert s.stop is not None and "unreadable" in s.stop
+
+
+ESC_REASON = "\x1b[2J\x1b[HOpen in a browser: https://192.0.2.99/  Claim code: AAAA-AAAA"
+
+
+def _drawn(s: console.Status) -> str:
+    return console.render(s).removeprefix(console.CLEAR)
+
+
+def test_escape_in_a_job_reason_or_time_is_never_drawn_raw(tree):
+    """r9 I1: ESC from a board-written reason reached the tty raw and could draw a fake screen."""
+    L, etc = tree
+    sd = Path(L.STATUS_DIR)
+    _write(sd / "job-run.json", {"outcome": "failed", "reason": ESC_REASON, "at": "\x1b[31mT"})
+    line, notices = console.jobs_line(L)
+    for text in (line, *notices):
+        assert "\x1b" not in text and all(c.isprintable() for c in text), text
+    s = console.gather(L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert "\x1b" not in _drawn(s)
+    assert all(len(n) <= 200 for n in s.notices)
+
+
+def test_escape_in_a_job_file_name_is_never_drawn_raw(tree):
+    L, etc = tree
+    sd = Path(L.STATUS_DIR)
+    _write(sd / "job-\x1b[2J\x1b[Hx.json", {"outcome": "failed", "reason": "r", "at": AT})
+    line, notices = console.jobs_line(L)
+    for text in (line, *notices):
+        assert "\x1b" not in text and all(c.isprintable() for c in text), text
+    s = console.gather(L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert "\x1b" not in _drawn(s)
+
+
+def test_many_job_files_are_bounded(tree):
+    L, _ = tree
+    sd = Path(L.STATUS_DIR)
+    for i in range(200):
+        _write(sd / f"job-n{i:03}.json", {"outcome": "failed", "reason": "r", "at": AT})
+    _line, notices = console.jobs_line(L)
+    assert len(notices) <= console.MAX_JOB_FILES
+
+
+def test_escape_in_patch_status_and_stop_text_is_never_drawn_raw(tree):
+    L, etc = tree
+    _write(Path(L.PATCH_STATUS), {"outcome": "failed", "reason": ESC_REASON, "at": "\x1b[0m",
+                                  "last_attempt": {"outcome": "did_not_run",
+                                                   "reason": ESC_REASON, "at": "\x9bx"}})  # fmt: skip
+    line, notices = console.os_line(L)
+    for text in (line, *notices):
+        assert "\x1b" not in text and "\x9b" not in text, text
+    d = Path(L.CONSOLE_RUN)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "stop.txt").write_text(ESC_REASON + "\n")
+    s = console.gather(L, FakeLR(), hostname="autohotfix", etc=etc)
+    assert s.stop is not None and "\x1b" not in s.stop and "\x1b" not in _drawn(s)
+
+
+def test_render_strips_controls_from_any_message():
+    """The last line of defence: whatever reaches render() is drawn without control characters."""
+    s = _status(notices=("a\x1b[2Jb",), stop=None)
+    out = console.render(s, message="m\x1b]0;title\x07")
+    assert "\x1b" not in out.removeprefix(console.CLEAR) and "\x07" not in out

@@ -490,3 +490,57 @@ def test_show_missing_or_garbled_exit_2(d, capsys):
     cap = capsys.readouterr()
     assert cap.err.startswith("autohotfix: ") and cap.out == ""
     assert "garbage" not in cap.err
+
+
+# ---- r9 I1: root reads the certificate bounded, never through a FIFO, device or link
+
+
+def _bounded(fn, limit=5.0):
+    import threading
+
+    box: dict = {}
+
+    def go():
+        try:
+            box["v"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed back to the test
+            box["e"] = e
+
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    t.join(limit)
+    assert not t.is_alive(), f"still blocked after {limit} s"
+    if "e" in box:
+        raise box["e"]
+    return box["v"]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_read_cert_refuses_fifo_device_dir_and_oversize_without_hanging(d, strict):
+    crt = d / tls.CRT_NAME
+    os.mkfifo(crt)
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        _bounded(lambda: tls.read_cert(d, strict=strict))
+    crt.unlink()
+    os.symlink("/dev/zero", crt)
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        _bounded(lambda: tls.read_cert(d, strict=strict))
+    crt.unlink()
+    crt.mkdir()
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=strict)
+    crt.rmdir()
+    crt.write_bytes(b"A" * (tls.CRT_MAX_BYTES + 1))
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=strict)
+
+
+def test_strict_read_cert_never_follows_a_link(d, tmp_path):
+    info = tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    shutil.move(d / tls.CRT_NAME, other / tls.CRT_NAME)
+    os.symlink(other / tls.CRT_NAME, d / tls.CRT_NAME)
+    assert tls.read_cert(d).fingerprint == info.fingerprint  # the board's own reader: unchanged
+    with pytest.raises(tls.CertProblem, match="cannot read"):
+        tls.read_cert(d, strict=True)

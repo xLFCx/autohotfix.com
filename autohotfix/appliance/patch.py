@@ -5,8 +5,14 @@
 `apk update`, `apk upgrade --simulate` (what would change), `apk upgrade`, then, when anything
 changed, `nginx -t` and a restart of nginx (under the readdress lock), a restart of the board and
 an HTTPS check of the front pinned to the certificate's fingerprint. The outcome goes to
-`STATUS_DIR/patch.json` (root-owned, 0644; outcome waiting/did_not_run/passed/failed). A failure
-stays on the file until a later run passes; `reboot_needed` stays until the VM has booted again.
+`ROOT_STATUS/patch.json` (`root:autohotfix` 0640 in a root-owned directory the board can read but
+not write, so the board cannot fake a "passed": decision 0078 r4 amended 2026-12-05, launch review
+r9 I1). A failure stays on the file until a later run passes; `reboot_needed` stays until the VM
+has booted again.
+
+The engine lock stays in the board's STATUS_DIR (board jobs and this job both lock it); root
+opens it only through STATUS_DIR's descriptor (O_DIRECTORY|O_NOFOLLOW, on the data disk), itself
+O_NOFOLLOW|O_NONBLOCK, checks S_ISREG, and never creates it.
 """
 
 from __future__ import annotations
@@ -15,17 +21,15 @@ import fcntl
 import json
 import os
 import re
-import secrets
 import socket
 import ssl
 import stat
 import sys
 import time
-from contextlib import suppress
 from pathlib import Path
 
 from autohotfix._time import utc_now_iso
-from autohotfix.appliance import readdress
+from autohotfix.appliance import layout, readdress, rootio
 from autohotfix.board import tls
 
 __all__ = ["main", "run"]
@@ -51,42 +55,44 @@ def _boot_id() -> str:
         return ""
 
 
-def _read(path: Path) -> dict:
-    """STATUS_DIR is board-owned: never read through a symlink planted there (M1's class)."""
+def _status_dir(L) -> int | None:
+    """ROOT_STATUS's descriptor: a real directory owned by root (this process) on the data
+    disk's device; None when missing or anything else."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except OSError:
+        data = rootio.open_dir(Path(L.DATA))
+    except (FileNotFoundError, rootio.Unsafe):
+        return None
+    try:
+        dev = os.fstat(data).st_dev
+        return rootio.open_dir_or_none(
+            Path(L.ROOT_STATUS).name, dir_fd=data, dev=dev, owners=(os.geteuid(),)
+        )
+    except rootio.Unsafe:
+        return None
+    finally:
+        os.close(data)
+
+
+def _read(L) -> dict:
+    """The previous patch.json (no-follow, non-blocking, bounded); {} when missing or bad."""
+    fd = _status_dir(L)
+    if fd is None:
         return {}
     try:
-        with os.fdopen(fd, "rb") as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                return {}
-            d = json.loads(f.read(1 << 20))
-    except (OSError, ValueError):
+        b = rootio.read_file(NAME, dir_fd=fd)
+        d = json.loads(b) if b is not None else {}
+    except (rootio.Unreadable, ValueError):
         return {}
+    finally:
+        os.close(fd)
     return d if isinstance(d, dict) else {}
 
 
-def _write(L, doc: dict) -> None:
-    """Atomic (temp + fsync + rename), 0644 (the board and console read it as other users).
-
-    STATUS_DIR is board-owned (final review M1): the temp name is random and created
-    O_CREAT|O_EXCL|O_NOFOLLOW, and the mode is set through the descriptor, so nothing a board
-    process planted there can redirect root's write or chmod."""
-    d = Path(L.STATUS_DIR)
-    final, tmp = d / NAME, d / f".{NAME}.{secrets.token_hex(8)}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
-    try:
-        with os.fdopen(fd, "w") as f:
-            os.fchmod(f.fileno(), 0o644)
-            f.write(json.dumps(doc, sort_keys=True) + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, final)
-    except BaseException:
-        with suppress(OSError):
-            tmp.unlink()
-        raise
+def _write(fd: int, doc: dict) -> None:
+    """Atomic (random O_EXCL|O_NOFOLLOW temp + fsync + rename through ROOT_STATUS's descriptor),
+    `root:autohotfix` 0640: the board and the console read it, only root writes it."""
+    rootio.write_at(fd, NAME, (json.dumps(doc, sort_keys=True) + "\n").encode(),
+                    layout.ROOT_FILE_MODE, gid=rootio.gid_of(readdress.BOARD_USER))  # fmt: skip
 
 
 class _Out:
@@ -95,7 +101,7 @@ class _Out:
 
     def __init__(self, L) -> None:
         self.L = L
-        self.prev = _read(Path(L.STATUS_DIR) / NAME)
+        self.prev = _read(L)
         self.boot = _boot_id()
         self.carried = bool(self.prev.get("reboot_needed")) and (
             self.prev.get("boot_id") == self.boot
@@ -109,11 +115,18 @@ class _Out:
         return self.pending or (bool(self.prev) and self.prev.get("outcome") != "passed")
 
     def _put(self, doc: dict) -> bool:
-        if not Path(self.L.STATUS_DIR).is_dir():
-            print(f"autohotfix patch: {self.L.STATUS_DIR} is missing; nothing recorded",
-                  file=sys.stderr)  # fmt: skip
+        fd = _status_dir(self.L)
+        if fd is None:
+            print(f"autohotfix patch: {self.L.ROOT_STATUS} is missing or not root's; nothing "
+                  "recorded", file=sys.stderr)  # fmt: skip
             return False
-        _write(self.L, doc)
+        try:
+            _write(fd, doc)
+        except LookupError as e:
+            print(f"autohotfix patch: cannot record the outcome: {e}", file=sys.stderr)
+            return False
+        finally:
+            os.close(fd)
         return True
 
     def finish(
@@ -174,10 +187,46 @@ def _is_kernel(name: str) -> bool:
     return name.startswith("linux-") and not name.startswith(_NOT_KERNEL)
 
 
-def _engine_lock(path: Path, clock, wait_s: float):
+class _NotALock(Exception):
+    """The engine lock (or its directory) is not what layout says: never locked, never made."""
+
+
+def _open_engine_lock(L) -> int:
+    """The engine lock, opened read-only through STATUS_DIR's descriptor (O_DIRECTORY|
+    O_NOFOLLOW, on the data disk's device), itself O_NOFOLLOW|O_NONBLOCK and S_ISREG.
+    FileNotFoundError when missing (it is firstboot's to create, R11)."""
+    try:
+        data = rootio.open_dir(Path(L.DATA))
+    except rootio.Unsafe as e:
+        raise _NotALock(e.reason) from None
+    try:
+        dev = os.fstat(data).st_dev
+        try:
+            sd = rootio.open_dir(Path(L.STATUS_DIR).name, dir_fd=data, dev=dev)
+        except rootio.Unsafe as e:
+            raise _NotALock(e.reason) from None
+    finally:
+        os.close(data)
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY
+        try:
+            fd = os.open(Path(L.ENGINE_LOCK).name, flags, dir_fd=sd)
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            raise _NotALock(f"{Path(L.ENGINE_LOCK).name}: {e.strerror}") from None
+    finally:
+        os.close(sd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise _NotALock(f"{Path(L.ENGINE_LOCK).name} is not a regular file")
+    return fd
+
+
+def _engine_lock(L, clock, wait_s: float):
     """An fd holding LOCK_EX, or None (busy). FileNotFoundError when the file is missing: it is
     firstboot's to create (R11), so it is never created here."""
-    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+    fd = _open_engine_lock(L)
     end = clock.monotonic() + wait_s
     while True:
         try:
@@ -191,8 +240,29 @@ def _engine_lock(path: Path, clock, wait_s: float):
             clock.sleep(min(5.0, left))
 
 
+_HOST_RE = re.compile(r"[A-Za-z0-9.:-]{1,253}")
+
+
+def _host(info: tls.CertInfo) -> str:
+    """r9 M3: the Host of the loopback verify is a name that passed tls._check_names, else an
+    address parsed by ipaddress, else `localhost`: never raw text from the certificate."""
+    for n in info.dns:
+        try:
+            return tls._check_names([n])[0]
+        except tls.CertProblem:
+            continue
+    for a in info.ips:
+        try:
+            return tls._check_ips([a])[0]
+        except tls.CertProblem:
+            continue
+    return "localhost"
+
+
 def https_fetch(host: str, port: int = 443) -> tuple[int, str]:
     """GET /static/board.css on the loopback front: (status, SHA-256 fingerprint of the peer)."""
+    if not _HOST_RE.fullmatch(host):
+        raise ValueError("unsafe Host")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # self-signed: the caller pins the fingerprint instead
@@ -217,10 +287,10 @@ def https_fetch(host: str, port: int = 443) -> tuple[int, str]:
 def _verify(L, clock, fetch) -> str | None:
     """None when the front answers 200 with our certificate within VERIFY_S, else the reason."""
     try:
-        info = tls.read_cert(L.SECRETS)
+        info = tls.read_cert(L.TLS_DIR, strict=True)
     except tls.CertProblem as e:
         return f"verify: certificate unreadable: {e.reason}"
-    host = info.dns[0] if info.dns else (info.ips[0] if info.ips else "localhost")
+    host = _host(info)
     end = clock.monotonic() + VERIFY_S
     why = "no answer"
     while True:
@@ -238,10 +308,18 @@ def _verify(L, clock, fetch) -> str | None:
 
 def run(L, lr, clock, fetch=https_fetch) -> int:
     out = _Out(L)
+    sd = _status_dir(L)
+    if sd is None:  # nowhere to say what happened: change nothing (an unset data disk)
+        print(f"autohotfix patch: {L.ROOT_STATUS} is missing or not root's; did not run",
+              file=sys.stderr)  # fmt: skip
+        return 2
+    os.close(sd)
     try:
-        fd = _engine_lock(Path(L.ENGINE_LOCK), clock, ENGINE_WAIT_S)
+        fd = _engine_lock(L, clock, ENGINE_WAIT_S)
     except FileNotFoundError:
         return out.finish("did_not_run", "not set up yet", [], False, 2)
+    except _NotALock as e:
+        return out.finish("did_not_run", f"engine lock: {e}", [], False, 2)
     except OSError as e:
         return out.finish("did_not_run", f"engine lock: {e.strerror or e}", [], False, 2)
     if fd is None:

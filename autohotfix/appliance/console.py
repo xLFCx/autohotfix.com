@@ -11,6 +11,12 @@ unexpected error is one line on the screen, never a traceback or an exit (R7).
 The console owns claim generation (R2): with no admin password and no stored code it runs
 `board claim-reset` AS THE BOARD USER (R9, `claim_reset_argv`) and keeps the plaintext only in
 CONSOLE_RUN/claim (root 0600, tmpfs), so a respawned console shows the same code.
+
+The board user is LAN-facing (0078 r4 amended 2026-12-05, launch review r9 I1): every file the
+console reads that the board can write (job-*.json) is read through `rootio.read_file` relative to
+STATUS_DIR's descriptor (no link, no FIFO, no device, at most 64 KiB, never a hang), and every
+string drawn that came from a file or a file name is stripped of control characters and capped
+(`_clean`); `_screen` strips them again from every line, so nothing raw reaches the terminal.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from autohotfix.appliance import net, readdress
+from autohotfix.appliance import datadisk, net, readdress, rootio
 from autohotfix.board import auth, tls
 from autohotfix.localrun import LocalRunner
 
@@ -57,6 +63,9 @@ RESET_PROMPT = "Reset the admin password? This logs out everyone. [y/N]"
 POWER_PROMPT = "Power off? [y/N]"
 _CODE_RE = re.compile(r"[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}")
 _JOB_ORDER = ("sample", "notify", "run")
+MAX_JOB_FILES = 16  # job names looked at, the three known ones included
+TEXT_CAP = 160  # a reason, a time, a stop or warn line from a file
+NAME_CAP = 40  # a job name from a file name
 _ESC = "\x1b"
 _ENTER = ("\r", "\n")
 _ERASE = ("\x7f", "\x08")
@@ -97,67 +106,103 @@ def claim_reset_argv(L) -> list[str]:
 # ---------------------------------------------------------------- reading state
 
 
-def _one_line(text: str) -> str:
-    return " ".join(str(text).split())
+def _clean(text, cap: int = TEXT_CAP) -> str:
+    """One printable line, at most `cap` long: what may be drawn of anything read from a file."""
+    return rootio.printable(text, cap)
 
 
 def _first_line_of(path: Path) -> str | None:
+    """The first line of a root file in CONSOLE_RUN (bounded, no link, never blocking)."""
     try:
-        text = path.read_text(errors="replace")
-    except FileNotFoundError:
+        b = rootio.read_file(path)
+    except rootio.Unreadable:
+        return f"{path.name} unreadable"
+    if b is None:
         return None
-    except OSError as e:
-        return f"cannot read {path.name}: {e.strerror}"
-    lines = text.splitlines()
-    line = _one_line(lines[0]) if lines else ""
+    lines = b.decode(errors="replace").splitlines()
+    line = _clean(lines[0]) if lines else ""
     return line or None
 
 
-def _read_status_doc(path: Path) -> dict | None | str:
-    """The parsed doc, None when missing, or the string "bad" when unreadable or malformed."""
-    try:
-        doc = json.loads(path.read_text())
-    except FileNotFoundError:
+def _parse_status(b: bytes | None) -> dict | None | str:
+    if b is None:
         return None
-    except (OSError, ValueError, UnicodeDecodeError):
+    try:
+        doc = json.loads(b.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
         return "bad"
     if not isinstance(doc, dict) or not isinstance(doc.get("outcome"), str):
         return "bad"
     return doc
 
 
+def _read_status_doc(path, dir_fd: int | None = None) -> dict | None | str:
+    """The parsed doc, None when missing, or the string "bad" when unreadable or malformed (a
+    link, a FIFO, a device, over 64 KiB). Relative to `dir_fd` when given."""
+    try:
+        b = rootio.read_file(path, dir_fd=dir_fd)
+    except rootio.Unreadable:
+        return "bad"
+    return _parse_status(b)
+
+
 def _at(doc: dict) -> str:
     at = doc.get("at")
-    return _one_line(at) if isinstance(at, str) and at.strip() else "(time unknown)"
+    return _clean(at, 40) if isinstance(at, str) and at.strip() else "(time unknown)"
 
 
 def _reason(doc: dict) -> str:
     r = doc.get("reason")
     if isinstance(r, str) and r.strip():
-        return _one_line(r)
+        return _clean(r)
     rc = doc.get("rc")
     return f"exit {rc}" if isinstance(rc, int) else "no reason recorded"
 
 
+def _job_names(sd: int) -> list[str]:
+    """The known jobs, then other `job-<name>.json` entries of STATUS_DIR's descriptor `sd`, at
+    most MAX_JOB_FILES in all (the board can make any number of files there)."""
+    names = list(_JOB_ORDER)
+    extra: list[str] = []
+    with suppress(OSError), os.scandir(sd) as it:
+        for e in it:
+            n = e.name
+            if n.startswith("job-") and n.endswith(".json") and len(n) > len("job-.json"):
+                j = n[len("job-") : -len(".json")]
+                if j not in names and j not in extra:
+                    extra.append(j)
+                if len(extra) >= 4 * MAX_JOB_FILES:
+                    break
+    return (names + sorted(extra))[:MAX_JOB_FILES]
+
+
+def _open_status_dir(L) -> int | None:
+    """STATUS_DIR (the board's) opened O_DIRECTORY|O_NOFOLLOW; None when missing or not a
+    directory."""
+    try:
+        return rootio.open_dir_or_none(Path(L.STATUS_DIR))
+    except rootio.Unsafe:
+        return None
+
+
 def jobs_line(L) -> tuple[str, tuple[str, ...]]:
     """The `Jobs:` line from STATUS_DIR/job-*.json, plus notices (failures, unreadable files)."""
-    sd = Path(L.STATUS_DIR)
-    names = list(_JOB_ORDER)
-    with suppress(OSError):
-        for p in sorted(sd.glob("job-*.json")):
-            n = p.name[len("job-") : -len(".json")]
-            if n not in names:
-                names.append(n)
+    sd = _open_status_dir(L)
+    if sd is None:
+        return "Jobs: not run yet", ()
     docs: list[tuple[str, dict]] = []
     notices: list[str] = []
-    for n in names:
-        doc = _read_status_doc(sd / f"job-{n}.json")
-        if doc is None:
-            continue
-        if doc == "bad":
-            notices.append(f"job-{n}.json unreadable")
-            continue
-        docs.append((n, doc))
+    try:
+        for n in _job_names(sd):
+            doc = _read_status_doc(f"job-{n}.json", dir_fd=sd)
+            if doc is None:
+                continue
+            if doc == "bad":
+                notices.append(f"job-{_clean(n, NAME_CAP)}.json unreadable")
+                continue
+            docs.append((_clean(n, NAME_CAP), doc))
+    finally:
+        os.close(sd)
     bad = [(n, d) for n, d in docs if d["outcome"] in ("failed", "did_not_run")]
     for n, d in bad:
         word = "failed" if d["outcome"] == "failed" else "did not run"
@@ -175,8 +220,9 @@ def jobs_line(L) -> tuple[str, tuple[str, ...]]:
 
 
 def os_line(L) -> tuple[str, tuple[str, ...]]:
-    """The `OS updates:` line from STATUS_DIR/patch.json (Task 11), plus notices."""
-    doc = _read_status_doc(Path(L.STATUS_DIR) / "patch.json")
+    """The `OS updates:` line from ROOT_STATUS/patch.json (root's; the board cannot write it),
+    plus notices."""
+    doc = _read_status_doc(Path(L.PATCH_STATUS))
     if doc is None:
         return "OS updates: not run yet", ()
     if doc == "bad":
@@ -250,8 +296,9 @@ def _console_lock(L, name: str, wait_s: float):
 
 def _stored_code(L) -> str | None:
     try:
-        text = (Path(L.CONSOLE_RUN) / CLAIM_NAME).read_text().strip()
-    except (OSError, UnicodeDecodeError):
+        b = rootio.read_file(Path(L.CONSOLE_RUN) / CLAIM_NAME, cap=256)
+        text = (b or b"").decode("ascii").strip()
+    except (rootio.Unreadable, UnicodeDecodeError):
         return None
     return text if _CODE_RE.fullmatch(text) else None
 
@@ -272,7 +319,7 @@ def new_claim(L, lr: LocalRunner) -> str:
     m = re.fullmatch(r"claim (" + _CODE_RE.pattern + ")", out)
     if r.rc != 0 or r.timed_out or not m:
         err = r.stderr.decode(errors="replace").strip().splitlines()
-        why = _one_line(err[0]) if err else f"exit {r.rc}"
+        why = _clean(err[0]) if err else f"exit {r.rc}"
         raise ClaimProblem(why)
     code = m.group(1)
     try:
@@ -290,7 +337,7 @@ class ClaimProblem(Exception):
 
 def _set_up(L) -> bool:
     """First boot finished: it writes the marker last (R2), after the secrets dir exists."""
-    return Path(L.MARKER).exists() and Path(L.SECRETS).is_dir()
+    return datadisk.marker_ok(Path(L.MARKER)) and Path(L.SECRETS).is_dir()
 
 
 def _claim(L, lr, memo: dict, now: Callable[[], float]) -> tuple[str | None, str | None]:
@@ -354,7 +401,7 @@ def gather(
         if warn:
             notices.append(warn)
         try:
-            fingerprint = tls.read_cert(Path(L.SECRETS)).fingerprint
+            fingerprint = tls.read_cert(Path(L.TLS_DIR), strict=True).fingerprint
         except tls.CertProblem:
             fingerprint = None
         except OSError:
@@ -402,7 +449,8 @@ def _net_line(s: Status) -> str:
 
 
 def _screen(lines: list[str], width: int) -> str:
-    out = [_fit(" " + x if x else "", width) for x in lines][:MAX_LINES]
+    """The last line of defence: no control character of any line reaches the terminal."""
+    out = [_fit(" " + rootio.strip_controls(x) if x else "", width) for x in lines][:MAX_LINES]
     return CLEAR + "\r\n".join(out) + "\r\n"
 
 
@@ -510,7 +558,7 @@ class Console:
                 self.L, self.lr, hostname=self.hostname, etc=self.etc, memo=self.memo
             )
         except Exception as e:  # noqa: BLE001 - the console must never drop out
-            self.message = f"console error: {type(e).__name__}: {_one_line(e)}"
+            self.message = f"console error: {type(e).__name__}: {_clean(e)}"
             return True
         if new != self.status:
             self.status = new
@@ -576,7 +624,7 @@ class Console:
             except _EOF:
                 return
             except Exception as e:  # noqa: BLE001 - never a traceback, never an exit
-                self.message = f"console error: {type(e).__name__}: {_one_line(e)}"
+                self.message = f"console error: {type(e).__name__}: {_clean(e)}"
                 time.sleep(self.poll_s)
 
     def _cur(self) -> Status:
@@ -661,7 +709,7 @@ class Console:
         try:
             outcome = self.readdress_fn(self.L, self.lr, self.hostname)
         except readdress.ReaddressProblem as e:
-            self.message = f"Network applied, but the certificate not updated: {_one_line(e)}"
+            self.message = f"Network applied, but the certificate not updated: {_clean(e)}"
             return
         self.message = {
             "unchanged": "Network applied; certificate unchanged",
@@ -701,7 +749,7 @@ class Console:
         r = self.lr.run(["poweroff"], timeout=30.0)
         if r.rc != 0 or r.timed_out:
             err = r.stderr.decode(errors="replace").strip().splitlines()
-            self.message = f"power off failed: {_one_line(err[0]) if err else f'exit {r.rc}'}"
+            self.message = f"power off failed: {_clean(err[0]) if err else f'exit {r.rc}'}"
         else:
             self.message = "Powering off..."
 

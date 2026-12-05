@@ -1,6 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Where everything lives on the appliance image (decision 0078 r8). `under(root)` re-roots it."""
+"""Where everything lives on the appliance image (decision 0078 r4, r8; r4 amended 2026-12-05).
+`under(root)` re-roots it.
+
+The board (user `autohotfix`) is LAN-facing, so DATA itself is ROOT's (`root:autohotfix` 0750):
+the board can create, rename or remove nothing at DATA's top level. Everything it writes lives in
+a board-owned subdirectory (BOARD_DIRS); what root writes and the board only reads (the TLS pair,
+the patch status, the readdress stamp) lives in root-owned subdirectories (ROOT_DIRS).
+"""
 
 from __future__ import annotations
 
@@ -9,31 +16,55 @@ from types import SimpleNamespace
 
 APP = Path("/opt/autohotfix")
 DATA = Path("/var/lib/autohotfix")
-STATE = DATA / "state.db"
+STATE_DIR = DATA / "state"
+STATE = STATE_DIR / "state.db"
 CONFIG = DATA / "config"
 KEYS = DATA / "keys"
 SECRETS = DATA / "secrets"
-KNOWN_HOSTS = DATA / "known_hosts"
-STATUS_DIR = DATA / "appliance"
+SSH_DIR = DATA / "ssh"
+KNOWN_HOSTS = SSH_DIR / "known_hosts"
+STATUS_DIR = DATA / "appliance"  # the board's job-*.json and the engine lock
+ENGINE_LOCK = STATUS_DIR / "engine.lock"
+TLS_DIR = DATA / "tls"  # root's: board-tls.key (root 0600), board-tls.crt (root:autohotfix 0640)
+ROOT_STATUS = DATA / "appliance-root"  # root's: patch.json, readdress.json (root:autohotfix 0640)
+PATCH_STATUS = ROOT_STATUS / "patch.json"
 MARKER = DATA / ".autohotfix-data"
-ENGINE_LOCK = DATA / "appliance/engine.lock"
 RUN = Path("/run/autohotfix")
 FRONT_SOCKET = RUN / "board.sock"
 CONSOLE_RUN = Path("/run/autohotfix-console")
 RUN_LOCK = Path("/run/autohotfix-readdress.lock")
 NGINX_RUN = Path("/run/nginx")  # nginx.conf's pid dir; its service makes it, `nginx -t` needs it
 
+DATA_MODE = 0o750  # root:autohotfix
+# (name under DATA, mode): owned autohotfix:autohotfix, the board writes in them
+BOARD_DIRS = (
+    ("state", 0o700),
+    ("config", 0o700),
+    ("keys", 0o700),
+    ("secrets", 0o700),
+    ("ssh", 0o700),
+    ("appliance", 0o750),
+)
+# (name under DATA, mode): owned root:autohotfix, the board only reads in them
+ROOT_DIRS = (("tls", 0o750), ("appliance-root", 0o750))
+ROOT_FILE_MODE = 0o640  # root:autohotfix files in ROOT_DIRS the board reads
+
 _NAMES = [
     "APP",
     "DATA",
+    "STATE_DIR",
     "STATE",
     "CONFIG",
     "KEYS",
     "SECRETS",
+    "SSH_DIR",
     "KNOWN_HOSTS",
     "STATUS_DIR",
-    "MARKER",
     "ENGINE_LOCK",
+    "TLS_DIR",
+    "ROOT_STATUS",
+    "PATCH_STATUS",
+    "MARKER",
     "RUN",
     "FRONT_SOCKET",
     "CONSOLE_RUN",

@@ -5,24 +5,31 @@
 Runs as root on every boot (openrc oneshot, before nginx and the board):
 
 - every boot: the front socket dir RUN (tmpfs) is made `autohotfix:nginx` 2750;
-- the data disk is found and classified (datadisk). Absent, foreign, more than one, or anything
-  that cannot be read: CONSOLE_RUN/stop.txt gets the one-line reason, exit 3, nothing is touched;
+- the data disk is found and classified (datadisk). Absent, foreign, a 0.1.0 disk, more than
+  one, or anything that cannot be read: CONSOLE_RUN/stop.txt gets the one-line reason, exit 3,
+  nothing is touched;
 - blank: formatted, mounted at DATA, then set up as below;
 - ours-incomplete (an earlier first boot lost power before the marker) or freshly formatted:
-  the tree (modes per layout, owner autohotfix), `init` unless a paired state.db is already there,
-  the TLS pair and nginx config through `readdress.run`, then the marker LAST (file and dir
-  fsynced). A setup step that fails: stop.txt + exit 2, no marker, the next boot resumes;
-- ours: only `readdress.run` (the address may differ on a new VM) and the RUN dir.
+  the tree (layout: DATA `root:autohotfix` 0750, the board's subdirectories owned autohotfix,
+  root's `tls/` and `appliance-root/` owned `root:autohotfix`), `init` unless a paired state.db is
+  already there, the TLS pair and nginx config through `readdress.run`, then the marker LAST (file
+  and dir fsynced). A setup step that fails: stop.txt + exit 2, no marker, the next boot resumes;
+- ours: DATA's owner and mode set again, missing directories made, `readdress.run` (the address
+  may differ on a new VM) and the RUN dir.
+
+The board user is LAN-facing (0078 r4 amended 2026-12-05, launch review B4 / r9 C1): every
+operation in a directory it can write goes through a descriptor opened O_DIRECTORY|O_NOFOLLOW and
+checked to be on the data disk, never through a path it could have swapped. A link or a
+non-directory where a directory belongs stops first boot ("did not run"), and nothing is written
+outside DATA.
 
 No claim code is made here (ruling R2): the console makes it. Running it twice changes nothing.
 """
 
 from __future__ import annotations
 
-import grp
 import json
 import os
-import pwd
 import shutil
 import sqlite3
 import stat
@@ -32,7 +39,7 @@ from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import quote
 
-from autohotfix.appliance import datadisk, readdress
+from autohotfix.appliance import datadisk, layout, readdress, rootio
 from autohotfix.appliance.datadisk import DiskProblem
 from autohotfix.localrun import LocalRunner
 from autohotfix.state import pairing
@@ -43,6 +50,7 @@ from autohotfix.state.init import InitRefused, init_state
 __all__ = ["BOARD_USER", "NGINX_GROUP", "STOP_NAME", "WARN_NAME", "SetupProblem", "main", "run"]
 
 BOARD_USER = readdress.BOARD_USER
+ROOT_USER = "root"
 NGINX_GROUP = "nginx"
 STOP_NAME = "stop.txt"
 WARN_NAME = "warn.txt"
@@ -57,8 +65,20 @@ class SetupProblem(Exception):
         self.reason = reason
 
 
-def _chown(path: Path, user: str = BOARD_USER, group: str = BOARD_USER) -> None:
-    os.chown(path, pwd.getpwnam(user).pw_uid, grp.getgrnam(group).gr_gid, follow_symlinks=False)
+def _chown(
+    path: Path, user: str = BOARD_USER, group: str = BOARD_USER, *, fd: int | None = None,
+    dir_fd: int | None = None,
+) -> None:  # fmt: skip
+    """`path` (named for messages and tests) given to user:group: through the descriptor `fd`
+    when given, else the entry `path.name` of the directory `dir_fd` without following a link,
+    else `path` itself without following a link."""
+    uid, gid = rootio.uid_of(user), rootio.gid_of(group)
+    if fd is not None:
+        os.fchown(fd, uid, gid)
+    elif dir_fd is not None:
+        os.chown(Path(path).name, uid, gid, dir_fd=dir_fd, follow_symlinks=False)
+    else:
+        os.chown(path, uid, gid, follow_symlinks=False)
 
 
 def foreign_reason(dev: str) -> str:
@@ -68,57 +88,69 @@ def foreign_reason(dev: str) -> str:
     )
 
 
-# ---------------------------------------------------------------- small file helpers
+# ---------------------------------------------------------------- descriptor helpers
 
 
-def _fsync_dir(d: Path) -> None:
-    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+def _did_not_run(path, why: str) -> SetupProblem:
+    return SetupProblem(f"did not run: {path} {why}; nothing outside the data disk was touched")
+
+
+def _open_dir(path, **kw) -> int:
+    """rootio.open_dir, its refusals as a SetupProblem."""
     try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        return rootio.open_dir(path, **kw)
+    except FileNotFoundError:
+        raise _did_not_run(path, "is missing") from None
+    except rootio.Unsafe as e:
+        raise _did_not_run(path, f"is not what it should be ({e.reason})") from None
 
 
-def _write_atomic(path: Path, text: str, mode: int) -> None:
-    tmp = path.with_name(f".{path.name}.new-{os.getpid()}")
-    try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+def _fsync_fd(fd: int, path: Path) -> None:
+    """fsync the directory `fd` (`path` names it, for tests)."""
+    os.fsync(fd)
+
+
+def _unlink_at(dir_fd: int, path: Path) -> None:
+    """Remove the entry `path.name` of the directory `dir_fd` (a link itself, never its target)."""
+    os.unlink(Path(path).name, dir_fd=dir_fd)
+
+
+def _subdir(parent_fd: int, path: Path, mode: int, dev: int, *, create: bool = True) -> int:
+    """The descriptor of the real directory `path` (the entry `path.name` of `parent_fd`, on
+    device `dev`), made with `mode` when missing and `create`. A link or anything else: a
+    SetupProblem."""
+    if create:
         try:
-            os.fchmod(fd, mode)
-            os.write(fd, text.encode())
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.rename(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-    _fsync_dir(path.parent)
-
-
-def _dir(p: Path, mode: int) -> None:
-    """`p` is a real directory (made if missing) with `mode`."""
+            os.mkdir(Path(path).name, mode, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
     try:
-        os.mkdir(p, mode)
+        return rootio.open_dir(Path(path).name, dir_fd=parent_fd, dev=dev)
+    except FileNotFoundError:
+        raise _did_not_run(path, "is missing") from None
+    except rootio.Unsafe as e:
+        raise _did_not_run(path, f"is not what it should be ({e.reason})") from None
+
+
+def _file_at(dir_fd: int, path: Path, mode: int, *, exclusive: bool = False) -> int | None:
+    """The descriptor of the regular file `path.name` in `dir_fd`: made empty if missing, never
+    truncated, never through a link, never blocking on a FIFO. With `exclusive`, None when it
+    already exists (it is left as it is)."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    if exclusive:
+        flags |= os.O_EXCL
+    try:
+        fd = os.open(Path(path).name, flags, mode, dir_fd=dir_fd)
     except FileExistsError:
-        pass
-    st = os.lstat(p)
-    if not stat.S_ISDIR(st.st_mode):
-        raise SetupProblem(f"{p} is not a directory")
-    os.chmod(p, mode)
-
-
-def _file(p: Path, mode: int) -> None:
-    """`p` is a regular file (made empty if missing, never truncated) with `mode`."""
-    try:
-        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+        if exclusive:
+            return None
+        raise _did_not_run(path, "cannot be created") from None
     except OSError as e:
-        raise SetupProblem(f"cannot create {p}: {e.strerror}") from None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise SetupProblem(f"{p} is not a regular file")
-        os.fchmod(fd, mode)
-    finally:
+        raise _did_not_run(path, f"cannot be created ({e.strerror})") from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
+        raise _did_not_run(path, "is not a regular file")
+    return fd
 
 
 # ---------------------------------------------------------------- console files
@@ -128,43 +160,58 @@ def _stop_path(L) -> Path:
     return Path(L.CONSOLE_RUN) / STOP_NAME
 
 
-def _stop(L, reason: str, rc: int) -> int:
-    """One line for the console (CONSOLE_RUN/stop.txt, root 0600) and stderr."""
+def _console_write(L, name: str, line: str) -> None:
+    """`line` into CONSOLE_RUN/<name> (root 0600, directory root 0700): random O_EXCL temp,
+    renamed through the directory's descriptor."""
+    d = Path(L.CONSOLE_RUN)
+    d.mkdir(parents=True, exist_ok=True)
+    fd = _open_dir(d, owners=(os.geteuid(),))
+    try:
+        os.fchmod(fd, 0o700)
+        rootio.write_at(fd, name, (line + "\n").encode(), 0o600)
+    finally:
+        os.close(fd)
+
+
+def _console_line(L, name: str, reason: str) -> None:
     line = " ".join(str(reason).split())
     sys.stderr.write(f"firstboot: {line}\n")
     try:
-        d = Path(L.CONSOLE_RUN)
-        d.mkdir(parents=True, exist_ok=True)
-        os.chmod(d, 0o700)
-        _write_atomic(_stop_path(L), line + "\n", 0o600)
-    except OSError as e:
-        sys.stderr.write(f"firstboot: cannot write {STOP_NAME}: {e.strerror}\n")
+        _console_write(L, name, line)
+    except (OSError, SetupProblem) as e:
+        why = e.reason if isinstance(e, SetupProblem) else e.strerror
+        sys.stderr.write(f"firstboot: cannot write {name}: {why}\n")
+
+
+def _stop(L, reason: str, rc: int) -> int:
+    """One line for the console (CONSOLE_RUN/stop.txt, root 0600) and stderr."""
+    _console_line(L, STOP_NAME, reason)
     return rc
 
 
 def _warn(L, reason: str) -> None:
     """A one-line warning that does not stop anything (R15): CONSOLE_RUN/warn.txt, root 0600."""
-    line = " ".join(str(reason).split())
-    sys.stderr.write(f"firstboot: {line}\n")
-    try:
-        d = Path(L.CONSOLE_RUN)
-        d.mkdir(parents=True, exist_ok=True)
-        os.chmod(d, 0o700)
-        _write_atomic(d / WARN_NAME, line + "\n", 0o600)
-    except OSError as e:
-        sys.stderr.write(f"firstboot: cannot write {WARN_NAME}: {e.strerror}\n")
+    _console_line(L, WARN_NAME, reason)
 
 
 # ---------------------------------------------------------------- steps
 
 
 def run_dir(L, chown) -> None:
-    """RUN (tmpfs, every boot): `autohotfix:nginx` 2750 (chmod after chown: chown drops setgid)."""
+    """RUN (tmpfs, every boot): `autohotfix:nginx` 2750 (chmod after chown: chown drops setgid),
+    set through a descriptor opened without following a link."""
     p = Path(L.RUN)
     p.parent.mkdir(parents=True, exist_ok=True)
-    _dir(p, 0o750)
-    chown(p, BOARD_USER, NGINX_GROUP)
-    os.chmod(p, 0o2750)
+    parent = _open_dir(p.parent, owners=(os.geteuid(),))
+    try:
+        fd = _subdir(parent, p, 0o750, os.fstat(parent).st_dev)
+    finally:
+        os.close(parent)
+    try:
+        chown(p, BOARD_USER, NGINX_GROUP, fd=fd)
+        os.fchmod(fd, 0o2750)
+    finally:
+        os.close(fd)
 
 
 def _mount_data(lr: LocalRunner, dev: str, L) -> None:
@@ -186,15 +233,86 @@ def _mount_data(lr: LocalRunner, dev: str, L) -> None:
         raise DiskProblem(f"the data disk did not end up mounted at {data}")
 
 
+def _dirs(L) -> list[tuple[Path, int, str]]:
+    """(path, mode, owner user) of every directory under DATA (0078 r4 amended 2026-12-05)."""
+    data = Path(L.DATA)
+    out = [(data / n, m, BOARD_USER) for n, m in layout.BOARD_DIRS]
+    return out + [(data / n, m, ROOT_USER) for n, m in layout.ROOT_DIRS]
+
+
+def _check_entries(dfd: int, L, dev: int) -> None:
+    """Every layout directory that exists is a real directory on the data disk, checked before
+    anything is written (an adopted disk may hold anything)."""
+    for p, _mode, _user in _dirs(L):
+        try:
+            st = os.stat(p.name, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            raise _did_not_run(p, "is not a directory")
+        if st.st_dev != dev:
+            raise _did_not_run(p, "is not on the data disk")
+
+
+def _data_root(L, chown) -> tuple[int, int]:
+    """(descriptor, device) of DATA, made `root:autohotfix` 0750: the board can create, rename or
+    remove nothing at its top level."""
+    dfd = _open_dir(Path(L.DATA))
+    try:
+        dev = os.fstat(dfd).st_dev
+        _check_entries(dfd, L, dev)
+        chown(Path(L.DATA), ROOT_USER, BOARD_USER, fd=dfd)
+        os.fchmod(dfd, layout.DATA_MODE)
+    except BaseException:
+        os.close(dfd)
+        raise
+    return dfd, dev
+
+
+def _layout_dirs(L, chown, dfd: int, dev: int, *, adopt: bool) -> None:
+    """The board's directories (autohotfix, mode per layout) and root's (`root:autohotfix`).
+    Adopting a disk (R11) leaves a board directory that exists as it is; root's own are always
+    set again."""
+    for p, mode, user in _dirs(L):
+        existed = adopt and os.path.lexists(p)
+        fd = _subdir(dfd, p, mode, dev)
+        try:
+            if user == ROOT_USER:
+                chown(p, ROOT_USER, BOARD_USER, fd=fd)
+                os.fchmod(fd, mode)
+            elif not existed:
+                chown(p, BOARD_USER, BOARD_USER, fd=fd)
+                os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+
+
+def _board_files(L, chown, dfd: int, dev: int, *, adopt: bool) -> None:
+    """known_hosts and the engine lock: board-owned 0600 files in its own directories, made
+    through the directory's descriptor. Adopting (R11) makes them only when missing."""
+    for p in (Path(L.KNOWN_HOSTS), Path(L.ENGINE_LOCK)):
+        parent = _subdir(dfd, p.parent, 0o700, dev, create=False)
+        try:
+            fd = _file_at(parent, p, 0o600, exclusive=adopt)
+            if fd is None:
+                continue
+            try:
+                os.fchmod(fd, 0o600)
+                chown(p, BOARD_USER, BOARD_USER, fd=fd)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(parent)
+
+
 def _tree(L, chown) -> None:
-    """The data tree, modes per layout (0078 r4, R11), every entry owned autohotfix."""
-    for p, mode in ((L.DATA, 0o750), (L.CONFIG, 0o700), (L.KEYS, 0o700), (L.SECRETS, 0o700),
-                    (L.STATUS_DIR, 0o750)):  # fmt: skip
-        _dir(Path(p), mode)
-        chown(Path(p))
-    for p in (L.KNOWN_HOSTS, L.ENGINE_LOCK):
-        _file(Path(p), 0o600)
-        chown(Path(p))
+    """The data tree, owners and modes per layout (0078 r4 amended 2026-12-05, R11)."""
+    dfd, dev = _data_root(L, chown)
+    try:
+        _layout_dirs(L, chown, dfd, dev, adopt=False)
+        _board_files(L, chown, dfd, dev, adopt=False)
+    finally:
+        os.close(dfd)
 
 
 _SIDES = ("-wal", "-shm", "-journal")
@@ -209,6 +327,50 @@ def _unprovable(dev: str, what: str) -> DiskProblem:
 
 COPY_PREFIX = "autohotfix-dbcopy-"
 COPY_MAX_BYTES = 64 << 20  # init's own DB is a few hundred KiB: anything bigger is not init's
+
+
+def _copy_capped(src: Path, dst: Path, left: int) -> int:
+    """Copy the regular file `src` (never through a link, never blocking) to `dst`: the bytes
+    copied, or -1 when it is not a regular file or holds more than `left` bytes."""
+    try:
+        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return -1
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return -1
+        with open(dst, "wb") as out:
+            n = 0
+            while True:
+                b = f.read(min(1 << 20, left - n + 1))
+                if not b:
+                    return n
+                n += len(b)
+                if n > left:
+                    return -1
+                out.write(b)
+
+
+def _query_db(path: Path, wal: bool) -> sqlite3.Connection:
+    """A read-only connection to the PRIVATE copy at `path` (r9 M1): `trusted_schema=OFF`,
+    `cell_size_check=ON`. Without a write-ahead log it is opened `mode=ro&immutable=1`. With one
+    it is opened `mode=ro` only: an immutable open IGNORES the log, so rows in it would be
+    invisible and a DB holding data would read as init's leftovers and be removed. The copy is
+    root's own, in a private 0700 directory, so a -shm SQLite makes is never on the disk."""
+    q = "mode=ro" if wal else "mode=ro&immutable=1"
+    con = sqlite3.connect(f"file:{quote(str(path))}?{q}", uri=True)
+    try:
+        con.execute("PRAGMA trusted_schema = OFF")
+        con.execute("PRAGMA cell_size_check = ON")
+    except BaseException:
+        con.close()
+        raise
+    return con
+
+
+def _ident(name: str) -> str:
+    """`name` as a quoted SQL identifier (`"` doubled)."""
+    return '"' + str(name).replace('"', '""') + '"'
 
 
 def _read_db(state: Path, tmp_parent: Path) -> tuple[list[str], bool] | None:
@@ -228,18 +390,21 @@ def _read_db(state: Path, tmp_parent: Path) -> tuple[list[str], bool] | None:
     tmp_parent.mkdir(parents=True, exist_ok=True)
     d = Path(tempfile.mkdtemp(prefix=COPY_PREFIX, dir=tmp_parent))  # 0700
     try:
+        left, wal = COPY_MAX_BYTES, False
         for p in present:
-            fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            with os.fdopen(fd, "rb") as src, open(d / p.name, "wb") as dst:
-                shutil.copyfileobj(src, dst)
+            n = _copy_capped(p, d / p.name, left)
+            if n < 0:
+                return None
+            left -= n
+            wal = wal or (p.name.endswith("-wal") and n > 0)
         try:
-            con = sqlite3.connect(f"file:{quote(str(d / state.name))}", uri=True)
+            con = _query_db(d / state.name, wal)
             try:
                 tables = [
                     r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")
                 ]
                 rows = any(
-                    con.execute(f'SELECT 1 FROM "{t}" LIMIT 1').fetchone() is not None
+                    con.execute(f"SELECT 1 FROM {_ident(t)} LIMIT 1").fetchone() is not None
                     for t in tables
                     if t not in ("schema_migrations", "ledger") and not t.startswith("sqlite_")
                 )
@@ -294,19 +459,34 @@ def _leftovers(L, dev: str) -> None:
     # provably init's own leftovers (no marker, nothing user-made: re-checked on the live mount)
     if not datadisk.only_ours(data):
         raise _unprovable(dev, "files that are not autohotfix's")
-    # the id FIRST: a power cut after it leaves an id-less DB, which the next boot still proves
-    # to be init's; a DB gone with the id still there would strand the disk
-    if sid is not None:
-        os.unlink(id_file)
-        _fsync_dir(cfg)
-    for p in (*sides, state):
-        if os.path.lexists(p):
-            os.unlink(p)
-    _fsync_dir(data)
+    dfd = _open_dir(data)
+    try:
+        ddev = os.fstat(dfd).st_dev
+        # the id FIRST: a power cut after it leaves an id-less DB, which the next boot still
+        # proves to be init's; a DB gone with the id still there would strand the disk
+        if sid is not None:
+            cfd = _subdir(dfd, cfg, 0o700, ddev, create=False)
+            try:
+                _unlink_at(cfd, id_file)
+                _fsync_fd(cfd, cfg)
+            finally:
+                os.close(cfd)
+        sfd = _subdir(dfd, state.parent, 0o700, ddev, create=False)
+        try:
+            for p in (*sides, state):
+                if os.path.lexists(p):
+                    _unlink_at(sfd, p)
+            _fsync_fd(sfd, state.parent)
+        finally:
+            os.close(sfd)
+    finally:
+        os.close(dfd)
 
 
 def _state(L) -> None:
-    """`init`, unless a state.db is already there that check_state pairs with CONFIG."""
+    """`init`, unless a state.db is already there that check_state pairs with CONFIG. Runs only
+    before the marker exists, so the board has never run on this disk (it does not start without
+    the marker, and cannot write the root-owned DATA where the marker lives)."""
     state, cfg = Path(L.STATE), Path(L.CONFIG)
     if os.path.lexists(state):
         bad = check_state(state, cfg, read_only=True)
@@ -327,40 +507,62 @@ def _state(L) -> None:
 
 
 def _own_tree(L, chown) -> None:
-    """Everything under DATA owned autohotfix (lost+found stays root's, as mkfs made it)."""
+    """Everything in the board's directories owned autohotfix (init ran as root), walked through
+    descriptors (os.fwalk, no link followed); a link found there stops first boot. DATA itself,
+    root's directories and lost+found are never given to the board."""
     data = Path(L.DATA)
-    chown(data)
-    for top, dirs, files in os.walk(data):
-        if Path(top) == data and "lost+found" in dirs:
-            dirs.remove("lost+found")
-        for n in [*dirs, *files]:
-            chown(Path(top) / n)
+    dfd = _open_dir(data)
+    try:
+        for name, _mode in layout.BOARD_DIRS:
+            for top, dirs, files, tfd in os.fwalk(name, dir_fd=dfd, follow_symlinks=False):
+                for n in [*dirs, *files]:
+                    p = data / top / n
+                    if stat.S_ISLNK(os.stat(n, dir_fd=tfd, follow_symlinks=False).st_mode):
+                        raise _did_not_run(p, "is a link")
+                    chown(p, BOARD_USER, BOARD_USER, dir_fd=tfd)
+    finally:
+        os.close(dfd)
 
 
 def _marker(L, chown) -> None:
-    """`autohotfix-data v1 <state-id>`, written LAST: temp file fsynced, renamed, dir fsynced."""
+    """`autohotfix-data v2 <state-id>` (root:autohotfix 0640), written LAST: a temp file created
+    O_EXCL|O_NOFOLLOW through DATA's descriptor, owned and fsynced, renamed, dir fsynced."""
     data = Path(L.DATA)
     sid = pairing.dir_id(Path(L.CONFIG))
     if sid is None:
         raise SetupProblem("config/state-id is missing after init")
-    for e in os.scandir(data):
-        if e.name.startswith(datadisk.MARKER_TMP_PREFIX) and e.is_file(follow_symlinks=False):
-            os.unlink(e.path)  # ours, from a first boot that lost power here
-    marker = Path(L.MARKER)
-    tmp = data / f"{datadisk.MARKER_TMP_PREFIX}{os.getpid()}"
+    dfd = _open_dir(data)
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
-        try:
-            os.fchmod(fd, 0o640)
-            os.write(fd, f"autohotfix-data v1 {sid}\n".encode("ascii"))
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        chown(tmp)
-        os.rename(tmp, marker)
+        with os.scandir(dfd) as it:
+            stale = [
+                e.name
+                for e in it
+                if e.name.startswith(datadisk.MARKER_TMP_PREFIX)
+                and e.is_file(follow_symlinks=False)
+            ]
+        for n in stale:
+            _unlink_at(dfd, data / n)  # ours, from a first boot that lost power here
+
+        def own(fd: int, tmp: str) -> None:
+            chown(data / tmp, ROOT_USER, BOARD_USER, fd=fd)
+
+        rootio.write_at(
+            dfd, datadisk.MARKER_NAME, f"autohotfix-data v2 {sid}\n".encode("ascii"), 0o640,
+            tmp_prefix=datadisk.MARKER_TMP_PREFIX, on_fd=own,
+        )  # fmt: skip
     finally:
-        tmp.unlink(missing_ok=True)
-    _fsync_dir(data)
+        os.close(dfd)
+
+
+def _readdress(L, lr, hostname, conf_path) -> None:
+    readdress.run(
+        L,
+        lr,
+        hostname,
+        conf_path=conf_path,
+        require_marker=False,
+        start_nginx=False,
+    )
 
 
 def _setup(L, lr, dev, hostname, chown, conf_path) -> None:
@@ -368,15 +570,7 @@ def _setup(L, lr, dev, hostname, chown, conf_path) -> None:
     _tree(L, chown)
     _state(L)
     try:
-        readdress.run(
-            L,
-            lr,
-            hostname,
-            conf_path=conf_path,
-            chown=chown,
-            require_marker=False,
-            start_nginx=False,
-        )
+        _readdress(L, lr, hostname, conf_path)
     except readdress.ReaddressProblem as e:
         raise SetupProblem(f"TLS setup failed: {e.reason}") from None
     _own_tree(L, chown)
@@ -384,25 +578,17 @@ def _setup(L, lr, dev, hostname, chown, conf_path) -> None:
 
 
 def _adopt(L, lr, hostname, chown, conf_path) -> None:
-    """ours: only what the new VM may need. STATUS_DIR / ENGINE_LOCK are made only when missing
-    (R11); nothing that exists is changed."""
-    sd, lock = Path(L.STATUS_DIR), Path(L.ENGINE_LOCK)
-    if not os.path.lexists(sd):
-        _dir(sd, 0o750)
-        chown(sd)
-    if not os.path.lexists(lock):
-        _file(lock, 0o600)
-        chown(lock)
+    """ours: DATA `root:autohotfix` 0750 again (every boot), a missing directory or board file
+    made (R11), root's directories set again; a board directory that exists is not changed. A
+    link or a non-directory where a directory belongs stops before anything is written."""
+    dfd, dev = _data_root(L, chown)
     try:
-        readdress.run(
-            L,
-            lr,
-            hostname,
-            conf_path=conf_path,
-            chown=chown,
-            require_marker=False,
-            start_nginx=False,
-        )
+        _layout_dirs(L, chown, dfd, dev, adopt=True)
+        _board_files(L, chown, dfd, dev, adopt=True)
+    finally:
+        os.close(dfd)
+    try:
+        _readdress(L, lr, hostname, conf_path)
     except readdress.ReaddressProblem as e:
         # the data disk is fine: the board may start; a later lease or the console retries.
         # The console shows the warning (R15); the next success clears it.
@@ -425,7 +611,9 @@ def run(
     the next boot resumes). The reason of 2 and 3 is in CONSOLE_RUN/stop.txt."""
     try:
         run_dir(L, chown)
-    except (OSError, LookupError, SetupProblem) as e:
+    except SetupProblem as e:
+        return _stop(L, f"cannot prepare {L.RUN}: {e.reason}", 2)
+    except (OSError, LookupError) as e:
         return _stop(L, f"cannot prepare {L.RUN}: {e}", 2)
     try:
         dev = datadisk.find(lr, datadisk.root_disk(lr))

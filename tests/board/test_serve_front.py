@@ -448,3 +448,23 @@ def test_board_ctx_and_import_cfg_defaults(tmp_path):
     assert board_app.ImportCfg(tmp_path, tmp_path).tunnel_ok is True
     ctx = board_app.BoardCtx(tmp_path, tmp_path, tmp_path, lambda: NOW, None)
     assert ctx.front_names == ()
+
+
+def test_tls_dir_is_where_the_certificate_is_read(tmp_path, monkeypatch):
+    """0078 r4 (amended 2026-12-05): the appliance passes its root-owned TLS dir explicitly;
+    without --tls-dir the secrets dir stays the default (p24's non-appliance path)."""
+    seen: list = []
+    monkeypatch.setattr(
+        tls,
+        "read_cert",
+        lambda d, **kw: (seen.append(Path(d)), tls.CertInfo("f", ("a",), (), "x"))[1],
+    )
+    sock = tmp_path / "s.sock"
+    a = cli._parser().parse_args(_argv(tmp_path, sock, "--tls-dir", str(tmp_path / "tls")))
+    _names, why = _cli_board._front_checks(a)
+    assert why is None and seen == [tmp_path / "tls"]
+    seen.clear()
+    a = cli._parser().parse_args(_argv(tmp_path, sock))
+    assert a.tls_dir is None
+    _cli_board._front_checks(a)
+    assert seen == [tmp_path / "secrets"]

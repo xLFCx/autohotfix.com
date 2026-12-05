@@ -25,6 +25,7 @@ import pwd
 import secrets
 import stat
 import unicodedata
+from collections.abc import Callable
 
 __all__ = [
     "CAP",
@@ -35,6 +36,7 @@ __all__ = [
     "open_dir_or_none",
     "printable",
     "read_file",
+    "strip_controls",
     "uid_of",
     "write_at",
 ]
@@ -139,7 +141,7 @@ def open_dir_or_none(path, **kw) -> int | None:
 
 def write_at(
     dir_fd: int, name: str, data: bytes, mode: int, *, uid: int = -1, gid: int = -1,
-    tmp_prefix: str | None = None,
+    tmp_prefix: str | None = None, on_fd: Callable[[int, str], None] | None = None,
 ) -> None:  # fmt: skip
     """`name` in the directory `dir_fd` holds `data`, atomically: a random temp name created
     O_CREAT|O_EXCL|O_NOFOLLOW, mode (and owner, when given) set through the descriptor, fsynced,
@@ -155,6 +157,8 @@ def write_at(
             os.fchmod(fd, mode)
             if uid != -1 or gid != -1:
                 os.fchown(fd, uid, gid)
+            if on_fd is not None:
+                on_fd(fd, tmp)  # e.g. first boot's chown seam, on the temp name
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view) :]
@@ -171,12 +175,16 @@ def write_at(
     os.fsync(dir_fd)
 
 
+def strip_controls(text) -> str:
+    """`text` with every whitespace character a plain space and every control or format
+    character (C0, C1 incl. ESC and CSI, DEL, bidi overrides) dropped; spacing kept."""
+    s = "".join(" " if c.isspace() else c for c in str(text))
+    return "".join(c for c in s if unicodedata.category(c)[0] != "C")
+
+
 def printable(text, cap: int) -> str:
     """`text` as one line of plain printable characters, at most `cap` long: control and format
     characters (C0, C1 incl. ESC and CSI, DEL, bidi overrides) are dropped, whitespace runs become
     one space."""
-    s = str(text)
-    s = "".join(" " if c.isspace() else c for c in s)
-    s = "".join(c for c in s if unicodedata.category(c)[0] != "C")
-    s = " ".join(s.split())
+    s = " ".join(strip_controls(text).split())
     return s if len(s) <= cap else s[: max(0, cap - 3)] + "..."
