@@ -613,3 +613,52 @@ def test_issue_and_reissue_work_with_an_unusable_shared_tempdir(env, tmp_path, m
     assert _go(env, Runner(conf)) == "issued"
     assert _go(env, Runner(conf), host="other") == "issued"
     assert set(tls.read_cert(L.TLS_DIR, strict=True).dns) == {"other", "other.local"}
+
+
+def _baks(L, base):
+    return sorted(p.name for p in L.TLS_DIR.iterdir() if p.name.startswith(base + ".bak."))
+
+
+def _seed_old_baks(L, tmp_path):
+    """Four old pairs, plus a symlink and a directory that only look like old backups."""
+    for stamp in ("20250101T000000Z", "20250201T000000Z", "20250301T000000Z", "20250401T000000Z"):
+        for base in (tls.KEY_NAME, tls.CRT_NAME):
+            p = L.TLS_DIR / f"{base}.bak.{stamp}"
+            p.write_bytes(b"old")
+            os.chmod(p, 0o600)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"keep me")
+    (L.TLS_DIR / f"{tls.KEY_NAME}.bak.20240101T000000Z").symlink_to(outside)
+    (L.TLS_DIR / f"{tls.CRT_NAME}.bak.20240101T000000Z").mkdir()
+    return outside
+
+
+def test_reissue_prunes_old_backups_to_the_newest_two(env, tmp_path):
+    """p27 G5 D: after a successful re-issue only the newest 2 `*.bak.<stamp>` of each file stay
+    (the one just made and the one before); a link or a directory with a backup's name is never
+    followed or removed."""
+    L, conf, _ = env
+    assert _go(env, Runner(conf)) == "issued"
+    outside = _seed_old_baks(L, tmp_path)
+    assert _go(env, Runner(conf, v4=("192.0.2.77",))) == "issued"
+    for base in (tls.KEY_NAME, tls.CRT_NAME):
+        regular = [n for n in _baks(L, base) if (L.TLS_DIR / n).is_file()
+                   and not (L.TLS_DIR / n).is_symlink()]  # fmt: skip
+        assert len(regular) == 2 and regular[0].endswith("20250401T000000Z"), regular
+        assert regular[1] > regular[0]  # the one this re-issue made
+    assert (L.TLS_DIR / f"{tls.KEY_NAME}.bak.20240101T000000Z").is_symlink()
+    assert (L.TLS_DIR / f"{tls.CRT_NAME}.bak.20240101T000000Z").is_dir()
+    assert outside.read_bytes() == b"keep me"
+    assert tls.read_cert(L.TLS_DIR).ips == ("192.0.2.77",)
+
+
+def test_failed_reissue_prunes_nothing(env, tmp_path):
+    """A re-issue whose nginx -t fails is not successful: every old backup stays."""
+    L, conf, _ = env
+    assert _go(env, Runner(conf)) == "issued"
+    _seed_old_baks(L, tmp_path)
+    before = {b: _baks(L, b) for b in (tls.KEY_NAME, tls.CRT_NAME)}
+    with pytest.raises(readdress.ReaddressProblem):
+        _go(env, Runner(conf, v4=("192.0.2.77",), nginx_t_rc=1))
+    for base, names in before.items():
+        assert set(names) <= set(_baks(L, base))

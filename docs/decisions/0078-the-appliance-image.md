@@ -111,6 +111,10 @@ choices 2026-12-04:
      - anything else, including a file that is not autohotfix's: foreign; stop at a console message
        and touch nothing.
    - The README documents "upgrade = attach your old data disk to the new VM".
+   - (amended 2026-12-05, p27 G5) The image ships `/etc/sysctl.d/autohotfix.conf` with
+     `fs.protected_hardlinks = 1` and `fs.protected_symlinks = 1` (Alpine leaves both 0), and the
+     OpenRC `sysctl` service is in the boot runlevel: root's helpers work in directories the board
+     user can write.
 5. **First boot.** With no human input: DHCP, format disk 2 (r4), `init`, TLS key and certificate
    (`board tls-init`), the nginx config (`board nginx-conf`), services up. The marker
    `autohotfix-data v1 <state-id>` is written LAST, after `init` and TLS; the claim code is made by
@@ -139,6 +143,9 @@ choices 2026-12-04:
      under the menu; leaving the menu applies nothing. Hostname `autohotfix`. Static IPv6 is out of
      scope.
    - Example address in code, tests and docs: `192.0.2.50`.
+   - (amended 2026-12-05, p27 G5) After a successful re-issue (nginx reloaded, stamp written)
+     root keeps only the newest 2 `board-tls.{key,crt}.bak.<stamp>` of each file in TLS_DIR,
+     through TLS_DIR's descriptor: only regular files are unlinked, never through a link.
 7. **The console.** One stdlib program draws plain text on tty1 and the first serial port,
    respawned from the init table (inittab). There is no login prompt, getty, shell or sshd. Ctrl-C, Ctrl-Z
    and Ctrl-\ do nothing; if the program dies it is respawned, never replaced by a shell.

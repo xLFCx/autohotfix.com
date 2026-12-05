@@ -74,6 +74,7 @@ install -D -o root -g root -m 644 "$O/etc/inittab" /etc/inittab
 install -D -o root -g root -m 644 "$O/etc/network/interfaces" /etc/network/interfaces
 install -D -o root -g root -m 644 "$O/etc/hostname" /etc/hostname
 install -D -o root -g root -m 644 "$O/etc/motd" /etc/motd
+install -D -o root -g root -m 644 "$O/etc/sysctl.d/autohotfix.conf" /etc/sysctl.d/autohotfix.conf
 # From here on paths are relative to /etc ON PURPOSE: the leak gate allowlists only the image's own
 # /etc files, and this script also edits Alpine's (fstab, nginx, extlinux).
 cd /etc
@@ -90,6 +91,8 @@ rc-update add networking boot
 rc-update add syslog boot
 # boot, not sysinit: the service `need`s root (the rw remount), which is a boot service
 rc-update add machine-id boot
+# applies the sysctl.d files (the link protections above) at boot; the builder may already have added it
+rc-update show boot | grep -qw sysctl || rc-update add sysctl boot
 rc-update add autohotfix-firstboot default
 rc-update add nginx default
 rc-update add autohotfix-board default
