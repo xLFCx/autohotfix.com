@@ -56,6 +56,7 @@ def test_decision_0078_states_the_load_bearing_constants():
         "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
         "ahf-data",
         "autohotfix-data v1",
+        "autohotfix-data v2",
         "*/5 * * * *",
         "7,22,37,52 * * * *",
         "40 3 * * *",
@@ -67,3 +68,32 @@ def test_decision_0078_states_the_load_bearing_constants():
     ):
         assert needle in text, needle
     assert "192.168." not in text
+
+
+def test_decision_0078_records_the_2026_12_05_root_boundary_amendments():
+    """launch review B4 / r9: the layout, marker, console and patch amendments sit under r4, r5,
+    r7 and r8, and name what code copies: owners, modes and directory names."""
+    text = _DOC.read_text(encoding="utf-8")
+    rules = text.split("## Rules", 1)[1].split("\n## ", 1)[0]
+    found: set[int] = set()
+    current = 0
+    for ln in rules.splitlines():
+        m = re.match(r"^(\d+)\. \*\*", ln)
+        if m:
+            current = int(m.group(1))
+        if "amended 2026-12-05" in ln:
+            found.add(current)
+    assert found == {4, 5, 7, 8}
+    for needle in (
+        "B4",
+        "r9 C1",
+        "`root:autohotfix` 0750",
+        "`state/`",
+        "`ssh/known_hosts`",
+        "`tls/`",
+        "`appliance-root/`",
+        "--tls-dir",
+        "no migration",
+        "trusted_schema=OFF",
+    ):
+        assert needle in text, needle
