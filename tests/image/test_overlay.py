@@ -68,7 +68,8 @@ def test_packages_names():
         *("open-vm-tools", "ifupdown-ng"),
     ]
     base = {"alpine-base", "linux-virt"}
-    assert set(names) == set(plan) | {"su-exec"} | base
+    # R31: busybox `ip` has no -j; tls.default_ips / global_v6 and discover read `ip -j`
+    assert set(names) == set(plan) | {"su-exec", "iproute2-minimal"} | base
     assert len(names) == len(set(names))
     for bad in ("openssh-server", "openssh", "dropbear", "agetty", "util-linux-login"):
         assert bad not in names
