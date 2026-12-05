@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from autohotfix import SOURCE_URL
+from autohotfix import SOURCE_URL, __version__
 from autohotfix._text import safe
 from autohotfix.actions import PAUSE_FOR
 from autohotfix.board._redact import Redactors
@@ -25,6 +25,16 @@ NAV = (
     ("/runs", "Runs"),
     ("/proposals", "Proposals"),
     ("/about", "About"),
+)
+
+
+# The brand mark (the site's mark.svg), inline: the CSP's img-src allows no data: URI, and
+# presentation attributes are not style attributes. The underscore is the caret.
+MARK = (
+    '<svg class="mark" width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" '
+    'focusable="false" fill="none" stroke="#3ddc97" stroke-width="2.5" stroke-linecap="round" '
+    'stroke-linejoin="round"><rect x="1.25" y="1.25" width="29.5" height="29.5" rx="6"/>'
+    '<path d="M8 11 l6 5 -6 5"/><path class="caret" d="M16 22 h8"/></svg>'
 )
 
 
@@ -149,24 +159,35 @@ def action_form(
     )
 
 
-def page(title: str, body: str, csrf: str | None, message: str | None = None) -> str:
+def page(
+    title: str, body: str, csrf: str | None, message: str | None = None, door: bool = False
+) -> str:
     """The layout. ``body`` is trusted HTML the caller built with esc(); ``csrf`` shows logout;
-    ``message`` is the session's one-shot action result (0069 r4), escaped, at the top."""
-    nav = "".join(f'<a href="{href}">{esc(label)}</a>' for href, label in NAV)
-    if csrf is not None:
-        nav += (
-            '<form method="post" action="/logout">'
-            f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
-            '<button type="submit">Log out</button></form>'
-        )
+    ``message`` is the session's one-shot action result (0069 r4), escaped, at the top.
+    ``door`` is the narrow, nav-less layout of the pages before login (log in, claim)."""
+    brand = f'<a class="brand" href="/">{MARK}<span>autohotfix</span></a>'
+    if door:
+        head = f'<header class="door-head">{brand}</header>'
+    else:
+        nav = "".join(f'<a href="{href}">{esc(label)}</a>' for href, label in NAV)
+        if csrf is not None:
+            nav += (
+                '<form method="post" action="/logout">'
+                f'<input type="hidden" name="csrf" value="{esc(csrf)}">'
+                '<button type="submit">Log out</button></form>'
+            )
+        head = f'<header class="bar">{brand}<nav aria-label="Board">{nav}</nav></header>'
     note = f'<p class="message" role="status">{free(message)}</p>' if message else ""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="color-scheme" content="dark">'
         f"<title>{esc(title)} - autohotfix</title>"
-        '<link rel="stylesheet" href="/static/board.css"></head><body>'
-        f"<header><nav>{nav}</nav></header><main>{note}<h1>{esc(title)}</h1>{body}</main>"
-        f'<footer><a href="{esc(SOURCE_URL)}">Source</a></footer></body></html>'
+        '<link rel="stylesheet" href="/static/board.css"></head>'
+        f'<body class="{"door" if door else "board"}">'
+        f"{head}<main>{note}<h1>{esc(title)}</h1>{body}</main>"
+        f"<footer><p>autohotfix {esc(__version__)}, free software under the AGPL-3.0. "
+        f'<a href="{esc(SOURCE_URL)}">Source</a></p></footer></body></html>'
     )
 
 
@@ -175,14 +196,17 @@ def cannot_tell(reason: str) -> str:
 
 
 def login_form(token: str, error: str = "") -> str:
-    err = f"<p>{esc(error)}</p>" if error else ""
+    err = f'<p class="message error" role="alert">{esc(error)}</p>' if error else ""
     return page(
         "Log in",
-        f'{err}<form method="post" action="/login">'
+        f'<p class="lede">The admin password for this appliance.</p>{err}'
+        f'<form class="door-form" method="post" action="/login">'
         f'<input type="hidden" name="csrf" value="{esc(token)}">'
-        '<label>Password <input type="password" name="password" autocomplete="current-password">'
-        '</label> <button type="submit">Log in</button></form>',
+        '<label>Password <input type="password" name="password" required '
+        'autocomplete="current-password" autofocus></label>'
+        '<button class="primary" type="submit">Log in</button></form>',
         None,
+        door=True,
     )
 
 
@@ -193,6 +217,7 @@ def set_password_page() -> str:
         "<p>No admin password is set. On the appliance's console choose [R], or on this host "
         "run <code>autohotfix board passwd</code>.</p>",
         None,
+        door=True,
     )
 
 
@@ -201,20 +226,21 @@ def claim_page(token: str, error: str = "") -> str:
     typed is ever echoed back; ``token`` is the one-use pre-login token (the CSRF stand-in)."""
     from autohotfix.board import auth  # the one minimum (carry M5)
 
-    err = f'<p class="message" role="status">{esc(error)}</p>' if error else ""
+    err = f'<p class="message error" role="alert">{esc(error)}</p>' if error else ""
     pw = 'type="password" required autocomplete="new-password"'
     return page(
         "Claim this appliance",
         f"{err}<p>Type the claim code shown on the appliance's console and choose the admin "
         f"password (at least {auth.MIN_LEN:d} characters).</p>"
-        f'<form method="post" action="/claim">'
+        f'<form class="door-form" method="post" action="/claim">'
         f'<input type="hidden" name="token" value="{attr(token)}">'
         '<label>Claim code <input type="text" name="code" required maxlength="20" '
-        'autocomplete="off" spellcheck="false"></label> '
-        f'<label>New password <input name="password" {pw}></label> '
-        f'<label>Repeat it <input name="password2" {pw}></label> '
-        '<button type="submit">Claim</button></form>',
+        'autocomplete="off" spellcheck="false" autofocus></label>'
+        f'<label>New password <input name="password" {pw}></label>'
+        f'<label>Repeat it <input name="password2" {pw}></label>'
+        '<button class="primary" type="submit">Claim</button></form>',
         None,
+        door=True,
     )
 
 
@@ -225,4 +251,5 @@ def claim_not_ready_page() -> str:
         "<p>This appliance is not ready to claim: read the claim code on the appliance's "
         "console.</p>",
         None,
+        door=True,
     )

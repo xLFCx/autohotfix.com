@@ -166,7 +166,7 @@ def test_front_no_claim_file_not_ready_503(tmp_path):
             "This appliance is not ready to claim: read the claim code on the appliance's "
             "console." in r["body"]
         )
-        assert "<form" not in r["body"].split("</nav>", 1)[1]
+        assert "<form" not in r["body"].split("</header>", 1)[1]  # door page: no form at all
 
 
 @pytest.mark.parametrize("damage", ["mode", "malformed"])
