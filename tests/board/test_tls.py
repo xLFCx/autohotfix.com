@@ -653,6 +653,8 @@ def test_replace_rename_failure_puts_the_old_pair_back(d, monkeypatch, fail_on):
     """r1 minor: a rename of the new pair failing after the old one moved to `.bak` renames the
     backups back before the error, so the live pair is the old one and nothing is half made."""
     tls.init(d, ["appliance.lan"], [], 30, False, Recording(), NOW)
+    os.chmod(d / tls.CRT_NAME, 0o640)  # as readdress._settle_pair leaves it (fix round 1, PoC)
+    modes = {n: stat.S_IMODE(os.stat(d / n).st_mode) for n in (tls.KEY_NAME, tls.CRT_NAME)}
     old = {n: (d / n).read_bytes() for n in (tls.KEY_NAME, tls.CRT_NAME)}
     target = d / (tls.KEY_NAME if fail_on == "key" else tls.CRT_NAME)
     real = os.rename
@@ -669,3 +671,5 @@ def test_replace_rename_failure_puts_the_old_pair_back(d, monkeypatch, fail_on):
     assert {n: (d / n).read_bytes() for n in old} == old
     assert sorted(os.listdir(d)) == [tls.CRT_NAME, tls.KEY_NAME]  # no .bak, no temp left
     assert tls.read_cert(d).dns == ("appliance.lan",)
+    # G5 fix round 1: the restored pair keeps its own modes (the cert was put back 0600)
+    assert {n: stat.S_IMODE(os.stat(d / n).st_mode) for n in old} == modes

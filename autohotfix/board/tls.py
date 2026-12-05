@@ -396,13 +396,14 @@ def init(
             raise CertProblem(
                 "cannot verify the new certificate: its names are not the ones asked for"
             )
-        moved: list[tuple[Path, Path]] = []
+        moved: list[tuple[Path, Path, int]] = []
         try:
             _fsync(tkey, 0o600)
             _fsync(tcrt, 0o644)
             for p, bak in baks:
+                mode = stat.S_IMODE(os.lstat(p).st_mode)
                 os.rename(p, bak)
-                moved.append((p, bak))
+                moved.append((p, bak, mode))
                 _fsync(bak, 0o600)
             os.rename(tkey, key)
             made.remove(tkey)
@@ -413,11 +414,12 @@ def init(
         except OSError as e:
             # r1 minor (p27 G5 G): the old pair goes back before the error, so a failed rename
             # never leaves a new key with no certificate, or no pair at all
-            for p, bak in reversed(moved):
+            for p, bak, mode in reversed(moved):
                 with suppress(OSError):
                     os.rename(bak, p)
                     if p in made:
                         made.remove(p)  # the old one is back in its place: keep it
+                    os.chmod(p, mode)  # fix round 1: its own mode, not the backup's 0600
             raise CertProblem(
                 f"cannot write the certificate files: {e.strerror or type(e).__name__}"
             ) from None
