@@ -634,8 +634,9 @@ amended 2026-12-05):
 
 - A package is replaced only when the installed copy is PyPI's own build of its version: its
   `METADATA` file must match the digest PyPI publishes for that release. A private package
-  (from any index or command), a local build, or a version PyPI does not have is refused
-  (`provenance: ...`), so a same-name release on PyPI never replaces it. Update those
+  (from any index or command), a local build, an old `.egg-info` install, or a version PyPI
+  does not have is refused (`provenance: ...`), so a same-name release on PyPI never
+  replaces it. Update those
   yourself.
 - A tree whose pip config (any `pip.conf` the owner's pip reads) or `requirements.txt` names
   another index, a `find-links` source, `--no-index`, an editable install, a direct URL or a

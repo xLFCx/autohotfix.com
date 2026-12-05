@@ -523,3 +523,69 @@ def test_hashes_file_refuses_a_link_to_a_fifo(tmp_path):
     finally:
         reader.communicate(timeout=30)
     assert out.returncode != 0
+
+
+# ---------------------------------- an .egg-info (legacy) install: a refusal, not did_not_run
+
+
+def test_an_egg_info_install_is_refused_not_did_not_run():
+    """The installed copy has no wheel METADATA (an .egg-info or legacy install): nothing can
+    show it is PyPI's build, so the row is a complete refusal, every run the same, instead of
+    a did_not_run that never resolves. No PyPI lookup is needed for it."""
+    s = Script().result("provenance", ok(b'{"metadata": {"examplepkg": ["1.2.0", null]}}\n'))
+    s.stop_after("fp_after_plan")
+    f = good_fetcher()
+    res, r = run(s, fetcher=f)
+    assert res.outcome == "did_not_run" and res.all_checks_ran is True
+    assert res.decision is not None and res.decision.verdict == "refuse"
+    st = step(res, "provenance")
+    assert st.ok is False and "installed without a wheel's METADATA" in st.detail
+    assert step(res, "provenance_read").ok is True
+    assert url("examplepkg", "1.2.0") not in f.calls
+    assert res.install_sent is False and not any(c.argv[0] == "cp" for c in r.calls)
+
+
+@pytest.mark.parametrize("bad", [b'["1.2.0", 7]', b"[null, null]", b'["1.2.0"]'])
+def test_other_metadata_shapes_stay_did_not_run(bad):
+    s = Script().result("provenance", ok(b'{"metadata": {"examplepkg": ' + bad + b"}}\n"))
+    res, _ = run(s.stop_after("fp_after_plan"))
+    assert res.outcome == "did_not_run" and res.all_checks_ran is False
+
+
+def test_metadata_snippet_reports_legacy_installs_as_null(tmp_path):
+    """Run for real in a bare venv: a wheel install (dist-info + METADATA) is hashed; an
+    .egg-info directory (PKG-INFO, no METADATA) and a single-file .egg-info are null; a
+    broken dist-info (METADATA a directory) still exits 4."""
+    d = tmp_path / "v"
+    venv.EnvBuilder(with_pip=False, symlinks=True).create(d)
+    site = next(d.glob("lib/python*/site-packages"))
+    whl = site / "wheelpkg-3.0.dist-info"
+    whl.mkdir()
+    meta = b"Metadata-Version: 2.1\nName: wheelpkg\nVersion: 3.0\n"
+    (whl / "METADATA").write_bytes(meta)
+    egg = site / "eggdir-1.0-py3.13.egg-info"
+    egg.mkdir()
+    (egg / "PKG-INFO").write_text("Metadata-Version: 1.1\nName: eggdir\nVersion: 1.0\n")
+    (site / "eggfile-2.0-py3.13.egg-info").write_text(
+        "Metadata-Version: 1.1\nName: eggfile\nVersion: 2.0\n"
+    )
+    py = d / "bin" / "python"
+    names = ["wheelpkg", "eggdir", "eggfile"]
+    out = subprocess.run(
+        [str(py), "-I", "-B", "-c", METADATA_SNIPPET, json.dumps(names)],
+        capture_output=True, timeout=60, check=True, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    assert json.loads(out.stdout) == {
+        "metadata": {
+            "wheelpkg": ["3.0", hashlib.sha256(meta).hexdigest()],
+            "eggdir": ["1.0", None],
+            "eggfile": ["2.0", None],
+        }
+    }
+    (whl / "METADATA").unlink()
+    (whl / "METADATA").mkdir()  # positive control: a read error is not "legacy"
+    bad = subprocess.run(
+        [str(py), "-I", "-B", "-c", METADATA_SNIPPET, json.dumps(["wheelpkg"])],
+        capture_output=True, timeout=60, check=False, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    assert bad.returncode == 4 and bad.stdout == b""
