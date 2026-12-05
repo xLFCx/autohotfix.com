@@ -179,3 +179,96 @@ def test_forget_host_key_with_nothing_pinned_is_refused(moved):
     (msg,) = moved.said
     assert msg.startswith("refused: known_hosts has no host key for")
     assert moved.ledger("host_key_forgotten") == []
+
+
+# ------------------------------------------------ fix round 1 (P27-2)
+
+NAT_OWN = "203.0.113.9"
+
+
+def test_setup_shows_the_paste_line_for_every_imported_host(moved):
+    """I3 (a): not only a cut-off host: every imported host gets its exact line on Setup."""
+    moved.ctx.own_addresses = lambda: frozenset({OLD_FROM})  # still matches: not cut off
+    body = _get(moved, "/setup")
+    assert f"<pre>{_line(moved, OLD_FROM)}</pre>" in body
+    assert "address changed: re-key" not in body
+
+
+def test_nat_host_is_through_nat_not_checked_and_never_alerted(moved):
+    """I1: after a re-key behind NAT the host is never named cut off (banner, alert), Setup
+    says through NAT: not checked and shows the line with the address the host sees."""
+    moved.lr.prefsrc = NAT_OWN
+    moved.c.call("POST", "/act/rekey", _rekey_form(moved))
+    assert "done" in moved.said[-1], moved.said
+    moved.ctx.own_addresses = lambda: frozenset({NAT_OWN})
+    home = _get(moved, "/")
+    assert "address changed" not in home and "appliance_address" not in home
+    setup = _get(moved, "/setup")
+    assert "through NAT: not checked" in setup
+    assert f"<pre>{_line(moved, NEW_FROM)}</pre>" in setup
+
+
+def test_rebuilt_host_forget_then_rekey_installs_its_line(moved):
+    """I3 (b) through the board: Forget host key, then Re-key with the confirmed fingerprint."""
+    moved.sess.ak.write_text(OTHER + "\n")  # reinstalled host: our line is gone
+    r = moved.c.call("POST", "/act/rekey", _rekey_form(moved))
+    assert r["status"] == 303 and "refused" in moved.said[-1]
+    assert _line(moved, NEW_FROM) in moved.said[-1]  # the refusal quotes the line to paste
+    moved.c.call("POST", "/act/forget_host_key", _forget(moved))
+    fp = fingerprint(HOSTS[A])
+    moved.c.call("POST", "/act/rekey", _rekey_form(moved, more=[("fp", fp)]))
+    assert moved.said[-1].startswith(f"re-key {moved.host.id}: installed"), moved.said
+    assert moved.sess.ak.read_text() == f"{OTHER}\n{_line(moved, NEW_FROM)}\n"
+    assert moved.ledger(rekey.REKEYED)[-1].payload["installed"] is True
+
+
+@pytest.mark.parametrize("case", ["no-csrf", "bad-csrf", "logged-out"])
+def test_rekey_needs_csrf_and_login(moved, case):
+    """M4 (the reviewer's PoC)."""
+    before = moved.sess.ak.read_text()
+    if case == "logged-out":
+        r = moved.c.call("POST", "/act/rekey", _rekey_form(moved), cookies={})
+        assert r["status"] == 303 and _loc(r) == "/login"
+    else:
+        f = _rekey_form(moved, drop=["csrf"]) + ([] if case == "no-csrf" else [("csrf", "x" * 43)])
+        r = moved.c.call("POST", "/act/rekey", f)
+        assert r["status"] == 403
+    assert moved.sess.ak.read_text() == before and moved.ledger(rekey.REKEYED) == []
+
+
+def test_rekey_is_404_without_the_serve_flags(moved):
+    moved.ctx.importer = None
+    assert moved.c.call("POST", "/act/rekey", _rekey_form(moved))["status"] == 404
+
+
+def test_rekey_never_echoes_the_password(moved, capfd):
+    moved.c.call("POST", "/act/rekey", _rekey_form(moved))
+    out, err = capfd.readouterr()
+    rows = [x.payload for x in moved.ledger(rekey.REKEYED) + moved.ledger(rekey.FAILED)]
+    blob = out + err + " ".join(moved.said) + repr(rows) + _get(moved, "/setup")
+    assert moved.said and tci.SECRET not in blob
+
+
+def test_own_addresses_are_cached_for_10_seconds(moved):
+    """M5: Home and Setup read `ip` at most once per 10 s."""
+    from autohotfix.board import _hostaccess
+
+    calls, t = [], [100.0]
+    moved.ctx.own_addresses = None
+    moved.ctx.monotonic = lambda: t[0]
+
+    class LR:
+        def run(self, argv, **kw):
+            calls.append(argv)
+            from autohotfix.target.runner import Result
+
+            return Result(0, b"[]", b"")
+
+    moved.ctx.make_localrunner = LR
+    first = _hostaccess.own(moved.ctx)
+    n = len(calls)
+    t[0] += 9.9
+    assert _hostaccess.own(moved.ctx) == first and len(calls) == n
+    t[0] += 0.2
+    _hostaccess.own(moved.ctx)
+    assert len(calls) == 2 * n

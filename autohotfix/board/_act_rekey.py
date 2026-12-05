@@ -67,6 +67,9 @@ def _fields(form: ImportForm) -> tuple[str, str | None, str, str]:
 
 
 def _message(host: str, r: rekey.Rekeyed) -> str:
+    if r.installed:
+        return (f"re-key {host}: installed its line (it had none) for the appliance's current "
+                "address and pinned the confirmed host key")  # fmt: skip
     if not r.changed:
         return f"re-key {host}: already allows the appliance's current address; nothing changed"
     msg = f"re-key {host}: done; its line now allows the appliance's current address"

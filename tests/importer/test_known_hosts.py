@@ -201,3 +201,23 @@ def test_pinned_lists_the_addresses_keys(tmp_path):
     p.write_text(f"{OTHER}\n{A}\n{ECDSA}\n{A}\n")
     assert kh.pinned(p, ADDR) == [A, ECDSA]
     assert kh.pinned(tmp_path / "none", ADDR) == []
+
+
+def test_forget_fsyncs_the_directory_after_the_rename(tmp_path, monkeypatch):
+    """M3: the rename is only durable once the directory is synced."""
+    import os
+
+    p = tmp_path / "known_hosts"
+    p.write_text(f"{A}\n{OTHER}\n")
+    synced: list[tuple[bool, int]] = []
+    real = os.fsync
+
+    def fsync(fd):
+        st = os.fstat(fd)
+        synced.append((stat.S_ISDIR(st.st_mode), st.st_ino))
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    assert kh.forget(p, ADDR) == 1
+    assert (True, tmp_path.stat().st_ino) in synced
+    assert synced.index((True, tmp_path.stat().st_ino)) > 0  # after the file's own fsync

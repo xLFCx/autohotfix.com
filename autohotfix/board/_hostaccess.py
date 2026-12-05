@@ -37,11 +37,20 @@ KEEP = (
 )
 
 
+OWN_TTL_S = 10.0  # fix round 1, M5: Home and Setup read `ip` at most once per 10 s
+
+
 def own(ctx) -> frozenset[str]:
-    """This machine's addresses now (a test injects `ctx.own_addresses`)."""
+    """This machine's addresses now (a test injects `ctx.own_addresses`), cached `OWN_TTL_S`
+    per board on `ctx.own_cache`; a failed read is never cached."""
     if ctx.own_addresses is not None:
         return frozenset(ctx.own_addresses())
-    return access.own_addresses(ctx.make_localrunner())
+    now = ctx.monotonic()
+    if ctx.own_cache and 0 <= now - ctx.own_cache[0] < OWN_TTL_S:
+        return ctx.own_cache[1]
+    got = access.own_addresses(ctx.make_localrunner())
+    ctx.own_cache[:] = [now, got]
+    return got
 
 
 def _mismatched(ctx, store, cfg) -> tuple[list[access.Mismatch] | None, frozenset[str], str]:
@@ -127,7 +136,9 @@ def _rekey_form(store, hosts: list, pins: dict, csrf: str, show) -> str:
         "<p>Logs in once with the host's login (the configured user), replaces that host's own "
         "authorized_keys line commented autohotfix-&lt;id&gt; with the same key for the "
         "appliance's current address, proves the new line with a fresh login, and only then "
-        "removes the old line. No other line is touched.</p>"
+        "removes the old line. No other line is touched. A host with no such line (a rebuilt "
+        "host) gets its line installed only when its host key was forgotten and you choose the "
+        "new fingerprint here.</p>"
         '<form class="act" method="post" action="/act/rekey">'
         f'<input type="hidden" name="csrf" value="{attr(csrf)}">'
         '<input type="hidden" name="back" value="/setup">'
@@ -142,19 +153,23 @@ def _rekey_form(store, hosts: list, pins: dict, csrf: str, show) -> str:
     )
 
 
-def _paste(ctx, m: access.Mismatch, user: str, mine: frozenset[str], show) -> str:
-    if ctx.importer is None:
+def _paste(ctx, h, r, st: str, mine: frozenset[str], show) -> str:
+    """The exact line(s) to put in ``h``'s authorized_keys by hand (I3: every imported host).
+    Cut off: one per address this appliance has now. Otherwise: the address its line allows
+    now (through NAT, the address the host sees)."""
+    if ctx.importer is None or r is None:
         return ""
-    lines = [access.paste_line(ctx.importer.keys_dir, m.host, a) for a in sorted(mine)]
-    lines = [ln for ln in lines if ln]
+    addrs = sorted(mine) if st == "cut" else [r.payload["from_addr"]]
+    lines = [ln for a in addrs if (ln := access.paste_line(ctx.importer.keys_dir, h.id, a))]
     if not lines:
-        return f"<p>{esc(m.host)}: the appliance has no usable key file for this host.</p>"
+        return f"<p>{esc(h.id)}: the appliance has no usable key file for this host.</p>"
     shown = "".join(f"<pre>{esc(show(ln))}</pre>" for ln in lines)
+    more = " (one line; more than one is shown when the appliance has more than one address, " \
+           "pick the one the host sees)" if len(lines) > 1 else ""  # fmt: skip
     return (
-        f"<p>{esc(m.host)}: if you cannot re-key it here, put this line in "
-        f"~{esc(user)}/.ssh/authorized_keys on {esc(show(m.addr))} in place of the line "
-        f"commented autohotfix-{esc(m.host)} (one line; more than one is shown when the "
-        f"appliance has more than one address, pick the one the host sees):</p>{shown}"
+        f"<p>{esc(h.id)}: if you cannot re-key it here, its line in "
+        f"~{esc(h.ssh_user)}/.ssh/authorized_keys on {esc(show(h.addr))} is, in place of the line "
+        f"commented autohotfix-{esc(h.id)}{more}:</p>{shown}"
     )
 
 
@@ -184,25 +199,27 @@ def section(ctx, store, cfg, masked: bool, csrf: str, show: Callable[[str], obje
             f"import. This appliance now has: {esc(show(now))}. {esc(KEEP)}</p>"
         )
     pins = {h.addr: _pins(ctx, canonical(h.addr)) for h in cfg.hosts}
-    rows = []
+    rows, pastes = [], []
     for h in cfg.hosts:
         r = rows_by_id.get(h.id)
         allows = r.payload.get("from_addr") if r is not None else None
         p = pins[h.addr]
+        st = access.state(r, mine) if r is not None and ms is not None else ""
         state = (
             "address changed: re-key" if h.id in cut
             else "-" if r is None
+            else "through NAT: not checked" if access.nat(r)
             else "cannot tell" if ms is None
             else "ok"
         )  # fmt: skip
+        pastes.append(_paste(ctx, h, r, "cut" if h.id in cut else st, mine, show))
         rows.append([
             h.id, show(h.addr), show(allows) if isinstance(allows, str) else "-",
             "-" if ctx.importer is None else "cannot tell" if p is None
             else (", ".join(p) or "none (forgotten)"), state,
         ])  # fmt: skip
     out += html.table(["host", "address", "key allows", "host key pinned", "access"], rows)
-    users = {h.id: h.ssh_user for h in cfg.hosts}
-    out += "".join(_paste(ctx, m, users[m.host], mine, show) for m in ms or ())
+    out += "".join(pastes)
     if ctx.importer is None:
         return out
     imported = [h for h in cfg.hosts if IMPORT_ID_RE.fullmatch(h.id)]

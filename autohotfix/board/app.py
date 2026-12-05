@@ -155,6 +155,7 @@ class BoardCtx:
     appliance_status: Path | None = None
     # this machine's addresses (launch review B3); None reads them with `ip` (_hostaccess.own)
     own_addresses: Callable[[], frozenset[str]] | None = None
+    own_cache: list = field(default_factory=list)  # [monotonic, addresses] (M5, 10 s)
 
 
 def _match(path: str) -> dict[str, str] | None:

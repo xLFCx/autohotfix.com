@@ -295,3 +295,8 @@ def _rewrite(path: Path, data: bytes) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)  # M3: the rename too
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
