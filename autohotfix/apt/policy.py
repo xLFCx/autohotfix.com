@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Each candidate's Origin (``o=``), Label (``l=``), archive (``a=``) and codename (``n=``) from `apt-cache policy` (decisions 0021,
-0043).
+"""Each candidate's Origin (``o=``), Label (``l=``), archive (``a=``) and codename (``n=``) from
+`apt-cache policy` (decisions 0021, 0043).
 
 `apt-cache policy` with package names lists, per version, the package files that offer it;
 only the plain `apt-cache policy` listing carries each file's ``release o=…,l=…`` line. So
@@ -96,6 +96,21 @@ def parse_versions(text: str) -> dict[str, dict[str, tuple[str, ...]]]:
     return out
 
 
+_CAND = re.compile(r"^ {2}Candidate: (?P<ver>\S+)$")
+
+
+def parse_candidates(text: str) -> dict[str, str | None]:
+    """Package blocks: token -> its `Candidate:` version (None for ``(none)``)."""
+    out: dict[str, str | None] = {}
+    pkg: str | None = None
+    for line in text.splitlines():
+        if m := _PKG.match(line):
+            pkg = m["token"]
+        elif pkg is not None and (m := _CAND.match(line)):
+            out[pkg] = None if m["ver"] == "(none)" else m["ver"]
+    return out
+
+
 def _call(runner: Runner, argv: list[str]) -> str:
     what = "apt-cache policy"
     res = _run(runner, argv, what)
@@ -112,16 +127,22 @@ def _merge(parts: list[frozenset[str] | None]) -> frozenset[str] | None:
 
 
 def candidate_files(runner: Runner, wanted: Mapping[str, str]) -> dict[str, Files]:
-    """token -> the Files of every file offering version ``wanted[token]``; a part is None
-    when that cannot be read. A failed call raises AptProbeFailed (did_not_run)."""
+    """token -> the Files of every file offering version ``wanted[token]`` ("" means the
+    package's `Candidate:` version, for held-back and phased names); a part is None when
+    that cannot be read (also when the package has no candidate). A failed call raises
+    AptProbeFailed (did_not_run)."""
     if not wanted:
         return {}
     tokens = [_spec(t) for t in wanted]
+    wanted = dict(wanted)
     files = parse_files(_call(runner, list(POLICY_ARGV)))
-    versions = parse_versions(_call(runner, [*POLICY_ARGV, "--", *tokens]))
+    vtext = _call(runner, [*POLICY_ARGV, "--", *tokens])
+    versions = parse_versions(vtext)
+    cands = parse_candidates(vtext)
     out: dict[str, Files] = {}
     for tok in tokens:
-        srcs = versions.get(tok, {}).get(wanted[tok], ())
+        ver = wanted[tok] or cands.get(tok) or ""
+        srcs = versions.get(tok, {}).get(ver, ()) if ver else ()
         got = [files.get(s, UNREAD) for s in srcs]
         out[tok] = Files(_merge([g.origins for g in got]), _merge([g.suites for g in got]))
     return out

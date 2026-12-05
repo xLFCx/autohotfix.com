@@ -70,7 +70,10 @@ def test_regular():
 
 def test_unknown_fields_unknown():
     files = "Package files:\n 500 http://x.example.org/r any/main amd64 Packages\n     origin x\n"
-    vers = "foo:\n  Version table:\n     2 500\n        500 http://x.example.org/r any/main amd64 Packages\n"
+    vers = (
+        "foo:\n  Version table:\n     2 500\n"
+        "        500 http://x.example.org/r any/main amd64 Packages\n"
+    )
     got = candidate_files(
         FakeRunner(
             [

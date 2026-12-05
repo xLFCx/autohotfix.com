@@ -19,7 +19,8 @@ from typing import Literal
 from autohotfix.apt.classify import classify, is_risky_name
 from autohotfix.apt.closure import change_sets, outside, simulate_install
 from autohotfix.apt.parse import AptUpgrade, SimResult
-from autohotfix.apt.policy import candidate_files
+from autohotfix.apt.policy import UNREAD, candidate_files
+from autohotfix.apt.probe import _spec as _spec_name
 from autohotfix.apt.probe import pve_node, refresh_index, rollback_copy, ships_services, simulate
 from autohotfix.apt.security import label
 from autohotfix.config.model import Host
@@ -61,6 +62,14 @@ class AptPlan:
     pve_node: bool
 
 
+def _valid(token: str) -> bool:
+    try:
+        _spec_name(token)
+    except ValueError:
+        return False
+    return True
+
+
 def _bare(token: str) -> AptUpgrade:
     """A name apt printed without a version pair (held back, deferred, new, removed)."""
     return AptUpgrade(token.partition(":")[0], "", "", "", "", token)
@@ -77,18 +86,31 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
     node = pve_node(runner)
     sim = simulate(runner)
 
+    # One policy read for every upgrade (its new version) and every name apt printed without
+    # a version (its Candidate), so each row can be labelled security or regular.
+    wanted = {u.qualified: u.new for u in sim.upgrades}
+    bare = [*sim.new, *sim.held_back, *sim.deferred]
+    wanted.update({n: "" for n in bare if n not in wanted and _valid(n)})
+    seen = candidate_files(runner, wanted)
+
+    def sec(token: str) -> Literal["security", "regular", "unknown"]:
+        return label(seen.get(token, UNREAD).suites)
+
     if sim.new or sim.removed:
         names = [*sim.new, *sim.removed]
         why = f"upgrade would install/remove packages: {', '.join(names)}"
-        rows = [AptRow(u, "new", why) for u in sim.upgrades]
-        rows += [AptRow(_bare(n), "new", why) for n in names]
-        rows += [AptRow(_bare(n), "held_back", "held back by apt") for n in sim.held_back]
+        rows = [AptRow(u, "new", why, security=sec(u.qualified)) for u in sim.upgrades]
+        rows += [AptRow(_bare(n), "new", why, security=sec(n)) for n in names]
         rows += [
-            AptRow(_bare(n), "deferred", "phased update not offered yet") for n in sim.deferred
+            AptRow(_bare(n), "held_back", "held back by apt", security=sec(n))
+            for n in sim.held_back
+        ]
+        rows += [
+            AptRow(_bare(n), "deferred", "phased update not offered yet", security=sec(n))
+            for n in sim.deferred
         ]
         return AptPlan(tuple(rows), refreshed, node)
 
-    seen = candidate_files(runner, {u.qualified: u.new for u in sim.upgrades})
     verdicts = [
         (u, classify(u, exclude=host.apt.exclude, origins_off=host.apt.origins_off,
                      pve_node=node, origins=seen[u.qualified].origins))
@@ -114,9 +136,11 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
             else:
                 rows.append(AptRow(up, "auto", "", deb))
     rows = [replace(r, security=label(seen[r.up.qualified].suites)) for r in rows]
-    rows += [AptRow(_bare(n), "held_back", "held back by apt") for n in sim.held_back]
     rows += [
-        AptRow(_bare(n), "deferred", "phased update not offered to this host yet")
+        AptRow(_bare(n), "held_back", "held back by apt", security=sec(n)) for n in sim.held_back
+    ]
+    rows += [
+        AptRow(_bare(n), "deferred", "phased update not offered to this host yet", security=sec(n))
         for n in sim.deferred
     ]
     return AptPlan(tuple(_closures(runner, rows)), refreshed, node)
