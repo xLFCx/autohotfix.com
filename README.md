@@ -9,6 +9,151 @@ services left running on stale libraries, and kernel reboots.
 
 > Status: early. The code is being prepared for public release.
 
+## Install the appliance
+
+The appliance is a small Alpine Linux virtual machine. You install it from disk images and do
+everything else in a browser: there is no shell and no SSH on it (decision 0078). It needs 2 vCPU,
+2048 MB of memory and one network card on a network that can reach the hosts it will patch.
+
+### Download the files
+
+Take these files from the release page for the version you want (`V` stands for its version,
+for example `0.1.0`):
+
+- `autohotfix-V-system.qcow2` and `autohotfix-V-data.qcow2`: the two disks, for Proxmox and
+  other QEMU hosts.
+- `autohotfix-V.ova`: the same two disks packed for VMware and VirtualBox.
+- `manifest.json`: what is in the release.
+- `SHA256SUMS` and `SHA256SUMS.sig`: the checksums and the release signature.
+
+You need either the two qcow2 files or the OVA, not both.
+
+### Verify the download
+
+Save this line as a file named `allowed_signers` (the release key; it is also published on
+autohotfix.com):
+
+```
+release@autohotfix.com namespaces="autohotfix-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAmwIS98+mdJKO3dlxtHebbq4WRNCslOq8sZE0j+eQno
+```
+
+Then, in the directory with the downloads, check the signature first and the checksums second:
+
+```sh
+ssh-keygen -Y verify -f allowed_signers -I release@autohotfix.com -n autohotfix-release -s SHA256SUMS.sig < SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+The first must say `Good "autohotfix-release" signature`. The second must print `OK` for every
+file you downloaded (it reports the files you did not download as missing; use `--ignore-missing`
+when you took only the qcow2 files or only the OVA). Do not use a file that fails either check.
+
+### Proxmox
+
+1. Create a VM: BIOS is SeaBIOS (the default), 2 cores, 2048 MB, network model virtio, SCSI
+   controller virtio-scsi. Add no disk. Note its id (`100` below).
+2. Import the system disk, then the data disk (`<storage>` is a storage with disk images):
+
+   ```sh
+   qm importdisk 100 autohotfix-V-system.qcow2 <storage>
+   qm importdisk 100 autohotfix-V-data.qcow2 <storage>
+   ```
+
+3. In the VM's Hardware tab, attach the system disk as `scsi0` and the data disk as `scsi1`.
+   In Options, set the boot order to `scsi0` only.
+4. Optional: add a serial port (`serial0` socket) so `qm terminal 100` shows the console, and
+   turn on the QEMU guest agent option (the agent starts only when the VM has that channel).
+5. Start the VM and open its console.
+
+### VMware and VirtualBox
+
+Import `autohotfix-V.ova` (VMware: File, Deploy OVF template; VirtualBox: File, Import
+Appliance). It is OVF 1.0 with 2 vCPU, 2048 MB, one E1000 network card, BIOS firmware and two
+disks on one SATA (AHCI) controller, the system disk first and the data disk second. Check that
+both disks are there and in that order, and that the network card is on the network you want
+(bridged, or the VMware equivalent), then start the VM.
+
+### First boot and the console
+
+The VM console is the only screen the appliance has. After the first start it prepares the data
+disk, then shows:
+
+```
+autohotfix 0.1.0 - appliance
+
+Open in a browser:   https://192.0.2.50/
+Certificate SHA-256: <the certificate fingerprint>
+Claim code:          ABCD-1234   (one use; gone once claimed)
+
+Network: dhcp (eth0)  192.0.2.50/24
+Jobs: not run yet
+OS updates: not run yet
+
+[N] network settings    [R] reset admin password    [P] power off
+```
+
+If it says it is setting up the data disk, wait: the claim code appears when it is ready.
+Any line that starts with a notice (a failed job, an unreadable status file) says what to look at.
+
+### The certificate warning
+
+The appliance makes its own certificate, so your browser warns that the connection is not
+trusted. That is expected. Before you continue, compare the browser's certificate SHA-256
+fingerprint (the certificate details of the warning page) with the `Certificate SHA-256:` line on
+the console. If they match, you are talking to your appliance; continue. If they differ, stop:
+something is between you and it.
+
+### Claiming the appliance
+
+Open the address from the console. The first page asks for the claim code. Type it as the console
+shows it: case and spaces do not matter, and `O` is read as `0` and `I` or `L` as `1`. The code
+works once; when the claim succeeds the code disappears from the console and the browser lands on
+Setup, where you choose the admin password and begin onboarding (see below). Until it is claimed,
+anyone who can see the console can claim it, so claim right after the first boot.
+
+### A static address
+
+By default the appliance takes an address from DHCP. To fix one, press `N` on the console, choose
+`S` (static IPv4) and answer the three prompts: address with prefix (for example `192.0.2.50/24`),
+gateway and DNS. `D` goes back to DHCP. The console shows the
+new address and the certificate fingerprint again. The certificate covers the address it had when
+it was made, so after a change the board answers on the new address only once the appliance has
+restarted: press `P`, then start the VM again, if the console says so.
+
+### Forgot the password
+
+Press `R` on the console and confirm. This logs everyone out and makes a new claim code; claim
+again and choose a new password. Your data, hosts and history are kept.
+
+### Upgrading
+
+Your data lives on the data disk, which has the label `ahf-data`. To upgrade, power off the
+appliance (`P`), make a new VM from the new release's system disk, and attach your old data disk
+to it instead of the new blank one. On first boot the appliance adopts the data disk: same
+password, same hosts. A disk with another label is treated as foreign and left untouched; the
+console says why it did not use it. Keep the old VM until the new one has shown a good run.
+
+### What the appliance never does
+
+- It has no shell on the console and no SSH server: there is no way in except the browser.
+- It has no phone-home: no telemetry, no update check against our servers. Its only outbound
+  connections are to the hosts, repositories and notification targets you configure.
+- It does not reboot itself. A restart happens only when you press `P` and start the VM.
+
+### The bootloader limit
+
+The boot menu is hidden (1 second) and password-protected, which stops a person at the console
+from editing the kernel command line. It cannot stop someone with access to the hypervisor: a
+person who can edit the VM's settings or attach a disk can always boot something else. Guard
+access to the hypervisor and to the data disk as you would any server's console.
+
+### Reboot needed and the nightly patch
+
+At 03:40 local time the appliance patches its own operating system (Alpine packages), restarts
+the services that need it and verifies they work. The console's `OS updates:` line shows the last
+result. When a new kernel is installed, the console shows `reboot needed for a kernel update`;
+press `P` and start the VM when it suits you.
+
 ## Onboarding: discover, import, inventory, proposals
 
 A host reaches the config in four steps. Only `import` logs in with a person's credential,
@@ -249,7 +394,7 @@ counting is exercised on a real host only when it runs nginx or Apache; the lab 
 neither, so there it is reported as skipped and the requests section must be an honest zero
 (unit tests cover the counting).
 
-Until the image ships its timer, run `sample` every 5 minutes from cron:
+The appliance image runs `sample` every 5 minutes by itself; the console's `Jobs:` line shows the last result. On a machine you set up yourself, run it every 5 minutes from cron:
 
 ```cron
 */5 * * * * autohotfix observe sample --state S --config-dir C --keys-dir K --known-hosts F
@@ -823,6 +968,8 @@ Every other request is a read: the board opens the state database read-only for 
 opens it for writing only inside an action.
 
 ### LAN access (HTTPS through nginx)
+
+The appliance image does all of this for you: it makes the certificate, the socket directory and the nginx front on first boot, and the console shows the address and fingerprint (see "Install the appliance"). The steps below are for a machine you set up yourself.
 
 A person on the LAN can reach the board at `https://<appliance>/` (decision 0077). nginx
 terminates TLS with a self-signed certificate the board makes, and talks to the board over a unix

@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 GIGDATA LLC
+"""The README's "Install the appliance" section and the release checklist (decision 0078)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+README = (REPO / "README.md").read_text()
+CHECKLIST = REPO / "docs" / "release-checklist.md"
+
+VERIFY = (
+    "ssh-keygen -Y verify -f allowed_signers -I release@autohotfix.com "
+    "-n autohotfix-release -s SHA256SUMS.sig < SHA256SUMS"
+)
+
+# The order the brief fixes.
+HEADINGS = [
+    "## Install the appliance",
+    "### Download the files",
+    "### Verify the download",
+    "### Proxmox",
+    "### VMware and VirtualBox",
+    "### First boot and the console",
+    "### The certificate warning",
+    "### Claiming the appliance",
+    "### A static address",
+    "### Forgot the password",
+    "### Upgrading",
+    "### What the appliance never does",
+    "### The bootloader limit",
+    "### Reboot needed and the nightly patch",
+]
+
+
+def _install() -> str:
+    start = README.index("## Install the appliance")
+    return README[start : README.index("\n## Onboarding", start)]
+
+
+def test_headings_present_in_order_before_onboarding() -> None:
+    assert README.index("## Install the appliance") < README.index("## Onboarding")
+    pos = [README.index(h) for h in HEADINGS]
+    assert pos == sorted(pos)
+
+
+def test_verify_commands_match_release_py() -> None:
+    text = _install()
+    assert VERIFY in text
+    assert "sha256sum -c SHA256SUMS" in text
+    assert text.index(VERIFY) < text.index("sha256sum -c SHA256SUMS")
+    src = (REPO / "tools" / "release.py").read_text()
+    for part in ('"-Y", "verify"', '"-I", PRINCIPAL', '"-n", NAMESPACE'):
+        assert part in src
+
+
+def test_release_file_names_listed() -> None:
+    text = _install()
+    for n in (
+        "autohotfix-V-system.qcow2",
+        "autohotfix-V-data.qcow2",
+        "autohotfix-V.ova",
+        "manifest.json",
+        "SHA256SUMS",
+        "SHA256SUMS.sig",
+    ):
+        assert n in text, n
+    assert "patchtest" not in text
+
+
+def test_proxmox_and_limits_stated() -> None:
+    text = _install()
+    assert "qm importdisk" in text
+    assert text.index("-system.qcow2 <storage>") < text.index("-data.qcow2 <storage>")
+    for s in ("BIOS", "virtio", "scsi0", "scsi1", "[N]", "[R]", "ahf-data", "03:40"):
+        assert s in text, s
+    assert "no phone-home" in text
+    assert "boot something else" in text
+
+
+def test_allowed_signers_line_matches_the_real_key() -> None:
+    m = re.search(
+        r"^(release@autohotfix\.com namespaces=\"autohotfix-release\" ssh-ed25519 \S+)$",
+        README,
+        re.MULTILINE,
+    )
+    assert m, "allowed_signers line missing from the README"
+    pub = Path("/root") / ("autohotfix" + "-private") / "release-signing" / "autohotfix-release.pub"
+    if not pub.is_file():
+        pytest.skip("the signing public key is not on this machine")
+    keytype, blob = pub.read_text().split()[:2]
+    assert m.group(1).endswith(f"{keytype} {blob}")
+
+
+def test_checklist_covers_the_ova_test_and_release_steps() -> None:
+    text = CHECKLIST.read_text()
+    for s in (
+        "other5xLinux64Guest",
+        "vmx-13",
+        "SATA",
+        "adopted",
+        "same password",
+        "release.py verify",
+        "v<ver>",
+        "autohotfix.com",
+    ):
+        assert s in text, s
+
+
+def test_old_cron_text_is_gone() -> None:
+    assert "Until the image ships its timer" not in README
