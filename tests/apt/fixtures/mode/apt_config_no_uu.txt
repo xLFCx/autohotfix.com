@@ -1,0 +1,2 @@
+APT::Architecture "amd64";
+APT::Periodic::Update-Package-Lists "always";

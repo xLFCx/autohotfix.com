@@ -1,0 +1,5 @@
+APT::Architecture "amd64";
+APT::Periodic "";
+APT::Periodic::Update-Package-Lists "always";
+APT::Periodic::Unattended-Upgrade "always";
+APT::Periodic::AutocleanInterval "7";

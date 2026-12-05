@@ -15,13 +15,7 @@ from autohotfix.target.runner import FakeRunner, Result, TargetUnreachable
 
 FIX = Path(__file__).parent / "fixtures" / "mode"
 DPKG = ["dpkg-query", "-W", "-f", "${db:Status-Abbrev}", "--", "unattended-upgrades"]
-CFG = [
-    "apt-config",
-    "dump",
-    "--",
-    "APT::Periodic::Unattended-Upgrade",
-    "APT::Periodic::Enable",
-]
+CFG = ["apt-config", "dump"]
 TIMER = [
     "TZ=UTC",
     "systemctl",
@@ -89,9 +83,56 @@ def test_periodic_zero_is_install():
     assert not m.watch and "apt config" in m.why
 
 
-def test_periodic_absent_is_install():
-    r = FakeRunner([dpkg(), step(CFG, res(0, ""))])
-    assert not read_mode(r).watch
+def test_always_is_watch():
+    assert read_mode(FakeRunner([dpkg(), cfg("apt_config_always.txt"), timer()])).watch
+
+
+def _cfg_val(v):
+    return step(
+        CFG, res(0, f'APT::Architecture "amd64";\nAPT::Periodic::Unattended-Upgrade "{v}";\n')
+    )
+
+
+@pytest.mark.parametrize("v", ["1", "1d", "12h", "7"])
+def test_interval_values_are_watch(v):
+    assert read_mode(FakeRunner([dpkg(), _cfg_val(v), timer()])).watch
+
+
+@pytest.mark.parametrize("v", ["0", "0d"])
+def test_zero_in_any_unit_is_install(v):
+    assert not read_mode(FakeRunner([dpkg(), _cfg_val(v)])).watch
+
+
+def test_garbage_interval_is_unknown():
+    with pytest.raises(AptModeUnknown):
+        read_mode(FakeRunner([dpkg(), _cfg_val("sometimes")]))
+
+
+def test_no_uu_key_in_full_dump_is_install():
+    assert not read_mode(FakeRunner([dpkg(), cfg("apt_config_no_uu.txt")])).watch
+
+
+@pytest.mark.parametrize("out", ["", 'APT::Periodic::Unattended-Upgrade "1";\n'])
+def test_dump_without_architecture_is_unknown(out):
+    with pytest.raises(AptModeUnknown):
+        read_mode(FakeRunner([dpkg(), step(CFG, res(0, out))]))
+
+
+@pytest.mark.parametrize("state", ["static", "alias"])
+def test_timer_static_alias_is_watch(state):
+    t = fx("timer_on.txt").replace("UnitFileState=enabled", f"UnitFileState={state}")
+    assert read_mode(FakeRunner([dpkg(), cfg(), step(TIMER, res(0, t))])).watch
+
+
+def test_timer_failed_is_install():
+    t = fx("timer_on.txt").replace("ActiveState=active", "ActiveState=failed")
+    m = read_mode(FakeRunner([dpkg(), cfg(), step(TIMER, res(0, t))]))
+    assert not m.watch and m.why == "timer failed"
+
+
+def test_timer_rc_nonzero_is_unknown():
+    with pytest.raises(AptModeUnknown):
+        read_mode(FakeRunner([dpkg(), cfg(), timer(rc=1)]))
 
 
 def test_enable_zero_is_install():
@@ -99,7 +140,7 @@ def test_enable_zero_is_install():
 
 
 def test_non_integer_value_is_unknown():
-    bad = step(CFG, res(0, 'APT::Periodic::Unattended-Upgrade "yes";\n'))
+    bad = _cfg_val("yes")
     with pytest.raises(AptModeUnknown):
         read_mode(FakeRunner([dpkg(), bad]))
 

@@ -22,7 +22,8 @@ _TIMER = "apt-daily-upgrade.timer"
 _UU_KEY = "APT::Periodic::Unattended-Upgrade"
 _ENABLE_KEY = "APT::Periodic::Enable"
 _CFG_LINE = re.compile(r'^(\S+)\s+"([^"]*)";$')
-_INT = re.compile(r"[0-9]+")
+_INTERVAL = re.compile(r"([0-9]+)[smhd]?")
+_ARCH_KEY = "APT::Architecture"
 _TIME = re.compile(r"^[A-Z][a-z]{2} (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC$")
 _ON_STATES = ("enabled", "static", "enabled-runtime", "alias")
 _OFF_STATES = ("disabled", "masked", "masked-runtime", "linked", "linked-runtime")
@@ -68,24 +69,37 @@ def _installed(runner: Runner) -> bool:
     raise AptModeUnknown(f"{what}: unexpected status {status[:20]!r}")
 
 
+def _interval_on(v: str) -> bool | None:
+    """True/False for a periodic value (`always`, `N`, `Nd`...); None when unreadable."""
+    if v == "always":
+        return True
+    m = _INTERVAL.fullmatch(v)
+    return None if m is None else int(m.group(1)) > 0
+
+
 def _periodic_on(runner: Runner) -> str | None:
     """None when switched on, else the reason it is off."""
     what = "apt-config dump"
-    argv = ["apt-config", "dump", "--", _UU_KEY, _ENABLE_KEY]
-    rc, out, _err = _probe(runner, argv, what)
+    rc, out, _err = _probe(runner, ["apt-config", "dump"], what)
     if rc != 0:
         raise AptModeUnknown(f"{what}: rc {rc}")
     vals: dict[str, str] = {}
     for line in out.splitlines():
         m = _CFG_LINE.match(line.strip())
-        if m and m.group(1) in (_UU_KEY, _ENABLE_KEY):
+        if m:
             vals[m.group(1)] = m.group(2).strip()
-    for key, v in vals.items():
-        if not _INT.fullmatch(v):
-            raise AptModeUnknown(f"{what}: {key} is not a number")
-    if int(vals.get(_UU_KEY, "0")) == 0:
+    if _ARCH_KEY not in vals:  # proof the tool ran and printed its configuration
+        raise AptModeUnknown(f"{what}: no configuration printed")
+    on: dict[str, bool] = {}
+    for key in (_UU_KEY, _ENABLE_KEY):
+        if key in vals:
+            flag = _interval_on(vals[key])
+            if flag is None:
+                raise AptModeUnknown(f"{what}: {key} unreadable")
+            on[key] = flag
+    if not on.get(_UU_KEY, False):
         return "unattended-upgrades switched off in apt config"
-    if int(vals.get(_ENABLE_KEY, "1")) == 0:
+    if not on.get(_ENABLE_KEY, True):
         return "apt periodic jobs switched off in apt config"
     return None
 
