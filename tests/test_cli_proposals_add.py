@@ -400,3 +400,14 @@ def test_person_propose_extra_evidence_key_collision_raises(env, key):
         )  # fmt: skip
     s.close()
     assert rows(env) == []
+
+
+def test_global_notify_add_and_approve_sets_the_channels(env, capsys):
+    """decision 0060 r2 as amended 2026-12-05 (launch review B8): `global.notify` is added and
+    approved like every person path; the config had no `global` block before."""
+    chan = {"name": "ops", "kind": "webhook", "url": "https://hooks.example/a", "auth": True}
+    assert add(env, "global.notify", [chan]) == 0
+    pid = _added_id(capsys.readouterr().out)
+    assert approve_ids(env, 1, pid) == 0
+    cfg = load_live(env[1])[1]
+    assert [c.name for c in cfg.global_.notify] == ["ops"] and cfg.global_.notify[0].auth

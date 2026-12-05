@@ -2,8 +2,10 @@
 # Copyright (C) 2026 GIGDATA LLC
 """`POST /act/<name>`: the control actions with the CLI's own rules (decision 0069), the three
 proposal actions of decision 0070 and the `safety_net` pick of decision 0075 r4
-(`_act_proposals`), the observe actions of decision 0076 r4 (`_act_observe`) and
-`forget_host_key` (launch review r6, `_act_hostaccess`).
+(`_act_proposals`), the observe actions of decision 0076 r4 (`_act_observe`),
+`forget_host_key` (launch review r6, `_act_hostaccess`) and the onboarding forms of launch
+review B8 (`_act_onboard`: unit pickup, reboot policy, the watch toggle, removing and testing an
+alert channel).
 
 The app has already checked the Host, the Origin, the session and the CSRF token (0067 r5).
 Here: the action's fields are checked before any read (a bad one is 400 and names the field,
@@ -35,6 +37,7 @@ from autohotfix import actions
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.board import _act_hostaccess as _ah
 from autohotfix.board import _act_observe as _ao
+from autohotfix.board import _act_onboard as _ob
 from autohotfix.board import _act_proposals as _ap
 from autohotfix.board import _redact, html
 from autohotfix.board._reasons import _reason, _state_reason
@@ -67,6 +70,7 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "observe_propose": ("host",),
     "observe_propose_all": (),
     "forget_host_key": ("addr",),  # launch review r6 (0069 as amended 2026-12-05)
+    **_ob.FIELDS,  # launch review B8 (0069 as amended 2026-12-05)
 }
 _FIELD_OK: dict[str, Callable[[str], bool]] = {
     "host": lambda v: HOST_ID_RE.fullmatch(v) is not None,
@@ -78,6 +82,7 @@ _FIELD_OK: dict[str, Callable[[str], bool]] = {
     # 0076 r4: digits only, no sign, space, point, exponent or leading zero; 1-720
     "hours": lambda v: re.fullmatch(r"[1-9][0-9]{0,2}", v) is not None and int(v) <= 720,
     "addr": _ah.addr_ok,  # an IP literal in canonical form
+    **_ob.FIELD_OK,
 }
 _BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals|setup|observation)?\Z")
 _UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError, KeyError)
@@ -223,6 +228,8 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
                     r = _ao.call(name, f, store, cfg, who, now)
                 elif name in _ah.NAMES:
                     r = _ah.call(name, f, store, ctx, who)
+                elif name in _ob.NAMES:
+                    r = _ob.call(name, f, store, ctx, cfg, who)
                 else:
                     r = _call(name, f, store, cfg, now, who)
                 late = _after(store, before) if name in _ap.NAMES and r.code == 4 else ""
@@ -242,6 +249,9 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
         return outcome, msg + tail, cfg, props
     if name in _ah.NAMES:
         outcome, msg = _ah.outcome(r)
+        return outcome, msg + tail, cfg, props
+    if name in _ob.NAMES:
+        outcome, msg = _ob.outcome(name, r)
         return outcome, msg + tail, cfg, props
     if r.code == 0 and isinstance(r.out, dict):
         return "done", _done(name, f, r.out) + tail, cfg, props

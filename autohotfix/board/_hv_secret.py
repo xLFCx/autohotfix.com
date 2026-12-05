@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Atomic write of a Proxmox API token file for the board (decision 0074 r5, r12).
+"""Atomic write of a Proxmox API token file (decision 0074 r5, r12) and of an alert channel's
+secret file (decision 0062 r5 as amended 2026-12-05, launch review B8) for the board.
 
-r5: the file `<secrets-dir>/proxmox-<id>.token` is mode 0600 and holds exactly the secret bytes,
-no newline, written through a temp name and an atomic rename. r12: the secrets dir is a
-directory (not a symlink), owned by the board's uid, mode 0700. Nothing here logs or raises the
-secret.
+r5: the file `<secrets-dir>/proxmox-<id>.token` (or `notify-<name>.secret`, the name the notify
+transports read) is mode 0600 and holds exactly the secret bytes, no newline, written through a
+temp name and an atomic rename. r12: the secrets dir is a directory (not a symlink), owned by the
+board's uid, mode 0700. Nothing here logs or raises the secret.
 """
 
 from __future__ import annotations
@@ -16,19 +17,25 @@ import secrets
 import stat
 from pathlib import Path
 
-from autohotfix.config.model import HypervisorConn
+from autohotfix.config.model import HypervisorConn, Webhook
 from autohotfix.hypervisor.secret import secret_path
+from autohotfix.notify.transports import notify_secret_path
 
 __all__ = [
     "SecretsDirProblem",
     "check_secrets_dir",
     "remove_token",
     "remove_token_leftovers",
+    "write_notify_secret",
     "write_token",
 ]
 
-# write_token's temp name: `.proxmox-<id>.token.<16 hex>.tmp` (<id> per HOST_ID_RE)
-TOKEN_TMP_RE = re.compile(r"\.proxmox-[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.token\.[0-9a-f]{16}\.tmp")
+# the temp names: `.proxmox-<id>.token.<16 hex>.tmp` and `.notify-<name>.secret.<16 hex>.tmp`
+# (<id>, <name> per HOST_ID_RE)
+TOKEN_TMP_RE = re.compile(
+    r"\.(?:proxmox-[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.token"
+    r"|notify-[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.secret)\.[0-9a-f]{16}\.tmp"
+)
 
 
 class SecretsDirProblem(Exception):
@@ -53,7 +60,20 @@ def check_secrets_dir(d: Path) -> None:
 def write_token(d: Path, conn_id: str, secret: bytearray) -> Path:
     """Write `proxmox-<id>.token` 0600 holding exactly `secret`'s bytes. Returns its path."""
     conn = HypervisorConn(conn_id, "proxmox", None, None, None, None, None, None)
-    final = secret_path(d, conn)  # the one place the name rule lives (raises on a bad id)
+    return _write(secret_path(d, conn), secret)  # the one place the name rule lives
+
+
+def notify_secret_file(d: Path, name: str) -> Path:
+    """`<d>/notify-<name>.secret`: the transports' own name rule (raises on a bad name)."""
+    return notify_secret_path(d, Webhook(name, "https://x.invalid/", True, None))
+
+
+def write_notify_secret(d: Path, name: str, secret: bytearray) -> Path:
+    """Write `notify-<name>.secret` 0600 holding exactly `secret`'s bytes. Returns its path."""
+    return _write(notify_secret_file(d, name), secret)
+
+
+def _write(final: Path, secret: bytearray) -> Path:
     try:
         st = os.lstat(final)
     except FileNotFoundError:

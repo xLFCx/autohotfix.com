@@ -96,8 +96,12 @@ def _need_of(ctx, cfg, host, store: Store, st: RunState, now):
     return need_of
 
 
-def reboot_one(ctx, host_name: str, by: str, reason: str, outside: bool) -> tuple[int, dict]:
-    """(exit code, the JSON object). Raises `_Refused` before anything is read from a host."""
+def reboot_one(
+    ctx, host_name: str, by: str, reason: str, outside: bool, via: str | None = None
+) -> tuple[int, dict]:
+    """(exit code, the JSON object). Raises `_Refused` before anything is read from a host.
+    `via="board"` (the board's Reboot button, launch review B8) adds `via` to the recorded
+    person; the CLI passes None and its rows are unchanged."""
     try:
         cfg = load_live(ctx.config_dir)[1]
     except ConfigError as e:
@@ -114,6 +118,8 @@ def reboot_one(ctx, host_name: str, by: str, reason: str, outside: bool) -> tupl
         raise _Refused(OUTSIDE)
     st = RunState(tag_base=tag_base(now).replace("run-", "reboot-", 1))
     person = {"by": by, "reason": reason, "outside_window": outside}
+    if via is not None:
+        person["via"] = via
     store = Store(ctx.state)
     try:
         turn: Turn = host_turn(ctx, cfg, host, store, st, _need_of(ctx, cfg, host, store, st, now),
