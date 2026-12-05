@@ -86,7 +86,7 @@ the web server's own reload) and lets a person edit them at sign-off.
    - A newer proposal supersedes an older open one at the same path (the store already does this).
    - Every proposal's evidence records `base_version`, the config version it merged against (null
      with no config). Approve refuses an `inventory` proposal whose `base_version` is not the
-     current version ("proposal <id> was made against config version N, config is at M: re-run
+     current version ("proposal \<id> was made against config version N, config is at M: re-run
      inventory"; `proposals approve` exit 5), so a stale proposal cannot undo an operator's edit.
    - (amended 2026-11-27 (plan 8 final review): the merge semantics, `base_version` and
      supersede-on-equal were not written down.)

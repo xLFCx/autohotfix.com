@@ -20,19 +20,19 @@ not deleted while a person may still need it.
 
 1. **Identity first.** The backend must find the guest by its configured id (Proxmox also checks
    the configured `node` and `guest_type`: "guest 101 is on pve2, config says pve1"). At least one
-   MAC the backend reports must equal a MAC the target reports. Otherwise `needs_you` "guest <ref>
-   does not match host <id>: <why>" and nothing touches the guest.
+   MAC the backend reports must equal a MAC the target reports. Otherwise `needs_you` "guest \<ref>
+   does not match host \<id>: \<why>" and nothing touches the guest.
 2. **Snapshot capability.** Proxmox: every disk must sit on a snapshot-capable storage (`zfspool`,
    `lvmthin`, `rbd`, `btrfs`, or a qemu `qcow2` volume on `dir`/`nfs`/`cifs`). The disks that
    count are, for qemu, `scsiN`/`virtioN`/`sataN`/`ideN`/`efidisk0`/`tpmstate0`, excluding
-   `media=cdrom` and `none`; for lxc, `rootfs` and `mpN`. Otherwise `needs_you` "disk <key> on
-   <storage> (<type>) cannot be snapshotted; use pre_risky backup". VMware and Hyper-V are always
+   `media=cdrom` and `none`; for lxc, `rootfs` and `mpN`. Otherwise `needs_you` "disk \<key> on
+   \<storage> (\<type>) cannot be snapshotted; use pre_risky backup". VMware and Hyper-V are always
    capable, except that a VMware VM with independent or RDM disks is `needs_you` "VM has
    independent/RDM disks that a snapshot does not cover".
 3. **Space**, checked at plan time and again just before the take. A snapshot needs
    `free >= max(2 GiB, 10% of the guest's disk bytes)` per storage. A Proxmox backup needs an
    active `backup_storage` with `backup` content and `free >= the sum of all disk sizes`. A
-   shortfall is `needs_you` "not enough space on <where>: <free> free, needs <need>".
+   shortfall is `needs_you` "not enough space on \<where>: \<free> free, needs \<need>".
 4. **Names.** A snapshot is `autohotfix-<YYYYMMDD-HHMM>-<h8>` (UTC, `h8` = first 8 hex of the
    sha256 of the change tag, at most 40 characters). A backup is the volid Proxmox reports. The
    ledger row `safety_net` {host, tag, kind, ref, where, backend, guest, conn, incomplete} is
@@ -47,7 +47,7 @@ not deleted while a person may still need it.
    older than the retention period are deleted on hosts with no open hold or needs-human.
 7. **Revert (0027)** is only `autohotfix revert apply`, run by a person, with `--confirm <name>`.
    It states what is lost (everything written since the snapshot), accepts only nets this
-   appliance recorded and has not pruned, and opens a host hold "reverted to snapshot <name>;
+   appliance recorded and has not pruned, and opens a host hold "reverted to snapshot \<name>;
    verify, then `hold release`". Proxmox backups are restored by hand in Proxmox.
 8. **Prune and revert rebuild the backend from the current config** connection named by `conn`.
    If that connection is gone, or the host's configured guest id differs from the row's `guest`,

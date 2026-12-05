@@ -19,7 +19,7 @@ the host reports after it, and never started when the way back is not available.
    `reboot_work` packages; `/var/run/reboot-required`; the running kernel is not the newest
    installed; stale core units or pid 1.
 2. **By host kind.** A Proxmox node is `needs_you` "Proxmox node: migrate or shut down its guests,
-   then run: apt-get install <exact pkgs>; reboot". A Proxmox LXC guest gets a container restart
+   then run: apt-get install \<exact pkgs>; reboot". A Proxmox LXC guest gets a container restart
    through the API; kernel or bootloader packages inside a container are `refused` "kernel packages
    have no effect in a container; exclude them". Everything else is a reboot.
    - (amended 2026-11-27 (plan 9 final review): the config alone decided "container", so an LXC
@@ -31,7 +31,7 @@ the host reports after it, and never started when the way back is not available.
      (no kernel reason; `reboot_work` packages `refused`). With no hypervisor block its row is
      `needs_you` (no net, 0048); under watch it is `watch` (0058).)
 3. **By `host.reboot`.** `never` is `refused` "reboot is never for this host". `ask` is `needs_you`
-   "reboot needed (<reasons>); run `autohotfix reboot --host <id> --by ... --reason ...`".
+   "reboot needed (\<reasons>); run `autohotfix reboot --host <id> --by ... --reason ...`".
    `allowed` is automatic only inside the reboot window.
 4. **Groups (0031).** After all host passes the run picks ONE group (`host.reboot_group`, else the
    host id): the one with the earliest-seen reboot row, a waiter older than 72 h first. Up to

@@ -47,7 +47,7 @@ the stale-version checks, the validated loader and the ledger stay exactly as th
    is the field `base_version`.
 5. **Approve.**
    - It calls the same `approve` as the CLI.
-   - A config that has moved past `base_version` is refused with "config is at version <M>;
+   - A config that has moved past `base_version` is refused with "config is at version \<M>;
      review the proposals again". A stale proposal and a person proposal that breaks 0060 are
      refused with the CLI's own text. In every refusal, nothing is written and the proposals
      stay open.
@@ -70,8 +70,8 @@ the stale-version checks, the validated loader and the ledger stay exactly as th
    - Its evidence is `{base_version, reason, by, via: "board"}`.
    - It never approves. The form shows only for a configured host whose `approved` is false
      and that has no open proposal on that path.
-   - (amended 2026-11-29 (plan 16): before any write, sign-off refuses "host <id> is already
-     approved" and "an approval proposal for <id> is already open". This is stricter than
+   - (amended 2026-11-29 (plan 16): before any write, sign-off refuses "host \<id> is already
+     approved" and "an approval proposal for \<id> is already open". This is stricter than
      `proposals add`, which supersedes an open proposal on the same path: a deliberate
      departure from 0069 r2's "same refusals".)
 8. **Nothing else.** The board does not add any other `person` path, edit a value, or roll the
