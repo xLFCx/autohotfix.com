@@ -14,3 +14,13 @@ with the new summary and each further one on its own, so the first prune after a
 holds one huge transaction; a prune that removed at least 1000 rows is followed by one `VACUUM`,
 which returns the space and whose failure (busy, no room) changes nothing else. The steady prune
 removes one row per run and never vacuums.)
+
+(amended 2026-12-05, p27 G5 fix round 1: the further chunks are best effort like the `VACUUM`:
+the summary is committed with the first chunk, so a database error in a later one (locked, for
+example) stops the prune for this run and is never raised; the next run goes on. The `VACUUM`
+holds the database's write lock for as long as it runs, which grows with the database. It runs
+once, after the first prune of an upgraded backlog, at the end of an engine pass (under the
+engine lock). A board write that meets it waits its 2 s busy timeout and then says "cannot tell:
+the state database is busy; try again", writing nothing; readers are not blocked (WAL). That is
+accepted rather than skipping the `VACUUM` on a large database, which is exactly the one that
+needs the space back.)

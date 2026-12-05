@@ -435,7 +435,10 @@ class Store:
     def append_run_summary(self, payload: dict, keep: int) -> int:
         """Append a `run_summary` (host_id None) and, in the same transaction, delete every
         `run_summary` but the newest `keep` (launch review B6; migration 0008 lets only this
-        kind be deleted). Returns the new row's id."""
+        kind be deleted). Returns the new row's id. A backlog beyond the first PRUNE_CHUNK is
+        deleted in further transactions and then VACUUMed, both best effort: a database error
+        there stops the prune (the next run goes on) and is never raised, since the summary is
+        already committed (p27 G5 fix round 1)."""
         if isinstance(keep, bool) or not isinstance(keep, int):
             raise TypeError("keep must be an int")
         if keep < 1:
@@ -451,13 +454,16 @@ class Store:
             raise
         total = removed
         while removed == PRUNE_CHUNK:  # a backlog: the rest, one bounded transaction each
-            c.execute("BEGIN IMMEDIATE")
-            try:
-                removed = self._prune_summaries(c, keep)
-                c.execute("COMMIT")
-            except BaseException:
-                _rollback_quietly(c)
-                raise
+            try:  # best effort (fix round 1): the summary is committed; the next run goes on
+                c.execute("BEGIN IMMEDIATE")
+                try:
+                    removed = self._prune_summaries(c, keep)
+                    c.execute("COMMIT")
+                except BaseException:
+                    _rollback_quietly(c)
+                    raise
+            except sqlite3.Error:
+                break
             total += removed
         if total >= VACUUM_AFTER:
             try:  # best effort: the rows are gone either way; only the space is not returned

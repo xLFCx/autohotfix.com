@@ -273,3 +273,37 @@ def test_a_failed_vacuum_is_ignored(store, monkeypatch):
         store._conn = real
     assert [r.id for r in store.ledger(kinds=(RUN_SUMMARY,))][-1] == i
     assert len(store.ledger(kinds=(RUN_SUMMARY,))) == 2
+
+
+def test_a_later_chunk_that_cannot_run_never_fails_the_committed_summary(tmp_path, monkeypatch):
+    """G5 fix round 1 (review PoC poc_store_chunk): the summary and the first chunk commit
+    together; a later chunk that meets a locked database is skipped (the next run goes on), never
+    raised, so `run` never reports a recorded summary as "not recorded"."""
+    from autohotfix.state import store as store_mod
+
+    monkeypatch.setattr(store_mod, "PRUNE_CHUNK", 10)
+    s = Store(tmp_path / "state.db", busy_timeout=0.2)
+    try:
+        _backlog(s, 40)
+        other = sqlite3.connect(tmp_path / "state.db", isolation_level=None, timeout=0)
+        n = {"begin": 0}
+
+        def trace(sql):
+            if sql.strip().upper() == "BEGIN IMMEDIATE":
+                n["begin"] += 1
+                if n["begin"] == 2:  # the 2nd chunk: another writer got the lock first
+                    other.execute("BEGIN IMMEDIATE")
+
+        s._conn.set_trace_callback(trace)
+        new = s.append_run_summary({"n": "new"}, 3)
+        s._conn.set_trace_callback(None)
+        other.execute("ROLLBACK")
+        other.close()
+        rows = s.ledger(kinds=(RUN_SUMMARY,))
+        assert rows[-1].id == new and rows[-1].payload == {"n": "new"}
+        assert len(rows) == 41 - 10  # the first chunk went with the summary; the rest waits
+        assert not s._conn.in_transaction
+        s.append_run_summary({}, 3)  # the next run finishes the prune
+        assert len(s.ledger(kinds=(RUN_SUMMARY,))) == 3
+    finally:
+        s.close()
