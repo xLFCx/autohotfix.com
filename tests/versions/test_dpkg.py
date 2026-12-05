@@ -77,3 +77,18 @@ def test_scheme():
     for bad in ["", "a", "-x", "bad name", "lib/ssl"]:
         with pytest.raises(ValueError):
             DPKG.normalize_name(bad)
+
+
+def test_dpkg_equal_spellings_are_equal_and_hash_equal():
+    for a, b in [("1.0", "1.0-0"), ("1.00", "1.0"), ("1.0", "0:1.0-00"), ("1.01-2", "1.1-02")]:
+        assert P(a) == P(b) and hash(P(a)) == hash(P(b))
+        assert not P(a) < P(b) and not P(a) > P(b)
+    assert P("1.0") != P("1.0-1")
+    assert str(P("1.00")) == "1.00"
+
+
+def test_huge_digit_runs_compare_without_int():
+    a, b = P("1" * 5000), P("1" * 5001)
+    assert a < b and b > a and a != b
+    assert P("1" + "0" * 5000) > P("9" * 5000)
+    assert P("0" * 6000 + "7") == P("7")

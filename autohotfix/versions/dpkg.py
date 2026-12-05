@@ -8,15 +8,15 @@ is whatever follows the LAST hyphen. Upstream and revision compare with dpkg's `
 alternating non-digit and digit runs; a non-digit run orders `~` before the end of the run,
 the end before letters, letters before every other character; a digit run orders numerically.
 
-Equality and hashing follow the normalised parts (epoch 0 is the same as no epoch). dpkg
-itself also calls "1.0" and "1.0-0" equal; this scheme does not (the strings differ), and
-breaks such a tie on the parts so that the order stays total and agrees with ==.
+`parse` canonicalises (epoch default 0, leading zeros of every digit run dropped, a zero digit
+run empty, so an absent revision and "0" coincide) so that values dpkg calls equal ("1.0",
+"1.00", "1.0-0", "0:1.0") are == and hash alike; `str` still shows the spelling parsed.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 __all__ = ["DpkgVersion", "DpkgVersionError", "apt_normalize"]
 
@@ -54,10 +54,18 @@ def _verrevcmp(a: str, b: str) -> int:
         sj = j
         while j < len(b) and b[j].isdigit():
             j += 1
-        na, nb = int(a[si:i] or "0"), int(b[sj:j] or "0")
+        # No int(): remote strings may carry digit runs beyond Python's int limit.
+        na, nb = a[si:i].lstrip("0"), b[sj:j].lstrip("0")
+        if len(na) != len(nb):
+            return -1 if len(na) < len(nb) else 1
         if na != nb:
             return -1 if na < nb else 1
     return 0
+
+
+def _canon(part: str) -> str:
+    """Drop leading zeros of every digit run (a zero run becomes empty): dpkg-equal parts match."""
+    return re.sub(r"[0-9]+", lambda m: m[0].lstrip("0"), part)
 
 
 @dataclass(frozen=True)
@@ -65,6 +73,7 @@ class DpkgVersion:
     epoch: int
     upstream: str
     revision: str = ""
+    raw: str = field(default="", compare=False, repr=False)
 
     @classmethod
     def parse(cls, s: str) -> DpkgVersion:
@@ -85,9 +94,11 @@ class DpkgVersion:
         allowed = _UPSTREAM_RE if colon else _UPSTREAM_NO_COLON_RE
         if allowed.fullmatch(upstream) is None:
             raise DpkgVersionError(s)
-        return cls(epoch, upstream, revision)
+        return cls(epoch, _canon(upstream), _canon(revision), s)
 
     def __str__(self) -> str:
+        if self.raw:
+            return self.raw
         out = f"{self.epoch}:" if self.epoch else ""
         out += self.upstream
         if self.revision:
@@ -103,11 +114,6 @@ class DpkgVersion:
         c = _verrevcmp(self.upstream, other.upstream)
         if c == 0:
             c = _verrevcmp(self.revision, other.revision)
-        if c == 0:
-            # dpkg-equal but spelled differently ("1.0" / "1.0-0"): keep the order total.
-            a = (self.upstream, self.revision)
-            b = (other.upstream, other.revision)
-            c = (a > b) - (a < b)
         return c
 
     def __lt__(self, other: object) -> bool:
