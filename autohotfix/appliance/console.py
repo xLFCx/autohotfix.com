@@ -258,7 +258,15 @@ def _stored_code(L) -> str | None:
 
 def new_claim(L, lr: LocalRunner) -> str:
     """Run `board claim-reset` as the board user; store the printed code (root 0600). Returns the
-    code; raises ClaimProblem with one line otherwise. Callers hold the claim lock."""
+    code; raises ClaimProblem with one line otherwise. Callers hold the claim lock.
+
+    T10: the stored code is forgotten BEFORE claim-reset runs, so a reset or a store that fails
+    afterwards never leaves the old (now invalid) code on the screen. If it cannot be forgotten,
+    nothing is reset (the old code stays valid)."""
+    try:
+        (Path(L.CONSOLE_RUN) / CLAIM_NAME).unlink(missing_ok=True)
+    except OSError as e:
+        raise ClaimProblem(f"cannot remove the old claim code: {e.strerror}") from None
     r = lr.run(claim_reset_argv(L), timeout=60.0)
     out = r.stdout.decode(errors="replace").strip()
     m = re.fullmatch(r"claim (" + _CODE_RE.pattern + ")", out)

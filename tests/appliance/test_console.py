@@ -713,3 +713,39 @@ def test_menu_network_saved_before_the_data_disk_is_ready(tree):
         h.expect("[Esc] back")
         h.send("d")
         h.expect("Network saved; setup finishes after a restart ([P], then start the VM).")
+
+
+# ---------------------------------------- T10: a failed reset never leaves the old code on screen
+
+
+def _stored(L):
+    return Path(L.CONSOLE_RUN) / "claim"
+
+
+@pytest.mark.parametrize("fail", ["store", "reset"])
+def test_new_claim_forgets_the_old_code_before_claim_reset(tree, monkeypatch, fail):
+    L, etc = tree
+    lr = FakeLR()
+    assert console.gather(L, lr, hostname="autohotfix", etc=etc).claim == CODE
+    seen_at_reset: list[bool] = []
+    real_run = lr.run
+
+    def run(argv, *a, **k):
+        if "claim-reset" in argv:
+            seen_at_reset.append(_stored(L).exists())
+        return real_run(argv, *a, **k)
+
+    lr.run = run
+    if fail == "store":
+
+        def boom(path, text):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(console, "_write_private", boom)
+    else:
+        lr.reset_rc = 2
+    with pytest.raises(console.ClaimProblem):
+        console.new_claim(L, lr)
+    assert seen_at_reset == [False]  # gone BEFORE claim-reset ran
+    assert not _stored(L).exists()
+    assert console._stored_code(L) is None
