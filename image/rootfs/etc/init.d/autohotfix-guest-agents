@@ -3,7 +3,8 @@
 # Copyright (C) 2026 GIGDATA LLC
 # Starts the hypervisor's guest agent only on that hypervisor. Alpine's own qemu-guest-agent and
 # open-vm-tools scripts are left untouched and are NOT in any runlevel; this one starts the right
-# one by the DMI vendor and stops it again.
+# one by the DMI vendor and stops it again. qemu-ga needs the virtio-serial channel (Proxmox:
+# "QEMU Guest Agent" on); without it qemu-ga cannot start, so it is not tried (no red service).
 
 description="autohotfix: guest agent for the hypervisor we run on"
 
@@ -16,7 +17,7 @@ _agent() {
 	local vendor
 	vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null)
 	case "$vendor" in
-		QEMU*) echo qemu-guest-agent ;;
+		QEMU*) [ -e /dev/virtio-ports/org.qemu.guest_agent.0 ] && echo qemu-guest-agent ;;
 		VMware*) echo open-vm-tools ;;
 	esac
 }

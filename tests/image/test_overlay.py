@@ -318,6 +318,32 @@ def test_wrapper_uses_absolute_python_and_setup_is_robust():
     assert "relative" in "\n".join(s.split("\ncd /etc")[0].splitlines()[-3:]).lower()
 
 
+@pytest.mark.parametrize(
+    "vendor, channel, want",
+    [
+        ("QEMU", True, "qemu-guest-agent"),
+        ("QEMU", False, ""),  # no virtio-serial channel: qemu-ga would fail, a red service
+        ("VMware, Inc.", False, "open-vm-tools"),
+        ("Other", True, ""),
+    ],
+)
+def test_guest_agent_choice(tmp_path, vendor, channel, want):
+    """The agent is picked by the DMI vendor; qemu-ga only when its channel exists (T15 boot:
+    plain QEMU without the channel showed `ERROR: qemu-guest-agent failed to start`)."""
+    body = text("etc/init.d/autohotfix-guest-agents")
+    fn = re.search(r"(?ms)^_agent\(\) \{.*?^\}$", body).group(0)
+    dmi, port = tmp_path / "sys_vendor", tmp_path / "org.qemu.guest_agent.0"
+    dmi.write_text(vendor + "\n")
+    if channel:
+        port.write_text("")
+    assert "/sys/class/dmi/id/sys_vendor" in fn and "/dev/virtio-ports/org.qemu.guest_agent.0" in fn
+    fn = fn.replace("/sys/class/dmi/id/sys_vendor", str(dmi))
+    fn = fn.replace("/dev/virtio-ports/org.qemu.guest_agent.0", str(port))
+    r = subprocess.run(["sh", "-c", fn + "\n_agent"], capture_output=True, text=True, check=False,
+                       timeout=30)  # fmt: skip
+    assert r.stdout.strip() == want and r.stderr == ""
+
+
 def test_guest_agents_never_fail_boot():
     body = text("etc/init.d/autohotfix-guest-agents")
     assert "ewarn" in body
@@ -341,7 +367,7 @@ def test_crontabs_are_root_owned_for_busybox_crond():
 
 def test_no_secret_or_default_credential_in_overlay():
     for p in IMAGE.rglob("*"):
-        if p.is_file():
+        if p.is_file() and "out" not in p.relative_to(IMAGE).parts[:1]:  # build outputs: binary
             t = p.read_text()
             assert "authorized_keys" not in t and "known_hosts" not in t.replace(
                 "--known-hosts", ""
