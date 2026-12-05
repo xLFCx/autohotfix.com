@@ -12,7 +12,7 @@ import re
 from collections.abc import Sequence
 from urllib.parse import parse_qs, urlsplit
 
-from autohotfix.board import html, page_setup_hv, page_setup_import, page_setup_net
+from autohotfix.board import _hostaccess, html, page_setup_hv, page_setup_import, page_setup_net
 from autohotfix.board._guard import read
 from autohotfix.board.html import Free, Shown, esc
 from autohotfix.inventory import batch
@@ -347,6 +347,7 @@ def _body(
         + _discover(d, v, ctx, csrf, cfg is not None)
         + _import(d, v)
         + _inventory(v, ctx, cfg, store, csrf)
+        + (_hostaccess.section(ctx, store, cfg, mask, csrf, v.addr) if ctx is not None else "")
         + _hypervisors(d, v, proposed, hv_form, page_setup_net.table(d, v, csrf=csrf))
     )
     return page + _names(named, v) + _next(d, v), v

@@ -109,6 +109,7 @@ def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch
         (["breaker", "resume", *st, *cd, *who], "breaker_resume", {}, "done: breaker resumed"),
     ]  # fmt: skip
     dispatched = set(_act_proposals.NAMES) | set(_act_observe.NAMES)
+    dispatched |= {"forget_host_key"}  # board only: the appliance has no shell (r6)
     assert {name for _, name, _, _ in cases} == set(_act.ACTIONS) - dispatched
     for argv, name, fields, done in cases:
         assert cli.main(argv) == 0, argv
