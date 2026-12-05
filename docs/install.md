@@ -102,7 +102,11 @@ when you took only the qcow2 files or only the OVA). Do not use a file that fail
    turn on the QEMU guest agent option (the agent starts only when the VM has that channel).
 5. Start the VM and open its console.
 
-<!-- SCREENSHOT PENDING: the Proxmox VM creation dialog (no disk), then the Hardware tab with scsi0 and scsi1 attached and the boot order set to scsi0 -->
+![Proxmox Create VM, General tab: node, VM ID 100 and the name](images/proxmox-create-vm.png)
+
+![The VM's Hardware tab: the system disk on scsi0 and the data disk on scsi1](images/proxmox-hardware.png)
+
+![The VM's Options tab: boot order scsi0](images/proxmox-options-boot.png)
 
 ## VMware and VirtualBox
 
