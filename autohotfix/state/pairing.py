@@ -49,7 +49,7 @@ def _first(payloads) -> str | None:
 def state_id(store_or_path) -> str | None:
     """The state DB's id, or None (a pre-plan-9 DB). A path is read read-only."""
     if not isinstance(store_or_path, str | os.PathLike):
-        return _first(r.payload for r in store_or_path.ledger() if r.kind in _KINDS)
+        return _first(r.payload for r in store_or_path.ledger(kinds=_KINDS))
     path = Path(store_or_path)
     con = sqlite3.connect(f"file:{quote(str(path.resolve()))}?mode=ro", uri=True)
     try:

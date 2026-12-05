@@ -47,7 +47,8 @@ def render_list(ctx, store, cfg, params) -> tuple[int, str]:
 def _load(store, ledger_id: int) -> dict | None:
     """The run, or None when no run_summary has that id. Only that absence is a 404: a
     KeyError from the read of a run that exists is a malformed row (cannot tell)."""
-    if not any(r.id == ledger_id and r.kind == SUMMARY for r in store.ledger()):
+    found = store.ledger_row(ledger_id)  # a pruned summary is gone: 404 (launch review B6)
+    if found is None or found.kind != SUMMARY:
         return None
     try:
         run = pages.run(store, ledger_id)

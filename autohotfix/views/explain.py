@@ -101,8 +101,8 @@ def _with_change(r: dict, changes: dict) -> dict:
 
 def last_run(store: Store) -> dict | None:
     """The newest `run_summary` payload plus `_at`, or None before the first run."""
-    last = [r for r in store.ledger() if r.kind == SUMMARY]
-    return last[-1].payload | {"_at": last[-1].at} if last else None
+    last = store.ledger_newest(SUMMARY, 1)  # never decode every summary (launch review B6)
+    return last[0].payload | {"_at": last[0].at} if last else None
 
 
 def explain_data(

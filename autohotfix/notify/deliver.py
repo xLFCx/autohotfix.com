@@ -72,9 +72,7 @@ def _readable(p: object) -> bool:
 
 def _last_sent(store: Store) -> dict[tuple[str, str], LedgerRow]:
     last: dict[tuple[str, str], LedgerRow] = {}
-    for r in store.ledger():  # ordered by id: a later row replaces an earlier one
-        if r.kind != SENT:
-            continue
+    for r in store.ledger(kinds=(SENT,)):  # ordered by id: a later row replaces an earlier one
         if not _readable(r.payload):
             raise SentUnreadable(r.id)
         last[(r.payload["channel"], r.payload["key"])] = r

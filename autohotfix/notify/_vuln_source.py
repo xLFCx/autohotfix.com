@@ -32,7 +32,7 @@ def _osv_why(r: LedgerRow) -> str | None:
 
 
 def vulnerability_lookup(store: Store) -> dict[str, Alert]:
-    summaries = [r for r in store.ledger() if r.kind == SUMMARY][-2:]
+    summaries = store.ledger_newest(SUMMARY, 2)[::-1]  # oldest first; never every summary (B6)
     hits = [(r, w) for r in summaries if (w := _osv_why(r)) is not None]
     if not hits:
         return {}

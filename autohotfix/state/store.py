@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""SQLite state store: config proposals and the append-only action ledger."""
+"""SQLite state store: config proposals and the append-only action ledger (only `run_summary`
+rows may be deleted, the newest RUN_SUMMARY_KEEP kept: migration 0008, launch review B6)."""
 
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -21,6 +22,9 @@ from autohotfix._time import utc_now_iso
 from autohotfix.config import _path
 
 _DECISIONS = frozenset({"approved", "rejected", "superseded"})
+# `run` writes one per run (engine/run.py); the only ledger kind that may be deleted
+# (migration 0008, launch review B6): `append_run_summary` keeps the newest ones.
+RUN_SUMMARY = "run_summary"
 _MIGRATION_RE = re.compile(r"^(\d{4})_[A-Za-z0-9_]+\.sql$")
 
 
@@ -43,6 +47,10 @@ class LedgerRow:
     kind: str
     host_id: str | None
     payload: dict
+
+
+def _ledger_row(r: tuple) -> LedgerRow:
+    return LedgerRow(r[0], r[1], r[2], r[3], json.loads(r[4]))
 
 
 def _now() -> str:
@@ -365,9 +373,27 @@ class Store:
         sql = f"SELECT 1 FROM ledger WHERE kind IN ({marks}) LIMIT 1"
         return self._conn.execute(sql, kinds).fetchone() is not None
 
-    def ledger(self, host_id: str | None = None, since: datetime | None = None) -> list[LedgerRow]:
+    def ledger(
+        self,
+        host_id: str | None = None,
+        since: datetime | None = None,
+        *,
+        kinds: Collection[str] | None = None,
+        not_kinds: Collection[str] | None = None,
+    ) -> list[LedgerRow]:
+        """The rows, oldest first. `kinds` / `not_kinds` filter in SQL, so a reader decodes only
+        the kinds it reads (launch review B6: never every `run_summary`)."""
         sql = "SELECT id, at, kind, host_id, payload FROM ledger WHERE 1=1"
         args: list[Any] = []
+        if kinds is not None and not_kinds is not None:
+            raise ValueError("pass kinds or not_kinds, not both")
+        for want, op in ((kinds, "IN"), (not_kinds, "NOT IN")):
+            if want is not None:
+                if isinstance(want, str) or not want:
+                    raise ValueError("kinds must be a non-empty collection of kinds")
+                want = tuple(want)
+                sql += f" AND kind {op} ({', '.join('?' * len(want))})"
+                args.extend(want)
         if host_id is not None:
             sql += " AND host_id = ?"
             args.append(host_id)
@@ -377,4 +403,49 @@ class Store:
             sql += " AND at >= ?"
             args.append(since.astimezone(UTC).isoformat(timespec="microseconds"))
         rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
-        return [LedgerRow(r[0], r[1], r[2], r[3], json.loads(r[4])) for r in rows]
+        return [_ledger_row(r) for r in rows]
+
+    def ledger_newest(self, kind: str, limit: int, *, before: int | None = None) -> list[LedgerRow]:
+        """The `limit` newest rows of `kind`, newest first; with `before`, only rows whose id is
+        below it (the next page of a newest-first walk)."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an int")
+        if limit < 0:
+            raise ValueError("limit must not be negative")
+        sql = "SELECT id, at, kind, host_id, payload FROM ledger WHERE kind = ?"
+        args: list[Any] = [kind]
+        if before is not None:
+            sql += " AND id < ?"
+            args.append(before)
+        rows = self._conn.execute(sql + " ORDER BY id DESC LIMIT ?", [*args, limit]).fetchall()
+        return [_ledger_row(r) for r in rows]
+
+    def ledger_row(self, row_id: int) -> LedgerRow | None:
+        """The row with that id, or None (never recorded, or a pruned `run_summary`)."""
+        r = self._conn.execute(
+            "SELECT id, at, kind, host_id, payload FROM ledger WHERE id = ?", (row_id,)
+        ).fetchone()
+        return None if r is None else _ledger_row(r)
+
+    def append_run_summary(self, payload: dict, keep: int) -> int:
+        """Append a `run_summary` (host_id None) and, in the same transaction, delete every
+        `run_summary` but the newest `keep` (launch review B6; migration 0008 lets only this
+        kind be deleted). Returns the new row's id."""
+        if isinstance(keep, bool) or not isinstance(keep, int):
+            raise TypeError("keep must be an int")
+        if keep < 1:
+            raise ValueError("keep must be at least 1")
+        c = self._conn
+        c.execute("BEGIN IMMEDIATE")
+        try:
+            row_id = self.ledger_insert(c, RUN_SUMMARY, None, payload)
+            c.execute(
+                "DELETE FROM ledger WHERE kind = ? AND id < (SELECT id FROM ledger "
+                "WHERE kind = ? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                (RUN_SUMMARY, RUN_SUMMARY, keep - 1),
+            )
+            c.execute("COMMIT")
+        except BaseException:
+            _rollback_quietly(c)
+            raise
+        return row_id

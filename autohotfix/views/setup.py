@@ -96,6 +96,10 @@ def _import(row: LedgerRow) -> dict:
     }
 
 
+_RUN_KINDS = ("discover_run",)
+_IMPORT_KINDS = ("host_imported", "host_import_failed")
+
+
 def _newest(rows: list[LedgerRow], kinds: tuple[str, ...], n: int) -> list[LedgerRow]:
     return [r for r in reversed(rows) if r.kind in kinds][:n]
 
@@ -227,7 +231,7 @@ def setup(cfg: Config | None, store: Store, now: datetime, proposals: Sequence =
     hypervisors, safety nets, safety choices and next steps are empty. `proposals` are the open
     ones (the page passes what it already read): a host with one for `hosts[<id>].hypervisor`
     has no safety choice."""
-    ledger = store.ledger()
+    ledger = store.ledger(kinds=_RUN_KINDS + _IMPORT_KINDS)  # never every summary (B6)
     hosts_cfg = cfg.hosts if cfg is not None else []
     hvs = cfg.hypervisors if cfg is not None else []
     mine = {canonical(h.addr): h.id for h in hosts_cfg}
@@ -245,11 +249,9 @@ def setup(cfg: Config | None, store: Store, now: datetime, proposals: Sequence =
         if d.ssh
     ]
     return {
-        "runs": [_run(r) for r in _newest(ledger, ("discover_run",), RUNS)],
+        "runs": [_run(r) for r in _newest(ledger, _RUN_KINDS, RUNS)],
         "hosts": hosts,
-        "imports": [
-            _import(r) for r in _newest(ledger, ("host_imported", "host_import_failed"), IMPORTS)
-        ],
+        "imports": [_import(r) for r in _newest(ledger, _IMPORT_KINDS, IMPORTS)],
         "hypervisors": [{"id": c.id, "kind": c.kind, "addr": _hv_addr(c)} for c in hvs],
         "safety_nets": [
             {

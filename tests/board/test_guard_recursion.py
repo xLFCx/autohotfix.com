@@ -33,20 +33,28 @@ def _insert(env, sql, args):
         c.close()
 
 
-def test_deep_ledger_payload_is_503_on_every_page(tmp_path):
+# Measured. Since launch review B6 a page decodes only the kinds it reads: /runs reads only
+# run_summary rows and /setup only discover/import rows, so a deep row of the other kind is not
+# theirs to refuse; every page that reads the deep row is cannot tell.
+@pytest.mark.parametrize(
+    "kind, expected",
+    [
+        ("discover_run", {"/": 503, "/runs": 200, "/setup": 503, "/hosts": 503}),
+        ("run_summary", {"/": 503, "/runs": 503, "/setup": 200, "/hosts": 503}),
+    ],
+)
+def test_deep_ledger_payload_is_503_on_every_page(tmp_path, kind, expected):
     env = make(tmp_path)
     _insert(
         env,
         "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, ?, ?)",
-        ("2026-11-28T11:00:00.000000+00:00", "discover_run", None, DEEP),
+        ("2026-11-28T11:00:00.000000+00:00", kind, None, DEEP),
     )
     c = app_client(env, tmp_path)
-    # Measured: all four pages read the ledger, so all four are cannot tell.
-    expected = {"/": 503, "/runs": 503, "/setup": 503, "/hosts": 503}
     got = {p: c.call("GET", p) for p in expected}
     assert {p: r["status"] for p, r in got.items()} == expected
-    for p in expected:
-        assert "cannot tell" in got[p]["body"], p
+    for p, status in expected.items():
+        assert ("cannot tell" in got[p]["body"]) == (status == 503), p
         assert "Traceback" not in got[p]["body"], p
 
 

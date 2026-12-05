@@ -28,6 +28,7 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
 4. **Runs.**
    - `/runs` lists the 50 newest `run_summary` rows, newest first, with at, outcome and reason. A `did_not_run` outcome is shown distinctly, never as passed.
    - `/runs/<ledger id>` shows that summary's rows and changes.
+   - (amended 2026-12-05, op: "fix the ledger growth", launch review B6: the ledger keeps only the newest 672 `run_summary` rows (7 days of runs, 0040 amendment), so `/runs` lists the 50 newest of those, and `/runs/<id>` of a pruned run is a 404 like any unknown id. Ledger ids are never reused.)
 5. **About.**
    - the version;
    - the source link (`autohotfix.SOURCE_URL`), which also appears in every page's footer;
