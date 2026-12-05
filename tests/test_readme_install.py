@@ -182,3 +182,20 @@ def test_upgrade_warns_of_a_new_address_and_fingerprint() -> None:
     assert "new certificate with a new fingerprint" in flat
     assert "compare the fingerprint in the browser again" in flat
     assert "MAC address" in flat and "static address" in flat
+
+
+def test_keep_the_address_before_importing_and_the_recovery() -> None:
+    """Launch review B3 / r6: an address change after an import cuts every host off (from= pin),
+    so the static-address and upgrade sections say to keep the address, and the README names
+    the warning and the recovery."""
+    text = _install()
+    static = " ".join(text[text.index("### A static address") : text.index("### Forgot")].split())
+    assert "Fix the address before you import hosts." in static and "DHCP reservation" in static
+    up = " ".join(text[text.index("### Upgrading") : text.index("### What the appliance")].split())
+    assert "Keep the address" in up and "same static address" in up
+    assert "! address changed; re-key on board Setup: <host ids>" in up
+    assert "autohotfix: address changed, key refused by <host id>" in up
+    assert "Host access" in up and "NAT" in up
+    flat = " ".join(README.split())
+    assert "**Forget host key for <address>** (`POST /act/forget_host_key`)" in flat
+    assert "**Re-key** (`POST /act/rekey`)" in flat

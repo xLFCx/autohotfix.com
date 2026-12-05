@@ -44,6 +44,8 @@ the board can run seven control actions with the CLI's own rules. Each one recor
    - (amended 2026-11-29 (plan 15): when the state database fails to close after the action, "done" and "refused" stay as they are and the message adds " (the state database did not close cleanly)".)
 6. **Log.** Each action logs one line, `board: action <name> <done|refused|cannot tell|bad request>`. There is no who, why, address or token in it.
 
+(amended 2026-12-05, launch review B3 / r6: one more action, `forget_host_key`, field `addr` (an IP literal in canonical form, else 400). It has the same gate as every action (Origin, session, CSRF, who/why, the config and writable state, `_LOCK`). It needs the serve flags of 0073 r1 (else refused, nothing written). It removes that address's known_hosts lines (0053 amendment) and writes `host_key_forgotten` {addr, removed, by, reason, via}. No line for the address: refused, nothing written.)
+
 ## Tests
 
 - Each action writes the same row kind and payload as its CLI command, plus `via`.

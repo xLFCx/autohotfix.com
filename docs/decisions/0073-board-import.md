@@ -110,6 +110,8 @@ first import (the one that writes config v1).
 13. **Log line.** `board: import <n> hosts: <a> imported, <r> refused, <d> did not run, <f> failed,
     <x> not started`. It carries no address, who, why or secret.
 
+(amended 2026-12-05, launch review B3 / r6: `POST /act/rekey` re-keys one configured host (0053 amendment). It goes through the same router path as `/act/import`: the serve flags or 404, the setup lock without blocking, the import's body reader (secrets in bytearrays), and CSRF. Its fields: `host` (an import id in the live config, else 400), `confirm=yes` (else 400: the explicit confirmation step), an optional `fp` used only when no host key is pinned, exactly one credential, and who/why. The login is the host's configured `ssh_user`. The outcome is one redacted message on Setup and one log line naming the outcome only.)
+
 ## Tests
 
 - A sentinel password and a sentinel key body appear nowhere: not in any fake runner call's argv

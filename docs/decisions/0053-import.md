@@ -67,6 +67,11 @@ only seen once is confirmed by the person, never trusted on first use.
 9. **Host id.** `h_` + 8 lowercase hex (`secrets.token_hex(4)`), re-drawn on collision. An address
    already in config refuses ("already imported as <id>").
 
+(amended 2026-12-05, launch review B3 / r6: an address change cuts every imported host off, because the key line pins `from=` to the address the host saw. The pin stays exact (never a subnet, never dropped). Three additions:
+- **Re-key** (`importer.rekey`) re-imports ONE configured host: same id and key, new `from=`. A read-only script (`INSPECT_SCRIPT`, constant like the others) lists the lines whose comment is `autohotfix-<id>`. Exactly one, of the appliance's shape and with this host's key, or it is refused with the reason and nothing is changed. Order: add the new line, prove it with a fresh login, then remove the old line verbatim (REMOVE_SCRIPT). A failed proof removes the new line again and keeps the old one. A line that already allows the current address is proven and left. Rows `host_rekeyed` / `host_rekey_failed` (step `rekey`) with `from_addr` and `old_from_addr`. A `host_rekeyed` row supersedes the host's `host_imported` row for `importer.access`.
+- **Forget host key** (`known_hosts.forget`) removes every line for one address, all key types, under the file's flock, rewritten atomically. A line also naming another host, a wildcard or a marker is refused with nothing removed. The next re-key or import shows the new fingerprint for confirmation and pins it, as before. The conflict refusal names this action.
+- `undo.steps` and the reject text never ask the person to edit an appliance file: they name Forget host key on the board, and the known_hosts path only as the no-board fallback.)
+
 ## Tests
 
 - The password never appears in any recorded argv, env or ledger (a sentinel password grepped
