@@ -71,7 +71,7 @@ def test_footer_source_link_on_every_page(tmp_path):
     env = make(tmp_path)
     _summary(env, [_row("web1", "examplelib", "wait", "w")])
     c = app_client(env, tmp_path)
-    foot = f'<footer><a href="{SOURCE_URL}">Source</a></footer>'
+    foot = f'<a href="{SOURCE_URL}">Source</a></p></footer>'
     s = env.store()
     n = next(r.id for r in s.ledger() if r.kind == "run_summary")
     s.close()

@@ -4,7 +4,8 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-SOURCE_URL = "https://autohotfix.com/source"  # AGPL source offer; every board page links it
+# The AGPL source offer; every board page links it. Each release is a tag there (v0.1.0, ...).
+SOURCE_URL = "https://github.com/xLFCx/autohotfix.com"
 try:
     __version__ = version("autohotfix")
 except PackageNotFoundError:  # not installed (a bare checkout): say so, never guess
