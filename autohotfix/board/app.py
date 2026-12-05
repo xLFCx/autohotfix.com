@@ -511,7 +511,8 @@ def _check_claim(ctx: BoardCtx, environ: dict, form: dict[str, str], client: str
         return _claim_page(ctx, "The two passwords differ.")
     if len(pw) < MIN_LEN:
         return _claim_page(ctx, f"The password must be at least {MIN_LEN} characters.")
-    if not ctx.sessions.spend_login_token(token):  # one use, just before the scrypt check
+    if not ctx.sessions.spend_login_token(token):  # one use, just before the claim lock: a
+        # refusal inside it (claimed, replaced code, locked) leaves the token spent (0067 r5)
         return bad
     with claim.LOCK:  # check, write and remove as one step: a code works once
         if read_password(ctx.secrets_dir) is not None:

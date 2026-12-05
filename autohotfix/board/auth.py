@@ -28,8 +28,10 @@ The pre-login token (0067 r5 as amended 2026-12-05) is stateless: `<nonce>.<expi
 HMAC under the same per-process key, so minting holds no state and nothing can evict a token.
 It is set as the `ahf_login` cookie and posted back in the form, so only the browser holding the
 cookie can use it. One use is kept with a bounded set of SPENT nonces: a token is spent only by a
-POST that passed the lock check, holds a scrypt slot and goes on to the scrypt check (a claim
-whose two passwords differ, or are short, spends nothing), and evicting an entry re-enables only
+POST that passed the lock check and holds a scrypt slot, just before the scrypt check (login) or
+just before the claim lock (claim: inside the lock it may still be refused, for an appliance
+already claimed, a replaced code or a client locked meanwhile, and the token stays spent). A
+claim whose two passwords differ, or are short, spends nothing. Evicting an entry re-enables only
 that token, for the browser that already spent it. An expired token that is otherwise this
 process's own is `expired`, not `bad`: the page comes back with a fresh token and EXPIRED_TEXT.
 """
