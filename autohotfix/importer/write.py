@@ -48,7 +48,7 @@ def host_doc(host_id: str, addr: str, user: str, facts: ImportFacts, tz: str) ->
         "sudo": facts.uid != 0,
         "os": facts.os,
         "approved": False,
-        "low_risk_during_watch": True,
+        "low_risk_during_watch": False,
         "windows": {"deploy": copy.deepcopy(DEPLOY), "reboot": copy.deepcopy(REBOOT), "tz": tz},
     }
 

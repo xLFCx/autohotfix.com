@@ -52,7 +52,8 @@ only seen once is confirmed by the person, never trusted on first use.
 6. **Verify.** A new ssh with the new key only (`IdentitiesOnly=yes`, `PasswordAuthentication=no`,
    `BatchMode=yes`) runs `id -u` and must return the same uid. A verify failure removes exactly the
    installed line (the same fixed-script pattern), deletes the local key pair, and the import fails.
-7. **Write.** The host doc has `approved: false`, `low_risk_during_watch: true`, `sudo` = (uid is
+7. **Write.** The host doc has `approved: false`, `low_risk_during_watch: false` (amended
+   2026-12-05, launch review B7: was `true`; see 0058), `sudo` = (uid is
    not 0), `os` from r3, and windows defaults `deploy [["01:00","05:00"]]`,
    `reboot [["03:00","04:30"]]`, tz from `--tz` (required).
    - No config versions exist: all hosts verified in this import are written as v1 via `bootstrap`

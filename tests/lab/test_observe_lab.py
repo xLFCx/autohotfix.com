@@ -4,8 +4,8 @@
 
 Runs only when every variable of ``CT_VARS`` is set. A fresh `init`, `discover` of the
 container's /32 only, a password `import` of it as ``AHF_LAB_IMPORT_USER`` (as in
-test_onboard_lab), `inventory`, and every inventory proposal approved. The host stays unsigned (``approved: false``, ``low_risk_during_watch:
-true``): it is under watch.
+test_onboard_lab), `inventory`, and every inventory proposal approved, with ``low_risk_during_watch: true`` proposed and approved
+(it is off by default). The host stays unsigned (``approved: false``): it is under watch.
 
 1. Three `observe sample` passes (`sample_all`, real ssh) with an injected clock 5 minutes
    apart. The first counts no requests or jobs by design. If the inventory found nginx or
@@ -233,6 +233,11 @@ def test_observe_and_watch_lab(tmp_path):
         rc, out, err = cli("proposals", "list", "--state", str(state), "--host", hid, "--json")
         assert rc == 0, (rc, err)
         ids = [str(p["id"]) for p in json.loads(out)]
+        # the watch is off by default (launch review B7): turn it on, as the board's toggle does
+        rc, out, err = cli("proposals", "add", *base, "--by", "lab-test", "--path",
+                           f"hosts[{hid}].low_risk_during_watch", "--value", "true")  # fmt: skip
+        assert rc == 0, (rc, err)
+        ids.append(out.splitlines()[0].split()[1])
         rc, out, err = cli("proposals", "approve", *base, "--base-version", "1",
                            "--by", "lab-test", *ids)  # fmt: skip
         assert rc == 0, (rc, err)

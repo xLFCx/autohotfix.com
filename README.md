@@ -214,6 +214,20 @@ from editing the kernel command line. It cannot stop someone with access to the 
 person who can edit the VM's settings or attach a disk can always boot something else. Guard
 access to the hypervisor and to the data disk as you would any server's console.
 
+### What the appliance runs by itself
+
+The appliance's cron runs these jobs (times are the appliance's clock, UTC). Each one does
+nothing until onboarding has given it work (no config yet), and the console's `Jobs:` line shows
+the last result:
+
+- every 5 minutes: `sample` (watch-mode samples of every host in the config, see
+  [Observe](#observe));
+- every 15 minutes: `notify`, which sends the open alerts to the alert channels you configure;
+- every 15 minutes, at :07, :22, :37 and :52: `run`, which applies the updates the config allows
+  (approved hosts, and hosts whose `low_risk_during_watch` you turned on, see
+  [Watch mode](#watch-mode)). An imported host that is not signed off gets nothing;
+- at 03:40: the nightly patch of the appliance's own operating system (below).
+
 ### Reboot needed and the nightly patch
 
 At 03:40 on the appliance's clock, which is UTC (the image sets no timezone), the appliance patches its own operating system (Alpine packages), restarts
@@ -224,7 +238,9 @@ press `P` and start the VM when it suits you.
 ## Onboarding: discover, import, inventory, proposals
 
 A host reaches the config in four steps. Only `import` logs in with a person's credential,
-and nothing is patched until a person approves the host.
+and nothing is patched on a host until a person approves it, unless a person turns on its
+`low_risk_during_watch` (off by default, see [Watch mode](#watch-mode)): then the changes that need
+no restart, reload or reboot apply before sign-off.
 
 A new appliance first creates its state DB, paired with its config dir. `init` refuses a
 path where anything exists (a file, a symlink or a directory), and never opens it; every
@@ -334,7 +350,8 @@ on each (neither side carries an id to compare yet): run `pair` on every legacy 
    key on the board's Setup page; the key files in `K` are then unused).
 
 **Values only a person chooses: `proposals add`.** Some things are never proposed by the
-appliance: approving a host (`hosts[<id>].approved: true`, without which nothing is patched),
+appliance: approving a host (`hosts[<id>].approved: true`, without which nothing is patched
+unless its `low_risk_during_watch` is on),
 a hypervisor connection, a host's `hypervisor`, `windows`, `reboot`, `reboot_group` and
 `low_risk_during_watch`, a host's `apt.enabled`, `apt.exclude` and `apt.origins_off`, a
 unit's `precheck`, `pickup` and `health`, and the alert channels (`global.notify`, the whole
@@ -495,7 +512,7 @@ flag, and each needs who and why.
 ## Watch mode
 
 A host that is imported but not yet signed off (`approved: false`) is **under watch** while its
-`low_risk_during_watch` is `true` (the default). `run` plans it like an approved host and then
+`low_risk_during_watch` is `true` (the default is `false`). `run` plans it like an approved host and then
 keeps only the changes that need no pickup (decision 0058):
 
 - **pip/npm**: only in a tree that is enabled, has no `units` in the config, and that the
@@ -511,10 +528,11 @@ kill switch, the breaker, needs-human, release age and the fair queue apply as o
 host with `approved: false` and `low_risk_during_watch: false` is skipped. Approving the host
 ends the watch.
 
-- An imported or otherwise unapproved host defaults to `low_risk_during_watch: true`, so it is
-  under watch and its low-risk changes apply. To keep an unapproved host untouched, set it to
-  false: `proposals add --path 'hosts[<id>].low_risk_during_watch' --value false`, then approve
-  (or press Turn off on the host's board page, then approve the proposal).
+- An imported or otherwise unapproved host defaults to `low_risk_during_watch: false`, so it is
+  skipped and nothing is patched on it until sign-off. To let its low-risk changes apply before
+  sign-off, set it to true: `proposals add --path 'hosts[<id>].low_risk_during_watch' --value
+  true`, then approve (or press Turn on on the host's board page, then approve the proposal).
+  (Before 0.1.0 the default was `true`; a config that sets the value keeps it.)
 - An any-hour apt upgrade of a library can leave a running service on the old, deleted copy.
   That service then shows as `watch` (stale-library restart) and is restarted only after
   sign-off.
@@ -1214,7 +1232,9 @@ Setup and About work; every other page says "Not set up yet" and points to Setup
 action is refused. The import form then has one more box to tick: "I approve the first
 configuration (v1) with the hosts that import successfully". The hosts that import become config
 v1, approved by the form's `by`. Once a config exists, each imported host is a `hosts[<id>]`
-proposal instead: approve it on the Proposals page.
+proposal instead: approve it on the Proposals page. Approving v1 or that proposal does not sign
+the host off: it is `approved: false`, and nothing is patched on it until its sign-off, or
+until you turn on its Changes during the watch.
 
 **Host access: re-key a host, forget a host key.** Setup has a **Host access** section (unmasked
 view only) when the import is on or a host is cut off. It lists each host, the address its key

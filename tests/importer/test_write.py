@@ -37,7 +37,7 @@ def _existing(store, cfg, addr="192.0.2.10"):
 
 
 def test_host_doc_shape():
-    """decision 0053 r7: approved false, low_risk_during_watch true, sudo = uid is not 0, the
+    """decision 0053 r7 (amended B7): approved false, low_risk_during_watch false, sudo = uid is not 0, the
     default windows, tz as given."""
     assert _doc() == {
         "id": "h_1a2b3c4d",
@@ -46,7 +46,7 @@ def test_host_doc_shape():
         "sudo": True,
         "os": "debian-13",
         "approved": False,
-        "low_risk_during_watch": True,
+        "low_risk_during_watch": False,
         "windows": {
             "deploy": [["01:00", "05:00"]],
             "reboot": [["03:00", "04:30"]],
@@ -71,7 +71,7 @@ def test_first_import_bootstraps_v1(store, tmp_path):
     assert c.version == 1 and c.approved_by == "alice"
     h, h2 = c.hosts
     assert (h.id, h.addr, h.ssh_user, h.os) == ("h_1a2b3c4d", "192.0.2.5", "deploy", "debian-13")
-    assert h.approved is False and h.low_risk_during_watch is True and h.sudo is True
+    assert h.approved is False and h.low_risk_during_watch is False and h.sudo is True
     assert h.windows.deploy == (("01:00", "05:00"),) and h.windows.reboot == (("03:00", "04:30"),)
     assert h.windows.tz == "Europe/Berlin" and h2.sudo is False
     assert store.open_proposals() == []

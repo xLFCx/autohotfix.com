@@ -59,7 +59,7 @@ def test_valid_min_loads(tmp_path):
     assert h.hypervisor is None
     assert (h.apt.enabled, h.apt.exclude, h.apt.origins_off) == (True, (), ())
     assert (h.trees, h.units, h.web) == ((), (), ())
-    assert h.low_risk_during_watch is True
+    assert h.low_risk_during_watch is False  # launch review B7 (ruling R2): off by default
     assert (h.windows.deploy, h.windows.reboot) == ((), ())
 
 
