@@ -147,6 +147,9 @@ choices 2026-12-04:
    - Actions: [N] network (r6), [R] reset admin password (removes the password, ends every
      session, makes a new claim code), [P] power off (a clean shutdown; the board gets its full
      stop timeout). They run root helpers with fixed arguments.
+   - (amended 2026-12-05, p27 ruling R7) The console waits at most 10 s for the claim-reset
+     child (the [R] reset and the first claim code alike), then SIGKILLs it and shows "claim reset
+     did not finish"; the console loop is never blocked longer.
    - (amended 2026-12-05, launch review r9 I1/M2) Every string the console draws that came from a
      file or a file name (a job's reason or time, a job name, the patch status, the stop and warn
      lines) has its control characters (C0, C1, ESC, DEL) removed, every other character outside

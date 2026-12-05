@@ -73,6 +73,8 @@ _ENTER = ("\r", "\n")
 _ERASE = ("\x7f", "\x08")
 
 
+CLAIM_RESET_WAIT_S = 10.0  # ruling R7: the console never waits longer for claim-reset
+CLAIM_RESET_SLOW = "claim reset did not finish"
 NOT_READY_MSG = "Network saved; setup finishes after a restart ([P], then start the VM)."
 
 
@@ -363,7 +365,11 @@ def new_claim(L, lr: LocalRunner) -> str:
         (Path(L.CONSOLE_RUN) / CLAIM_NAME).unlink(missing_ok=True)
     except OSError as e:
         raise ClaimProblem(f"cannot remove the old claim code: {e.strerror}") from None
-    r = lr.run(claim_reset_argv(L), timeout=60.0)
+    # R7: the runner SIGKILLs the child after the wait (a stopped child too), so the console loop
+    # is never held longer than this
+    r = lr.run(claim_reset_argv(L), timeout=CLAIM_RESET_WAIT_S)
+    if r.timed_out:
+        raise ClaimProblem(CLAIM_RESET_SLOW)
     out = r.stdout.decode(errors="replace").strip()
     m = re.fullmatch(r"claim (" + _CODE_RE.pattern + ")", out)
     if r.rc != 0 or r.timed_out or not m:

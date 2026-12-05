@@ -153,7 +153,9 @@ MAC address on your DHCP server. If the address does change, see
 ### Forgot the password
 
 Press `R` on the console and confirm. This logs everyone out and makes a new claim code; claim
-again and choose a new password. Your data, hosts and history are kept.
+again and choose a new password. Your data, hosts and history are kept. If the reset does not
+finish within 10 seconds the console stops it and says `reset failed: claim reset did not
+finish`; press `R` again.
 
 ### Upgrading
 
