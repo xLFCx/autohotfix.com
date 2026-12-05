@@ -20,6 +20,17 @@ one-disruptive-change-per-run cap with pip/npm restarts (decisions 0029, 0030):
 An open needs-human result on (host, "apt") makes the candidates needs_human (0023).
 apt plans at most every 3 h per host (I4), and once per deploy-window opening (R3).
 
+Who installs (decision 0080 r1, r3): after the cadence gate and before the plan, the mode is
+read (`AptFns.mode`, `apt.mode.read_mode`); `apt.enabled: false` forces watch mode without a
+read. A mode that cannot be read is one did_not_run row (0021): no index refresh, no plan,
+never install mode. In WATCH mode the plan runs as above (the index refresh is its only
+write), then nothing is admissible: auto, risky and reboot_work candidates are `apt_watch`
+rows whose why carries the label (`security update; ...` / the fixed regular why), so
+nothing reaches `place()`, the apply or the rollback, `_risky` (hypervisor, nets) is never
+read, an open needs-human result changes nothing (ruling R8), and the reboot plan is handed
+no packages (ruling R7: it would install them; `HostPlan.apt_mode`). refused, wait and
+needs_you rows map as in install mode, which is unchanged.
+
 The changes themselves (the apply_now batch, then the window row): `_run_apt_change`.
 """
 
@@ -30,6 +41,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 
 from autohotfix.apt.apply import apply_apt
+from autohotfix.apt.mode import AptMode, AptModeUnknown, read_mode
 from autohotfix.apt.preview import AptPlan, AptRow, apt_plan
 from autohotfix.apt.probe import AptBusy, AptProbeFailed
 from autohotfix.apt.rollback import rollback_apt
@@ -48,6 +60,14 @@ BUSY = "apt is busy (another package manager is running)"
 NO_NET = "risky apt change needs a safety net; set hypervisor.pre_risky"
 EVERY = timedelta(hours=3)  # spec section 7: apt every 3 h (stale detection stays hourly)
 REFRESH = "apt_index_refresh"
+# decision 0080 r1, r3: fixed strings
+MODE_UNKNOWN = "could not tell whether unattended-upgrades is on"
+CONFIG_OFF = "apt installs off in config"
+WATCH_WHY = "unattended-upgrades will install this"
+REGULAR_WHY = "regular update; unattended-upgrades on this host is not set to install it"
+_LABEL = {"security": "security update", "regular": "regular update",
+          "unknown": "security: unknown"}  # fmt: skip
+_WATCHED = ("auto", "risky", "reboot_work")  # would-be installs; reboot_work: ruling R7
 
 
 @dataclass(frozen=True)
@@ -58,6 +78,7 @@ class AptFns:
     apply: Callable[..., LaneResult] = apply_apt
     rollback: Callable[..., RollbackResult] = rollback_apt
     pickup: Callable[..., PickupResult] = run_pickup  # the unit verify of a risky change (I1)
+    mode: Callable[..., AptMode] = read_mode  # who installs (decision 0080 r1)
 
 
 def _exc(e: BaseException) -> str:
@@ -135,27 +156,72 @@ def _cadence(store: Store, host: Host, now: datetime) -> RowPlan | None:
     return RowPlan(host.id, APT, "", None, None, "wait", why, when)
 
 
+def _mode(ctx, host: Host, runner) -> AptMode | RowPlan:
+    """The host's mode, or its did_not_run row (decision 0080 r1, 0021). Config off forces
+    watch mode and reads nothing."""
+    if not host.apt.enabled:
+        return AptMode(True, CONFIG_OFF, None, None)
+    try:
+        mode = ctx.apt.mode(runner)
+    except AptModeUnknown as e:
+        reason = e.reason
+    except Exception as e:  # noqa: BLE001 - an unknown answer is never install mode
+        reason = _exc(e)
+    else:
+        if isinstance(mode, AptMode):
+            return mode
+        reason = f"unexpected answer {type(mode).__name__}"
+    return _host_row(host.id, "did_not_run", f"{MODE_UNKNOWN}: {reason} (decision 0021)"[:300])
+
+
+def _watch_why(host: Host, a: AptRow) -> str:
+    """decision 0080 r2, r3: the label, then who (does not) install it."""
+    lab = _LABEL.get(a.security, _LABEL["unknown"])  # fail toward telling
+    if not host.apt.enabled:
+        return f"{lab}; {CONFIG_OFF}"
+    return REGULAR_WHY if a.security == "regular" else f"{lab}; {WATCH_WHY}"
+
+
+def _final(host: str, a: AptRow) -> RowPlan:
+    """The rows that are never a change: the same in both modes (reboot_work only in
+    install mode)."""
+    if a.status == "reboot_work":
+        return _row(host, a, "reboot_work", f"{a.why} (decision 0035)")
+    if a.status in ("excluded", "origin_off"):
+        return _row(host, a, "refused", a.why)
+    if a.status == "deferred":
+        return _row(host, a, "wait", "phased update not offered to this host yet")
+    return _row(host, a, "needs_you", a.why)  # held_back, new, pulls_in: a person decides
+
+
 def plan_apt(
     ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, now: datetime, hp
-) -> tuple[list[RowPlan], list[tuple[RowPlan, bool]], AptPlan | None]:
-    """(final rows, admissible (row, disruptive) pairs for `place`, the plan or None)."""
-    if not host.apt.enabled:
-        return [], [], None
+) -> tuple[list[RowPlan], list[tuple[RowPlan, bool]], AptPlan | None, AptMode | None]:
+    """(final rows, admissible (row, disruptive) pairs for `place`, the plan or None, the
+    mode or None). The mode is None exactly when the plan is."""
     try:
         nh = [n for n in open_needs_human(store) if n.host == host.id and n.tree == APT]
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is open: no more writes
         st.stop = ("did_not_run", f"cannot read the needs-human list: {_exc(e)}")
-        return [_host_row(host.id, *st.stop)], [], None
+        return [_host_row(host.id, *st.stop)], [], None, None
     if (gated := _cadence(store, host, now)) is not None:
-        return [gated], [], None
+        return [gated], [], None, None
+    mode = _mode(ctx, host, runner)
+    if isinstance(mode, RowPlan):  # never the index refresh on an unknown mode
+        return [mode], [], None, None
     try:
         plan: AptPlan = ctx.apt.plan(runner, host)
     except AptBusy:
-        return [_host_row(host.id, "did_not_run", BUSY)], [], None
+        return [_host_row(host.id, "did_not_run", BUSY)], [], None, None
     except AptProbeFailed as e:
-        return [_host_row(host.id, "did_not_run", f"apt probe failed: {e.reason}")], [], None
+        why = f"apt probe failed: {e.reason}"
+        return [_host_row(host.id, "did_not_run", why)], [], None, None
     except Exception as e:  # noqa: BLE001 - a read that did not complete: did_not_run
-        return [_host_row(host.id, "did_not_run", f"apt plan failed: {_exc(e)}")], [], None
+        return [_host_row(host.id, "did_not_run", f"apt plan failed: {_exc(e)}")], [], None, None
+    if mode.watch:  # decision 0080 r3: nothing admissible, no net read, no needs_human (R8)
+        rows = [_row(host.id, a, "apt_watch", _watch_why(host, a)) if a.status in _WATCHED
+                else _final(host.id, a) for a in plan.rows]  # fmt: skip
+        return rows, [], plan, mode
     blocked = (
         f"open needs-human result {nh[-1].tag} since {nh[-1].at}: ack it first (decision 0023)"
         if nh
@@ -181,27 +247,21 @@ def plan_apt(
                 admissible.append((_set_row(host.id, members, status, why), True))
             else:
                 rows.append(_set_row(host.id, members, status, why))
-        elif a.status == "reboot_work":
-            rows.append(_row(host.id, a, "reboot_work", f"{a.why} (decision 0035)"))
-        elif a.status in ("excluded", "origin_off"):
-            rows.append(_row(host.id, a, "refused", a.why))
-        elif a.status == "deferred":
-            rows.append(_row(host.id, a, "wait", "phased update not offered to this host yet"))
-        else:  # held_back, new: apt would not do it on its own; a person decides
-            rows.append(_row(host.id, a, "needs_you", a.why))
-    return rows, admissible, plan
+        else:
+            rows.append(_final(host.id, a))
+    return rows, admissible, plan, mode
 
 
 def plan_into(ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, now, plan):
-    """Add the host's apt rows to its `HostPlan` (`_run_host._locked`, before `place`)."""
-    if not host.apt.enabled:
-        return
+    """Add the host's apt rows to its `HostPlan` (`_run_host._locked`, before `place`). A
+    host with `apt.enabled: false` is planned too, in watch mode (decision 0080 r1)."""
     if plan.failed:  # the host's state is suspect: not even the index refresh (0015)
         why = "not read: an earlier preview on this host changed the target (decision 0015)"
         plan.rows.append(_host_row(host.id, "did_not_run", why))
         plan.carry_trees.add(APT)
         return
-    rows, admissible, plan.apt = plan_apt(ctx, cfg, host, store, st, runner, now, plan)
+    rows, admissible, plan.apt, plan.apt_mode = plan_apt(ctx, cfg, host, store, st, runner,
+                                                         now, plan)  # fmt: skip
     plan.rows += rows
     plan.admissible += admissible
     if plan.apt is None:  # did not run: keep the waiting-since of every apt key (0030)

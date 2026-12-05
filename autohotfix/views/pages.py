@@ -28,7 +28,7 @@ from autohotfix.views.explain import SUMMARY, explain_data, last_run, summary_ro
 
 NEEDS_YOU = ("needs_you", "needs_human", "major", "refused")
 DID_NOT_RUN = ("did_not_run", "lock_busy")
-AUTOMATIC = ("wait", "apply_in_window", "queued", "outside_window", "watch")
+AUTOMATIC = ("wait", "apply_in_window", "queued", "outside_window", "watch", "apt_watch")
 STATUSES = frozenset(get_args(Status))  # every status a summary row can carry (the engine's set)
 _OUTCOMES = ("passed", "failed", "did_not_run")
 _APPLIED_SKIP = "change_started"  # the start marker, not a result

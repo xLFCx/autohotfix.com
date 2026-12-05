@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 
 from autohotfix._cli_explain import explain
+from autohotfix.apt.mode import AptMode, AptModeUnknown
 from autohotfix.apt.parse import AptUpgrade
 from autohotfix.apt.preview import AptPlan, AptRow
 from autohotfix.apt.probe import AptBusy, AptProbeFailed
@@ -29,6 +30,8 @@ from tests.engine.test_run import APP, NOW, SVC, Env, _doc, _host, _simple
 DEB = "/var/cache/apt/archives/{}_{}_amd64.deb"
 NET = {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1", "guest_type": "lxc"}
 BUSY = "apt is busy (another package manager is running)"
+INSTALL = AptMode(False, "unattended-upgrades not installed", None, None)  # decision 0080 r1
+WATCH = AptMode(True, "unattended-upgrades on", None, None)
 
 
 @pytest.fixture
@@ -57,8 +60,12 @@ def _risky(name, deb=True):
 
 
 class FakeApt:
-    def __init__(self, rows=(), *, raises=None, outcome="passed", rollback_ok=True, busy=False):
+    def __init__(self, rows=(), *, raises=None, outcome="passed", rollback_ok=True, busy=False,
+                 mode=INSTALL):  # fmt: skip
         self.rows = tuple(rows)
+        self.mode_of = mode  # an AptMode, or an exception the mode read raises (0080 r1)
+        self.modes = 0
+        self.planned = 0
         self.raises = raises
         self.outcome = outcome
         self.rollback_ok = rollback_ok
@@ -66,7 +73,14 @@ class FakeApt:
         self.applied: list[tuple[tuple[str, ...], str]] = []
         self.rolled: list[LaneResult] = []
 
+    def mode(self, runner):
+        self.modes += 1
+        if isinstance(self.mode_of, BaseException):
+            raise self.mode_of
+        return self.mode_of
+
     def plan(self, runner, host):
+        self.planned += 1
         if self.raises is not None:
             raise self.raises
         return AptPlan(self.rows, Step("apt-get update", True, "W: one warning"), False)
@@ -94,7 +108,7 @@ class FakeApt:
         return RollbackResult(ok, True, (Step("versions restored", ok, "" if ok else "x"),))
 
     def fns(self):
-        return AptFns(plan=self.plan, apply=self.apply, rollback=self.rollback)
+        return AptFns(plan=self.plan, apply=self.apply, rollback=self.rollback, mode=self.mode)
 
 
 def _apt_doc(hv=None, window=("10:00", "14:00"), trees=(APP,)):
@@ -329,13 +343,22 @@ def test_apply_that_raises_after_its_start_holds_the_host(mk):
     assert rep.outcome == "failed" and exit_code(rep) == 1
 
 
-def test_apt_disabled_gives_no_apt_rows_and_no_plan(mk):
-    doc = _apt_doc()
+def test_enabled_false_is_watched(mk):
+    """decision 0080 r1 (was: `apt.enabled: false` gave no apt rows and no plan): the host is
+    always in watch mode. apt is planned and labelled read-only, the mode is never read, the
+    rows give the config-off reason, and nothing is installed."""
+    doc = _apt_doc(hv="none")
     doc["hosts"][0]["apt"] = {"enabled": False}
     env = mk(doc)
-    rep = env.run(apt=FakeApt(raises=AssertionError("apt must not be planned")).fns())
-    assert _apt_rows(rep) == [] and env.rows("apt_index_refresh") == []
-    assert rep.outcome == "passed"
+    apt = FakeApt(_labelled(), mode=AssertionError("the mode must not be read"))
+    apt.apply = apt.rollback = _never
+    rep = env.run(apt=apt.fns())
+    assert apt.modes == 0 and apt.planned == 1 and apt.applied == []
+    assert _row(rep, "examplelib").why == "security update; apt installs off in config"
+    assert _row(rep, "examplepkg").why == "regular update; apt installs off in config"
+    assert _row(rep, "examplesvc").status == "apt_watch"
+    assert len(env.rows("apt_index_refresh")) == 1 and env.rows("change_started") == []
+    assert rep.outcome == "passed" and exit_code(rep) == 0
 
 
 def test_final_row_statuses_from_the_plan(mk):
@@ -768,3 +791,225 @@ def test_r3_an_unproven_package_rollback_still_holds_without_a_reverify(mk):
     p = env.rows("change_apt")[0].payload
     assert p["host_hold"] is True and p["rollback"] == "failed"
     assert not any(s["name"].startswith("after rollback") for s in p["rollback_steps"])
+
+
+# --- decision 0080 r1, r3: watch mode (unattended-upgrades installs, autohotfix watches) ---
+
+
+def _labelled():
+    """One row of every plan status, each labelled (decision 0080 r2), for the golden and
+    the watch-mode tests."""
+
+    def s(r, label):
+        return replace(r, security=label)
+
+    reboot_why = "kernel/bootloader/microcode: reboot work, not automatic"
+    pull_why = "upgrading examplepull also upgrades linux-image-amd64 (reboot_work)"
+    return [
+        s(_auto("examplelib"), "security"),
+        s(_auto("examplepkg"), "regular"),
+        s(_risky("examplesvc"), "security"),
+        *[s(r, "regular") for r in _set(["nginx", "nginx-common"], deb=False)],
+        s(AptRow(_up("linux-image-amd64"), "reboot_work", reboot_why), "security"),
+        s(AptRow(_up("exampleexcl"), "excluded", "excluded by config"), "regular"),
+        s(AptRow(_up("exampledock"), "origin_off", "origin Example switched off"), "security"),
+        s(AptRow(_up("examplehold", "", ""), "held_back", "held back by apt"), "security"),
+        s(
+            AptRow(_up("examplenew", "", ""), "new", "upgrade would install/remove packages: x"),
+            "regular",
+        ),
+        s(
+            AptRow(_up("examplephase", "", ""), "deferred", "phased update not offered yet"),
+            "security",
+        ),
+        AptRow(_up("exampleunk"), "origin_unknown", "origin unknown: no Origin or Label"),
+        s(AptRow(_up("examplepull"), "pulls_in", pull_why), "security"),
+    ]
+
+
+def _golden_rows(rep):
+    import re
+
+    return [(r.tree, r.name, r.installed, r.target, r.status,
+             re.sub(r"run-[0-9-]+", "run-TAG", r.why), r.when)
+            for r in rep.rows]  # fmt: skip
+
+
+_EXC = "no way back without a rollback copy of nginx-common (decision 0028)"
+_LXC = ("reboot_work packages (kernel, firmware, microcode, dkms) have no effect in a "
+        "container; exclude them: linux-image-amd64")  # fmt: skip
+GOLDEN = [
+    ("apt", "nginx nginx-common", "1.0-1 1.0-1", "1.0-2 1.0-2", "needs_you",
+     f"nginx is in the risky package class; nginx-common is in the risky package class; {_EXC}",
+     None),
+    ("apt", "linux-image-amd64", "1.0-1", "1.0-2", "reboot_work",
+     "kernel/bootloader/microcode: reboot work, not automatic (decision 0035)", None),
+    ("apt", "exampleexcl", "1.0-1", "1.0-2", "refused", "excluded by config", None),
+    ("apt", "exampledock", "1.0-1", "1.0-2", "refused", "origin Example switched off", None),
+    ("apt", "examplehold", None, None, "needs_you", "held back by apt", None),
+    ("apt", "examplenew", None, None, "needs_you", "upgrade would install/remove packages: x",
+     None),
+    ("apt", "examplephase", None, None, "wait", "phased update not offered to this host yet",
+     None),
+    ("apt", "exampleunk", "1.0-1", "1.0-2", "needs_you", "origin unknown: no Origin or Label",
+     None),
+    ("apt", "examplepull", "1.0-1", "1.0-2", "needs_you",
+     "upgrading examplepull also upgrades linux-image-amd64 (reboot_work)", None),
+    ("reboot", "reboot", None, None, "refused", _LXC, None),
+    ("apt", "examplelib", "1.0-1", "1.0-2", "apply_now",
+     "no restart needed; change run-TAG passed", None),
+    ("apt", "examplepkg", "1.0-1", "1.0-2", "apply_now",
+     "no restart needed; change run-TAG passed", None),
+    ("apt", "examplesvc", "1.0-1", "1.0-2", "apply_in_window",
+     "inside the deploy window; change run-TAG passed", None),
+]  # fmt: skip
+
+
+def test_install_mode_unchanged(mk):
+    """decision 0080 (non-goal: install mode changes in no way): the same plan gives exactly
+    the rows, whys, changes and reboot hand-off it gave before watch mode existed (golden
+    captured from the code before the change)."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt(_labelled())
+    rep = env.run(apt=apt.fns())
+    assert _golden_rows(rep) == GOLDEN
+    assert [n for n, _ in apt.applied] == [("examplelib", "examplepkg"), ("examplesvc",)]
+    assert len(env.rows("change_apt")) == 2 and len(env.rows("apt_index_refresh")) == 1
+    assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def _never(*a, **k):
+    raise AssertionError("watch mode must not install or roll back (decision 0080 r3)")
+
+
+WATCH_STATUS = [
+    ("nginx", "apt_watch"),
+    ("nginx-common", "apt_watch"),
+    ("linux-image-amd64", "apt_watch"),
+    ("exampleexcl", "refused"),
+    ("exampledock", "refused"),
+    ("examplehold", "needs_you"),
+    ("examplenew", "needs_you"),
+    ("examplephase", "wait"),
+    ("exampleunk", "needs_you"),
+    ("examplepull", "needs_you"),
+]
+
+
+def _watch_run(env, apt, monkeypatch, **kw):
+    """One run in watch mode with every write path wired to fail: apply, rollback, the risky
+    net read (`_risky` reads the hypervisor and nets) and any apt row reaching `place()`."""
+    from autohotfix.engine import _run_apt, _run_host
+
+    placed = []
+    real = _run_host.place
+
+    def spy(host, rows, now):
+        placed.extend(r for r, _, _ in rows)
+        assert not [r for r, _, _ in rows if r.tree == "apt"], "an apt row reached place()"
+        return real(host, rows, now)
+
+    monkeypatch.setattr(_run_host, "place", spy)
+    monkeypatch.setattr(_run_apt, "_risky", _never)
+    apt.apply = apt.rollback = _never
+    return env.run(apt=apt.fns(), **kw), placed
+
+
+def test_watch_mode_places_nothing(mk, monkeypatch):
+    """decision 0080 r3: in watch mode every would-be install (auto, risky, change sets and
+    reboot work, ruling R7) is `apt_watch`; refused, wait and needs_you rows are as in install
+    mode; nothing reaches place(), apply or rollback; the index refresh is still recorded."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt(_labelled(), mode=WATCH)
+    rep, placed = _watch_run(env, apt, monkeypatch)
+    assert sorted(_apt_rows(rep)) == sorted(
+        [("examplelib", "apt_watch"), ("examplepkg", "apt_watch"), ("examplesvc", "apt_watch")]
+        + WATCH_STATUS
+    )
+    assert placed == [] and apt.applied == [] and apt.modes == 1
+    assert env.rows("change_started") == [] and env.rows("change_apt") == []
+    assert len(env.rows("apt_index_refresh")) == 1
+    assert [r for r in rep.rows if r.tree == "reboot"] == []  # reboot work is not handed on
+    assert all(r.when is None for r in rep.rows if r.status == "apt_watch")
+    assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_watch_mode_plan_apt_admits_nothing(mk):
+    """decision 0080 r3: `plan_apt` itself returns an empty admissible list and the mode."""
+    from types import SimpleNamespace
+
+    from autohotfix.config.write import load_live
+    from autohotfix.engine._run_apt import plan_apt
+    from autohotfix.engine._run_change import RunState
+    from autohotfix.state.store import Store
+
+    env = mk(_apt_doc(hv="none"))
+    cfg = load_live(env.cfg)[1]
+    apt = FakeApt(_labelled(), mode=WATCH)
+    ctx = SimpleNamespace(apt=apt.fns())
+    store = Store(env.state)
+    try:
+        rows, admissible, plan, mode = plan_apt(ctx, cfg, cfg.hosts[0], store, RunState("t"),
+                                                None, NOW, None)  # fmt: skip
+    finally:
+        store.close()
+    assert admissible == [] and mode == WATCH and plan is not None
+    assert {r.status for r in rows} == {"apt_watch", "refused", "wait", "needs_you"}
+
+
+def test_label_in_why(mk, monkeypatch):
+    """decision 0080 r2, r3: a watch row's why carries its label: a security update says
+    unattended-upgrades will install it; a regular one gives the fixed regular why; an
+    unlabelled one is `security: unknown` (fail toward telling)."""
+    env = mk(_apt_doc(hv="none"))
+    rows = [*_labelled(), _auto("exampleunlabelled")]  # security "unknown" by default
+    rep, _ = _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
+    sec = "security update; unattended-upgrades will install this"
+    reg = "regular update; unattended-upgrades on this host is not set to install it"
+    assert _row(rep, "examplelib").why == sec
+    assert _row(rep, "examplesvc").why == sec
+    assert _row(rep, "linux-image-amd64").why == sec
+    assert _row(rep, "examplepkg").why == reg and _row(rep, "nginx").why == reg
+    unk = _row(rep, "exampleunlabelled").why
+    assert unk == "security: unknown; unattended-upgrades will install this"
+    assert _row(rep, "exampleexcl").why == "excluded by config"  # final rows as before
+
+
+def test_unknown_mode_installs_nothing(mk):
+    """decisions 0080 r1, 0021: a mode read that could not run is ONE did_not_run row with
+    the mode-unknown why; no index refresh, no plan, nothing installed (exit 2)."""
+    for err in (AptModeUnknown("dpkg-query unattended-upgrades: rc 2"), OSError("ssh gone")):
+        env = mk(_apt_doc(hv="none"))
+        apt = FakeApt([_auto("examplelib")], mode=err)
+        apt.apply = apt.rollback = _never
+        rep = env.run(apt=apt.fns())
+        (r,) = [r for r in rep.rows if r.tree == "apt"]
+        assert (r.name, r.status) == ("", "did_not_run")
+        assert r.why.startswith("could not tell whether unattended-upgrades is on")
+        assert "rc 2" in r.why or "ssh gone" in r.why
+        assert apt.planned == 0 and env.rows("apt_index_refresh") == []
+        assert rep.outcome == "did_not_run" and exit_code(rep) == 2
+
+
+def test_cadence_gate_runs_before_the_mode_read(mk):
+    """decision 0080 r1 (I4): inside the 3 h the cadence wait row comes first: no mode read."""
+    env = mk(_apt_doc())
+    env.run(apt=FakeApt([_auto("examplelib")], mode=WATCH).fns())
+    apt = FakeApt([_auto("examplelib")], mode=AssertionError("no mode read in the 3 h"))
+    rep = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(hours=1))
+    assert [r.status for r in rep.rows if r.tree == "apt"] == ["wait"] and apt.modes == 0
+
+
+def test_watch_mode_ignores_an_open_needs_human(mk, monkeypatch):
+    """ruling R8 (decisions 0023, 0080 r3): an open needs-human on apt blocks installs; in
+    watch mode nothing installs, so the rows are watch rows, not needs_human."""
+    env = mk(_apt_doc(hv="none"))
+    env.run(apt=FakeApt([_auto("examplelib")], outcome="failed").fns())
+    s = env.store()
+    try:
+        assert [n.tree for n in open_needs_human(s)] == ["apt"]
+    finally:
+        s.close()
+    apt = FakeApt([replace(_auto("examplelib"), security="security")], mode=WATCH)
+    rep, _ = _watch_run(env, apt, monkeypatch, now=lambda: NOW + timedelta(hours=3))
+    assert _apt_rows(rep) == [("examplelib", "apt_watch")]

@@ -3,8 +3,9 @@
 """Why a host needs a reboot, and its planned reboot row (decisions 0031, 0035, 0049).
 
 `reboot_need` (pure) joins the reasons of one host: pending `reboot_work` apt packages
-(0035), `/var/run/reboot-required`, a running kernel that is not the newest installed, and
-the stale core units or pid 1 that plan 6 already found (0037). No reason: no need, no row.
+(0035; only from an install-mode apt plan, decision 0080 r3), `/var/run/reboot-required`, a
+running kernel that is not the newest installed, and the stale core units or pid 1 that
+plan 6 already found (0037). No reason: no need, no row.
 
 `reboot_row` (pure) turns a need into the host's ONE row (tree and name ``reboot``):
 - by host kind: a Proxmox node is `needs_you` with steps (never rebooted by the appliance);
@@ -183,7 +184,10 @@ def read_need(ctx, cfg: Config, host: Host, store, st, runner, plan) -> RebootNe
         return _row(host, "did_not_run", f"boot facts: {e.reason} (decision 0021)")
     except Exception as e:  # noqa: BLE001 - a read that did not complete: did_not_run
         return _row(host, "did_not_run", f"cannot plan the reboot: {_exc(e)}")
-    pkgs = plan.apt.rows if plan.apt is not None else ()
+    # Ruling R7 (decision 0080 r3): the reboot change INSTALLS the packages it is handed, so
+    # only an install-mode plan hands any; in watch mode the host reboots on its facts alone.
+    install = plan.apt is not None and plan.apt_mode is not None and not plan.apt_mode.watch
+    pkgs = plan.apt.rows if install else ()
     stale = [r for r in plan.rows if r.tree == STALE]
     return reboot_need(host, facts, pkgs, stale, pve, lxc)
 

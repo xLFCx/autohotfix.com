@@ -30,6 +30,8 @@ Status = Literal[
     "needs_you",  # a person must act; why says what (neither of these two is did_not_run)
     "reboot_work",  # left for the reboot plan (decision 0035)
     "watch",  # a host under watch: waits for sign-off (decision 0058); never did_not_run
+    "apt_watch",  # unattended-upgrades or config owns apt installs (0080 r3); never admissible
+    "apt_busy",  # the host's package system was busy: a quiet skip (0080 r4); in no board list
     "lock_busy",
     "kill_switch",
     "breaker",

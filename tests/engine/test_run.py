@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from autohotfix.approve import bootstrap
+from autohotfix.apt.mode import AptMode
 from autohotfix.apt.preview import AptPlan
 from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_prune import PruneFns
@@ -153,6 +154,11 @@ def _no_apt(runner, host):
     return AptPlan((), Step("apt-get update", True, ""), False)
 
 
+def _install_mode(runner):
+    """unattended-upgrades not installed: autohotfix installs apt (decision 0080 r1)."""
+    return AptMode(False, "unattended-upgrades not installed", None, None)
+
+
 def _calm_facts(runner, **kw):
     return BootFacts("6.1.0-1-amd64", "boot-1", False, "6.1.0-1-amd64")
 
@@ -232,7 +238,7 @@ class Env:
             "change": self._change,
             "probe": lambda runner, unit: UnitState("loaded", "active", 7, 1, (), frozenset()),
             "lock_timeout_s": 0.0,
-            "apt": AptFns(plan=_no_apt),  # apt has its own tests (test_run_apt.py)
+            "apt": AptFns(plan=_no_apt, mode=_install_mode),  # own tests: test_run_apt.py
             "stale": StaleFns(scan=_no_stale, pve_node=lambda r: False),  # test_run_stale.py
             "prune": PruneFns(debs=lambda runner, hours: None),  # test_run_prune.py
             "reboot": RebootFns(facts=_calm_facts),  # test_run_reboot_plan.py

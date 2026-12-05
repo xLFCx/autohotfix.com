@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from autohotfix.apt.mode import AptMode
 from autohotfix.apt.parse import AptUpgrade
 from autohotfix.apt.preview import AptPlan, AptRow
 from autohotfix.config.model import Apt, Host, Hypervisor, Windows
@@ -180,9 +181,11 @@ def _rows(env, **kw):
         mp.undo()
 
 
-def _apt(rows, pve=False):
+def _apt(rows, pve=False, watch=False):
+    why = "unattended-upgrades on" if watch else "unattended-upgrades not installed"
     return AptFns(
-        plan=lambda runner, host: AptPlan(tuple(rows), Step("apt-get update", True, ""), pve)
+        plan=lambda runner, host: AptPlan(tuple(rows), Step("apt-get update", True, ""), pve),
+        mode=lambda runner: AptMode(watch, why, None, None),  # decision 0080 r1
     )
 
 
@@ -383,7 +386,7 @@ def test_apt_plan_failed_is_did_not_run(mk):
         raise RuntimeError("boom")
 
     rows, seen = _needs(
-        env, apt=AptFns(plan=bad), reboot=RebootFns(facts=_facts(reboot_required=True))
+        env, apt=replace(_apt([]), plan=bad), reboot=RebootFns(facts=_facts(reboot_required=True))
     )
     assert [r.status for r in rows] == ["did_not_run"] and seen == {}
 
@@ -462,3 +465,22 @@ def test_failed_preview_reads_no_facts_and_hands_nothing_on(mk):
         mp.undo()
     assert [r.status for r in rows] == ["did_not_run"] and "decision 0015" in rows[0].why
     assert seen == {} and calls == []
+
+
+def test_watch_mode_hands_no_package_to_the_reboot_plan(mk):
+    """ruling R7 (decision 0080 r3): the reboot change installs the packages it is handed, so
+    a watch-mode host with a pending kernel upgrade hands the reboot plan none: no row from
+    the package alone. It still reboots on its facts (a newer kernel installed, e.g. by
+    unattended-upgrades), with no package to install first."""
+    kernel = _pkg("linux-image-6.1.0-2-amd64")
+    env = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))
+    rows, seen = _needs(env, apt=_apt([kernel], watch=True), reboot=RebootFns(facts=_facts()))
+    assert rows == [] and seen == {}
+    newer = _facts(newest="6.1.0-2-amd64")
+    env2 = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))
+    rows, seen = _needs(env2, apt=_apt([kernel], watch=True), reboot=RebootFns(facts=newer))
+    assert [r.status for r in rows] == ["apply_in_window"] and "packages" not in rows[0].why
+    assert seen["web1"].packages == () and "not the newest installed" in rows[0].why
+    env3 = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))  # install mode: handed on
+    rows, seen = _needs(env3, apt=_apt([kernel]), reboot=RebootFns(facts=_facts()))
+    assert [a.up.name for a in seen["web1"].packages] == ["linux-image-6.1.0-2-amd64"]

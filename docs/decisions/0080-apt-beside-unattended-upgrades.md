@@ -59,7 +59,7 @@ the host's sources will never offer. Where nothing installs apt updates, autohot
    | security, not reboot work | `apt_watch` (automatic list) | `unattended-upgrades will install this` |
    | security, pending past the next run (below) | `needs_you` | `unattended-upgrades has not installed this (held back, filtered by its origins, or failing); see its log` |
    | regular | `apt_watch` | `regular update; unattended-upgrades on this host is not set to install it` |
-   | reboot work (0035) | `reboot_work`, unchanged | the reboot plan still owns kernels |
+   | reboot work (0035) | `apt_watch`, as the rows above (security or regular) | watched too: the reboot plan is handed no packages, since it would install them |
 
    - `apt_watch` is a new status: automatic, never admissible, never `did_not_run`. It is not
      `watch`, which already means a host under watch (0058).
@@ -68,7 +68,10 @@ the host's sources will never offer. Where nothing installs apt updates, autohot
      its random delay), or when T is more than 48 h old and the timer's value cannot be read.
    - First-seen times are kept in their own store keyed by host, package and candidate version.
      The fair-queue clock of 0030 is not used for this.
-   - Stale-library restarts (0037) and the reboot plan keep working in both modes.
+   - Stale-library restarts (0037) and the reboot plan keep working in both modes. In watch
+     mode the reboot plan installs nothing: it still reboots when the host says a reboot is
+     required or a newer kernel is installed (for example one `unattended-upgrades`
+     installed), with no package to install first.
 4. **A busy package system.** In both modes, a busy dpkg or apt lock is usually the host's own
    updater at work. It gives a quiet row with the new status `apt_busy`, which is in neither board
    list and is not counted by the `did_not_run/<host>` alert source (0061). It is not `lock_busy`,

@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from autohotfix.apt.preview import AptPlan
+from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_stale import StaleFns
 from autohotfix.engine.run import exit_code
 from autohotfix.lanes.result import Step
@@ -426,14 +428,22 @@ def test_waiting_since_survives_a_failed_scan(mk):
         s.close()
 
 
+def _never_read(runner):
+    raise AssertionError("the apt plan already said whether this is a Proxmox node")
+
+
 def test_apt_disabled_still_scans_and_reads_pve_node_itself(mk):
-    """decision 0037: with apt off, the Proxmox-node check runs on its own: on a node a
-    stale pve* unit is reboot_work; when the check fails, the stale rows did not run."""
+    """decision 0037: when apt was not planned this run, the Proxmox-node check runs on its
+    own: on a node a stale pve* unit is reboot_work; when the check fails, the stale rows did
+    not run. With apt off the apt plan still runs, in watch mode (decision 0080 r1), and its
+    pve_node is the one used; the 3 h apt cadence then leaves the second run without one."""
     doc = _stale_doc()
     doc["hosts"][0]["apt"] = {"enabled": False}
     env = mk(doc)
     f = Fake([_scan("pveproxy.service")])
-    rep = env.run(**(f.kw() | {"stale": StaleFns(scan=f.scan, pve_node=lambda r: True)}))
+    node = AptFns(plan=lambda r, h: AptPlan((), Step("apt-get update", True, ""), True))
+    rep = env.run(**(f.kw() | {"apt": node, "stale": StaleFns(scan=f.scan,
+                                                              pve_node=_never_read)}))  # fmt: skip
     assert _row(rep, "pveproxy.service").status == "reboot_work"
 
     def unknown(runner):
