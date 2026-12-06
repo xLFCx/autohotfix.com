@@ -40,6 +40,7 @@ __all__ = [
     "clear_running_at",
     "mark_running",
     "mark_running_at",
+    "parse_status",
     "progress_write",
     "read_lines",
 ]
@@ -166,6 +167,21 @@ def append(
                          reason=reason)  # fmt: skip
     finally:
         os.close(d)
+
+
+def parse_status(b: bytes | None) -> dict | None | str:
+    """A job status file's bytes (`job-<name>.json`, `patch.json`) parsed: the doc, None when
+    the file is missing (None given), or the string "bad" when it is not JSON, not a mapping or
+    has no string `outcome`. Shared by the root console and the board's Activity page."""
+    if b is None:
+        return None
+    try:
+        doc = json.loads(b.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return "bad"
+    if not isinstance(doc, dict) or not isinstance(doc.get("outcome"), str):
+        return "bad"
+    return doc
 
 
 def _json(doc: dict) -> bytes:

@@ -53,6 +53,8 @@ the board shows what the engine reads (0045). It is read-only, every row says wh
 
 (amended 2026-12-05, launch review B8: a host's page adds, after its sign-off: Units (each configured unit's pickup, precheck and health, and its form), Reboot (policy, window, their form, and Reboot now with the serve flags), Changes during the watch (the toggle), and Snapshots (what a revert loses, and the Revert form with the serve flags). Configured commands and URLs are shown redacted and are never put back into an input. Every form is a plain POST: no script.)
 
+(amended 2026-12-06, 0081 r1: a new page, `/activity`: Now (each appliance job running, idle, waiting, ended without a result or cannot tell, its last result and next start) and one log of the job lines and ledger events, newest first, with source and line-count links and an optional 10 second meta refresh (`?follow=1`), no script. Every line is free text under r7's full redaction; links go only to `/runs/<n>` and `/hosts/<id>`. The nav is now Home, Setup, Hosts, Workers, Observation, Activity, Runs, Proposals, About, and Home's last-run line links to Activity.)
+
 ## Tests
 
 - Each Home section lists its statuses and nothing else.

@@ -263,3 +263,15 @@ table.held .note { color: var(--muted); font-size: 0.85rem; }
   header.bar nav form { margin-left: 0; }
   .door-head { padding-top: 8vh; }
 }
+
+/* Activity (decision 0081 r1): source chips, line counts, the merged log */
+.chips a.chip { display: inline-block; padding: 0.1rem 0.6rem; border: 1px solid var(--border);
+  border-radius: 999px; text-decoration: none; }
+.chips a.chip.on { border-color: var(--accent); color: var(--accent); }
+.chips a.chip.off { color: var(--muted); }
+.counts a[aria-current="true"] { font-weight: bold; color: var(--heading); }
+ol.log { list-style: none; margin: 0.5rem 0; padding: 0; font-family: var(--mono);
+  font-size: 0.85rem; }
+ol.log li { padding: 0.1rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+ol.log time { color: var(--muted); }
+ol.log .src { display: inline-block; min-width: 4.5rem; color: var(--accent); }

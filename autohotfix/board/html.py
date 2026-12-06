@@ -23,6 +23,7 @@ NAV = (
     ("/hosts", "Hosts"),
     ("/workers", "Workers"),
     ("/observation", "Observation"),
+    ("/activity", "Activity"),
     ("/runs", "Runs"),
     ("/proposals", "Proposals"),
     ("/about", "About"),
@@ -168,11 +169,17 @@ def action_form(
 
 
 def page(
-    title: str, body: str, csrf: str | None, message: str | None = None, door: bool = False
+    title: str,
+    body: str,
+    csrf: str | None,
+    message: str | None = None,
+    door: bool = False,
+    refresh: int | None = None,
 ) -> str:
     """The layout. ``body`` is trusted HTML the caller built with esc(); ``csrf`` shows logout;
     ``message`` is the session's one-shot action result (0069 r4), escaped, at the top.
-    ``door`` is the narrow, nav-less layout of the pages before login (log in, claim)."""
+    ``door`` is the narrow, nav-less layout of the pages before login (log in, claim).
+    ``refresh`` (seconds) adds a meta refresh: Activity's follow (0081 r1), no script."""
     brand = f'<a class="brand" href="/">{MARK}<span>autohotfix</span></a>'
     if door:
         head = f'<header class="door-head">{brand}</header>'
@@ -186,10 +193,12 @@ def page(
             )
         head = f'<header class="bar">{brand}<nav aria-label="Board">{nav}</nav></header>'
     note = f'<p class="message" role="status">{free(message)}</p>' if message else ""
+    follow = f'<meta http-equiv="refresh" content="{int(refresh):d}">' if refresh else ""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="color-scheme" content="dark">'
+        f"{follow}"
         f"<title>{esc(title)} - autohotfix</title>"
         '<link rel="stylesheet" href="/static/board.css">'
         '<link rel="icon" type="image/svg+xml" href="/static/mark.svg"></head>'

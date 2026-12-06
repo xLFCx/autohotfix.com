@@ -430,6 +430,25 @@ class Store:
         rows = self._conn.execute(sql + " ORDER BY id DESC LIMIT ?", [*args, limit]).fetchall()
         return [_ledger_row(r) for r in rows]
 
+    def ledger_recent(self, limit: int) -> list[LedgerRow]:
+        """The `limit` newest rows of every kind, newest first (the Activity page, 0081 r1). A
+        `run_summary` row's payload is only its `outcome` and `reason` (missing ones absent),
+        taken in SQL so its rows are never decoded (launch review B6); a summary that is not
+        valid JSON gives `{}`."""
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("limit must be an int")
+        if limit < 0:
+            raise ValueError("limit must not be negative")
+        sql = (
+            "SELECT id, at, kind, host_id, CASE WHEN kind != ? THEN payload "
+            "WHEN json_valid(payload) THEN json_patch('{}', json_object("
+            "'outcome', json_extract(payload, '$.outcome'), "
+            "'reason', json_extract(payload, '$.reason'))) ELSE '{}' END "
+            "FROM ledger ORDER BY id DESC LIMIT ?"
+        )
+        rows = self._conn.execute(sql, (RUN_SUMMARY, limit)).fetchall()
+        return [_ledger_row(r) for r in rows]
+
     def ledger_row(self, row_id: int) -> LedgerRow | None:
         """The row with that id, or None (never recorded, or a pruned `run_summary`)."""
         r = self._conn.execute(

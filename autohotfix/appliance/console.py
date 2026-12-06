@@ -22,7 +22,6 @@ string drawn that came from a file or a file name is stripped of control charact
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import re
 import select
@@ -37,7 +36,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from autohotfix.appliance import datadisk, net, readdress, rootio
+from autohotfix.appliance import datadisk, joblog, net, readdress, rootio
 from autohotfix.board import auth, tls
 from autohotfix.localrun import LocalRunner
 
@@ -128,16 +127,7 @@ def _first_line_of(path: Path) -> str | None:
     return line or None
 
 
-def _parse_status(b: bytes | None) -> dict | None | str:
-    if b is None:
-        return None
-    try:
-        doc = json.loads(b.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return "bad"
-    if not isinstance(doc, dict) or not isinstance(doc.get("outcome"), str):
-        return "bad"
-    return doc
+_parse_status = joblog.parse_status  # the one parser, shared with the board's Activity page
 
 
 def _read_status_doc(path, dir_fd: int | None = None) -> dict | None | str:

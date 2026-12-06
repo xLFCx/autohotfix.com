@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from autohotfix.board import _act
+from autohotfix.board import _act, page_home
 from autohotfix.board import html as board_html
 from autohotfix.board._redact import build, paths_only
 from autohotfix.state.holds import HOLD
@@ -197,7 +197,7 @@ def test_outcome_word_kept_when_an_addr_equals_it(tmp_path):
     c = app_client(env, tmp_path)
     w = "&lt;address of web2&gt;"
     home, hosts = _get(c, "/"), _get(c, "/hosts/web2")
-    assert f": passed: {w}</p>" in home
+    assert f": passed: {w}{page_home.ACTIVITY}</p>" in home
     assert f"<td>web2 {w} out</td><td>20" in hosts  # the since cell is shown as written
 
 
