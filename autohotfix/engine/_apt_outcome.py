@@ -23,11 +23,23 @@ never pending) that did not apply: every status except an `apply_now` / `apply_i
 whose change passed (why ends `; change <tag> passed`). A failed, refused or not-started change
 stays pending (R11). `label` is `security` or `unconfirmed`. `first_seen` carries over from the
 host's previous `apt_outcome` for the same (name, version), else it is this run's time.
+
+Ruling R29: a row the CONFIG refused (`apt.exclude`, `apt.origins_off`: status `refused`
+with the plan's own why) is counted nowhere: not in `pending` (so it never alerts) and not
+in `counts`. The person excluded it on purpose; the host page still lists it. apt-mark
+held, kept-back and phased rows still count (R26).
+
+`after_reboot` (ruling for I1): the reboot change installs the reboot_work packages it was
+handed AFTER this row was written; once that change passed, a NEW outcome is appended: the
+host's newest one with the installed (name, version) pairs gone from `pending` and `counts`
+recomputed, every other key kept, plus `installed_by: <tag>`. So a kernel the same run
+installed never alerts (decision 0080 r5).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from autohotfix.apt.mode import AptMode
@@ -39,6 +51,8 @@ KIND = "apt_outcome"
 LABELS = {"security update; ": "security", "security update (unconfirmed); ": "unconfirmed"}
 _REGULAR = "regular update; "
 _APPLIED = re.compile(r"; change \S+ passed$")
+# R29: the whys `apt.preview` gives an excluded / origin-off row (`_run_apt._final` keeps them)
+_CONFIG_REFUSED = re.compile(r"(excluded by config|origin \S.* switched off)$")
 
 
 def _label(why: str) -> str | None:
@@ -55,13 +69,22 @@ def _members(r: RowPlan) -> list[tuple[str, str, str]]:
     return [(n, "", r.target or "") for n in names]  # cannot be paired: the joined version
 
 
+def config_refused(r: RowPlan) -> bool:
+    """R29: an apt row the config refused (excluded by name, or its origin switched off), as
+    `_run_apt._final` writes it; a change that was refused keeps another why (R11)."""
+    why = r.why
+    for k in (*LABELS, _REGULAR):
+        why = why.removeprefix(k)
+    return r.status == "refused" and bool(_CONFIG_REFUSED.match(why))
+
+
 def pending(rows: list[RowPlan]) -> list[dict]:
     """The pending security entries of a host's finished, labelled rows (no first_seen)."""
     out: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for r in rows:
         label = _label(r.why) if r.tree == APT and r.name else None
-        if label is None or not r.target:
+        if label is None or not r.target or config_refused(r):
             continue
         if r.status in ("apply_now", "apply_in_window") and _APPLIED.search(r.why):
             continue
@@ -83,8 +106,10 @@ def counts(rows: list[RowPlan]) -> dict[str, int]:
             continue
         label = _label(r.why)
         kind = "security" if label else ("regular" if r.why.startswith(_REGULAR) else None)
-        if kind is None or (
-            r.status in ("apply_now", "apply_in_window") and _APPLIED.search(r.why)
+        if (
+            kind is None
+            or config_refused(r)
+            or (r.status in ("apply_now", "apply_in_window") and _APPLIED.search(r.why))
         ):
             continue
         for name, _old, new in _members(r):
@@ -140,4 +165,36 @@ def record(
             x | {"first_seen": seen.get((x["source"], x["fixed"]), at)} for x in vulns["unoffered"]
         ]
         payload["unfixed"] = dict(vulns["unfixed"])
+    return store.ledger_append(KIND, host_id, payload)
+
+
+def after_reboot(
+    store: Store, host_id: str, installed: Iterable[tuple[str, str]], tag: str
+) -> int | None:
+    """I1: append a copy of the host's newest outcome with the (name, version) pairs a PASSED
+    reboot change installed removed from `pending`; `counts.security` loses the removed
+    entries and `counts.regular` the installed pairs that were not pending (regular rows).
+    Every other key is kept; `installed_by` names the change. None (nothing written) when
+    nothing was installed or there is no readable outcome to amend. Raises on a store error."""
+    gone = {(n, v) for n, v in installed if n and v}
+    if not gone:
+        return None
+    prev = store.ledger_newest(KIND, 1, host_id=host_id)
+    p = prev[0].payload if prev else None
+    pend = p.get("pending") if isinstance(p, dict) else None
+    if not isinstance(pend, list):
+        return None
+    keep = [x for x in pend
+            if not (isinstance(x, dict) and (x.get("name"), x.get("version")) in gone)]  # fmt: skip
+    removed = {(x["name"], x["version"]) for x in pend if x not in keep}
+    payload = dict(p) | {"pending": keep, "installed_by": tag}
+    c = p.get("counts")
+    if isinstance(c, dict) and all(
+        isinstance(c.get(k), int) and not isinstance(c.get(k), bool)
+        for k in ("security", "regular")
+    ):
+        payload["counts"] = c | {
+            "security": max(0, c["security"] - len(removed)),
+            "regular": max(0, c["regular"] - len(gone - removed)),
+        }
     return store.ledger_append(KIND, host_id, payload)

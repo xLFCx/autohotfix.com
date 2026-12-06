@@ -26,6 +26,10 @@ write being a row and nothing sent:
    (0047: the breaker does not count it). `ChangeResult.needs_you` (rule 7, ruling O) is a
    needs_you row, read from the field.
 
+8. after a PASSED change that installed packages (install mode only, ruling R7): the host's
+   amended `apt_outcome` (`_apt_outcome.after_reboot`, decision 0080 r5), so what the same
+   run installed never alerts.
+
 `Turn.verdict`: held (the change left a host hold, whatever its outcome), passed (every
 check ran), failed, or not_started (nothing was sent).
 """
@@ -41,6 +45,7 @@ from typing import Literal
 from autohotfix.apt.apply import WriteRefused
 from autohotfix.config.model import Config, Host
 from autohotfix.config.window import in_window, next_window_start
+from autohotfix.engine import _apt_outcome as apt_outcome
 from autohotfix.engine._run_change import (
     WAIVERS,
     RunState,
@@ -260,4 +265,19 @@ def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed,
         why += f"; host held: {hold}"
     ok = outcome == "passed" and p.get("all_checks_ran") is True
     verdict: Verdict = "held" if hold else "passed" if ok else "failed"  # a hold stops a group
+    if verdict == "passed" and need.packages:  # I1: what it installed is no longer pending
+        _outcome_after(store, st, host.id, need, tag)
     return Turn(reboot_row(host.id, "apply_in_window", why), verdict, tag)
+
+
+def _outcome_after(store: Store, st: RunState, host_id: str, need: RebootNeed, tag: str) -> None:
+    """Decision 0080 r5 (I1): a passed reboot change installed `need.packages`; append the
+    host's amended `apt_outcome` so `apt_security` does not page for them. A failed, held or
+    rolled-back change writes nothing (the packages stay pending). A write error is `failed`,
+    like the host pass's own outcome write; the alert then keeps its state until the next
+    plan."""
+    try:
+        apt_outcome.after_reboot(store, host_id, [(a.up.qualified, a.up.new) for a in
+                                                  need.packages], tag)  # fmt: skip
+    except Exception as e:  # noqa: BLE001
+        st.failed.append(f"{host_id}: apt outcome not recorded after {tag}: {_exc(e)}")

@@ -144,3 +144,114 @@ def test_outcome_carries_mode_and_counts_for_the_board(mk):  # noqa: F811
     m = p["mode"]
     assert m["watch"] is True and set(m) == {"watch", "why", "last_run", "next_run"}
     assert all(v is None or isinstance(v, str) for k, v in m.items() if k != "watch")
+
+
+# --- I1: a kernel the same run's reboot change installed never alerts (0080 r5) ----------
+
+
+def _kernel_run(mk, rig):  # noqa: F811
+    """An install-mode host whose apt plan has one security kernel row (reboot_work) and
+    whose reboot window is open; the reboot phase runs `rig`'s change."""
+    from autohotfix.config.write import load_live
+    from tests.engine.test_run_reboot import _cfgdoc, _hostdoc, _run
+
+    env = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    k = AptRow(_up("linux-image-amd64"), "reboot_work", "kernel", None, security="security")
+    rep = _run(env, rig, apt=FakeApt([k, AptRow(_up("examplereg"), "reboot_work", "kernel",
+                                                None, security="regular")]).fns())  # fmt: skip
+    return env, rep, load_live(env.cfg)[1]
+
+
+def _alerts(env, cfg):
+    from autohotfix.notify._apt_source import apt_security
+
+    s = env.store()
+    try:
+        return apt_security(s, cfg, NOW)
+    finally:
+        s.close()
+
+
+def test_kernel_installed_by_a_passed_reboot_does_not_alert(mk):  # noqa: F811
+    from tests.engine.test_run_reboot import Rig
+
+    rig = Rig()
+    env, rep, cfg = _kernel_run(mk, rig)
+    assert [c[0] for c in rig.calls] == ["web1"] and rep.outcome == "passed"
+    first, after = _outcomes(env)
+    assert [x["name"] for x in first["pending"]] == ["linux-image-amd64"]
+    assert first["counts"] == {"security": 1, "regular": 1}
+    assert after["pending"] == [] and after["counts"] == {"security": 0, "regular": 0}
+    assert after["installed_by"] == rig.calls[0][3]
+    assert {k: v for k, v in after.items() if k not in ("pending", "counts", "installed_by")} == {
+        k: v for k, v in first.items() if k not in ("pending", "counts")
+    }
+    alerts, covered = _alerts(env, cfg)
+    assert alerts == {} and covered == frozenset()
+
+
+@pytest.mark.parametrize("res", ["failed", "held"])
+def test_failed_or_held_reboot_keeps_the_kernel_pending(mk, res):  # noqa: F811
+    from tests.engine.test_run_reboot import Rig, _res
+
+    r = _res("failed", hold=True) if res == "held" else _res("failed")
+    env, _rep, cfg = _kernel_run(mk, Rig(results={"web1": r}))
+    (p,) = _outcomes(env)  # nothing amended
+    assert [x["name"] for x in p["pending"]] == ["linux-image-amd64"]
+    alerts, _ = _alerts(env, cfg)
+    assert list(alerts) == ["apt_security/web1"]
+    assert alerts["apt_security/web1"].priority == "urgent"
+
+
+def test_after_reboot_unit(tmp_path):
+    s = Store(tmp_path / "s.db")
+    try:
+        assert ao.after_reboot(s, "web1", [("a", "2")], "t-1") is None  # no outcome: nothing
+        ao.record(s, "web1", [_r("a", "2"), _r("b", "2")], NOW)
+        assert ao.after_reboot(s, "web1", [], "t-1") is None  # nothing installed
+        ao.after_reboot(s, "web1", [("a", "2"), ("a", "9")], "t-2")
+        p = s.ledger_newest(ao.KIND, 1, host_id="web1")[0].payload
+        assert [x["name"] for x in p["pending"]] == ["b"] and p["installed_by"] == "t-2"
+        assert "counts" not in p  # an outcome without counts gets none invented
+    finally:
+        s.close()
+
+
+# --- R29: config-refused security rows count nowhere; held / kept-back / phased do ---------
+
+
+def test_config_refused_security_rows_count_nowhere(mk):  # noqa: F811
+    from autohotfix.config.write import load_live
+
+    env = mk(_apt_doc())
+    rows = [
+        AptRow(_up("exampleexcl"), "excluded", "excluded by config", security="security"),
+        AptRow(_up("exampledock"), "origin_off", "origin Docker switched off",
+               security="security"),
+        AptRow(_up("examplehold"), "held_back", "held back by apt", security="security"),
+        AptRow(_up("examplephase"), "deferred", "phased", security="security"),
+    ]  # fmt: skip
+    for mode in (WATCH, None):
+        e = mk(_apt_doc()) if mode is None else env
+        apt = FakeApt(rows) if mode is None else FakeApt(rows, mode=mode)
+        rep = e.run(apt=apt.fns())
+        listed = {r.name: r.status for r in rep.rows if r.tree == "apt" and r.name}
+        assert listed["exampleexcl"] == "refused"  # still listed (host page, explain)
+        (p,) = _outcomes(e)
+        assert sorted(x["name"] for x in p["pending"]) == ["examplehold", "examplephase"]
+        assert p["counts"] == {"security": 2, "regular": 0}
+        alerts, _ = _alerts(e, load_live(e.cfg)[1])
+        assert alerts["apt_security/web1"].title == "2 security updates pending on web1"
+
+
+def test_a_refused_change_is_not_config_refused():
+    rows = [
+        RowPlan("web1", "apt", "a", "1", "2", "refused",
+                "security update; unexpected error after a change ran", None),
+        RowPlan("web1", "apt", "b", "1", "2", "refused", "security update; excluded by config",
+                None),
+        RowPlan("web1", "apt", "c", "1", "2", "refused",
+                "security update (unconfirmed); origin Docker switched off", None),
+    ]  # fmt: skip
+    assert [x["name"] for x in ao.pending(rows)] == ["a"]  # R11: a refused change is pending
+    assert ao.counts(rows) == {"security": 1, "regular": 0}
