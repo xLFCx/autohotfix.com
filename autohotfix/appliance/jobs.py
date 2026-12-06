@@ -104,9 +104,28 @@ def cut_off(L, lr) -> list[str] | None:
         return None
 
 
-def _log(L, job: str, started: str, rc: int, outcome: str, out: bytes, err: bytes) -> str | None:
+def _log(L, job: str, started: str, rc: int, outcome: str, out: bytes, err: bytes,
+         reason: str | None = None) -> str | None:  # fmt: skip
     path = Path(L.JOB_LOG_DIR) / f"{job}.log"
-    return joblog.append(path, job, started, utc_now_iso(), rc, outcome, out, err)
+    return joblog.append(path, job, started, utc_now_iso(), rc, outcome, out, err, reason=reason)
+
+
+def run_summary(stdout: bytes) -> str:
+    """`run`'s one log line instead of its stdout JSON (task 6 review ruling 1): `summary
+    outcome=<o> rows=<n> <status>=<count> ...` (statuses sorted), or `summary unreadable: <type>`."""
+    try:
+        doc = json.loads(stdout)
+        rows = doc["rows"]
+        counts: dict[str, int] = {}
+        for r in rows:
+            st = r["status"]
+            if not isinstance(st, str):
+                raise TypeError("status")
+            counts[st] = counts.get(st, 0) + 1
+        tally = "".join(f" {k}={v}" for k, v in sorted(counts.items()))
+        return f"summary outcome={doc['outcome']} rows={len(rows)}{tally}"
+    except Exception as e:  # noqa: BLE001 - the log says it could not read it
+        return f"summary unreadable: {type(e).__name__}"
 
 
 def _unmark(L, job: str) -> None:
@@ -130,7 +149,7 @@ def main(job: str, L, lr, lock_timeout_s: float = 600.0) -> int:
         versions = config_dir_versions(L.CONFIG)
     except OSError as e:
         doc = {"outcome": "did_not_run", "reason": f"config dir: {e}", "at": utc_now_iso()}
-        if note := _log(L, job, started, 2, "did_not_run", b"", doc["reason"].encode()):
+        if note := _log(L, job, started, 2, "did_not_run", b"", b"", doc["reason"]):
             doc["log"] = note
         write_status(L, name, doc)
         return 2
@@ -143,10 +162,11 @@ def main(job: str, L, lr, lock_timeout_s: float = 600.0) -> int:
         if fd is None:
             doc = {"outcome": "did_not_run", "reason": "engine lock busy", "rc": 2,
                    "at": utc_now_iso()}  # fmt: skip
-            if note := _log(L, job, started, 2, "did_not_run", b"", b"engine lock busy"):
+            if note := _log(L, job, started, 2, "did_not_run", b"", b"", "engine lock busy"):
                 doc["log"] = note
             write_status(L, name, doc)
             return 2
+        started = utc_now_iso()  # ruling 5: "running since" is when the lock was taken
     try:
         try:
             joblog.mark_running(Path(L.STATUS_DIR) / f"running-{job}.json", job, os.getpid(),
@@ -165,7 +185,10 @@ def main(job: str, L, lr, lock_timeout_s: float = 600.0) -> int:
         sys.stderr.write(res.stderr.decode(errors="replace"))  # cron mails a failure
     outcome = {0: "passed", 1: "failed"}.get(res.rc, "did_not_run")
     doc = {"outcome": outcome, "rc": res.rc, "at": utc_now_iso()}
-    if note := _log(L, job, started, res.rc, outcome, res.stdout or b"", res.stderr or b""):
+    out, err = res.stdout or b"", res.stderr or b""
+    if job == "run":  # stderr lines, then one summary line, never the raw JSON (ruling 1)
+        out, err = err, run_summary(out).encode()
+    if note := _log(L, job, started, res.rc, outcome, out, err):
         doc["log"] = note
     if job == "notify":
         doc["cut_off"] = cut_off(L, lr)

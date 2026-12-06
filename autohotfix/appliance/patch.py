@@ -114,8 +114,9 @@ class _Out:
     """Writes patch.json for one run. Carries over from the previous file: `reboot_needed` (until
     the boot id changes) and `pending` (an apk upgrade whose restart chain has not verified)."""
 
-    def __init__(self, L) -> None:
+    def __init__(self, L, report: dict | None = None) -> None:
         self.L = L
+        self.report = report  # this run's outcome and reason, for patch.log (0081 r1)
         self.prev = _read(L)
         self.boot = _boot_id()
         self.carried = bool(self.prev.get("reboot_needed")) and (
@@ -149,6 +150,8 @@ class _Out:
         pending: bool | None = None,
     ) -> int:  # fmt: skip
         now = utc_now_iso()
+        if self.report is not None:
+            self.report.update(outcome=outcome, reason=reason)
         pend = self.pending if pending is None else pending
         blocked = 0
         if outcome == "did_not_run" and reason == LOCK_REASON:
@@ -331,8 +334,8 @@ def _verify(L, clock, fetch) -> str | None:
         clock.sleep(VERIFY_PAUSE_S)
 
 
-def run(L, lr, clock, fetch=https_fetch) -> int:
-    out = _Out(L)
+def run(L, lr, clock, fetch=https_fetch, report: dict | None = None) -> int:
+    out = _Out(L, report)
     sd = _status_dir(L)
     if sd is None:  # nowhere to say what happened: change nothing (an unset data disk)
         print(f"autohotfix patch: {L.ROOT_STATUS} is missing or not root's; did not run",
@@ -468,17 +471,17 @@ def _unmark(L) -> None:
         os.close(fd)
 
 
-def _log(L, started: str, rc: int, rec: _Recorder) -> None:
+def _log(L, started: str, rc: int, rec: _Recorder, report: dict) -> None:
     """patch.log in ROOT_STATUS, root:autohotfix 0640 (decision 0081 r1): the header, every
-    command and its output, then the outcome line. A failure never changes the rc: patch.json
-    gets `log: not written: <type>`."""
+    command and its output, then this run's outcome line, from `report` in memory, never from an
+    older patch.json (task 6 review ruling 4). A failure never changes the rc: patch.json gets
+    `log: not written: <type>`, only when this run wrote it."""
     fd = _status_dir(L)
     if fd is None:
         return
     try:
-        outcome = {0: "passed", 1: "failed"}.get(rc, "did_not_run")
-        doc = _read(L)
-        tail = f"{doc.get('outcome', outcome)}: {doc.get('reason', '')}\n".encode()
+        outcome = report.get("outcome") or {0: "passed", 1: "failed"}.get(rc, "did_not_run")
+        tail = f"{outcome}: {report['reason']}" if "reason" in report else "outcome unknown"
         try:
             gid = _group()
         except LookupError as e:
@@ -486,8 +489,10 @@ def _log(L, started: str, rc: int, rec: _Recorder) -> None:
             print(f"autohotfix patch: {LOG} not written: {type(e).__name__}", file=sys.stderr)
         else:
             note = joblog.append_at(fd, LOG, "patch", started, utc_now_iso(), rc, outcome,
-                                    bytes(rec.out) + tail, b"", gid=gid)  # fmt: skip
-        if note is not None and doc:
+                                    bytes(rec.out) + (tail + "\n").encode(), b"",
+                                    gid=gid)  # fmt: skip
+        doc = _read(L) if note is not None and "reason" in report else {}
+        if _this_run(doc, started):
             try:
                 _write(fd, doc | {"log": note})
             except (OSError, LookupError) as e:
@@ -496,16 +501,25 @@ def _log(L, started: str, rc: int, rec: _Recorder) -> None:
         os.close(fd)
 
 
+def _this_run(doc: dict, started: str) -> bool:
+    """patch.json was written by the run that began at `started` (its `at`, or the newer
+    attempt a standing failure carries)."""
+    last = doc.get("last_attempt")
+    at = last.get("at") if isinstance(last, dict) else doc.get("at")
+    return isinstance(at, str) and at >= started
+
+
 def main(L, lr, clock=time, fetch=https_fetch) -> int:
     """`run` with its running marker, and its log afterwards (decision 0081 r1)."""
     started = utc_now_iso()
     marked = _mark(L, started)
     rec = _Recorder(lr)
+    report: dict = {}
     try:
-        rc = run(L, rec, clock, fetch=fetch)
+        rc = run(L, rec, clock, fetch=fetch, report=report)
     finally:
         if marked:
             _unmark(L)
     if marked:
-        _log(L, started, rc, rec)
+        _log(L, started, rc, rec, report)
     return rc

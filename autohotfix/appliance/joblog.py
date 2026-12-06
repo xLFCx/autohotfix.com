@@ -5,9 +5,10 @@
 - A job log gets one header line per run, `<ended> <job> <outcome> rc=<rc> started <started>`,
   then one line per output line (stdout, then stderr), each prefixed `<ended> <job> `, decoded
   with errors="replace", every control or format character but tab (and the line separators
-  U+2028/U+2029) made `?`. A log is capped at CAP: when a run would pass it, the log is first
-  renamed to `<name>.1` (replacing the old one), so at most CAP*2 bytes are kept. A run whose own
-  lines pass CAP keeps its header and its last lines, with one line saying how many were cut.
+  U+2028/U+2029) made `?`; a line over LINE_MAX characters is cut, ending ` ...(cut)` (U+2026).
+  A did_not_run header may end ` reason=<reason>`. A log is capped at CAP: when a run would pass
+  it, the log is first renamed to `<name>.1` (replacing the old one), so at most CAP*2 bytes are kept. A run whose own
+  lines pass CAP drops its oldest output lines until it fits, with one line saying how many.
 - `append` never raises: a failure is one line on stderr and the returned note,
   `not written: <ExceptionType>`, which the job puts in its status as `log`.
 - A running marker is `{"job", "pid", "started"}`; run progress is `{"host", "lane", "at"}`.
@@ -49,6 +50,8 @@ _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _APPEND = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY
 _KEEP = {"\t"}
+LINE_MAX = 2000  # characters: a longer output line is cut (task 6 review ruling 2)
+CUT_MARK = " " + chr(0x2026) + "(cut)"
 _LINE_SEPS = (chr(0x2028), chr(0x2029))  # Zl, Zp: they would split a line on the page
 
 
@@ -59,28 +62,33 @@ def _clean(text: str) -> str:
     )
 
 
+def _cut(line: str) -> str:
+    return line if len(line) <= LINE_MAX else line[:LINE_MAX] + CUT_MARK
+
+
 def _lines(data: bytes) -> list[str]:
-    return [_clean(x) for x in data.decode(errors="replace").split("\n") if x.strip()]
+    return [_cut(_clean(x)) for x in data.decode(errors="replace").split("\n") if x.strip()]
 
 
 def _record(job: str, started: str, ended: str, rc: int, outcome: str, out: bytes,
-            err: bytes) -> bytes:  # fmt: skip
+            err: bytes, reason: str | None = None) -> bytes:  # fmt: skip
     pre = f"{ended} {job} "
-    head = (f"{pre}{outcome} rc={rc} started {started}\n").encode()
+    why = "" if reason is None else f" reason={_cut(_clean(' '.join(reason.split())))}"
+    head = (f"{pre}{outcome} rc={rc} started {started}{why}\n").encode()
     body = [(pre + ln + "\n").encode() for ln in [*_lines(out), *_lines(err)]]
-    total = len(head) + sum(len(b) for b in body)
-    if total <= CAP:
+    if len(head) + sum(len(x) for x in body) <= CAP:
         return head + b"".join(body)
-    room = CAP - len(head) - len(f"{pre}[{len(body)} earlier output lines cut]\n".encode())
-    kept: list[bytes] = []
-    for b in reversed(body):
-        if len(b) > room:
+    # over CAP: the oldest output lines go, one at a time, until the record fits
+    size = len(head) + sum(len(x) for x in body)
+    drop = 0
+    while drop < len(body):
+        size -= len(body[drop])
+        drop += 1
+        note = f"{pre}[{drop} earlier output lines cut]\n".encode()
+        if size + len(note) <= CAP:
             break
-        kept.append(b)
-        room -= len(b)
-    kept.reverse()
-    cut = f"{pre}[{len(body) - len(kept)} earlier output lines cut]\n".encode()
-    return (head + cut + b"".join(kept))[:CAP]
+    note = f"{pre}[{drop} earlier output lines cut]\n".encode()
+    return (head + note + b"".join(body[drop:]))[:CAP]
 
 
 def _open_dir(path: Path, make: bool) -> int:
@@ -130,11 +138,12 @@ def _failed(job: str, where: str, e: BaseException) -> str:
 
 def append_at(
     dir_fd: int, name: str, job: str, started: str, ended: str, rc: int, outcome: str,
-    stdout: bytes, stderr: bytes, *, gid: int = -1,
+    stdout: bytes, stderr: bytes, *, gid: int = -1, reason: str | None = None,
 ) -> str | None:  # fmt: skip
     """`append` relative to an open directory (root's ROOT_STATUS); None, or the note."""
     try:
-        _append_raw(dir_fd, name, _record(job, started, ended, rc, outcome, stdout, stderr), gid)
+        rec = _record(job, started, ended, rc, outcome, stdout, stderr, reason)
+        _append_raw(dir_fd, name, rec, gid)
     except Exception as e:  # noqa: BLE001 - a log never changes the job's result
         return _failed(job, name, e)
     return None
@@ -142,17 +151,19 @@ def append_at(
 
 def append(
     path: Path, job: str, started: str, ended: str, rc: int, outcome: str, stdout: bytes,
-    stderr: bytes,
+    stderr: bytes, *, reason: str | None = None,
 ) -> str | None:  # fmt: skip
     """One run's lines at the end of `path` (its directory made when missing). Never raises:
-    None when written, else `not written: <ExceptionType>` (and one line on stderr)."""
+    None when written, else `not written: <ExceptionType>` (and one line on stderr). `reason`
+    (a run that did not run) ends the header line as ` reason=<reason>`."""
     path = Path(path)
     try:
         d = _open_dir(path.parent, make=True)
     except Exception as e:  # noqa: BLE001
         return _failed(job, str(path), e)
     try:
-        return append_at(d, path.name, job, started, ended, rc, outcome, stdout, stderr)
+        return append_at(d, path.name, job, started, ended, rc, outcome, stdout, stderr,
+                         reason=reason)  # fmt: skip
     finally:
         os.close(d)
 

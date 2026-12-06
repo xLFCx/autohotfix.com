@@ -209,16 +209,18 @@ choices 2026-12-04:
    - (amended 2026-12-06, decision 0081 r1) The jobs also write what the Activity page reads. Each
      board job (`sample`, `notify`, `run`, as `autohotfix`) appends its output to
      `appliance/log/<job>.log` (one header line, then each output line, timestamped, control
-     characters made `?`) and keeps `appliance/running-<job>.json` (job, pid, start) while its
-     command runs; `run` passes `--progress appliance/progress-run.json`, which the engine
+     characters made `?`, a line over 2000 characters cut; `run` logs its stderr and one
+     `summary outcome=... rows=...` line, never its JSON) and keeps `appliance/running-<job>.json`
+     (job, pid, start; for `run`, taken once it holds the engine lock) while its command runs; `run` passes `--progress appliance/progress-run.json`, which the engine
      rewrites with the host and lane at each host and lane start and removes at the end. The patch
      job (root) writes `appliance-root/patch.log` and `appliance-root/running-patch.json`,
      `root:autohotfix` 0640 like `patch.json`, through `appliance-root/`'s descriptor and opened
      `O_NOFOLLOW`; root never writes into `appliance/` for them. Every log is capped at 256 KiB and
      rotated once to `<name>.1`. Nothing ran (no data disk, waiting for the first config): no
-     marker and no log line; a `run` that finds the engine lock busy logs one `did_not_run` record
-     and writes no marker. A log that cannot be written never changes a job's exit code: its status
-     file gets `"log": "not written: <type>"`.
+     marker and no log line; a `run` that finds the engine lock busy logs one `did_not_run`
+     header line ending `reason=engine lock busy` and writes no marker. A log that cannot be
+     written never changes a job's exit code: its status file gets
+     `"log": "not written: <type>"`.
 9. **Image build and manifest.** `alpine-make-vm-image` in a disposable Alpine build VM (tag
    `autohotfix-lab`, in: SSH from forge only; out: DNS and public 80/443 only). The image is BIOS
    and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF and a `.mf`). `manifest.json`

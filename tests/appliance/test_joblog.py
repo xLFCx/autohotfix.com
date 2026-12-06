@@ -125,3 +125,24 @@ def test_progress_write(tmp_path):
     joblog.progress_write(p, "web1", "pip", E)
     assert json.loads(p.read_text()) == {"host": "web1", "lane": "pip", "at": E}
     assert stat.S_IMODE(p.stat().st_mode) == 0o640
+
+
+def test_an_oversized_line_is_cut_and_older_lines_are_kept(tmp_path):
+    """Ruling 2 (task 6 review): one line over 2000 characters is cut with ` ...(cut)`; the
+    lines before it in the same record stay."""
+    p = tmp_path / "sample.log"
+    out = b"first\n" + b"x" * 100_000 + b"\nlast\n"
+    joblog.append(p, "sample", S, E, 0, "passed", out, b"")
+    lines = p.read_text().splitlines()
+    assert [ln.split(" ", 2)[2][:5] for ln in lines[1:]] == ["first", "xxxxx", "last"]
+    cut = lines[2].split(" ", 2)[2]
+    assert cut == "x" * 2000 + " " + chr(0x2026) + "(cut)"
+
+
+def test_header_reason_suffix(tmp_path):
+    """Ruling 3: a did_not_run header carries its reason on the same line."""
+    p = tmp_path / "run.log"
+    joblog.append(p, "run", S, E, 2, "did_not_run", b"", b"", reason="engine lock busy")
+    assert p.read_text().splitlines() == [
+        f"{E} run did_not_run rc=2 started {S} reason=engine lock busy"
+    ]

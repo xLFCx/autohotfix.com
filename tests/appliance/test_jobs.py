@@ -226,7 +226,7 @@ def log_lines(L, job):
     return (L.JOB_LOG_DIR / f"{job}.log").read_text().splitlines()
 
 
-@pytest.mark.parametrize("job", jobs.JOBS)
+@pytest.mark.parametrize("job", ["sample", "notify"])
 def test_job_output_goes_to_its_log(L, job):
     """0081 r1: one header line, then stdout and stderr, each line prefixed."""
     add_version(L)
@@ -289,9 +289,8 @@ def test_engine_lock_busy_logs_one_did_not_run_and_no_marker(L):
         assert jobs.main("run", L, FakeRunner(), lock_timeout_s=0.1) == 2
     finally:
         os.close(fd)
-    head, *body = log_lines(L, "run")
-    assert " run did_not_run rc=2 started " in head
-    assert [b.split(" ", 1)[1] for b in body] == ["run engine lock busy"]
+    (head,) = log_lines(L, "run")  # ruling 3: one line, the reason on it
+    assert re.fullmatch(r"\S+ run did_not_run rc=2 started \S+ reason=engine lock busy", head)
     assert not (L.STATUS_DIR / "running-run.json").exists()
 
 
@@ -300,3 +299,64 @@ def test_waiting_writes_no_log_and_no_marker(L, job):
     assert jobs.main(job, L, FakeRunner()) == 0
     assert not L.JOB_LOG_DIR.exists()
     assert not (L.STATUS_DIR / f"running-{job}.json").exists()
+
+
+def test_config_dir_error_header_carries_the_reason(tmp_path):
+    L = layout.under(tmp_path)
+    L.MARKER.parent.mkdir(parents=True)
+    L.MARKER.write_text(MARKER)
+    assert jobs.main("sample", L, FakeRunner()) == 2
+    (head,) = log_lines(L, "sample")
+    assert " sample did_not_run rc=2 started " in head and " reason=config dir: " in head
+
+
+RUN_OUT = json.dumps({"outcome": "did_not_run", "reason": "x", "changes": [], "rows": [
+    {"status": "apply_now"}, {"status": "held_upstream"}, {"status": "apply_now"},
+    {"status": "did_not_run"}]}).encode() + b"\n"  # fmt: skip
+
+
+def test_run_logs_stderr_and_one_summary_not_the_json(L):
+    """Ruling 1: `run`'s stdout JSON is not logged; stderr lines, then one summary line."""
+    add_version(L)
+    assert jobs.main("run", L, FakeRunner(rc=2, stdout=RUN_OUT, stderr=b"autohotfix: run x\n")) == 2
+    head, *body = log_lines(L, "run")
+    assert " run did_not_run rc=2 started " in head and "reason=" not in head
+    assert [b.split(" ", 2)[2] for b in body] == [
+        "autohotfix: run x",
+        "summary outcome=did_not_run rows=4 apply_now=2 did_not_run=1 held_upstream=1",
+    ]
+
+
+@pytest.mark.parametrize("out", [b"not json\n", b"", b"[1]\n"])
+def test_run_summary_unreadable(L, out):
+    add_version(L)
+    assert jobs.main("run", L, FakeRunner(stdout=out)) == 0
+    _, *body = log_lines(L, "run")
+    assert len(body) == 1 and body[0].split(" ", 2)[2].startswith("summary unreadable: ")
+
+
+def test_run_started_is_taken_after_the_engine_lock(L, monkeypatch):
+    """Ruling 5: Activity's "running since" is when the lock was taken, not when cron started."""
+    add_version(L)
+    ticks = iter(f"2026-12-06T10:00:{i:02d}Z" for i in range(60))
+    monkeypatch.setattr(jobs, "utc_now_iso", lambda: next(ticks))
+    real = jobs._flock
+    taken = []
+
+    def flock(path, t):
+        fd = real(path, t)
+        taken.append(next(ticks))  # every tick before this is before the lock
+        return fd
+
+    monkeypatch.setattr(jobs, "_flock", flock)
+    seen = []
+
+    class Probe(FakeRunner):
+        def run(self, argv, **kw):
+            seen.append(json.loads((L.STATUS_DIR / "running-run.json").read_text())["started"])
+            return super().run(argv, **kw)
+
+    assert jobs.main("run", L, Probe(stdout=RUN_OUT)) == 0
+    assert seen[0] > taken[0]
+    head = log_lines(L, "run")[0]
+    assert head.endswith(f"started {seen[0]}")

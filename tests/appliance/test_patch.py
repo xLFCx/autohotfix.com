@@ -820,3 +820,21 @@ def test_patch_never_writes_the_log_through_a_planted_symlink(L, tmp_path):
     (L.ROOT_STATUS / "patch.log").symlink_to(victim)
     main_go(L, Runner(sim=b""))
     assert victim.read_text() == "root file\n"
+
+
+def test_patch_log_tail_is_this_runs_result_not_an_older_file(L, monkeypatch):
+    """Ruling 4: the outcome line comes from this run, never from a patch.json an earlier run
+    left (here the status dir check fails after the marker: run writes nothing)."""
+    (L.ROOT_STATUS / "patch.json").write_text(json.dumps(
+        {"outcome": "passed", "reason": "an older night", "at": "2020-01-01T00:00:00Z"}))  # fmt: skip
+    monkeypatch.setattr(patch, "run", lambda L_, lr, clock, fetch, report=None: 2)
+    main_go(L)
+    tail = (L.ROOT_STATUS / "patch.log").read_text().splitlines()[-1]
+    assert "an older night" not in tail and tail.endswith(" patch outcome unknown")
+
+
+def test_patch_log_tail_from_a_failed_run(L):
+    main_go(L, Runner(fail={"apk update": b"down\n"}))
+    lines = (L.ROOT_STATUS / "patch.log").read_text().splitlines()
+    assert " patch failed rc=1 started " in lines[0]
+    assert lines[-1].endswith(" patch failed: apk update: down")
