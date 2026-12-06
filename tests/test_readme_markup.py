@@ -46,3 +46,11 @@ def test_the_check_sees_a_bare_tag_and_ignores_code():
     assert TAG.findall(_prose('"\\<address of \\<id>>"')) == []
     assert _prose("`a <s> b`\n```\n<p>\n```\n<!-- <x> -->").strip() == ""
     assert _prose("the message is `x: <n>\nscanned`, ok") == "the message is , ok"
+
+
+def test_apt_limit_is_gone_and_the_apt_section_exists():
+    """0.1.3 checks apt: the old limit line is gone and the new section has its heading."""
+    for f in (REPO / "README.md", *(REPO / "docs").rglob("*.md")):
+        assert "apt packages are not checked" not in f.read_text(encoding="utf-8").lower(), f
+    overview = (REPO / "docs" / "overview.md").read_text(encoding="utf-8")
+    assert "\n### apt and unattended-upgrades\n" in overview

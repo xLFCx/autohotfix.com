@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # 0080 apt updates beside unattended-upgrades
 
-Status: proposed · Area: F. OS packages
+Status: accepted (op 2026-12-05) · Area: F. OS packages
 
 ## Decision
 

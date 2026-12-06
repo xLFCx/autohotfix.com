@@ -19,7 +19,7 @@ _AMENDED = (("0061-what-raises-an-alert.md"), ("0064-vulnerability-detection.md"
 def test_decision_0080_has_rules_one_to_six_in_order_and_the_fixed_sections():
     """decision 0080: later tasks cite r1..r6, so the numbering and sections must stay stable."""
     text = _DOC.read_text(encoding="utf-8")
-    assert "Status: proposed" in text
+    assert "Status: accepted (op 2026-12-05)" in text
     assert "Area: F. OS packages" in text
     rules = text.split("## Rules", 1)[1].split("\n## ", 1)[0]
     nums = [int(m) for m in re.findall(r"^(\d+)\. \*\*", rules, re.MULTILINE)]

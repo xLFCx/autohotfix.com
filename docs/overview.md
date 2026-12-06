@@ -105,6 +105,69 @@ runs again with its ports and health checks. When a new kernel fails that check,
 kernel is booted once and a person is asked (decision 0049). A Proxmox node is never rebooted,
 and the appliance never reboots the machine it runs on. See [Reboots](reference/reboots.md).
 
+### apt and unattended-upgrades
+
+A host can already have its own installer for apt updates: `unattended-upgrades`. Two programs
+installing packages on one host race for the dpkg lock, so autohotfix decides before every apt
+plan (decision 0080) which of two modes the host is in.
+
+- **`unattended-upgrades` is on: autohotfix watches.** It reads what is pending, labels it, alerts
+  you and never installs, removes or holds an apt package there. That includes kernels: the reboot
+  plan is handed no packages. A host that `unattended-upgrades` has brought a newer kernel on is
+  still rebooted (when you allow it), as before.
+- **`unattended-upgrades` is off: autohotfix installs**, as before 0.1.3, with the same windows,
+  rollbacks and safety nets.
+- **`apt.enabled: false`** in a host's config means autohotfix never installs apt packages there,
+  but it still watches, labels and alerts, and runs the vulnerability check. The board gives the
+  reason `apt installs off in config`. On such a host a security update that nothing will install
+  (the updater is off, or its state cannot be read) is a needs-you row.
+
+**What "on" means.** All three must hold, read with fixed read-only commands run as the SSH user:
+the `unattended-upgrades` package is installed, the periodic setting is enabled
+(`APT::Periodic::Unattended-Upgrade` is neither `0` nor absent, and `APT::Periodic::Enable` is not
+`0`), and the `apt-daily-upgrade` timer is enabled and active. Anything else is off: an updater
+that is switched off protects nothing. If the facts cannot be read, the host's apt is
+`did_not_run` with the reason `could not tell whether unattended-upgrades is on`; autohotfix never
+guesses "off", because a wrong guess would make two installers.
+
+**Security and regular updates.** An update is *security* when a package file that offers it has
+an archive or codename ending in `-security`; otherwise it is *regular*. A label that cannot be
+read counts as security for alerting. Every apt row says which it is.
+
+**What you are told.**
+
+- `apt_security/<host>` opens while the host has a pending security update, in either mode, and is
+  titled `<n> security updates pending on <host>`. It is `high`, and `urgent` when a listed
+  package is a priority package (`openssl`, `libssl*`, kernel images, `grub*`, `shim*`, `nginx*`,
+  `postgresql*`, `docker*`, `containerd*`, `openvpn*`, `openssh-server`, `sudo`, `libc6`). It is
+  repeated every 23 hours while any is pending, and this includes updates that are held, kept
+  back or phased: they are not installed, so they keep alerting. It sends RECOVERED when none is
+  pending. It reads the host's newest completed apt plan, so the runs between plans (apt plans at
+  most every 3 hours) do not recover it. It can fire even though `unattended-upgrades` will
+  install the update within hours; it then clears itself. Regular updates never alert.
+- **Needs you.** When `unattended-upgrades` has not installed a security update after its next
+  run (its timer's last run is more than an hour after the update first appeared; if that cannot
+  be read, after 48 hours), the row moves to the board's needs-you list with the reason
+  `unattended-upgrades has not installed this (held back, filtered by its origins, or failing); see its log`.
+- **A busy package system.** A dpkg or apt lock held by another process is usually the host's own
+  updater at work. The plan is skipped quietly (status `apt_busy`, in neither board list). The
+  second busy plan in a row, or the third in 24 hours, becomes `did_not_run` and alerts as usual.
+- **A change of mode.** When a host switches (the updater is turned on or off, its timer disabled)
+  you get one notice, `apt mode <host>: unattended-upgrades is now on` or `off`. A notice is
+  sent once, never repeated and never recovered.
+
+**Vulnerabilities in apt packages.** The same OSV check as for pip and npm (see
+[Vulnerabilities](reference/vulnerabilities.md)) covers apt, by source package, on Debian 12 and
+13 and Ubuntu 22.04 and 24.04. Kernel packages named for one ABI (for example
+`linux-image-6.12.57+deb13-amd64`) are left out; the kernel's own updates alert through
+`apt_security`. An advisory that has no fix yet is counted on the host page and never alerts.
+`apt_unoffered/<host>` (high) opens when a fix exists but the host's apt sources do not offer it,
+and clears when they do.
+
+**What leaves the appliance.** For apt, OSV is sent the package name, its source version and the
+OS release as part of the ecosystem string (`Debian:13`, `Ubuntu:24.04:LTS`), and nothing else:
+no host name or address. `"global": {"cve": {"enabled": false}}` turns the apt check off too.
+
 ### Alerts
 
 The appliance tells a person when something needs them: a needs-human result, a hold, the
@@ -150,7 +213,7 @@ page, no host address (decision 0067). Every action needs who and why, and is re
     packages it checks for updates (package names and versions in the request URL; no host name
     or address of yours). They cannot be turned off or replaced;
   - `https://api.osv.dev` (the vulnerability database, see [Vulnerabilities](#vulnerabilities)):
-    the name and installed version of every package of every tree. It is on by default; turn it
+    the name and installed version of every package of every tree (for apt also the OS release, in the ecosystem string). It is on by default; turn it
     off with `"global": {"cve": {"enabled": false}}`, or point `osv_url` at your own mirror;
   - two that come preconfigured with Alpine: the Alpine package mirror (`dl-cdn.alpinelinux.org`,
     in `/etc/apk/repositories`), which the nightly patch fetches signed packages from, and the
@@ -167,7 +230,7 @@ page, no host address (decision 0067). Every action needs who and why, and is re
   Hyper-V are experimental, tested against fakes only, and cannot be added from the board.
   Backups to Proxmox Backup Server have not been verified on a real node.
 - **Majors.** A major version update is never applied automatically.
-- **Vulnerabilities.** apt packages are not checked. A vulnerable npm package that is not a
+- **Vulnerabilities.** A vulnerable npm package that is not a
   direct dependency is never fixed automatically. An npm tree whose lock has workspace entries
   cannot be read.
 - **pip.** Packages that did not come from PyPI (a private index, a local build, an old
