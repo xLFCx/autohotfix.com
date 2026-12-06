@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import os
 import stat
+from html.parser import HTMLParser
 
 import pytest
 
 from autohotfix._secret import read_secret_file
-from autohotfix.board import _act_notify
+from autohotfix.board import _act_notify, page_setup_notify
 from autohotfix.board import app as board_app
 from autohotfix.config.write import load_live
 from autohotfix.notify import transports
@@ -260,3 +261,75 @@ def test_a_changed_live_channel_keeping_its_stored_secret_says_so(live):
     msg = _msg(c, _post(c, CHANGED, secret=""))
     assert msg.startswith("done: alert channel ops: proposal #")
     assert _act_notify.KEPT_SECRET in msg
+
+
+class _FormFields(HTMLParser):
+    """What a browser submits for the add form untouched: each text input empty, each select
+    its first option (a select never submits nothing)."""
+
+    def __init__(self):
+        super().__init__()
+        self.fields: dict[str, str] = {}
+        self._select: str | None = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "input" and a.get("type") not in ("hidden", "password") and "name" in a:
+            self.fields[a["name"]] = ""
+        elif tag == "select":
+            self._select = a["name"]
+        elif tag == "option" and self._select is not None and self._select not in self.fields:
+            self.fields[self._select] = a["value"]
+
+    def handle_endtag(self, tag):
+        if tag == "select":
+            self._select = None
+
+
+def _as_rendered(**typed):
+    p = _FormFields()
+    p.feed(page_setup_notify.add_form("x"))
+    assert {"kind", "auth", "tls"} <= p.fields.keys()  # the form still has its selects
+    return {k: v for k, v in p.fields.items() if k not in ("by", "reason")} | typed
+
+
+@pytest.mark.parametrize(
+    "typed, secret, want",
+    [
+        ({"name": "ops", "kind": "ntfy", "url": "https://ntfy.example", "topic": "ahf",
+          "auth": "yes"}, SECRET, {"name": "ops", "kind": "ntfy", "url": "https://ntfy.example",
+                                   "topic": "ahf", "auth": True}),
+        ({"name": "hook", "kind": "webhook", "url": "https://h.example/ahf"}, None,
+         {"name": "hook", "kind": "webhook", "url": "https://h.example/ahf", "auth": False}),
+        ({"name": "mail", "kind": "email", "smtp_host": "mail.example", "user": "alerts",
+          "from": "ahf@example.com", "to": "op@example.com"}, SECRET,
+         {"name": "mail", "kind": "email", "smtp_host": "mail.example", "tls": "starttls",
+          "user": "alerts", "from": "ahf@example.com", "to": ["op@example.com"]}),
+    ],
+)  # fmt: skip
+def test_every_kind_can_be_added_from_the_form_as_a_browser_sends_it(board, typed, secret, want):
+    """The 0.1.3 lab bug: the browser always sends the `auth` and `tls` selects, so a channel
+    whose kind does not use one of them was refused (400 "tls" / "auth") and no channel could be
+    added from a browser at all. A select a kind does not use is ignored, never a 400."""
+    env, c = board
+    r = _post(c, _as_rendered(**typed), secret=secret)
+    assert r["status"] == 303 and "proposal #" in _msg(c, r)
+    (p,) = _props(env)
+    assert p.value == [want]
+
+
+def test_a_typed_field_the_kind_does_not_use_is_still_refused(board):
+    """Only the selects are forgiven: text a person typed into a field the kind ignores
+    (an SMTP host on an ntfy channel) is still a 400 naming it."""
+    env, c = board
+    r = _post(c, _as_rendered(name="ops", kind="ntfy", url="https://ntfy.example", topic="ahf",
+                              smtp_host="mail.example"), secret=None)  # fmt: skip
+    assert r["status"] == 400 and "smtp_host" in r["body"] and not _props(env)
+
+
+def test_a_bad_value_in_an_unused_select_is_still_refused(board):
+    """Ignored means a value the form offers: anything else is not what a browser sends."""
+    env, c = board
+    r = _post(c, BLANK | {"name": "hook", "kind": "webhook", "url": "https://h.example/a",
+                          "tls": "bogus"}, secret=None)  # fmt: skip
+    assert r["status"] == 400 and "tls" in r["body"] and not _props(env)

@@ -14,7 +14,7 @@ config version, like the hypervisor form: /setup without them is unchanged.
 from __future__ import annotations
 
 from autohotfix.board import html
-from autohotfix.board._act_notify import _USES
+from autohotfix.board._act_notify import _USES, SELECTS
 from autohotfix.board._hv_secret import notify_secret_file
 from autohotfix.board.html import attr, esc
 from autohotfix.config.notify import secret_needed
@@ -62,9 +62,9 @@ def add_form(csrf: str) -> str:
         f'<form class="act" method="post" action="/act/notify_set">{_hidden(csrf)}'
         f"<p>{_text('name', 'name', 64)}{_select('kind', tuple(_USES), 'kind')}</p>"
         f"<p>{_text('url', 'URL', 500)}{_text('topic', 'topic', 64)}"
-        f"{_select('auth', ('no', 'yes'), 'auth')}{_text('tls_fingerprint', 'pin (SHA-256)')}</p>"
+        f"{_select('auth', SELECTS['auth'], 'auth')}{_text('tls_fingerprint', 'pin (SHA-256)')}</p>"
         f"<p>{_text('smtp_host', 'SMTP host', 253)}{_text('port', 'port', 5)}"
-        f"{_select('tls', ('starttls', 'tls', 'none'), 'TLS')}{_text('user', 'user')}"
+        f"{_select('tls', SELECTS['tls'], 'TLS')}{_text('user', 'user')}"
         f"{_text('from', 'from')}{_text('to', 'to (comma-separated)', 1000)}</p>"
         '<p><label>secret <input name="secret" type="password" autocomplete="off" '
         'maxlength="512"></label></p>'
