@@ -149,12 +149,17 @@ _HEAD = ("host", "kind", *workers.COLUMNS, "total", "load/cores", "CPU", "RAM", 
          "kernel", "badges")  # fmt: skip
 
 
+def _breakable(name: str) -> str:
+    """A column name that may wrap after `_` and `/`, so the table fits a 1440 px screen."""
+    return esc(name).replace("_", "_<wbr>").replace("/", "/<wbr>")
+
+
 def overview(got: list[dict], latest, rows: list[dict], now: datetime) -> str:
     nums = {*workers.COLUMNS, "total"}
     head = "".join(
-        f'<th scope="col" class="num">{esc(c)}</th>'
+        f'<th scope="col" class="num">{_breakable(c)}</th>'
         if c in nums
-        else f'<th scope="col">{esc(c)}</th>'
+        else f'<th scope="col">{_breakable(c)}</th>'
         for c in _HEAD
     )
     snaps, units = latest
