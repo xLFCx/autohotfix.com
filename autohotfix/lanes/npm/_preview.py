@@ -203,7 +203,7 @@ def decide_phase(
         return lane.result(stop.outcome if stop else "did_not_run", False, None)
     if plan is None or decision.verdict != "apply":
         lane.step("decide", False, f"{decision.verdict}: {decision.reason}")
-        # refuse/wait/hold: a complete verdict, nothing attempted (0024).
+        # refuse/wait/hold/held_upstream: a complete verdict, nothing attempted (0024).
         return lane.result("did_not_run", decision.verdict != "did_not_run", decision)
     lane.step("decide", True, f"apply: {decision.reason}")
     return plan, decision

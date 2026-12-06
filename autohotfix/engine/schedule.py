@@ -25,6 +25,7 @@ Status = Literal[
     "major",
     "refused",
     "held",
+    "held_upstream",  # waits on upstream: a pin, or no fixed release yet (decision 0081)
     "paused",
     "needs_human",
     "needs_you",  # a person must act; why says what (neither of these two is did_not_run)
@@ -53,6 +54,7 @@ class RowPlan:
     why: str
     when: str | None  # ISO UTC of the next eligible instant, or None
     vulns: tuple[str, ...] = ()  # sorted vulnerability labels (decision 0065 r1)
+    unfixed: tuple[str, ...] = ()  # sorted labels of those with no fixed release (0081)
 
 
 def _iso(dt: datetime) -> str:

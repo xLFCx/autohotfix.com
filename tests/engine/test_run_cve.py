@@ -225,17 +225,46 @@ def test_direct_major_only_fix_major_row_names_ids(mk):
     assert env.changes == []
 
 
-def test_no_fix_needs_you_row(mk):
-    """decision 0065 r2: a direct package with no other row and no known fix gets a needs_you
-    row; needs_you is not did_not_run (decision 0039)."""
+def test_no_fixed_release_row_is_held_upstream(mk):
+    """decisions 0065 r2, 0081: a direct package with no other row and no known fix is
+    `held_upstream` (waiting on upstream, not on a person), the why unchanged, and `unfixed`
+    names the vulnerabilities; it is not did_not_run (decision 0039)."""
     env = mk()
     env.pkg("examplelib", "2.3.0", {"2.3.0": OLD})
     env.vuln("examplelib", "2.3.0", _vdoc(PYSEC, "examplelib", [{"introduced": "0"}]))
     rep = env.run()
     (row,) = _rows(rep, "examplelib")
-    assert row.status == "needs_you" and row.vulns == (PYSEC,)
+    assert row.status == "held_upstream" and row.vulns == (PYSEC,)
     assert row.why == f"known vulnerability {PYSEC}; no fixed release"
+    assert row.unfixed == (PYSEC,)
     assert rep.outcome == "passed" and env.changes == []
+
+
+def test_partial_unfixed_recorded(mk):
+    """decision 0081: an update row whose why ends `no fixed release for X` keeps its status
+    and records `unfixed == (X,)`; the fixed one is not in it."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1"))
+    env.vuln("examplelib", "2.3.0", _vdoc(PYSEC, "examplelib", [{"introduced": "0"}]))
+    (row,) = _rows(env.run(), "examplelib")
+    assert row.status == "apply_now" and row.unfixed == (PYSEC,)
+    assert f"; no fixed release for {PYSEC}" in row.why
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
+    env.vuln("examplecore", "2.3.0", _vdoc(PYSEC, "examplecore", [{"introduced": "0"}]))
+    (row,) = _rows(env.run(), "examplecore")
+    assert row.status == "apply_now" and row.unfixed == (PYSEC,)
+    assert f"; no fixed release for {PYSEC}" in row.why
+
+
+def test_fixable_row_has_no_unfixed(mk):
+    """decision 0081: a row whose vulnerabilities all have a fixed release records none."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1"))
+    (row,) = _rows(env.run(), "examplelib")
+    assert row.unfixed == ()
 
 
 def test_direct_unfixed_beside_a_fix_names_both(mk):
@@ -351,22 +380,23 @@ def test_transitive_no_fix_needs_you(mk):
     env.pkg("examplecore", "2.3.0", None, direct=False)
     env.vuln("examplecore", "2.3.0", _vdoc(PYSEC, "examplecore", [{"introduced": "0"}]))
     (row,) = _rows(env.run(), "examplecore")
-    assert row.status == "needs_you" and row.why == f"known vulnerability {PYSEC}; no fixed release"
+    assert row.status == "held_upstream" and row.unfixed == (PYSEC,)
+    assert row.why == f"known vulnerability {PYSEC}; no fixed release"
 
 
 def test_transitive_fix_outside_parent_range_is_held(mk):
-    """decision 0065 r3, decision 0009 (Review Focus 4): the pip preview's dependents step
-    finds the fix outside the parent's range: the row is refused with "blocked by …" and no
+    """decision 0065 r3, decision 0009, decision 0081: the pip preview's dependents step finds
+    the fix outside the parent's range: the row is `held_upstream` with "blocked by …" and no
     change runs."""
     env = mk()
     _with_parent(env)
     env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
     env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1"))
     why = "blocked by examplelib 2.0.0's pin (examplecore<2.3.1) (decision 0009)"
-    env.lane.verdicts["examplecore"] = Decision("refuse", why, None, ())
+    env.lane.verdicts["examplecore"] = Decision("held_upstream", why, None, ())
     rep = env.run()
     (row,) = _rows(rep, "examplecore")
-    assert row.status == "refused" and row.why.startswith(why) and row.vulns == (GHSA,)
+    assert row.status == "held_upstream" and row.why.startswith(why) and row.vulns == (GHSA,)
     assert "fixes" not in row.why and f"2.3.1 would fix {GHSA}" in row.why
     assert env.changes == []
 
@@ -420,6 +450,21 @@ def test_npm_transitive_needs_you_with_lock_path(mk):
         "ecosystem": "npm",
         "name": "left-pad-example",
     }
+
+
+def test_npm_transitive_no_fixed_release_is_held_upstream(mk):
+    """decisions 0065 r4, 0081: an npm package the manifest does not name, with no fixed
+    release, waits on upstream: `held_upstream`, its why unchanged, `unfixed` set."""
+    env = mk(kind="npm")
+    where = "node_modules/examplelib/node_modules/left-pad-example"
+    env.lane.inv[("web1", TREE)] = {}
+    env.pkg("left-pad-example", "1.0.0", None, direct=False, where=where)
+    doc = _vdoc(GHSA, "left-pad-example", [{"introduced": "0"}], eco="npm")
+    env.vuln("left-pad-example", "1.0.0", doc)
+    (row,) = _rows(env.run(), "left-pad-example")
+    assert row.status == "held_upstream" and row.unfixed == (GHSA,)
+    assert row.why == f"{where} 1.0.0 has {GHSA}; no fixed release"
+    assert env.lane.previews == [] and env.changes == []
 
 
 def test_clean_transitive_no_row(mk):
@@ -520,6 +565,20 @@ def test_summary_rows_carry_vulns(mk):
     env.run()
     got = {r["name"]: r["vulns"] for r in _summary(env)["rows"] if r["tree"] == TREE}
     assert got == {"examplelib": [GHSA_LABEL], "examplecore": [PYSEC]}
+
+
+def test_summary_row_carries_unfixed(mk):
+    """decision 0081: every run_summary row carries `unfixed` as a list ([] when none)."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.pkg("examplecore", "2.3.0", None, direct=False)
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1", CVE))
+    env.vuln("examplecore", "2.3.0", _vdoc(PYSEC, "examplecore", [{"introduced": "0"}]))
+    env.run()
+    rows = _summary(env)["rows"]
+    assert all(isinstance(r["unfixed"], list) for r in rows)
+    got = {r["name"]: (r["status"], r["unfixed"]) for r in rows if r["tree"] == TREE}
+    assert got == {"examplelib": ("apply_now", []), "examplecore": ("held_upstream", [PYSEC])}
 
 
 def test_one_osv_memo_for_the_pass(mk):
@@ -628,6 +687,9 @@ def test_npm_alias_of_direct_dep_does_not_annotate_direct_row(mk):
     )
     (alias,) = _rows(rep, "examplelib-alias")
     assert alias.status == "needs_you" and alias.vulns == (GHSA,)
+    # decision 0081: OSV is matched on the alias copy's real name, so its fix is found and it
+    # is not read as "no fixed release" (held_upstream, a vuln_unfixed alert later)
+    assert alias.unfixed == () and "no fixed release" not in alias.why
 
 
 def test_osv_failure_keeps_transitive_queue_age(mk):

@@ -5,7 +5,9 @@
 - `scan`: every installed package against OSV (0064 r1); a read that did not complete is the
   tree's did_not_run why (0064 r5, 0021), never "no vulnerabilities".
 - `annotate_package`: a direct package's rows carry `vulns` and say what the target fixes or
-  what stays open; with no other row it gets `needs_you` (0065 r1, r2).
+  what stays open; with no other row it gets `needs_you` (0065 r1, r2), or `held_upstream`
+  when no vulnerability has a fixed release (0081).
+- Every vulnerable row carries `unfixed`, the labels with no fixed release (0081).
 - `transitive`: a vulnerable pip package the manifest does not name gets a fix row through the
   SAME preview path as a direct row (0065 r3); every other case, and all of npm (r4), is a row
   a person reads. Only `Vuln.label` (validated by the OSV client) reaches row text.
@@ -88,10 +90,22 @@ def _split(lane, name: str, installed: str, vulns) -> tuple[str | None, tuple, t
     return top, tuple(v for v in vulns if id(v) not in gone), unfixed
 
 
-def _suffix(row: RowPlan, vulns, lane, host_id, tree_path, releases, now, min_age) -> str:
+def _unfixed(lane, name: str, installed: str | None, vulns) -> tuple[str, ...]:
+    """The labels of the vulnerabilities with no fixed release (decision 0081); () when the
+    installed version does not parse (the row then names them without a split, 0065 r2)."""
+    try:
+        lane.scheme.parse(installed)
+    except (ValueError, TypeError):
+        return ()
+    return labels(_split(lane, name, installed, vulns)[2])
+
+
+def _suffix(row: RowPlan, vulns, lane, host_id, tree_path, releases, now, min_age,
+            pkg: str | None = None) -> str:  # fmt: skip
     """What the row's why gains (0065 r2): `; fixes <ids>` (`<target> would fix <ids>` on a
-    row that installs nothing), or what stays open."""
-    name, inst, scheme = row.name, row.installed, lane.scheme
+    row that installs nothing), or what stays open. `pkg` is the name OSV records when it is
+    not the row's (an npm alias copy's real name); the hand command keeps the row's name."""
+    name, inst, scheme = pkg or row.name, row.installed, lane.scheme
     try:
         scheme.parse(inst)
     except (ValueError, TypeError):
@@ -111,7 +125,7 @@ def _suffix(row: RowPlan, vulns, lane, host_id, tree_path, releases, now, min_ag
             if ripe is not None:
                 parts.append(f"{ids} fixed in {ripe}")
             elif young is not None:
-                parts.append(_young(ids, young, lane, host_id, tree_path, name))
+                parts.append(_young(ids, young, lane, host_id, tree_path, row.name))
             elif major is not None:
                 parts.append(_major(ids, major, lane.kind))
             else:
@@ -124,19 +138,23 @@ def _suffix(row: RowPlan, vulns, lane, host_id, tree_path, releases, now, min_ag
 def annotate(row: RowPlan, vulns, lane, host, tree, releases, now, min_age) -> RowPlan:
     """The row with `vulns` and its why suffix (decision 0065 r1, r2)."""
     s = _suffix(row, vulns, lane, host.id, tree.path, releases, now, min_age)
-    return replace(row, vulns=labels(vulns), why=row.why + s)
+    gone = _unfixed(lane, row.name, row.installed, vulns)
+    return replace(row, vulns=labels(vulns), why=row.why + s, unfixed=gone)
 
 
-def _mark(plan, n: int, a: int, key, vulns, suffix: Callable[[RowPlan], str]) -> None:
-    """Annotate the rows added since (n, a). An admissible row's why is rewritten by
-    `place()`, so its suffix also goes into `plan.notes`, which `_place` appends."""
+def _mark(plan, n: int, a: int, key, vulns, suffix: Callable[[RowPlan], str],
+          unfixed: tuple[str, ...]) -> None:  # fmt: skip
+    """Annotate the rows added since (n, a) with `vulns`, `unfixed` (0081) and the suffix. An
+    admissible row's why is rewritten by `place()`, so its suffix also goes into
+    `plan.notes`, which `_place` appends."""
+    labs = labels(vulns)
     for i in range(n, len(plan.rows)):
         r = plan.rows[i]
-        plan.rows[i] = replace(r, vulns=labels(vulns), why=r.why + suffix(r))
+        plan.rows[i] = replace(r, vulns=labs, why=r.why + suffix(r), unfixed=unfixed)
     for i in range(a, len(plan.admissible)):
         r, disruptive = plan.admissible[i]
         s = suffix(r)
-        plan.admissible[i] = (replace(r, vulns=labels(vulns), why=r.why + s), disruptive)
+        plan.admissible[i] = (replace(r, vulns=labs, why=r.why + s, unfixed=unfixed), disruptive)
         if s:
             old = plan.notes.get(key)
             plan.notes[key] = s[2:] if old is None else f"{old}{s}"
@@ -175,17 +193,19 @@ def annotate_package(ctx, cfg, host, tree, lane, plan, name, tv, n, a, now) -> N
     releases = plan.releases.get(key)
     min_age = cfg.global_.min_release_age_h
 
-    def suffix(r: RowPlan) -> str:
-        return _suffix(r, vulns, lane, host.id, tree.path, releases, now, min_age)
+    def suffix(r: RowPlan) -> str:  # OSV is matched on the real name (an npm alias copy's)
+        return _suffix(r, vulns, lane, host.id, tree.path, releases, now, min_age, inst.name)
 
     if len(plan.rows) > n or len(plan.admissible) > a:
-        _mark(plan, n, a, key, vulns, suffix)
+        _mark(plan, n, a, key, vulns, suffix, _unfixed(lane, inst.name, inst.version, vulns))
         return
     alone = RowPlan(host.id, tree.path, name, inst.version, None, "needs_you", "", None)
-    _, fixable, _ = _split(lane, name, inst.version, vulns)
+    _, fixable, unfixed = _split(lane, inst.name, inst.version, vulns)
     why = f"known vulnerability {_ids(vulns)}"
     why += suffix(alone) if fixable else "; no fixed release"
-    plan.rows.append(replace(alone, why=why, vulns=labels(vulns)))
+    status: Status = "needs_you" if fixable else "held_upstream"  # 0081: waits on upstream
+    plan.rows.append(replace(alone, status=status, why=why, vulns=labels(vulns),
+                             unfixed=labels(unfixed)))  # fmt: skip
 
 
 def transitive(ctx, cfg, host, runner, tree, lane, tv: TreeVulns, direct: set[str], now, plan,
@@ -203,28 +223,32 @@ def transitive(ctx, cfg, host, runner, tree, lane, tv: TreeVulns, direct: set[st
 
 
 def _person(host, tree, lane, inst: Installed, vulns, plan) -> None:
-    """npm (0065 r4), or a pip package the two inventory reads disagree on: never automatic."""
+    """npm (0065 r4), or a pip package the two inventory reads disagree on: never automatic.
+    An npm package with no fixed release waits on upstream: `held_upstream` (0081)."""
     top, _, unfixed = _split(lane, inst.name, inst.version, vulns)
     why = f"{inst.where} {inst.version} has {_ids(vulns)}; "
+    status: Status = "needs_you"
     if lane.kind == "pip":
         why = f"known vulnerability {_ids(vulns)}; inventory reads disagree on the manifest"
     elif top is None:
         why += "no fixed release"
+        status = "held_upstream"
     else:
         why += f"fixed in {top}: update the package that requires it"
         why += f"; no fixed release for {_ids(unfixed)}" if unfixed else ""
-    plan.rows.append(RowPlan(host.id, tree.path, inst.name, inst.version, None, "needs_you",
-                             why, None, labels(vulns)))  # fmt: skip
+    plan.rows.append(RowPlan(host.id, tree.path, inst.name, inst.version, None, status,
+                             why, None, labels(vulns), labels(unfixed)))  # fmt: skip
 
 
 def _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, preview, blocked):
     name, installed = inst.name, inst.version
     key = (host.id, tree.path, name)
     labs = labels(vulns)
+    gone: tuple[str, ...] = ()  # the unfixed labels (0081); set once the version parses
 
     def add(status: Status, why: str, target=None, when=None) -> None:
         plan.rows.append(RowPlan(host.id, tree.path, name, installed, target, status, why, when,
-                                 labs))  # fmt: skip
+                                 labs, gone))  # fmt: skip
 
     try:
         lane.scheme.parse(installed)
@@ -232,8 +256,9 @@ def _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, pre
         add("needs_you", f"known vulnerability {_ids(vulns)}; installed version does not parse")
         return
     top, fixable, unfixed = _split(lane, name, installed, vulns)
-    if top is None:
-        add("needs_you", f"known vulnerability {_ids(vulns)}; no fixed release")
+    gone = labels(unfixed)
+    if top is None:  # decision 0081: waits on upstream, not on a person
+        add("held_upstream", f"known vulnerability {_ids(vulns)}; no fixed release")
         return
     tail = f"; no fixed release for {_ids(unfixed)}" if unfixed else ""
     if plan.failed:
@@ -265,4 +290,4 @@ def _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, pre
         n, a = len(plan.rows), len(plan.admissible)
         preview(ctx, cfg, host, runner, tree, lane, name, installed, ripe, now, plan, probes)
         text = lambda r: f"; {fix_text(r.status, r.target or ripe, ids)}{tail}"
-        _mark(plan, n, a, key, vulns, text)
+        _mark(plan, n, a, key, vulns, text, gone)

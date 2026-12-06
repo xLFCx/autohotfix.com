@@ -192,6 +192,8 @@ def _preview(ctx, cfg, host, runner, tree, lane, name, installed, target, now, p
     elif d.verdict == "wait":
         when = _iso(d.eligible_at) if d.eligible_at is not None else None
         plan.rows.append(row("wait", d.reason, when))
+    elif d.verdict == "held_upstream":  # decision 0081: waits on upstream, not on a person
+        plan.rows.append(row("held_upstream", d.reason))
     elif d.verdict in ("refuse", "hold"):
         plan.rows.append(row("refused", d.reason))
     elif res.outcome != "passed":

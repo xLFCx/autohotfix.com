@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""Pure decision: apply / wait / refuse / hold / did_not_run (decisions 0001-0011).
+"""Pure decision: apply / wait / refuse / hold / held_upstream / did_not_run (decisions
+0001-0011, 0081: an upstream pin is `held_upstream`, a host hold stays `hold`).
 
 No I/O and no clock reads: `now` is passed in.
 
@@ -22,7 +23,7 @@ from typing import Any, Literal
 from autohotfix.registry.pypi import LookupFailed, ReleaseInfo
 from autohotfix.versions.scheme import PEP440, Scheme
 
-Verdict = Literal["apply", "wait", "refuse", "hold", "did_not_run"]
+Verdict = Literal["apply", "wait", "refuse", "hold", "held_upstream", "did_not_run"]
 
 
 @dataclass(frozen=True)
@@ -133,7 +134,7 @@ def decide(
     if held is not None:  # 0011: any hold, even one without a reason
         return d("hold", held or "held: (no reason given)")
     if blocked_by:
-        return d("hold", f"blocked by {blocked_by}")
+        return d("held_upstream", f"blocked by {blocked_by}")  # 0081: the text is the group key
     named: dict[str, Any] = {}
     try:
         clash: list[str] = []

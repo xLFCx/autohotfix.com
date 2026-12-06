@@ -30,6 +30,8 @@ a vulnerable package is fixed through the normal lanes and gates where that can 
    - `explain` shows them with their `vulns`;
    - on a watch host, r3 rows follow 0058 like any row.
 
+(amended 2026-12-06, 0081 r2: a row with no fixed release (r2, r3, and the npm `no fixed release` of r4) has the status `held_upstream`, not `needs_you`, with its why unchanged; every vulnerable row also carries `unfixed`, the labels with no fixed release. The pip row whose inventory reads disagree stays `needs_you`.)
+
 ## Tests
 
 - A direct row annotated "fixes".
