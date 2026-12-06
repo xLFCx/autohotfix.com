@@ -49,7 +49,7 @@ is built from, and the tag's message lists the same SHA256SUMS as the download p
 
 The current release is 0.1.4. The first published release was 0.1.1.
 
-![The autohotfix.com download page for 0.1.1: each release file with its size and SHA-256, then the verify steps](images/download-page.png)
+![The autohotfix.com download page for 0.1.4: each release file with its size and SHA-256, then the verify steps](images/download-page.png)
 
 Take these files from the release page for the version you want (`V` stands for its version,
 for example `0.1.4`):

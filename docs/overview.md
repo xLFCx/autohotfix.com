@@ -185,6 +185,8 @@ to ntfy, a webhook or email (decision 0062), repeats an open alert at most every
 it stays open, and sends RECOVERED when it clears (decision 0038). See
 [Alerts](reference/alerts.md).
 
+![Setup, Alert channels: a webhook, an ntfy and an email channel, each with a test button, and the form that adds or replaces a channel](images/board-setup-channels.png)
+
 ### Vulnerabilities
 
 Each run checks every installed package of every Python and Node.js tree against
@@ -207,7 +209,11 @@ page, no host address (decision 0067). Every action needs who and why, and is re
 
 ![A host page: each row of the newest run with its status, the reason and the vulnerabilities it would fix](images/board-host.png)
 
-![Proposals: what inventory found on two hosts, waiting for approval](images/board-proposals.png)
+![Hosts: one row per host with its counts, load, CPU, RAM, uptime, kernel and badges](images/board-hosts.png)
+
+![Workers: each host's services and timers, failed ones first](images/board-workers.png)
+
+![Proposals: three hosts' sign-offs, waiting for approval](images/board-proposals.png)
 
 ## What the appliance never does
 
