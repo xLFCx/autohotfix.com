@@ -106,6 +106,13 @@ guest, and on the guest's network device.
    `enable: 1`. Keep the default input policy for the nodes until you have checked that your own
    access to port 8006 and SSH on the nodes is allowed (Proxmox allows it from the node's local
    network by default).
+
+   The nodes must also accept the appliance on the API port. By default a node allows 8006 (and
+   SSH) only from its `management` IP set, which is its own local network. If the appliance sits
+   on a separate management VLAN, as recommended above, add its address to the datacenter
+   `management` IP set, or add a datacenter rule
+   `IN ACCEPT -source +ahf-appliance -p tcp -dport 8006`. Without it, the snapshot or backup
+   taken before a risky change fails, and that change does not go ahead.
 2. **IP sets**, so the rules read as names. Datacenter → Firewall → IPSet, or in `cluster.fw`:
 
    ```
@@ -130,6 +137,8 @@ guest, and on the guest's network device.
    enable: 1
    policy_in: DROP
    policy_out: ACCEPT
+   # only when the guest gets its address by DHCP:
+   dhcp: 1
 
    [RULES]
    IN SSH(ACCEPT) -source +ahf-appliance
@@ -156,6 +165,8 @@ guest, and on the guest's network device.
    enable: 1
    policy_in: DROP
    policy_out: DROP
+   # only without a static address: lets the DHCP exchange through both ways
+   dhcp: 1
 
    [RULES]
    IN HTTPS(ACCEPT) -source +ahf-admins
@@ -164,7 +175,6 @@ guest, and on the guest's network device.
    OUT ACCEPT -dest 192.0.2.5 -p tcp -dport 8006
    OUT DNS(ACCEPT)
    OUT NTP(ACCEPT)
-   OUT DHCPfwd(ACCEPT)
    # the internet: registries, OSV, the Alpine mirror, alert channels
    OUT DROP -dest +ahf-private
    OUT HTTPS(ACCEPT)
@@ -172,7 +182,7 @@ guest, and on the guest's network device.
    ```
 
    Rules are read top to bottom and the first match wins, so the private-range drops must come
-   after the rules that allow your hosts, hypervisor, DNS and DHCP, and before the general
+   after the rules that allow your hosts, hypervisor and DNS, and before the general
    HTTPS/HTTP rules. If your hosts, DNS server or alert server sit in one of those ranges, as
    they usually do, their allow rules above already let them through. Add an allow rule for an
    alert server inside a private range (for example an internal SMTP relay) above the drops.
@@ -181,6 +191,8 @@ guest, and on the guest's network device.
 
 - From an admin workstation, the board opens at `https://<appliance>/`.
 - On the board, Setup → Discover finds the hosts' SSH, and a run reaches every host.
+- On the board, adding the hypervisor on Setup gets past "Read certificate" and, on Add, the
+  token check and the storage list, so the API is reachable for snapshots and backups.
 - From any other machine, SSH to a managed host is refused or times out:
   `nc -vz -w 3 203.0.113.11 22`.
 - On a host, `apt-get update` and a `pip download` of any small package work, so updates can be
