@@ -19,7 +19,9 @@ security update is pending (installed by nobody yet, held and kept-back ones inc
 priority is `high`, or `urgent` when a priority package is listed (ntfy priority 5, webhook
 value `urgent`, email header `Importance: high`). `apt_unoffered/<host>` (high) is open while a
 vulnerability has a fix the host's apt sources do not offer. Both repeat every 23 h and send
-RECOVERED. A `notice` event (`apt mode <host>: unattended-upgrades is now on|off`) is sent once
+RECOVERED. When a host's newest completed apt plan is more than 7 days old, both are held back: not
+alerted and not recovered. A `notice` event
+(`apt mode <host>: unattended-upgrades is now on|off`) is sent once
 and never repeated or recovered. A busy dpkg (`apt_busy`) is not counted by `did_not_run/<host>`
 until it is the second in a row or the third in 24 h.
 

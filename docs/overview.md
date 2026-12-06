@@ -138,16 +138,20 @@ read counts as security for alerting. Every apt row says which it is.
 
 - `apt_security/<host>` opens while the host has a pending security update, in either mode, and is
   titled `<n> security updates pending on <host>`. It is `high`, and `urgent` when a listed
-  package is a priority package (`openssl`, `libssl*`, kernel images, `grub*`, `shim*`, `nginx*`,
+  package is a priority package (`openssl`, `libssl*`, kernel images (signed ones too),
+  `grub*`, `shim*`, `nginx*`,
   `postgresql*`, `docker*`, `containerd*`, `openvpn*`, `openssh-server`, `sudo`, `libc6`). It is
   repeated every 23 hours while any is pending, and this includes updates that are held, kept
   back or phased: they are not installed, so they keep alerting. It sends RECOVERED when none is
   pending. It reads the host's newest completed apt plan, so the runs between plans (apt plans at
-  most every 3 hours) do not recover it. It can fire even though `unattended-upgrades` will
+  most every 3 hours) do not recover it. When that plan is more than 7 days old, `apt_security` and
+  `apt_unoffered` are held back (neither alerted nor recovered) and the host page shows
+  `(last checked <date>)`. It can fire even though `unattended-upgrades` will
   install the update within hours; it then clears itself. Regular updates never alert.
 - **Needs you.** When `unattended-upgrades` has not installed a security update after its next
-  run (its timer's last run is more than an hour after the update first appeared; if that cannot
-  be read, after 48 hours), the row moves to the board's needs-you list with the reason
+  run (its timer's last run is more than an hour after the update first appeared; if the timer
+  cannot be read or has never run, after 48 hours), the row moves to the board's needs-you list
+  with the reason
   `unattended-upgrades has not installed this (held back, filtered by its origins, or failing); see its log`.
 - **A busy package system.** A dpkg or apt lock held by another process is usually the host's own
   updater at work. The plan is skipped quietly (status `apt_busy`, in neither board list). The
@@ -213,7 +217,8 @@ page, no host address (decision 0067). Every action needs who and why, and is re
     packages it checks for updates (package names and versions in the request URL; no host name
     or address of yours). They cannot be turned off or replaced;
   - `https://api.osv.dev` (the vulnerability database, see [Vulnerabilities](#vulnerabilities)):
-    the name and installed version of every package of every tree (for apt also the OS release, in the ecosystem string). It is on by default; turn it
+    the name and installed version of every package of every tree (for apt also the OS release,
+    in the ecosystem string). It is on by default; turn it
     off with `"global": {"cve": {"enabled": false}}`, or point `osv_url` at your own mirror;
   - two that come preconfigured with Alpine: the Alpine package mirror (`dl-cdn.alpinelinux.org`,
     in `/etc/apk/repositories`), which the nightly patch fetches signed packages from, and the

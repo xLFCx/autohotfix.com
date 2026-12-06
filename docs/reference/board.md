@@ -209,11 +209,13 @@ be read, both answer 503 "cannot tell" instead of showing hosts that merely look
 - **Host** (a link to `/hosts/<id>`) and **kind**: VM, LXC or host, from `systemd-detect-virt`.
 - **Update counts** from the newest run, one column per status: `apply_now`, `needs_you`,
   `needs_human`, `major`, `refused`, `watch` (which also counts `apt_watch`), `reboot_work`,
-  `did_not_run`, `other` (every other status, `apt_busy` included) and `total`. Each row is counted in exactly one status column; a zero shows as a dash.
+  `did_not_run`, `other` (every other status, `apt_busy` included) and `total`. Each row is
+  counted in exactly one status column; a zero shows as a dash.
 - **load/cores**, a **CPU** bar, a **RAM** bar with used/total, **uptime**, and the **kernel**
   with the distribution. A bar is amber from 80 % and red from 95 %. CPU is the busy share since
   the previous sample, so it shows a dash after the first sample.
-- **Badges**: the apt mode (unattended-upgrades on or off); approved, watch or not approved; `paused until <time>`; `held`; `reboot needed`;
+- **Badges**: the apt mode (unattended-upgrades on or off); approved, watch or not approved;
+  `paused until <time>`; `held`; `reboot needed`;
   `stale libraries: N` (from the newest run's stale rows).
 
 A host that is not sampled shows a grey dot, dashes in the load, CPU, RAM, uptime and kernel

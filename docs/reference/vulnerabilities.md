@@ -1,6 +1,7 @@
 # Vulnerabilities
 
-Each `run` checks every installed package of every enabled pip and npm tree (and the apt packages of Debian and Ubuntu hosts, below) against
+Each `run` checks every installed package of every enabled pip and npm tree (and the apt
+packages of Debian and Ubuntu hosts, below) against
 [OSV](https://osv.dev) (decision 0064): for pip every distribution in the tree's venv, for
 npm every entry of the lock, nested ones included.
 
