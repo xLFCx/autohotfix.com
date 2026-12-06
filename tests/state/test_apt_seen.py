@@ -48,6 +48,7 @@ def test_row_seen_untouched(store):
 
 def test_overdue_after_next_run():
     assert overdue(T0, _mode(T0 + timedelta(hours=1, minutes=30)), T0 + timedelta(hours=5))
+    assert not overdue(T0, _mode(T0 + timedelta(hours=1)), T0 + timedelta(hours=5))  # == first+1h
     assert not overdue(T0, _mode(T0 + timedelta(minutes=45)), T0 + timedelta(hours=5))
     assert not overdue(T0, _mode(T0 - timedelta(hours=3)), T0 + timedelta(hours=5))
 

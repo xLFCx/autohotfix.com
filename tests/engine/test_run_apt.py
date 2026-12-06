@@ -25,7 +25,7 @@ from autohotfix.pickup.probe import UnitState
 from autohotfix.pickup.run import PickupResult
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import open_needs_human
-from tests.engine.test_run import APP, NOW, SVC, Env, _doc, _host, _simple
+from tests.engine.test_run import APP, NOW, OLD, SVC, Env, _doc, _host, _simple
 
 DEB = "/var/cache/apt/archives/{}_{}_amd64.deb"
 NET = {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1", "guest_type": "lxc"}
@@ -344,22 +344,75 @@ def test_apply_that_raises_after_its_start_holds_the_host(mk):
     assert rep.outcome == "failed" and exit_code(rep) == 1
 
 
-def test_enabled_false_is_watched(mk):
-    """decision 0080 r1 (was: `apt.enabled: false` gave no apt rows and no plan): the host is
-    always in watch mode. apt is planned and labelled read-only, the mode is never read, the
-    rows give the config-off reason, and nothing is installed."""
+def _off_doc():
     doc = _apt_doc(hv="none")
     doc["hosts"][0]["apt"] = {"enabled": False}
-    env = mk(doc)
-    apt = FakeApt(_labelled(), mode=AssertionError("the mode must not be read"))
-    apt.apply = apt.rollback = _never
-    rep = env.run(apt=apt.fns())
-    assert apt.modes == 0 and apt.planned == 1 and apt.applied == []
-    assert _row(rep, "examplelib").why == "security update; apt installs off in config"
-    assert _row(rep, "examplepkg").why == "regular update; apt installs off in config"
-    assert _row(rep, "examplesvc").status == "apt_watch"
-    assert len(env.rows("apt_index_refresh")) == 1 and env.rows("change_started") == []
-    assert rep.outcome == "passed" and exit_code(rep) == 0
+    return doc
+
+
+def test_enabled_false_uu_unknown_or_off(mk):
+    """decision 0080 r1, R12: `apt.enabled: false` is always watch mode (nothing installs);
+    with unattended-upgrades off or its mode unknown, security/unconfirmed rows are
+    needs_you with the config-off why and regular ones stay apt_watch. An unknown mode is
+    NOT a did_not_run row there, and nothing is recorded in the first-seen store."""
+    for m in (INSTALL, AptModeUnknown("rc 2"), OSError("ssh gone")):
+        env = mk(_off_doc())
+        apt = FakeApt(_labelled(), mode=m)
+        apt.apply = apt.rollback = _never
+        rep = env.run(apt=apt.fns())
+        assert apt.modes == 1 and apt.planned == 1 and apt.applied == []
+        assert _row(rep, "examplelib").status == "needs_you"
+        assert _row(rep, "examplelib").why == "security update; apt installs off in config"
+        assert _row(rep, "examplepkg").status == "apt_watch"
+        assert _row(rep, "examplepkg").why == "regular update; apt installs off in config"
+        assert not [r for r in rep.rows if r.status == "did_not_run"]
+        assert len(env.rows("apt_index_refresh")) == 1 and env.rows("change_started") == []
+        assert [r for r in rep.rows if r.tree == "reboot"] == []  # no packages handed on
+        assert _seen_pairs(env) == []
+        assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_enabled_false_uu_on_is_a_normal_watch_host(mk, monkeypatch):
+    """R12: with unattended-upgrades on, a config-off host gets the ordinary watch whys and
+    the overdue rule."""
+    env = mk(_off_doc())
+    rows = [_sec("examplelib"), _sec("examplepkg", "regular")]
+    rep, _ = _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
+    assert _row(rep, "examplelib").why == "security update; unattended-upgrades will install this"
+    assert _row(rep, "examplepkg").why.startswith("regular update; unattended-upgrades on this")
+    ran = AptMode(True, "unattended-upgrades on", NOW + timedelta(hours=4), None)
+    rep, _ = _watch_run(env, FakeApt(rows, mode=ran), monkeypatch,
+                        now=lambda: NOW + timedelta(hours=5))  # fmt: skip
+    assert _apt_rows(rep) == [("examplelib", "needs_you"), ("examplepkg", "apt_watch")]
+    assert _row(rep, "examplelib").why == f"security update; {OVERDUE}"
+
+
+def test_enabled_false_never_reaches_install_mode(mk, monkeypatch):
+    """R12: whatever read_mode says (watch=False), a config-off host never installs: no
+    apply, no rollback, nothing reaches place()."""
+    env = mk(_off_doc())
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")], mode=INSTALL)
+    rep, placed = _watch_run(env, apt, monkeypatch)
+    assert placed == [] and apt.applied == []
+    assert {s for _, s in _apt_rows(rep)} <= {"apt_watch", "needs_you"}
+
+
+def test_first_seen_store_error_is_did_not_run(mk, monkeypatch):
+    """R13: a store error from touch() is one apt did_not_run row; the host's other lanes
+    still plan."""
+    from autohotfix.engine import _run_apt
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(_run_apt, "touch", boom)
+    env = mk(_apt_doc(hv="none"))
+    _simple(env, ("examplepkg",), APP, versions={"1.0.0": OLD, "1.1.0": OLD})
+    rep, _ = _watch_run(env, FakeApt([_sec("examplelib")], mode=WATCH), monkeypatch)
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert (r.name, r.status) == ("", "did_not_run")
+    assert r.why == "cannot record first-seen: OSError: disk full"
+    assert [r for r in rep.rows if r.tree == APP and r.name == "examplepkg"]  # lane planned
 
 
 def test_final_row_statuses_from_the_plan(mk):

@@ -21,8 +21,8 @@ An open needs-human result on (host, "apt") makes the candidates needs_human (00
 apt plans at most every 3 h per host (I4), and once per deploy-window opening (R3).
 
 Who installs (decision 0080 r1, r3): after the cadence gate and before the plan, the mode is
-read (`AptFns.mode`, `apt.mode.read_mode`); `apt.enabled: false` forces watch mode without a
-read. A mode that cannot be read is one did_not_run row (0021): no index refresh, no plan,
+read (`AptFns.mode`, `apt.mode.read_mode`); `apt.enabled: false` forces watch mode (never install mode, whatever the read says; R12: the
+read still tells whether unattended-upgrades is on, else security rows are needs_you). A mode that cannot be read is one did_not_run row (0021): no index refresh, no plan,
 never install mode. In WATCH mode the plan runs as above (the index refresh is its only
 write), then nothing is admissible: auto, risky and reboot_work candidates are `apt_watch`
 rows (whys: unattended-upgrades will install this / the fixed regular why), so
@@ -166,8 +166,15 @@ def _cadence(store: Store, host: Host, now: datetime) -> RowPlan | None:
 def _mode(ctx, host: Host, runner) -> AptMode | RowPlan:
     """The host's mode, or its did_not_run row (decision 0080 r1, 0021). Config off forces
     watch mode and reads nothing."""
-    if not host.apt.enabled:
-        return AptMode(True, CONFIG_OFF, None, None)
+    if not host.apt.enabled:  # R12: read-only, only to tell who ELSE installs; never install mode
+        forced = AptMode(True, CONFIG_OFF, None, None)
+        try:
+            read = ctx.apt.mode(runner)
+        except Exception:  # noqa: BLE001 - unknown on a config-off host: nothing can install
+            return forced
+        if isinstance(read, AptMode) and read.watch:
+            return read  # unattended-upgrades is on: a normal watch host
+        return forced
     try:
         mode = ctx.apt.mode(runner)
     except AptModeUnknown as e:
@@ -181,9 +188,15 @@ def _mode(ctx, host: Host, runner) -> AptMode | RowPlan:
     return _host_row(host.id, "did_not_run", f"{MODE_UNKNOWN}: {reason} (decision 0021)"[:300])
 
 
-def _watch_why(host: Host, a: AptRow) -> str:
+def _config_off(mode: AptMode) -> bool:
+    """True for the forced watch mode of an `apt.enabled: false` host whose unattended-upgrades
+    is off or unknown (R12); an on host returns the real read, whose why differs."""
+    return mode.why == CONFIG_OFF
+
+
+def _watch_why(mode: AptMode, a: AptRow) -> str:
     """decision 0080 r3: who (does not) install it; `label_rows` puts the label in front."""
-    if not host.apt.enabled:
+    if _config_off(mode):
         return CONFIG_OFF
     return _REGULAR_TAIL if a.security == "regular" else WATCH_WHY
 
@@ -232,10 +245,14 @@ def _promote(
     """Decision 0080 r3: a watch row of a security (or unconfirmed) update that
     unattended-upgrades has had its chance at and not installed is `needs_you`. Called once
     per completed watch plan: `touch` also prunes pairs no longer pending. Regular rows
-    never become overdue. With `apt.enabled: false` no unattended-upgrades was read, so
-    nothing is promoted or recorded (the row says config is off). `label_rows` adds the label to the bare overdue why later."""
-    if not host.apt.enabled:
-        return rows
+    never become overdue. `label_rows` adds the label to the bare overdue why later.
+    R12: on an `apt.enabled: false` host whose unattended-upgrades is off or unknown (the
+    forced mode) nothing will ever install a security row, so it is `needs_you` with the
+    config-off why at once, and nothing is recorded; with unattended-upgrades on the host is
+    an ordinary watch host. R13: a store error is the caller's did_not_run."""
+    if _config_off(mode):
+        return [replace(r, status="needs_you") if r.status == "apt_watch" and a.security != "regular"
+                else r for r, a in zip(rows, plan.rows, strict=True)]  # fmt: skip
     watched = [(r, a) for r, a in zip(rows, plan.rows, strict=True) if r.status == "apt_watch"]
     first = touch(store, host.id, [(r.name, r.target or "") for r, _ in watched], now)
     promoted = {
@@ -271,9 +288,14 @@ def plan_apt(
     except Exception as e:  # noqa: BLE001 - a read that did not complete: did_not_run
         return [_host_row(host.id, "did_not_run", f"apt plan failed: {_exc(e)}")], [], None, None
     if mode.watch:  # decision 0080 r3: nothing admissible, no net read, no needs_human (R8)
-        rows = [_row(host.id, a, "apt_watch", _watch_why(host, a)) if a.status in _WATCHED
+        rows = [_row(host.id, a, "apt_watch", _watch_why(mode, a)) if a.status in _WATCHED
                 else _final(host.id, a) for a in plan.rows]  # fmt: skip
-        return _promote(store, host, plan, rows, mode, now), [], plan, mode
+        try:
+            rows = _promote(store, host, plan, rows, mode, now)
+        except Exception as e:  # noqa: BLE001 - R13: the other lanes still plan
+            why = f"cannot record first-seen: {_exc(e)}"
+            return [_host_row(host.id, "did_not_run", why)], [], None, None
+        return rows, [], plan, mode
     blocked = (
         f"open needs-human result {nh[-1].tag} since {nh[-1].at}: ack it first (decision 0023)"
         if nh
