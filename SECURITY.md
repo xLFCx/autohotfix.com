@@ -22,6 +22,7 @@ disclosure date with you. We credit reporters who want to be credited.
 Only the newest release gets security fixes. A fix ships as a new release:
 the appliance never updates autohotfix itself (its nightly patch covers its
 Alpine packages only, and it never contacts us), so it does not tell you about
-one. Watch the repository's releases, then upgrade as the README's "Upgrading"
+one. Watch [autohotfix.com/download](https://autohotfix.com/download) or the repository's
+`v<version>` tags, then upgrade as the README's "Upgrading"
 section says (a new VM from the new system disk, with a copy of your data disk
 taken first).
