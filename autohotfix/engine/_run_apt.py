@@ -56,11 +56,13 @@ from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.pickup.run import PickupResult, run_pickup
 from autohotfix.state.apt_seen import overdue, touch
 from autohotfix.state.needs_human import open_needs_human
-from autohotfix.state.store import Store
+from autohotfix.state.store import RUN_SUMMARY, Store
 
 APT = "apt"
 BUSY = "apt is busy (another package manager is running)"
 NO_NET = "risky apt change needs a safety net; set hypervisor.pre_risky"
+BUSY_WINDOW = timedelta(hours=24)  # decision 0080 r4: the third busy plan in 24 h alerts
+CADENCE_WHY = "apt runs every 3 h and once per deploy window"  # `_cadence`'s wait row
 EVERY = timedelta(hours=3)  # spec section 7: apt every 3 h (stale detection stays hourly)
 REFRESH = "apt_index_refresh"
 # decision 0080 r1, r3: fixed strings
@@ -161,6 +163,55 @@ def _cadence(store: Store, host: Host, now: datetime) -> RowPlan | None:
            f"{last.astimezone(UTC).isoformat(timespec='seconds')}")  # fmt: skip
     when = nxt.astimezone(UTC).isoformat(timespec="seconds")
     return RowPlan(host.id, APT, "", None, None, "wait", why, when)
+
+
+def _apt_rows(summary_payload: dict, host_id: str) -> list[dict]:
+    """The host's apt rows of one stored run summary; raises on a summary of the wrong shape."""
+    rows = summary_payload["rows"]
+    return [x for x in rows if x["host"] == host_id and x["tree"] == APT]
+
+
+def _is_cadence(x: dict) -> bool:
+    """The `wait` row `_cadence` writes: apt did not try this run, so it is no attempt."""
+    return x["status"] == "wait" and not x["name"] and str(x["why"]).startswith(CADENCE_WHY)
+
+
+def busy_status(store: Store, host_id: str, now: datetime) -> Status:
+    """Decision 0080 r4: a busy dpkg (usually unattended-upgrades or apt-daily at work) is
+    `apt_busy`, a quiet skip, the first time. It is `did_not_run` (so it alerts, 0021) when the
+    host's previous apt attempt (the newest summary with an apt row of the host other than the
+    cadence `wait`) was `apt_busy` too, or when two `apt_busy` rows of the host already sit in
+    the summaries of the last 24 h (this one is the third). A ledger that cannot be read
+    fails toward alerting."""
+    try:
+        busy_24h = 0
+        previous: bool | None = None  # the previous attempt was busy?
+        for r in _summaries(store):
+            rows = _apt_rows(r.payload, host_id)
+            was_busy = any(x["status"] == "apt_busy" for x in rows)
+            if previous is None and any(not _is_cadence(x) for x in rows):
+                previous = was_busy
+            at = datetime.fromisoformat(r.at)
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=UTC)
+            if now - at > BUSY_WINDOW:
+                break
+            busy_24h += was_busy
+        if previous or busy_24h >= 2:
+            return "did_not_run"
+        return "apt_busy"
+    except Exception:  # noqa: BLE001 - cannot tell how often it was busy: alert, never quiet
+        return "did_not_run"
+
+
+def _summaries(store: Store, page: int = 32):
+    """Every kept run summary, newest first, a page at a time (the walk stops early)."""
+    rows = store.ledger_newest(RUN_SUMMARY, page)
+    while rows:
+        yield from rows
+        if len(rows) < page:
+            return
+        rows = store.ledger_newest(RUN_SUMMARY, page, before=rows[-1].id)
 
 
 def _mode(ctx, host: Host, runner) -> AptMode | RowPlan:
@@ -281,7 +332,7 @@ def plan_apt(
     try:
         plan: AptPlan = ctx.apt.plan(runner, host)
     except AptBusy:
-        return [_host_row(host.id, "did_not_run", BUSY)], [], None, None
+        return [_host_row(host.id, busy_status(store, host.id, now), BUSY)], [], None, None
     except AptProbeFailed as e:
         why = f"apt probe failed: {e.reason}"
         return [_host_row(host.id, "did_not_run", why)], [], None, None

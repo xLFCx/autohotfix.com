@@ -254,13 +254,97 @@ def test_the_risky_apt_row_waiting_longest_wins_the_shared_slot(mk):
 
 
 def test_apt_busy_is_one_did_not_run_row_and_exit_2(mk):
-    """Review Focus 3: another package manager holds the lock: did_not_run, nothing retried."""
+    """Review Focus 3, decision 0080 r4: a busy plan twice in a row is did_not_run, nothing
+    retried (the first one is the quiet apt_busy skip)."""
     env = mk(_apt_doc())
+    env.run(apt=FakeApt(raises=AptBusy("lock-frontend")).fns())
     apt = FakeApt(raises=AptBusy("lock-frontend"))
     rep = env.run(apt=apt.fns())
     (r,) = [r for r in rep.rows if r.tree == "apt"]
     assert (r.name, r.status, r.why) == ("", "did_not_run", BUSY)
     assert apt.applied == [] and rep.outcome == "did_not_run" and exit_code(rep) == 2
+
+
+def _busy_store(tmp_path, monkeypatch, seq):
+    """A state DB with one run summary per entry of `seq` (hourly): 'busy', 'ok' or 'wait'
+    (the cadence gate row), then the time of the next run."""
+    from datetime import UTC, datetime
+
+    from autohotfix.engine import _run_apt
+    from autohotfix.state import store as store_mod
+    from autohotfix.state.store import Store
+
+    t0 = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    cur = {"t": t0}
+    monkeypatch.setattr(store_mod, "_now", lambda: cur["t"].isoformat(timespec="microseconds"))
+    st = Store(tmp_path / f"b{len(list(tmp_path.iterdir()))}.db")
+    for i, k in enumerate(seq):
+        cur["t"] = t0 + timedelta(hours=i)
+        row = {"host": "web1", "tree": "apt", "name": "", "installed": None, "target": None}
+        row |= {"status": {"busy": "apt_busy", "ok": "passed", "wait": "wait"}[k],
+                "why": _run_apt.CADENCE_WHY + "; last" if k == "wait" else "x"}  # fmt: skip
+        st.append_run_summary({"outcome": "passed", "rows": [row], "changes": []}, 672)
+    return st, t0 + timedelta(hours=len(seq)), _run_apt.busy_status
+
+
+def test_first_busy_quiet(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["ok", "ok"])
+    assert busy_status(st, "web1", now) == "apt_busy"
+    st2, now2, _ = _busy_store(tmp_path, monkeypatch, [])  # no history at all
+    assert busy_status(st2, "web1", now2) == "apt_busy"
+
+
+def test_second_in_a_row_did_not_run(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["ok", "busy"])
+    assert busy_status(st, "web1", now) == "did_not_run"
+    # a cadence wait between them is no attempt: still "in a row"
+    st2, now2, _ = _busy_store(tmp_path, monkeypatch, ["ok", "busy", "wait", "wait"])
+    assert busy_status(st2, "web1", now2) == "did_not_run"
+
+
+def test_third_in_24h_did_not_run(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy", "ok", "busy", "ok"])
+    assert busy_status(st, "web1", now) == "did_not_run"  # the third busy plan in 24 h
+    st2, now2, _ = _busy_store(tmp_path, monkeypatch, ["busy", "ok", "ok"])
+    assert busy_status(st2, "web1", now2) == "apt_busy"  # only one earlier
+
+
+def test_busy_outside_24h_does_not_count(tmp_path, monkeypatch):
+    seq = ["busy", "ok", "busy", "ok"] + ["ok"] * 22  # the two busy rows are over 24 h old
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, seq)
+    assert busy_status(st, "web1", now) == "apt_busy"
+
+
+def test_ok_resets(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy", "ok"])
+    assert busy_status(st, "web1", now) == "apt_busy"
+
+
+def test_other_host_busy_does_not_count(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy"])
+    assert busy_status(st, "web2", now) == "apt_busy"
+
+
+def test_unreadable_ledger_alerts(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["ok"])
+    monkeypatch.setattr(st, "ledger_newest", lambda *a, **k: 1 / 0)
+    assert busy_status(st, "web1", now) == "did_not_run"
+    st3, now3, _ = _busy_store(tmp_path, monkeypatch, [])
+    st3.ledger_append("run_summary", None, {"outcome": "x", "rows": "bad"})
+    assert busy_status(st3, "web1", now3) == "did_not_run"
+
+
+def test_busy_plan_run_first_quiet_then_alerting(mk):
+    """Through `run`: the first busy plan is an apt_busy row and exit 0; the next one in a
+    row is did_not_run and exit 2."""
+    env = mk(_apt_doc())
+    first = env.run(apt=FakeApt(raises=AptBusy("lock-frontend")).fns())
+    (r,) = [r for r in first.rows if r.tree == "apt"]
+    assert (r.status, r.why) == ("apt_busy", BUSY)
+    assert first.outcome == "passed" and exit_code(first) == 0
+    second = env.run(apt=FakeApt(raises=AptBusy("lock-frontend")).fns())
+    (r,) = [r for r in second.rows if r.tree == "apt"]
+    assert (r.status, r.why) == ("did_not_run", BUSY) and exit_code(second) == 2
 
 
 def test_apt_probe_failed_is_did_not_run_with_the_reason(mk):
