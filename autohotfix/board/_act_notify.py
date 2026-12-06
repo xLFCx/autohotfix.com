@@ -82,6 +82,9 @@ _USES = {
     "email": ("smtp_host", "port", "tls", "user", "from", "to"),
 }
 ALL_FIELDS = tuple(sorted({f for fs in _USES.values() for f in fs}))
+# The form's selects and their choices, first one preselected. A browser always submits a
+# select, so a select the kind does not use is ignored when it holds one of these choices.
+SELECTS = {"auth": ("no", "yes"), "tls": ("starttls", "tls", "none")}
 NEEDS_SECRET = "channel {} needs a secret: enter it"
 LIVE_CHANGE = (
     "channel {} is live: its secret is not replaced together with a change of its settings (the "
@@ -121,7 +124,7 @@ def _channel(fields: dict[str, list[str]]) -> dict:
     for f in ALL_FIELDS:
         v = _one(fields, f, required=False)
         if f not in _USES[kind]:
-            if v:
+            if v and v not in SELECTS.get(f, ()):
                 raise _Bad(f)
             continue
         if not v:
