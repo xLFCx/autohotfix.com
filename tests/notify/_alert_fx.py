@@ -14,7 +14,9 @@ from autohotfix.notify import Alert
 from autohotfix.notify import alerts as al
 
 T0 = datetime(2026, 11, 24, 0, 0, tzinfo=UTC)
-CFG = SimpleNamespace(hosts=(SimpleNamespace(id="web1"), SimpleNamespace(id="web2")))
+CFG = SimpleNamespace(
+    hosts=(SimpleNamespace(id="web1", trees=()), SimpleNamespace(id="web2", trees=()))
+)
 
 
 def at(clock, minutes: float) -> None:

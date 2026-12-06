@@ -11,8 +11,15 @@ never silences it. The body lists `<tree> <package>: <ids>`; `since` is the earl
 `row_seen.first_seen` of those (host, tree, package) rows, else UNKNOWN_SINCE. It recovers when
 no row of the host carries one. A summary from before 0081 has no `unfixed` key: read as [].
 
-Unknown (the key is covered, never RECOVERED, 0021): no summary, the newest one older than
-`STALE`, or every row of the host in the newest summary is `did_not_run` (nothing was read).
+A key is RECOVERED only when the host's trees were READ (decision 0021: never inferred from
+the shape of the rows). The engine writes `read_trees` into every summary: the sorted
+`[host, tree]` pairs whose plan ran to the end (inventory and vulnerability scan done), a clean
+tree with zero rows included, a paused, held, lock_busy, kill_switch, breaker or did_not_run
+host or tree left out. A host's key is covered (held back, never RECOVERED, never re-sent)
+unless EVERY enabled pip/npm tree of the host in the live config is in `read_trees`. No
+summary, one older than `STALE`, or one without `read_trees` (an older format) holds every key
+back. A host with no enabled pip/npm tree has no key. Unfixed rows on read trees alert; none
+is a real recovery.
 A row whose `unfixed` is not a list of strings raises `ControlUnreadable`
 (`source_failed/vuln_unfixed`).
 """
@@ -45,22 +52,28 @@ def _unfixed(row_id: int, x: dict) -> list[str]:
 def vuln_unfixed(
     store: Store, cfg: Config, now: datetime
 ) -> tuple[dict[str, Alert], frozenset[str]]:
-    """(the open alerts, the keys held back: no summary, a stale one, or nothing read)."""
-    hosts = sorted({h.id for h in cfg.hosts})
+    """(the open alerts, the keys held back: a tree not read, no summary, or a stale one)."""
+    watched = {
+        h.id: [t.path for t in h.trees if t.enabled] for h in sorted(cfg.hosts, key=lambda h: h.id)
+    }
+    hosts = [h for h, trees in watched.items() if trees]
     got = store.ledger_newest(SUMMARY, 1)
     if not got or now - row_at(got[0]) > STALE:
         return {}, frozenset(f"{PREFIX}{h}" for h in hosts)
     r = got[0]
     rows = _rows(r)
+    read = r.payload.get("read_trees")
+    if not isinstance(read, list):  # an older summary: nothing proves a tree was read
+        return {}, frozenset(f"{PREFIX}{h}" for h in hosts)
+    known = {tuple(x) for x in read if isinstance(x, list) and len(x) == 2}
     out: dict[str, Alert] = {}
     unknown: set[str] = set()
     for host in hosts:
         key = f"{PREFIX}{host}"
-        mine = [x for x in rows if x["host"] == host]
-        if mine and all(x["status"] == "did_not_run" for x in mine):
+        if any((host, t) not in known for t in watched[host]):
             unknown.add(key)
             continue
-        hit = [(x, u) for x in mine if (u := _unfixed(r.id, x))]
+        hit = [(x, u) for x in rows if x["host"] == host and (u := _unfixed(r.id, x))]
         if not hit:
             continue
         first = seen.first_seen(store, host)

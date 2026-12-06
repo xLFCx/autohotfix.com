@@ -55,6 +55,7 @@ class HostPlan:
     net: object | None = None  # engine/_run_net.py: the host's net plan, once per pass
     reboot_need: object | None = None  # engine/_run_reboot_plan.py RebootNeed, or None
     releases: dict[Key, object] = field(default_factory=dict)  # read by _run_cve (0065)
+    read: set[str] = field(default_factory=set)  # trees fully planned: inventory + scan done
     cve_failed: set[str] = field(default_factory=set)  # trees whose OSV scan failed (0030)
     direct: dict[str, set[str]] = field(default_factory=dict)  # tree -> direct names
 
@@ -117,6 +118,8 @@ def plan_host(
             plan.cve_failed.add(tree.path)
             plan.direct[tree.path] = set(inv)
             tv = {}
+        else:
+            plan.read.add(tree.path)  # inventory and vulnerability scan both completed (0081 r5)
         for name in sorted(inv):
             n, a = len(plan.rows), len(plan.admissible)
             _package(ctx, cfg, host, runner, tree, lane, name, inv[name], blocked, now, plan,

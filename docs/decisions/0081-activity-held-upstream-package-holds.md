@@ -97,7 +97,7 @@ hold back one package on purpose, with a reason and an end date.
    `high`, the pip and npm counterpart of `apt_unoffered/<host>` (0080 r5). It opens while the
    newest run summary has a row of that host whose `unfixed` is not empty, and lists those
    packages and ids. It recovers when no row of the host carries one (a fixed release appeared and
-   the row became an update, the package was removed or upgraded, or the advisory was withdrawn). A failed lookup is the existing
+   the row became an update, the package was removed or upgraded, or the advisory was withdrawn). It recovers only on a tree that was READ: every run summary records `read_trees`, and a host with an enabled pip/npm tree not listed (paused, held, lock busy, kill switch, breaker, did_not_run, not selected, no summary) is unknown, never recovered (0021). A failed lookup is the existing
    `vulnerability_lookup` alert, never a recovery (0021). A package hold never silences it. Plain
    upstream pins raise no alert.
 

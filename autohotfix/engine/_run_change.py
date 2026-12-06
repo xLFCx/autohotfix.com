@@ -80,6 +80,7 @@ class RunState:
     kill_switch: dict | None = None  # set while the run was going
     failed: list[str] = field(default_factory=list)
     changes: list[RunChange] = field(default_factory=list)
+    read_trees: list[tuple[str, str]] = field(default_factory=list)  # (host, tree) fully planned
     reboot_needs: dict = field(default_factory=dict)  # host id -> RebootNeed (decision 0031)
 
 

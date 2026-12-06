@@ -228,6 +228,7 @@ def _finish(
         "breaker": st.breaker,
         "rows": [asdict(r) for r in rows],
         "changes": [asdict(c) for c in st.changes],
+        "read_trees": sorted([h, t] for h, t in st.read_trees),  # 0081 r5
     }
     try:
         store.append_run_summary(summary, RUN_SUMMARY_KEEP)

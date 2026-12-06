@@ -156,6 +156,7 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
             apt_outcome.record(store, host.id, rows, now, plan.apt_vulns, plan.apt_mode)
         except Exception as e:  # noqa: BLE001 - the alert keeps its previous state
             st.failed.append(f"{host.id}: apt outcome not recorded: {_exc(e)}")
+    st.read_trees.extend((host.id, p) for p in sorted(plan.read))  # 0081 r5: the plan completed
     return out
 
 

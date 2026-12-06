@@ -1119,3 +1119,35 @@ def test_plan_without_package_holds_read_is_did_not_run(mk):
     assert [(r.tree, r.status) for r in plan.rows] == [(APP, "did_not_run")]
     assert "package holds not read" in plan.rows[0].why
     assert env.lane.previews == [] and plan.admissible == []
+
+
+# ---- run_summary `read_trees` (decisions 0081 r5, 0021): which trees were fully planned ----
+
+
+def test_read_trees_lists_a_clean_zero_row_tree(mk):
+    env = mk()
+    _simple(env, versions={"1.0.0": OLD})
+    assert env.run().rows == ()
+    assert _summary(env)["read_trees"] == [["web1", APP]]
+
+
+def test_read_trees_omits_a_tree_that_did_not_run(mk):
+    env = mk(_doc([_host("web1", "192.0.2.10", [OTHER, APP])]))
+    _simple(env, versions={"1.0.0": OLD})
+    env.lane.fail = {("web1", OTHER)}
+    env.run()
+    assert _summary(env)["read_trees"] == [["web1", APP]]
+
+
+def test_read_trees_is_empty_when_the_host_is_paused(mk):
+    env = mk()
+    env.append(PAUSE, "web1", {"by": "op", "reason": "x", "until": "2026-11-25T00:00:00Z"})
+    env.run()
+    assert _summary(env)["read_trees"] == []
+
+
+def test_read_trees_is_empty_on_a_kill_switch_run(mk):
+    env = mk()
+    env.append(KILL_SET, None, {"by": "op", "reason": "incident"})
+    env.run()
+    assert _summary(env)["read_trees"] == []
