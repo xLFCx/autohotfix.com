@@ -47,6 +47,7 @@ class HostPlan:
     evidence: list[tuple[str, dict]] = field(default_factory=list)  # (kind, payload)
     apt: AptPlan | None = None  # set by engine/_run_apt.py when apt was planned
     apt_mode: AptMode | None = None  # who installs (0080 r1); set together with `apt`
+    apt_vulns: dict | None = None  # _run_apt_cve: {unoffered, unfixed}; None: not checked
     stale: object | None = None  # engine/_run_stale.py StaleSeen: what the plan scan saw
     net: object | None = None  # engine/_run_net.py: the host's net plan, once per pass
     reboot_need: object | None = None  # engine/_run_reboot_plan.py RebootNeed, or None

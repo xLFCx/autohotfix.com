@@ -47,11 +47,14 @@ from autohotfix.apt.mode import AptMode, AptModeUnknown, read_mode
 from autohotfix.apt.preview import AptPlan, AptRow, apt_plan
 from autohotfix.apt.probe import AptBusy, AptProbeFailed
 from autohotfix.apt.rollback import rollback_apt
+from autohotfix.apt.sources import installed_sources
 from autohotfix.config.model import Config, Host
 from autohotfix.config.window import next_window_start, window_opened
+from autohotfix.engine import _run_apt_cve
 from autohotfix.engine._run_change import RunState
 from autohotfix.engine._run_net import net_plan_for
 from autohotfix.engine.schedule import RowPlan, Status
+from autohotfix.inventory.probes import os_facts
 from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.pickup.run import PickupResult, run_pickup
 from autohotfix.state.apt_seen import overdue, touch
@@ -89,6 +92,8 @@ class AptFns:
     rollback: Callable[..., RollbackResult] = rollback_apt
     pickup: Callable[..., PickupResult] = run_pickup  # the unit verify of a risky change (I1)
     mode: Callable[..., AptMode] = read_mode  # who installs (decision 0080 r1)
+    os: Callable = os_facts  # the OS release: the OSV ecosystem (decision 0064 amended)
+    sources: Callable = installed_sources  # installed source packages (decision 0064 amended)
 
 
 def _exc(e: BaseException) -> str:
@@ -301,7 +306,7 @@ def label_rows(apt: AptPlan | None, rows: list[RowPlan]) -> list[RowPlan]:
     seen = {a.up.qualified: a.security for a in apt.rows}
     out = []
     for r in rows:
-        if r.tree == APT and r.name and not r.why.startswith(_LABELS):
+        if r.tree == APT and r.name and not r.why.startswith((*_LABELS, _run_apt_cve.PREFIX)):
             r = replace(r, why=f"{_label_of(r.name.split(), seen)}; {r.why}")
         out.append(r)
     return out
@@ -425,6 +430,7 @@ def plan_into(ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, 
     cands = [r for r in rows if r.status == "needs_human"] + [r for r, _ in admissible]
     plan.carry_keys |= {(host.id, APT, r.name) for r in rows if r.status == "did_not_run"}
     plan.keys += [(host.id, APT, r.name) for r in cands]
+    _run_apt_cve.check(ctx, host, runner, plan)  # decision 0064 amended: both modes
     step = asdict(plan.apt.refreshed)
     at = now.astimezone(UTC).isoformat(timespec="seconds")  # the cadence clock (I4)
     plan.evidence.append((REFRESH, {"tree": APT, "step": step, "at": at,

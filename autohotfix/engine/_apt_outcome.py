@@ -10,7 +10,11 @@ a mode or probe failure, a paused, held or lock-busy host, a kill switch before 
 that crashed writes none, and the readers (`notify._apt_source`) keep the previous one.
 
 Payload `{host, at, pending: [{name, installed, version, label, status, first_seen}]}`; keys
-may be added (Task 10 adds `unoffered`), readers ignore keys they do not know. `pending`: one
+may be added, readers ignore keys they do not know. When this run's apt vulnerability check
+completed (`_run_apt_cve`, `HostPlan.apt_vulns`) it also carries `unoffered: [{source, ids,
+fixed, first_seen}]` (fixes the host's apt sources do not offer; `first_seen` carries over per
+(source, fixed)) and `unfixed: {binary: count}` (advisories with no known fix, never alerted).
+A check that was off, not done or failed writes neither key: the alert is then held back. `pending`: one
 entry per package of a security or unconfirmed labelled apt row (`label_rows`, ruling R9; a
 change set's space-joined row is split into its members) with a new version (R6: a removal is
 never pending) that did not apply: every status except an `apply_now` / `apply_in_window` row
@@ -65,24 +69,32 @@ def pending(rows: list[RowPlan]) -> list[dict]:
     return out
 
 
-def _carried(store: Store, host_id: str) -> dict[tuple[str, str], str]:
-    """(name, version) -> first_seen from the host's previous outcome; a malformed one gives
-    nothing (the clock restarts, never a crash of the run)."""
-    prev = store.ledger_newest(KIND, 1, host_id=host_id)
-    p = prev[0].payload if prev else None
-    items = p.get("pending") if isinstance(p, dict) else None
+def _carried(p: object, field: str, a: str, b: str) -> dict[tuple[str, str], str]:
+    """(x[a], x[b]) -> first_seen from the previous outcome's list `field`; a malformed one
+    gives nothing (the clock restarts, never a crash of the run)."""
+    items = p.get(field) if isinstance(p, dict) else None
     out: dict[tuple[str, str], str] = {}
     for x in items if isinstance(items, list) else ():
-        if isinstance(x, dict) and all(
-            isinstance(x.get(k), str) for k in ("name", "version", "first_seen")
-        ):
-            out.setdefault((x["name"], x["version"]), x["first_seen"])
+        if isinstance(x, dict) and all(isinstance(x.get(k), str) for k in (a, b, "first_seen")):
+            out.setdefault((x[a], x[b]), x["first_seen"])
     return out
 
 
-def record(store: Store, host_id: str, rows: list[RowPlan], now: datetime) -> int:
-    """Append the host's `apt_outcome` row; returns its id. Raises on a store error."""
+def record(
+    store: Store, host_id: str, rows: list[RowPlan], now: datetime, vulns: dict | None = None
+) -> int:
+    """Append the host's `apt_outcome` row; returns its id. Raises on a store error. `vulns`
+    is `HostPlan.apt_vulns` ({unoffered, unfixed}, or None: no completed check)."""
     at = now.astimezone(UTC).isoformat(timespec="microseconds")
-    carried = _carried(store, host_id)
+    prev = store.ledger_newest(KIND, 1, host_id=host_id)
+    p = prev[0].payload if prev else None
+    carried = _carried(p, "pending", "name", "version")
     pend = [x | {"first_seen": carried.get((x["name"], x["version"]), at)} for x in pending(rows)]
-    return store.ledger_append(KIND, host_id, {"host": host_id, "at": at, "pending": pend})
+    payload = {"host": host_id, "at": at, "pending": pend}
+    if vulns is not None:
+        seen = _carried(p, "unoffered", "source", "fixed")
+        payload["unoffered"] = [
+            x | {"first_seen": seen.get((x["source"], x["fixed"]), at)} for x in vulns["unoffered"]
+        ]
+        payload["unfixed"] = dict(vulns["unfixed"])
+    return store.ledger_append(KIND, host_id, payload)

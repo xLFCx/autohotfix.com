@@ -153,7 +153,7 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
         out = rows + prune_host(ctx, cfg, host, runner, store, ctx.now(), keep_debs)
     if plan.apt is not None:  # a completed apt plan, and nothing raised (ruling R16)
         try:
-            apt_outcome.record(store, host.id, rows, now)
+            apt_outcome.record(store, host.id, rows, now, plan.apt_vulns)
         except Exception as e:  # noqa: BLE001 - the alert keeps its previous state
             st.failed.append(f"{host.id}: apt outcome not recorded: {_exc(e)}")
     return out

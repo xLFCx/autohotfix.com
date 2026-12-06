@@ -223,3 +223,82 @@ def test_reads_no_summary(store, clock, monkeypatch):
     assert seen == {"summary": 0, "outcome": 1}
     store.ledger()  # positive control: the counter sees a full read
     assert seen["summary"] == 20
+
+
+# ---- apt_unoffered/<host> (decision 0064 r7 amended, 0080; rulings R1, R15, R16) ----
+
+UNOFF = {"source": "openssl", "ids": ["DSA-9999-1"], "fixed": "3.5.1-2"}
+
+
+def checked(store, *unoffered, host="web1", minutes=0.0, unfixed=None):
+    """A completed plan whose apt vulnerability check completed (`HostPlan.apt_vulns`)."""
+    vulns = {"unoffered": list(unoffered), "unfixed": unfixed or {}}
+    return record(store, host, [], T0 + timedelta(minutes=minutes), vulns)
+
+
+def unoffered(store, now=NOW):
+    return src.apt_unoffered(store, CFG, now)
+
+
+def test_unoffered_registered_and_owned():
+    names = [n for n, _ in al.SOURCES]
+    assert names.index("apt_unoffered") == names.index("apt_security") + 1
+    assert OWNED["apt_unoffered"] == ("apt_unoffered/",)
+
+
+def test_unoffered_alert_high(store, clock):
+    """One alert per host listing the ids; priority high (no severity mapping)."""
+    two = {"source": "glibc", "ids": ["DLA-9999-2", "DEBIAN-CVE-2099-0003"], "fixed": "2.41-13"}
+    checked(store, UNOFF, two)
+    a = derived(store).alerts["apt_unoffered/web1"]
+    assert a.priority == "high"
+    assert "web1" in a.title and "not offered" in a.title
+    for s in ("openssl: DSA-9999-1 fixed in 3.5.1-2", "glibc: DLA-9999-2, DEBIAN-CVE-2099-0003"):
+        assert s in a.body
+    assert "--host web1" in a.body
+    assert a.since == T0.isoformat(timespec="microseconds")
+
+
+def test_unoffered_since_carries_over(store, clock):
+    checked(store, UNOFF)
+    checked(store, UNOFF, minutes=5)
+    assert unoffered(store)[0]["apt_unoffered/web1"].since == T0.isoformat(timespec="microseconds")
+
+
+def test_unoffered_empty_recovers_unfixed_never_alerts(store, clock):
+    checked(store, UNOFF)
+    assert "apt_unoffered/web1" in unoffered(store)[0]
+    checked(store, minutes=1, unfixed={"libc6:amd64": 300})
+    a, covered = unoffered(store)
+    assert a == {} and "apt_unoffered/web1" not in covered
+
+
+@pytest.mark.parametrize("how", ["none", "unchecked", "stale"])
+def test_unoffered_unknown_is_covered(store, clock, how):
+    """R15: no outcome, an outcome whose check did not run (OSV failed, CVE off, an
+    unsupported OS: no `unoffered` key), or a stale one: held back, never RECOVERED."""
+    now = NOW
+    if how != "none":
+        checked(store, UNOFF)
+    if how == "unchecked":
+        outcome(store, minutes=1)
+    if how == "stale":
+        now = T0 + src.STALE + timedelta(minutes=1)
+    a, covered = unoffered(store, now)
+    assert "apt_unoffered/web1" not in a and "apt_unoffered/web1" in covered
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "x",
+        [3],
+        [{"source": "openssl", "ids": "DSA-9999-1", "fixed": "1", "first_seen": "t"}],
+        [{"source": "openssl", "ids": [3], "fixed": "1", "first_seen": "t"}],
+        [{"source": "openssl", "ids": ["DSA-9999-1"], "first_seen": "t"}],
+    ],
+)
+def test_bad_unoffered_is_source_failed(store, clock, bad):
+    store.ledger_append(KIND, "web1", {"pending": [], "unoffered": bad})
+    d = derived(store)
+    assert "source_failed/apt_unoffered" in d.alerts and "apt_unoffered/web1" not in d.alerts

@@ -17,7 +17,9 @@ Sources (priority): `needs_human/<host>/<tag>` (high, 0023), `breaker` (high, a 
 (high, `urgent` with a priority package; a live-config host's newest `apt_outcome`, the record
 of its newest COMPLETED apt plan, has a pending security update that did not apply, 0080 r5;
 `_apt_source`: no outcome or one older than 7 days is unknown, its key covered, never
-RECOVERED), `vulnerability_lookup`
+RECOVERED), `apt_unoffered/<host>` (high; the same outcome lists vulnerability fixes the host's
+apt sources do not offer, 0064 r7; an outcome with no completed check is unknown too),
+`vulnerability_lookup`
 (`_vuln_source`, default), `kill_switch` (low, 0034),
 `observe/<host>` (an `observe_failed` row with no later `observe_recovered`, at least
 `OBSERVE_AFTER` old, for a host in the live config, 0056). "Later" is by ledger row id.
@@ -42,7 +44,7 @@ from autohotfix.config.model import Config
 from autohotfix.importer import access
 from autohotfix.localrun import SubprocessRunner
 from autohotfix.notify import BODY_MAX, TITLE_MAX, Alert, build
-from autohotfix.notify._apt_source import apt_security
+from autohotfix.notify._apt_source import apt_security, apt_unoffered
 from autohotfix.notify._run_sources import NO_RUN_AFTER, did_not_run, no_run, row_at
 from autohotfix.notify._vuln_source import vulnerability_lookup
 from autohotfix.observe.sample import FAILED, RECOVERED
@@ -177,6 +179,7 @@ SOURCES: tuple[tuple[str, _Source], ...] = (
     ("hold", lambda s, c, n: _holds(s)),
     ("did_not_run", lambda s, c, n: did_not_run(s)),
     ("apt_security", apt_security),  # decision 0080 r5, ruling R16
+    ("apt_unoffered", apt_unoffered),  # decision 0064 r7 amended, 0080
     ("no_run", lambda s, c, n: no_run(s, n)),
     ("kill_switch", lambda s, c, n: kill(s)),
     ("observe", observe),
@@ -215,8 +218,8 @@ def _failed(store: Store, name: str, e: Exception) -> Alert:
 @dataclass(frozen=True)
 class Derived:
     alerts: dict[str, Alert]
-    # still open under another key (0063), or unknown (`apt_security/<host>` with no recent
-    # apt outcome, 0021): never RECOVERED
+    # still open under another key (0063), or unknown (`apt_security/<host>` /
+    # `apt_unoffered/<host>` with no recent apt outcome or check, 0021): never RECOVERED
     covered: frozenset[str]
 
 
