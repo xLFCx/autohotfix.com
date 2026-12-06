@@ -410,13 +410,12 @@ def test_has_ledger_kind(store):
         store.has_ledger_kind(())
 
 
-def test_ledger_after_and_min_id(store):
-    """The oldest row of a kind above an id (one decode), and the oldest kept id (none)."""
-    assert store.ledger_min_id("k") is None and store.ledger_after("k", 0) is None
-    a = store.ledger_append("k", None, {"n": 1})
-    store.ledger_append("other", None, {})
-    b = store.ledger_append("k", None, {"n": 2})
-    assert store.ledger_min_id("k") == a
-    assert store.ledger_after("k", a).id == b
-    assert store.ledger_after("k", 0).payload == {"n": 1}
-    assert store.ledger_after("k", b) is None
+def test_ledger_newest_by_host(store):
+    """`host_id` narrows the newest-first read to one host's rows of the kind."""
+    a = store.ledger_append("k", "h1", {"n": 1})
+    store.ledger_append("k", "h2", {"n": 2})
+    store.ledger_append("other", "h1", {})
+    b = store.ledger_append("k", "h1", {"n": 3})
+    assert [r.id for r in store.ledger_newest("k", 5, host_id="h1")] == [b, a]
+    assert store.ledger_newest("k", 5, host_id="h3") == []
+    assert [r.id for r in store.ledger_newest("k", 1, host_id="h1", before=b)] == [a]

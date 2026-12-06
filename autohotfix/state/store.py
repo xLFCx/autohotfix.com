@@ -410,9 +410,11 @@ class Store:
         rows = self._conn.execute(sql + " ORDER BY id", args).fetchall()
         return [_ledger_row(r) for r in rows]
 
-    def ledger_newest(self, kind: str, limit: int, *, before: int | None = None) -> list[LedgerRow]:
+    def ledger_newest(
+        self, kind: str, limit: int, *, before: int | None = None, host_id: str | None = None
+    ) -> list[LedgerRow]:
         """The `limit` newest rows of `kind`, newest first; with `before`, only rows whose id is
-        below it (the next page of a newest-first walk)."""
+        below it (the next page of a newest-first walk); with `host_id`, only that host's."""
         if isinstance(limit, bool) or not isinstance(limit, int):
             raise TypeError("limit must be an int")
         if limit < 0:
@@ -422,23 +424,11 @@ class Store:
         if before is not None:
             sql += " AND id < ?"
             args.append(before)
+        if host_id is not None:
+            sql += " AND host_id = ?"
+            args.append(host_id)
         rows = self._conn.execute(sql + " ORDER BY id DESC LIMIT ?", [*args, limit]).fetchall()
         return [_ledger_row(r) for r in rows]
-
-    def ledger_after(self, kind: str, after: int) -> LedgerRow | None:
-        """The oldest row of `kind` whose id is above `after`, or None: one decode."""
-        r = self._conn.execute(
-            "SELECT id, at, kind, host_id, payload FROM ledger WHERE kind = ? AND id > ? "
-            "ORDER BY id LIMIT 1",
-            (kind, after),
-        ).fetchone()
-        return None if r is None else _ledger_row(r)
-
-    def ledger_min_id(self, kind: str) -> int | None:
-        """The oldest kept row id of `kind`, None when there is none; decodes nothing."""
-        return self._conn.execute("SELECT min(id) FROM ledger WHERE kind = ?", (kind,)).fetchone()[
-            0
-        ]
 
     def ledger_row(self, row_id: int) -> LedgerRow | None:
         """The row with that id, or None (never recorded, or a pruned `run_summary`)."""
