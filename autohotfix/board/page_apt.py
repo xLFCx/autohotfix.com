@@ -90,15 +90,28 @@ def view(store: Store, host_id: str) -> AptView | None:
     return AptView(row_at(r), watch, why, nxt, sec, reg, sum(unfixed.values()))
 
 
-def mode_line(v: AptView) -> str | None:
-    """The mode line, exactly as the spec words it; None when the outcome has no mode."""
+UNREADABLE = object()  # the overview's marker for a host whose outcome cannot be read
+
+
+def view_or_unreadable(store: Store, host_id: str):
+    """`view`, but a row of the wrong shape is `UNREADABLE` (the overview shows `?` for that
+    host only); the host's own page calls `view` and keeps its 503."""
+    try:
+        return view(store, host_id)
+    except ControlUnreadable:
+        return UNREADABLE
+
+
+def mode_line(v: AptView, stale: bool = False) -> str | None:
+    """The mode line, exactly as the spec words it; None when the outcome has no mode. A stale
+    outcome names no next run (it would be a past time)."""
     if v.watch is None:
         return None
     if v.watch and v.why == CONFIG_OFF:
         return CONFIG_OFF
     if not v.watch:
         return "unattended-upgrades: off; autohotfix installs apt updates"
-    if v.next_run is None:
+    if v.next_run is None or stale:
         return "unattended-upgrades: on"
     return f"unattended-upgrades: on (next run {_when(v.next_run)})"
 
@@ -113,11 +126,12 @@ def section(v: AptView | None, now: datetime) -> str:
     """The host page's apt section."""
     if v is None:
         return f'<h2>apt</h2><p class="apt">{html.esc(NOT_CHECKED)}</p>'
-    lines = [mode_line(v), counts_line(v)]
+    stale = now - v.at > STALE
+    lines = [mode_line(v, stale), counts_line(v)]
     body = "".join(f"<p>{html.esc(x)}</p>" for x in lines if x)
     if v.watch is not None and v.why and v.why != CONFIG_OFF:
         body += f'<p class="why">{html.free(v.why)}</p>'
-    if now - v.at > STALE:
+    if stale:
         body += f"<p>{html.esc(f'(last checked {v.at.date().isoformat()})')}</p>"
     return f'<h2>apt</h2><div class="apt">{body}</div>'
 

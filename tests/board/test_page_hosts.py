@@ -514,3 +514,30 @@ def test_apt_statuses_stay_out_of_red_and_amber():
     assert "apt_watch" not in workers._RED_ROWS | workers._AMBER_ROWS
     assert "apt_busy" not in workers._RED_ROWS | workers._AMBER_ROWS
     assert workers.column_of("apt_watch") == "watch" and workers.column_of("apt_busy") == "other"
+
+
+def test_overview_one_unreadable_apt_outcome_marks_only_that_host(tmp_path):
+    env = make(tmp_path)
+    _outcome(env, "web1", counts=None, mode=False, unfixed={"a": "many"})
+    _outcome(env, "web2")
+    env2 = app_client(env, tmp_path)
+    r = env2.call("GET", "/hosts")
+    assert r["status"] == 200
+    rows = _overview(r["body"])[1]
+    assert "?" in rows["web1"]["badges"] and "u-u" not in rows["web1"]["badges"]
+    assert "u-u" in rows["web2"]["badges"] and "?" not in rows["web2"]["badges"]
+    assert 'title="apt state unreadable"' in _row_html(r["body"], "web1")
+    assert env2.call("GET", "/hosts/web1")["status"] == 503
+
+
+def test_apt_stale_outcome_shows_no_next_run(tmp_path):
+    env = make(tmp_path)
+    _outcome(env)
+    s = env.store()
+    try:
+        v = page_apt.view(s, "web1")
+    finally:
+        s.close()
+    t = page_apt.section(v, v.at + timedelta(days=8))
+    assert "<p>unattended-upgrades: on</p>" in t and "next run" not in t
+    assert "(last checked" in t

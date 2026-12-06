@@ -99,7 +99,9 @@ def _badges(h: dict, sampled: bool, snap: HostSnap | None, stale: int,
         out.append(_badge("reboot needed", "b-warn"))
     if stale:
         out.append(_badge(f"stale libraries: {stale}", "b-warn"))
-    if (word := page_apt.badge_text(apt)) is not None:
+    if apt is page_apt.UNREADABLE:
+        out.append('<span class="badge" title="apt state unreadable">?</span>')
+    elif (word := page_apt.badge_text(apt)) is not None:
         out.append(_badge(word, "b-info"))
     return " ".join(out)
 
@@ -231,7 +233,7 @@ def _load_list(cfg, store, now) -> tuple[list[dict], set[str], list[dict]]:
 def _load_overview(cfg, store, now):
     got, _, rows = _load_list(cfg, store, now)
     latest = page_workers.configured_latest(store, {h.id for h in cfg.hosts})
-    return got, latest, rows, {h.id: page_apt.view(store, h.id) for h in cfg.hosts}
+    return got, latest, rows, {h.id: page_apt.view_or_unreadable(store, h.id) for h in cfg.hosts}
 
 
 def render_list(ctx, store, cfg, params) -> tuple[int, str]:
