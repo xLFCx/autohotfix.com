@@ -31,6 +31,7 @@ appliance.
 - [Verify the download](docs/install.md#verify-the-download)
 - [Install guide](docs/install.md)
 - [How it works](docs/overview.md)
+- [Network and firewall](docs/network.md)
 - [Reference](docs/reference/README.md)
 
 ## What the appliance never does
