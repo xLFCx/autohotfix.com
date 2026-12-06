@@ -315,6 +315,38 @@ def test_busy_outside_24h_does_not_count(tmp_path, monkeypatch):
     assert busy_status(st, "web1", now) == "apt_busy"
 
 
+def test_stuck_host_stays_did_not_run_and_never_flaps(tmp_path, monkeypatch):
+    """Replay an hourly stuck dpkg for 30 plans, feeding each answer back as the stored row:
+    apt_busy once, then did_not_run every time, also after the first rows leave the 24 h window."""
+    from datetime import UTC, datetime
+
+    from autohotfix.engine import _run_apt
+    from autohotfix.state import store as store_mod
+    from autohotfix.state.store import Store
+
+    t0 = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    cur = {"t": t0}
+    monkeypatch.setattr(store_mod, "_now", lambda: cur["t"].isoformat(timespec="microseconds"))
+    st = Store(tmp_path / "stuck.db")
+    got = []
+    for i in range(30):
+        cur["t"] = t0 + timedelta(hours=i)
+        status = _run_apt.busy_status(st, "web1", cur["t"])
+        got.append(status)
+        row = {"host": "web1", "tree": "apt", "name": "", "installed": None, "target": None,
+               "status": status, "why": _run_apt.BUSY}  # fmt: skip
+        st.append_run_summary({"outcome": "x", "rows": [row], "changes": []}, 672)
+    assert got == ["apt_busy"] + ["did_not_run"] * 29
+
+
+def test_other_did_not_run_between_busy_plans_resets_the_streak(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy"])
+    row = {"host": "web1", "tree": "apt", "name": "", "installed": None, "target": None,
+           "status": "did_not_run", "why": "apt probe failed: rc 100"}  # fmt: skip
+    st.append_run_summary({"outcome": "x", "rows": [row], "changes": []}, 672)
+    assert busy_status(st, "web1", now) == "apt_busy"  # one busy in 24 h, previous attempt not busy
+
+
 def test_ok_resets(tmp_path, monkeypatch):
     st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy", "ok"])
     assert busy_status(st, "web1", now) == "apt_busy"

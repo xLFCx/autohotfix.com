@@ -176,19 +176,27 @@ def _is_cadence(x: dict) -> bool:
     return x["status"] == "wait" and not x["name"] and str(x["why"]).startswith(CADENCE_WHY)
 
 
+def _is_busy(x: dict) -> bool:
+    """A busy plan's row: the quiet `apt_busy`, or the `did_not_run` it escalates to (same why)."""
+    return x["status"] == "apt_busy" or (x["status"] == "did_not_run" and x["why"] == BUSY)
+
+
 def busy_status(store: Store, host_id: str, now: datetime) -> Status:
     """Decision 0080 r4: a busy dpkg (usually unattended-upgrades or apt-daily at work) is
     `apt_busy`, a quiet skip, the first time. It is `did_not_run` (so it alerts, 0021) when the
     host's previous apt attempt (the newest summary with an apt row of the host other than the
     cadence `wait`) was `apt_busy` too, or when two `apt_busy` rows of the host already sit in
-    the summaries of the last 24 h (this one is the third). A ledger that cannot be read
+    the summaries of the last 24 h (this one is the third). Both count the escalated
+    `did_not_run` busy rows too, so a stuck dpkg stays did_not_run on every later plan. A
+    different did_not_run (a probe failure, say) between two busy plans is the previous attempt
+    and resets the streak; the 24 h tally still counts. A ledger that cannot be read
     fails toward alerting."""
     try:
         busy_24h = 0
         previous: bool | None = None  # the previous attempt was busy?
         for r in _summaries(store):
             rows = _apt_rows(r.payload, host_id)
-            was_busy = any(x["status"] == "apt_busy" for x in rows)
+            was_busy = any(_is_busy(x) for x in rows)
             if previous is None and any(not _is_cadence(x) for x in rows):
                 previous = was_busy
             at = datetime.fromisoformat(r.at)
