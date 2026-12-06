@@ -79,7 +79,7 @@ def _applied_row(r) -> dict:
 
 def home(cfg: Config, store: Store, now: datetime) -> dict:
     """The Home page (decision 0068 rule 2): rows by status (needs you, did not run,
-    automatic), applied, held, alerts.
+    automatic, held upstream (0081 r3)), applied, held, alerts.
     `alerts` is `open_alerts` (the open set the notifier sends from; covered keys unused)."""
     data = explain_data(cfg, store, now)
     rows = data["rows"]
@@ -89,6 +89,7 @@ def home(cfg: Config, store: Store, now: datetime) -> dict:
         "needs_you": [r for r in rows if r["status"] in NEEDS_YOU],
         "did_not_run": [r for r in rows if r["status"] in DID_NOT_RUN],
         "automatic": [r for r in rows if r["status"] in AUTOMATIC],
+        "held_upstream": [r for r in rows if r["status"] in HELD_UPSTREAM],  # 0081 r3
         "applied": applied(store, now),
         "held": {k: data[k] for k in ("kill_switch", "breaker", "holds", "pauses")},
         "alerts": [asdict(a) for a in open_alerts(store, cfg, now).values()],

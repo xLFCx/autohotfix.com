@@ -26,6 +26,10 @@ MAX = timedelta(days=30)
 _KINDS = frozenset({SET, RELEASE, EXPIRED})
 
 Key = tuple[str, str, str]  # host, tree, normalized package
+# One package name as a person may hold it (decision 0081 r4: exact scope, no wildcards): the
+# CLI, the board and the action itself refuse anything else (no `*`, `?`, `[`, space or control
+# character). Covers pip, scoped npm (`@scope/name`) and apt (`libstdc++6`) names.
+PACKAGE_RE = re.compile(r"\A[A-Za-z0-9@][A-Za-z0-9._/@+-]{0,213}\Z")
 
 
 @dataclass(frozen=True)

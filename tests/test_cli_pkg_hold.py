@@ -129,3 +129,32 @@ def test_unreadable_row_refuses_write(env, capsys):  # noqa: F811
     assert _set(env, capsys)[0] == 2
     assert _ph(env, capsys, "list")[0] == 2
     assert _kinds(env) == [ph.SET]
+
+
+@pytest.mark.parametrize("bad", ["foo*", "fo?o", "foo[1]", "foo\x01", "foo\nbar", "-foo",
+                                 ".foo", "a" * 215, "foo bar"])  # fmt: skip
+def test_package_name_shape_refused_in_action(env, bad):  # noqa: F811
+    """Task 5 ruling 4: the action itself refuses a wildcard, a control character or any name
+    outside the board's package shape, so the CLI and the board refuse the same names."""
+    from datetime import UTC, datetime, timedelta
+
+    from autohotfix import actions
+    from autohotfix.config import load_live
+
+    cfg = load_live(env.cfg)[1]
+    s = Store(env.state)
+    try:
+        now = datetime(2026, 12, 6, tzinfo=UTC)
+        who = actions.Who("op", "r")
+        r = actions.pkg_hold_set(s, cfg, "web1", TREE, bad, timedelta(days=1), now, who, None)
+        assert r.code == 2 and "package" in r.out
+        r = actions.pkg_hold_release(s, cfg, "web1", TREE, bad, now, who, None)
+        assert r.code == 2 and "package" in r.out
+    finally:
+        s.close()
+    assert _kinds(env) == []
+
+
+def test_package_name_shape_accepts_scoped_npm_and_apt_names(env, capsys):  # noqa: F811
+    assert _set(env, capsys, tree="apt", pkg="libstdc++6")[0] == 0
+    assert _set(env, capsys, tree="apt", pkg="python3.13-minimal")[0] == 0

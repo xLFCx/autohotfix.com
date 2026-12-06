@@ -255,6 +255,10 @@ table.workers tr.st-failed td:nth-child(2) { color: var(--error); }
 table.workers tr.st-warning td:nth-child(2) { color: var(--warn); }
 table.workers tr.st-not_sampled td { color: var(--muted); }
 
+/* Held upstream (decision 0081 r3): a group that hides an unfixed vulnerability */
+tr.held-vuln td:first-child { border-left: 3px solid var(--warn); }
+table.held .note { color: var(--muted); font-size: 0.85rem; }
+
 @media (max-width: 40rem) {
   header.bar nav form { margin-left: 0; }
   .door-head { padding-top: 8vh; }

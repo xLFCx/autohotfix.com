@@ -24,16 +24,15 @@ from autohotfix._result import Result
 from autohotfix.config.model import Config
 from autohotfix.engine._run_net_block import backup_block
 from autohotfix.state import controls as c
-from autohotfix.state import pkg_holds as ph
 from autohotfix.state import needs_human as nh
+from autohotfix.state import pkg_holds as ph
 from autohotfix.state.holds import RELEASE, open_holds
 from autohotfix.state.store import Store
 
 __all__ = [
-    "PAUSE_FOR", "Result", "Who", "breaker_resume", "check_who", "flag_json", "hold_release",
-    "PKG_HOLD_FOR", "kill", "needs_human_ack", "pause_release", "pause_set",
-    "person_propose", "pkg_hold_release", "pkg_hold_set",
-    "proposals_approve", "proposals_reject", "unknown_host",
+    "PAUSE_FOR", "PKG_HOLD_FOR", "Result", "Who", "breaker_resume", "check_who", "flag_json",
+    "hold_release", "kill", "needs_human_ack", "pause_release", "pause_set", "person_propose",
+    "pkg_hold_release", "pkg_hold_set", "proposals_approve", "proposals_reject", "unknown_host",
 ]  # fmt: skip
 PAUSE_FOR: dict[str, timedelta] = {
     "1h": timedelta(hours=1),
@@ -167,6 +166,8 @@ def _pkg_scope(cfg: Config, host: str, tree: str, package: str) -> tuple[str, st
         return bad
     if not isinstance(package, str) or not package.strip() or package != package.strip():
         return "package must be one name with no surrounding space"
+    if ph.PACKAGE_RE.fullmatch(package) is None:
+        return "package must be one exact name: letters, digits and . _ / @ + - (no wildcards)"
     h = next(h for h in cfg.hosts if h.id == host)
     if tree == "apt":
         kind = "apt"

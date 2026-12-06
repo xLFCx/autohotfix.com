@@ -30,11 +30,22 @@ COLUMNS: tuple[str, ...] = (
     "needs_human",
     "major",
     "refused",
+    "held_upstream",  # decision 0081 r3
     "watch",
     "reboot_work",
     "did_not_run",
     "other",
 )
+
+# A column's header where it is not the status name itself (decision 0081 r3).
+_HEADER = {"held_upstream": "Held upstream"}
+HELD_VULN = "held_upstream with an unfixed vulnerability"
+
+
+def header(column: str) -> str:
+    """The Hosts overview header of a column."""
+    return _HEADER.get(column, column)
+
 
 _RED_ROWS = frozenset({"needs_human", "did_not_run", "kill_switch", "breaker"})
 _AMBER_ROWS = frozenset({"needs_you", "major", "refused"})
@@ -163,7 +174,10 @@ def host_dot(
 ) -> tuple[Dot, str]:
     """The status dot and its reason, decided in the order of decision 0079 r6; `rows` may
     span hosts."""
-    statuses = sorted({r["status"] for r in rows if r["host"] == host_id})
+    rows = [r for r in rows if r["host"] == host_id]
+    statuses = sorted({r["status"] for r in rows})
+    # held_upstream waits on upstream: amber only while it hides an unfixed vulnerability (0081)
+    held_vuln = any(r["status"] == "held_upstream" and r.get("unfixed") for r in rows)
     sampled, why = host_sampled(h, now)
     red_rows = [s for s in statuses if s in _RED_ROWS]
     if red_rows:
@@ -178,6 +192,8 @@ def host_dot(
     if (n := states.count("warning")) > 0:
         amber.append(plural(n, "warning worker"))
     amber += [s for s in statuses if s in _AMBER_ROWS]
+    if held_vuln:
+        amber.append(HELD_VULN)
     if h is not None and h.reboot_required:
         amber.append("reboot needed")
     if amber:

@@ -107,6 +107,18 @@ def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch
             "needs_human_ack", {"host": "web1", "tag": "t0"}, "done: acked t0 on web1",
         ),
         (["breaker", "resume", *st, *cd, *who], "breaker_resume", {}, "done: breaker resumed"),
+        (  # 0081 r4: the package is posted as `name`
+            ["pkg-hold", "set", *st, *cd, "--host", "web1", "--tree", APP, "--package", "Foo_Bar",
+             "--for", "7d", *who],
+            "pkg_hold_set", {"host": "web1", "tree": APP, "name_": "Foo_Bar", "hold_for": "7d"},
+            f"done: package hold on foo-bar in web1 {APP} until 2026-12-05T12:00:00+00:00",
+        ),
+        (
+            ["pkg-hold", "release", *st, *cd, "--host", "web1", "--tree", APP, "--package",
+             "foo-bar", *who],
+            "pkg_hold_release", {"host": "web1", "tree": APP, "name_": "foo-bar"},
+            f"done: released the package hold on foo-bar in web1 {APP}",
+        ),
     ]  # fmt: skip
     dispatched = set(_act_proposals.NAMES) | set(_act_observe.NAMES)
     dispatched |= {"forget_host_key"}  # board only: the appliance has no shell (r6)

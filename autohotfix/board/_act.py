@@ -5,7 +5,8 @@ proposal actions of decision 0070 and the `safety_net` pick of decision 0075 r4
 (`_act_proposals`), the observe actions of decision 0076 r4 (`_act_observe`),
 `forget_host_key` (launch review r6, `_act_hostaccess`) and the onboarding forms of launch
 review B8 (`_act_onboard`: unit pickup, reboot policy, the watch toggle, removing and testing an
-alert channel).
+alert channel), and the package hold set and release of decision 0081 r4 (the package posted as
+`name`).
 
 The app has already checked the Host, the Origin, the session and the CSRF token (0067 r5).
 Here: the action's fields are checked before any read (a bad one is 400 and names the field,
@@ -53,6 +54,7 @@ from autohotfix.config.write import has_version, load_live
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.state.check import check_state
 from autohotfix.state.controls import ControlUnreadable
+from autohotfix.state.pkg_holds import APT_TREE, PACKAGE_RE
 
 ACTIONS: dict[str, tuple[str, ...]] = {
     "pause_set": ("host", "for"),
@@ -70,6 +72,9 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "observe_propose": ("host",),
     "observe_propose_all": (),
     "forget_host_key": ("addr",),  # launch review r6 (0069 as amended 2026-12-05)
+    # 0081 r4; the package is posted as `name` (no action field starts with `p`: _ap.ids)
+    "pkg_hold_set": ("host", "tree", "name", "hold_for"),
+    "pkg_hold_release": ("host", "tree", "name"),
     **_ob.FIELDS,  # launch review B8 (0069 as amended 2026-12-05)
 }
 _FIELD_OK: dict[str, Callable[[str], bool]] = {
@@ -82,8 +87,14 @@ _FIELD_OK: dict[str, Callable[[str], bool]] = {
     # 0076 r4: digits only, no sign, space, point, exponent or leading zero; 1-720
     "hours": lambda v: re.fullmatch(r"[1-9][0-9]{0,2}", v) is not None and int(v) <= 720,
     "addr": _ah.addr_ok,  # an IP literal in canonical form
+    # 0081 r4: `apt` or an absolute path here; a configured tree of the host once the config
+    # is read (`_act`), and again in the action
+    "tree": lambda v: v == APT_TREE or _TREE_RE.fullmatch(v) is not None,
+    "name": lambda v: PACKAGE_RE.fullmatch(v) is not None,  # no wildcards (0081 r4)
+    "hold_for": lambda v: v in actions.PKG_HOLD_FOR,  # at most 30 days
     **_ob.FIELD_OK,
 }
+_TREE_RE = re.compile(r"\A/[^\x00-\x1f\x7f]{0,4095}\Z")
 _BACK = re.compile(r"\A/(?:hosts(?:/(?P<id>[^/]+))?|proposals|setup|observation)?\Z")
 _UNEXPECTED = (ControlUnreadable, ValueError, TypeError, AttributeError, KeyError)
 _SHAPE = (ValueError, TypeError, KeyError, AttributeError)
@@ -148,6 +159,12 @@ def _call(name: str, f: dict[str, str], store, cfg, now: datetime, who) -> actio
         return actions.hold_release(store, f["host"], who, via)
     if name == "needs_human_ack":
         return actions.needs_human_ack(store, f["host"], f["tag"], who, via)
+    if name == "pkg_hold_set":
+        for_ = actions.PKG_HOLD_FOR[f["hold_for"]]
+        return actions.pkg_hold_set(store, cfg, f["host"], f["tree"], f["name"], for_, now,
+                                    who, via)  # fmt: skip
+    if name == "pkg_hold_release":
+        return actions.pkg_hold_release(store, cfg, f["host"], f["tree"], f["name"], now, who, via)
     return actions.breaker_resume(store, cfg, now, who, via)
 
 
@@ -162,6 +179,10 @@ def _done(name: str, f: dict[str, str], out: dict) -> str:
         "hold_release": f"released the hold of {host}",
         "needs_human_ack": f"acked {f.get('tag')} on {host}",
         "breaker_resume": "breaker resumed",
+        "pkg_hold_set": f"package hold on {out.get('package')} in {host} {f.get('tree')} "
+        f"until {out.get('until')}",
+        "pkg_hold_release": f"released the package hold on {out.get('released')} in {host} "
+        f"{f.get('tree')}",
     }[name]
     if still := out.get("config_pause_still_holds_until"):
         text += f"; the config pause still holds until {still}"
@@ -203,6 +224,10 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
         return "cannot tell", f"cannot tell: {_why(e)}", None, []
     if "host" in f and all(h.id != f["host"] for h in cfg.hosts):
         raise _Bad("host")  # a host not in the config is a malformed request (0069 r4)
+    if "tree" in f and f["tree"] != APT_TREE:  # 0081 r4: a configured tree of that host
+        h = next(h for h in cfg.hosts if h.id == f["host"])
+        if all(t.path != f["tree"] for t in h.trees):
+            raise _Bad("tree")
     if bad := check_state(ctx.state, ctx.config_dir, busy_timeout=BOARD_BUSY_TIMEOUT):
         return "cannot tell", f"cannot tell: {_state_reason(bad)}", cfg, []
     if name in _ob.NO_LOCK:  # a network send never holds the writer lock (B8 fix round 1, M3)
