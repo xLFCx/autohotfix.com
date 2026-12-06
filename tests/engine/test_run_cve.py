@@ -22,6 +22,7 @@ from tests.engine.test_run import (
     LOOSE,
     NOW,
     OLD,
+    PKG_HOLD_WHY,
     SVC,
     YOUNG,
     Env,
@@ -29,6 +30,7 @@ from tests.engine.test_run import (
     _doc,
     _host,
     _lane_res,
+    _pkg_hold,
     _summary,
 )
 from tests.engine.test_run_watch import _inv, _watch_host
@@ -718,3 +720,53 @@ def test_osv_failure_keeps_transitive_queue_age(mk):
     env.osv.fail = None
     env.run(now=lambda: NOW + timedelta(hours=2))
     assert seen() == first
+
+
+# ---- decision 0081 r4: a package hold stops the install, never the warning
+
+
+def test_held_npm_package_not_installed(mk):
+    """decision 0081 r4: npm names match lowercased; the held package never reaches the lane
+    preview, its row is `held_upstream`; the other direct package still applies."""
+    env = mk(kind="npm")
+    env.pkg("examplelib", "1.0.0", {"1.0.0": OLD, "1.1.0": OLD})
+    env.pkg("otherlib", "1.0.0", {"1.0.0": OLD, "1.1.0": OLD})
+    _pkg_hold(env, "ExampleLib", tree=TREE)
+    rep = env.run(releases={"npm": pypi_releases})  # the fake fetcher serves PyPI bodies
+    assert [p.named for p in env.lane.previews] == [(("otherlib", "1.1.0"),)]
+    assert [c[2] for c in env.changes] == ["otherlib"]
+    (row,) = _rows(rep, "examplelib")
+    assert (row.status, row.target, row.why) == ("held_upstream", "1.1.0", PKG_HOLD_WHY)
+
+
+def test_held_vulnerable_package_keeps_vulns_and_unfixed(mk):
+    """decision 0081 r4, r5: a held vulnerable package installs nothing, but its row keeps
+    `vulns` and `unfixed` (the alert reads them) and its why still names them."""
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1", CVE))
+    env.vuln("examplelib", "2.3.0", _vdoc(PYSEC, "examplelib", [{"introduced": "0"}]))
+    _pkg_hold(env, "examplelib", tree=TREE)
+    rep = env.run()
+    (row,) = _rows(rep, "examplelib")
+    assert row.status == "held_upstream" and row.target == "2.3.1"
+    assert row.vulns == tuple(sorted((GHSA_LABEL, PYSEC))) and row.unfixed == (PYSEC,)
+    assert row.why.startswith(f"{PKG_HOLD_WHY}; 2.3.1 would fix {GHSA_LABEL}")
+    assert env.lane.previews == [] and env.changes == []
+    stored = next(r for r in _summary(env)["rows"] if r["name"] == "examplelib")
+    assert stored["unfixed"] == [PYSEC] and stored["vulns"]
+
+
+def test_held_transitive_pip_fix_not_installed(mk):
+    """decision 0081 r4: a vulnerability fix of a package the manifest does not name is
+    held like a routine update: no preview, `held_upstream` with the fix as its target."""
+    env = mk()
+    _with_parent(env)
+    env.pkg("examplecore", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD}, direct=False)
+    env.vuln("examplecore", "2.3.0", _fixed(GHSA, "examplecore", "2.3.1", CVE))
+    _pkg_hold(env, "ExampleCore", tree=TREE)
+    rep = env.run()
+    (row,) = _rows(rep, "examplecore")
+    assert (row.status, row.target, row.vulns) == ("held_upstream", "2.3.1", (GHSA_LABEL,))
+    assert row.why == f"{PKG_HOLD_WHY}; 2.3.1 would fix {GHSA_LABEL}"
+    assert env.lane.previews == [] and env.changes == []

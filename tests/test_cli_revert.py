@@ -498,3 +498,22 @@ def test_row_under_another_hosts_id_is_not_selectable(r, capsys):
     r.env.append(SAFETY_NET, "web2", r.payload())
     code, _, err = r.apply(capsys)
     assert code == 2 and NOT_OURS in err and r.backend.reverts == []
+
+
+def test_hold_does_not_block_revert(r, capsys):
+    """decision 0081 r4: a package hold never blocks a revert. The revert reads no package
+    hold at all: with an open one AND one the engine could not read on the host, it still
+    reverts, and the revert code imports nothing of `state.pkg_holds`."""
+    r.net()
+    until = "2099-01-01T00:00:00+00:00"
+    r.env.append("pkg_hold_set", "web1", {"tree": APP, "package": "examplepkg", "by": "op",
+                                          "reason": "breaks the app", "until": until})  # fmt: skip
+    r.env.append("pkg_hold_set", "web1", {"tree": "apt", "package": "examplelib", "by": "op",
+                                          "reason": "r", "until": "not a time"})  # fmt: skip
+    code, out, err = r.apply(capsys)
+    assert code == 0, err
+    assert r.backend.reverts == [("snapshot", SNAP)] and json.loads(out)["ok"] is True
+    root = Path(_cli_revert.__file__).parent
+    for f in (root / "_cli_revert.py", root / "_cli_revert_proof.py",
+              root / "engine" / "_rollback_flow.py", root / "apt" / "rollback.py"):  # fmt: skip
+        assert "pkg_holds" not in f.read_text(), f

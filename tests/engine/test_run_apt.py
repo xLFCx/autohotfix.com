@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 from datetime import timedelta
+from fnmatch import fnmatchcase
 
 import pytest
 
@@ -25,7 +26,18 @@ from autohotfix.pickup.probe import UnitState
 from autohotfix.pickup.run import PickupResult
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import open_needs_human
-from tests.engine.test_run import APP, NOW, OLD, SVC, Env, _doc, _host, _simple
+from tests.engine.test_run import (
+    APP,
+    NOW,
+    OLD,
+    PKG_HOLD_WHY,
+    SVC,
+    Env,
+    _doc,
+    _host,
+    _pkg_hold,
+    _simple,
+)
 
 DEB = "/var/cache/apt/archives/{}_{}_amd64.deb"
 NET = {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1", "guest_type": "lxc"}
@@ -1356,3 +1368,88 @@ def test_install_then_watch_two_runs_install_nothing(mk, monkeypatch):
     assert {s for _, s in _apt_rows(rep2)} == {"apt_watch"}
     assert len(env.rows("change_started")) == started and second.fetched == [False]
     assert rep2.outcome == "passed"
+
+
+# ---- decision 0081 r4: a package hold stops an apt install, never a rollback
+
+
+class ExcludingApt(FakeApt):
+    """FakeApt whose plan honours `host.apt.exclude` as `apt.preview.apt_plan` does (an
+    excluded upgrade never reaches the simulate or the rollback copy: `apt.classify`), and
+    records what the plan was handed."""
+
+    def __init__(self, rows=(), **kw):
+        super().__init__(rows, **kw)
+        self.excludes: list[tuple[str, ...]] = []
+
+    def plan(self, runner, host, fetch_copies=True):
+        self.excludes.append(host.apt.exclude)
+        got = super().plan(runner, host, fetch_copies)
+        out = tuple(
+            AptRow(r.up, "excluded", "excluded by config")
+            if r.status in ("auto", "risky") and any(fnmatchcase(r.up.name, p)
+                                                     for p in host.apt.exclude)
+            else r
+            for r in got.rows
+        )  # fmt: skip
+        return replace(got, rows=out)
+
+
+def test_held_apt_package_not_installed(mk):
+    """decision 0081 r4: the held apt package is excluded BEFORE the plan simulates (the plan
+    never computes a change set containing it); its row is `held_upstream` with the package
+    hold's why and the version it would have installed; the other package still applies."""
+    env = mk(_apt_doc())
+    _pkg_hold(env, "ExamplePkg", tree="apt")
+    apt = ExcludingApt([_auto("examplelib"), _auto("examplepkg")])
+    rep = env.run(apt=apt.fns())
+    assert apt.excludes == [("examplepkg",)]
+    assert [names for names, _ in apt.applied] == [("examplelib",)]
+    row = _row(rep, "examplepkg")
+    assert (row.status, row.installed, row.target) == ("held_upstream", "1.0-1", "1.0-2")
+    assert row.why == f"{UNCONFIRMED}{PKG_HOLD_WHY}"
+    assert _row(rep, "examplelib").status == "apply_now"
+    assert rep.outcome == "passed"
+
+
+def test_held_apt_reboot_work_is_not_handed_to_the_reboot(mk):
+    """decision 0081 r4: reboot work is classified before config exclusions, so a held kernel
+    package is taken out of the plan itself: `held_upstream`, and no reboot need."""
+    env = mk(_apt_doc())
+    _pkg_hold(env, "linux-image-amd64", tree="apt")
+    kernel = AptRow(_up("linux-image-amd64"), "reboot_work", "kernel/bootloader/microcode")
+    rep = env.run(apt=ExcludingApt([kernel]).fns())
+    assert _apt_rows(rep) == [("linux-image-amd64", "held_upstream")]
+    assert not [r for r in rep.rows if r.tree == "reboot"]
+
+
+def test_watch_mode_ignores_apt_package_holds(mk):
+    """decision 0080 r3: in watch mode unattended-upgrades installs, not autohotfix, so a
+    package hold cannot stop it; the plan is handed no extra exclusion and the row says who
+    installs it."""
+    env = mk(_apt_doc())
+    _pkg_hold(env, "examplepkg", tree="apt")
+    apt = ExcludingApt([_auto("examplepkg")], mode=WATCH)
+    rep = env.run(apt=apt.fns())
+    assert apt.excludes == [()]
+    assert _apt_rows(rep) == [("examplepkg", "apt_watch")]
+
+
+def test_package_hold_set_mid_change_does_not_block_the_rollback(mk):
+    """decision 0081 r4: a package hold never blocks a rollback: one set while the apply runs
+    still lets the failed change roll back."""
+    env = mk(_apt_doc())
+    apt = FakeApt([_auto("examplelib")], outcome="failed")
+    real = apt.apply
+
+    def apply(runner, rows, tag, on_write_start):
+        res = real(runner, rows, tag, on_write_start)
+        _pkg_hold(env, "examplelib", tree="apt")
+        return res
+
+    apt.apply = apply
+    rep = env.run(apt=apt.fns())
+    assert len(apt.rolled) == 1
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["rollback"] == "ok"
+    assert rep.outcome == "failed"

@@ -9,7 +9,8 @@
   when no vulnerability has a fixed release (0081).
 - Every vulnerable row carries `unfixed`, the labels with no fixed release (0081).
 - `transitive`: a vulnerable pip package the manifest does not name gets a fix row through the
-  SAME preview path as a direct row (0065 r3); every other case, and all of npm (r4), is a row
+  SAME preview path as a direct row (0065 r3), unless a package hold holds it (0081 r4:
+  `held_upstream`, never previewed); every other case, and all of npm (r4), is a row
   a person reads. Only `Vuln.label` (validated by the OSV client) reaches row text.
 """
 
@@ -32,6 +33,7 @@ from autohotfix.engine._run_cve_text import (
 )
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.protocol import Installed, InventoryFailed
+from autohotfix.state import pkg_holds
 from autohotfix.state.seen import Key
 
 TreeVulns = dict[str, tuple[Installed, tuple[Vuln, ...]]]  # pip: by name; npm: by lock path
@@ -284,6 +286,9 @@ def _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, pre
         add("needs_you", f"known vulnerability {_ids(vulns)}; {_no_release(ids, top)}{tail}")
     else:
         plan.keys.append(key)
+        if (h := pkg_holds.held(ctx.pkg_holds, host.id, tree.path, lane.kind, name)) is not None:
+            add("held_upstream", f"{pkg_holds.why(h)}; {ripe} would fix {ids}{tail}", ripe)
+            return  # decision 0081 r4: never previewed; the warning stays
         if blocked is not None:
             add("needs_human", f"{blocked}; {ripe} would fix {ids}{tail}", ripe)
             return

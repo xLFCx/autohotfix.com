@@ -12,6 +12,7 @@ now < until. "Later" is by ledger row id. A row of the wrong shape raises
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -111,3 +112,24 @@ def expire(store: Store, now: datetime) -> list[PkgHold]:
             },
         )
     return done
+
+
+APT_TREE = "apt"  # the tree of an apt package hold (decision 0081 r4)
+
+
+def held(
+    holds: Mapping[Key, PkgHold], host: str, tree: str, kind: str, name: str
+) -> PkgHold | None:
+    """The open package hold on `name` in (host, tree), or None. Both names are compared
+    normalized for `kind`: a row a writer stored unnormalized still holds (fails toward
+    holding)."""
+    want = normalize(kind, name)
+    for (h, t, p), hold in holds.items():
+        if h == host and t == tree and normalize(kind, p) == want:
+            return hold
+    return None
+
+
+def why(h: PkgHold) -> str:
+    """The why of a held row (decision 0081 r4): the person, the expiry and the reason."""
+    return f"package hold by {h.by} until {h.until.astimezone(UTC):%Y-%m-%d %H:%M} UTC: {h.reason}"

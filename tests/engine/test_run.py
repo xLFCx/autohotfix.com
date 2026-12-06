@@ -948,3 +948,102 @@ def test_two_runs_in_the_same_second_use_different_tags(mk):
     tags = [c[4] for c in env.changes]
     assert len(tags) == 2 and tags[0] != tags[1]
     assert all(t.startswith(f"run-20261124120000-{os.getpid()}-") for t in tags)
+
+
+# ---- decision 0081 r4: package holds stop pip and npm installs
+
+
+PKG_HOLD_UNTIL = NOW + timedelta(days=1)
+PKG_HOLD_WHY = "package hold by op until 2026-11-25 12:00 UTC: breaks the app"
+
+
+def _pkg_hold(env, package, tree=APP, host="web1", until=PKG_HOLD_UNTIL):
+    """One `pkg_hold_set` row, as `autohotfix pkg-hold set` writes it (state/pkg_holds.py)."""
+    payload = {"tree": tree, "package": package, "by": "op", "reason": "breaks the app",
+               "until": until.isoformat()}  # fmt: skip
+    env.append("pkg_hold_set", host, payload)
+
+
+def test_held_pip_package_not_installed(mk):
+    """decision 0081 r4: the held package is dropped before the lane preview (the lane never
+    sees it), its row is `held_upstream` with the package hold's why and the target it would
+    have installed; the other package of the tree still applies. Names match after PEP 503."""
+    env = mk()
+    _simple(env, ("Example_Pkg", "otherpkg"))
+    env.fetcher.bodies["example-pkg"] = env.fetcher.bodies["Example_Pkg"]  # PyPI's own name
+    _pkg_hold(env, "example-pkg")
+    rep = env.run()
+    assert [r.named for r in env.lane.previews] == [(("otherpkg", "1.1.0"),)]
+    assert [c[2] for c in env.changes] == ["otherpkg"]
+    row = next(r for r in rep.rows if r.name == "Example_Pkg")
+    assert (row.status, row.installed, row.target) == ("held_upstream", "1.0.0", "1.1.0")
+    assert row.why == PKG_HOLD_WHY
+    stored = next(r for r in _summary(env)["rows"] if r["name"] == "Example_Pkg")
+    assert stored["status"] == "held_upstream" and stored["why"] == PKG_HOLD_WHY
+    assert rep.outcome == "passed"
+
+
+def test_package_hold_scope_is_exact(mk):
+    """decision 0081 r4: (host, tree, package) exactly: a hold on another tree, another host
+    or another package changes nothing here."""
+    env = mk()
+    _simple(env, ("examplepkg",))
+    _pkg_hold(env, "examplepkg", tree=OTHER)
+    _pkg_hold(env, "examplepkg", host="web2")
+    _pkg_hold(env, "examplepkg2")
+    rep = env.run()
+    assert [c[2] for c in env.changes] == ["examplepkg"]
+    assert [r.status for r in rep.rows] == ["apply_now"]
+
+
+def test_released_or_expired_package_hold_installs_and_expiry_written_once(mk):
+    """decision 0081 r4: a released hold and an expired one hold nothing; the expired one
+    leaves exactly one `pkg_hold_expired` line, not one per run."""
+    env = mk()
+    _simple(env, ("alpha", "beta"))
+    _pkg_hold(env, "alpha", until=NOW - timedelta(minutes=1))
+    _pkg_hold(env, "beta")
+    env.append("pkg_hold_release", "web1",
+               {"tree": APP, "package": "beta", "by": "op", "reason": "fixed"})  # fmt: skip
+    env.run()
+    assert sorted(c[2] for c in env.changes) == ["alpha", "beta"]
+    env.run()
+    (exp,) = env.rows("pkg_hold_expired")
+    assert exp.host_id == "web1" and exp.payload["package"] == "alpha"
+
+
+def test_unreadable_holds_stop_writes(mk):
+    """decision 0021: package holds that cannot be read are never "none held": did_not_run,
+    no runner made on any host, nothing written but the run summary."""
+    env = mk(_doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])]))
+    _simple(env)
+    env.lane.inv[("web2", APP)] = {"examplepkg": "1.0.0"}
+    env.append("pkg_hold_set", "web1", {"tree": APP, "package": "examplepkg", "by": "op",
+                                        "reason": "r", "until": "not a time"})  # fmt: skip
+    before = [r.kind for r in env.rows()]
+    rep = env.run()
+    assert rep.outcome == "did_not_run" and exit_code(rep) == 2
+    assert env.made == [] and env.changes == []
+    assert rep.reason.startswith("cannot read package holds: ")
+    assert [r.kind for r in env.rows()] == [*before, SUMMARY]
+    assert _summary(env)["reason"] == rep.reason
+
+
+def test_hold_set_mid_run_applies_next_run(mk):
+    """decision 0081 r4: package holds are read once per run; one set while the run is under
+    way holds from the next run (a change already started finishes)."""
+    env = mk(_doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])]))
+    _simple(env)
+    env.lane.inv[("web2", APP)] = {"examplepkg": "1.0.0"}
+    payload = {"tree": APP, "package": "examplepkg", "by": "op", "reason": "breaks the app",
+               "until": PKG_HOLD_UNTIL.isoformat()}  # fmt: skip
+    env.run(change=_then_append(env, "pkg_hold_set", "web2", payload))
+    assert [c[:3] for c in env.changes] == [
+        ("web1", APP, "examplepkg"),
+        ("web2", APP, "examplepkg"),
+    ]
+    env.changes.clear()
+    rep = env.run()
+    assert [c[:3] for c in env.changes] == [("web1", APP, "examplepkg")]
+    row = next(r for r in rep.rows if r.host == "web2" and r.name == "examplepkg")
+    assert row.status == "held_upstream" and row.why == PKG_HOLD_WHY

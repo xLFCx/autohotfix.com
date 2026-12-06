@@ -5,8 +5,10 @@ target pick, a lane preview per row, and the disruptive classification (decision
 
 A row is (host, tree, package). Only rows whose preview reaches `apply` are admissible to
 the planner (`schedule.place`); every other row gets its final status and why here
-(decision 0039). Nothing here writes to the target or the ledger: a preview proven to have
-changed the target is reported in `HostPlan.failed` with its payload as evidence.
+(decision 0039). A package under a package hold (`ctx.pkg_holds`, decision 0081 r4) is never
+previewed: its row is `held_upstream` with the hold's why and the target it would install.
+Nothing here writes to the target or the ledger: a preview proven to have changed the target
+is reported in `HostPlan.failed` with its payload as evidence.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from autohotfix.lanes.protocol import InventoryFailed, Lane
 from autohotfix.lanes.result import LaneResult
 from autohotfix.pickup.probe import ProbeFailed, UnitState
 from autohotfix.pickup.run import PickupRefused, plan_pickup
+from autohotfix.state import pkg_holds
 from autohotfix.state.seen import Key
 from autohotfix.target.runner import Runner
 from autohotfix.versions.pick import pick_target
@@ -159,6 +162,10 @@ def _package(ctx, cfg, host, runner, tree, lane, name, installed, blocked, now, 
     if pick.newer_waiting is not None:
         v, at = pick.newer_waiting
         plan.notes[key] = f"newer {v} eligible at {_iso(at)}"
+    if (h := pkg_holds.held(ctx.pkg_holds, host.id, tree.path, lane.kind, name)) is not None:
+        add(_row(host.id, tree.path, name, installed, pick.target, "held_upstream",
+                 pkg_holds.why(h)))  # fmt: skip  # 0081 r4: dropped before the preview
+        return
     if tree.path in blocked:
         add(_row(host.id, tree.path, name, installed, pick.target, "needs_human",
                  blocked[tree.path]))  # fmt: skip
