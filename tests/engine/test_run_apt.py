@@ -1049,3 +1049,65 @@ def test_watch_mode_ignores_an_open_needs_human(mk, monkeypatch):
     apt = FakeApt([replace(_auto("examplelib"), security="security")], mode=WATCH)
     rep, _ = _watch_run(env, apt, monkeypatch, now=lambda: NOW + timedelta(hours=3))
     assert _apt_rows(rep) == [("examplelib", "apt_watch")]
+
+
+# ----- decision 0080 r3: past the next run -----------------------------------------------
+
+OVERDUE = ("unattended-upgrades has not installed this (held back, filtered by its origins, "
+           "or failing); see its log")  # fmt: skip
+
+
+def _sec(name, label="security"):
+    return replace(_auto(name), security=label)
+
+
+def _seen_pairs(env):
+    s = env.store()
+    try:
+        return s._conn.execute("select name, version, first_seen from apt_seen").fetchall()
+    finally:
+        s.close()
+
+
+def test_overdue_security_is_needs_you(mk, monkeypatch):
+    """decision 0080 r3: a security (or unconfirmed) update first seen before the timer's
+    last run + 1 h is needs_you with the overdue why; the stored why has the label."""
+    env = mk(_apt_doc(hv="none"))
+    rows = [_sec("examplelib"), _auto("exampleunk")]
+    first = _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)[0]
+    assert {r.status for r in first.rows if r.tree == "apt"} == {"apt_watch"}
+    ran = AptMode(True, "unattended-upgrades on", NOW + timedelta(hours=4), None)
+    rep, _ = _watch_run(env, FakeApt(rows, mode=ran), monkeypatch,
+                        now=lambda: NOW + timedelta(hours=5))  # fmt: skip
+    assert _apt_rows(rep) == [("examplelib", "needs_you"), ("exampleunk", "needs_you")]
+    assert _row(rep, "examplelib").why == f"security update; {OVERDUE}"
+    assert _row(rep, "exampleunk").why == f"security update (unconfirmed); {OVERDUE}"
+
+
+def test_regular_never_overdue(mk, monkeypatch):
+    env = mk(_apt_doc(hv="none"))
+    rows = [_sec("examplelib", "regular")]
+    _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
+    ran = AptMode(True, "unattended-upgrades on", NOW + timedelta(hours=4), None)
+    rep, _ = _watch_run(env, FakeApt(rows, mode=ran), monkeypatch,
+                        now=lambda: NOW + timedelta(days=9))  # fmt: skip
+    assert _apt_rows(rep) == [("examplelib", "apt_watch")]
+
+
+def test_not_overdue_before_the_timer_ran_and_clocks_kept(mk, monkeypatch):
+    """The run after the update appeared has not happened: still apt_watch. A cadence wait
+    and install mode do not touch the first-seen store."""
+    env = mk(_apt_doc(hv="none"))
+    rows = [_sec("examplelib")]
+    _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
+    (seen,) = _seen_pairs(env)
+    assert seen[:2] == ("examplelib", "1.0-2")
+    early = AptMode(True, "unattended-upgrades on", NOW - timedelta(hours=1), None)
+    rep, _ = _watch_run(env, FakeApt(rows, mode=early), monkeypatch,
+                        now=lambda: NOW + timedelta(hours=3))  # fmt: skip
+    assert _apt_rows(rep) == [("examplelib", "apt_watch")]
+    env.run(apt=FakeApt([], mode=WATCH).fns(), now=lambda: NOW + timedelta(hours=4))  # wait
+    assert _seen_pairs(env) == [seen]
+    env.run(apt=FakeApt([_auto("other")], mode=INSTALL).fns(),
+            now=lambda: NOW + timedelta(hours=7))  # fmt: skip
+    assert _seen_pairs(env) == [seen]

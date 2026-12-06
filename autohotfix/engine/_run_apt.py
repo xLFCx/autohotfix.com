@@ -54,6 +54,7 @@ from autohotfix.engine._run_net import net_plan_for
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.pickup.run import PickupResult, run_pickup
+from autohotfix.state.apt_seen import overdue, touch
 from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.store import Store
 
@@ -66,6 +67,8 @@ REFRESH = "apt_index_refresh"
 MODE_UNKNOWN = "could not tell whether unattended-upgrades is on"
 CONFIG_OFF = "apt installs off in config"
 WATCH_WHY = "unattended-upgrades will install this"
+OVERDUE_WHY = ("unattended-upgrades has not installed this (held back, filtered by its origins, "
+               "or failing); see its log")  # fmt: skip
 REGULAR_WHY = "regular update; unattended-upgrades on this host is not set to install it"
 _LABEL = {"security": "security update", "regular": "regular update",
           "unknown": "security update (unconfirmed)"}  # fmt: skip
@@ -223,6 +226,26 @@ def _final(host: str, a: AptRow) -> RowPlan:
     return _row(host, a, "needs_you", a.why)  # held_back, new, pulls_in: a person decides
 
 
+def _promote(
+    store: Store, host: Host, plan: AptPlan, rows: list[RowPlan], mode: AptMode, now: datetime
+) -> list[RowPlan]:
+    """Decision 0080 r3: a watch row of a security (or unconfirmed) update that
+    unattended-upgrades has had its chance at and not installed is `needs_you`. Called once
+    per completed watch plan: `touch` also prunes pairs no longer pending. Regular rows
+    never become overdue. With `apt.enabled: false` no unattended-upgrades was read, so
+    nothing is promoted or recorded (the row says config is off). `label_rows` adds the label to the bare overdue why later."""
+    if not host.apt.enabled:
+        return rows
+    watched = [(r, a) for r, a in zip(rows, plan.rows, strict=True) if r.status == "apt_watch"]
+    first = touch(store, host.id, [(r.name, r.target or "") for r, _ in watched], now)
+    promoted = {
+        r.name: replace(r, status="needs_you", why=OVERDUE_WHY)
+        for r, a in watched
+        if a.security != "regular" and overdue(first[(r.name, r.target or "")], mode, now)
+    }
+    return [promoted.get(r.name, r) if r.status == "apt_watch" else r for r in rows]
+
+
 def plan_apt(
     ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, now: datetime, hp
 ) -> tuple[list[RowPlan], list[tuple[RowPlan, bool]], AptPlan | None, AptMode | None]:
@@ -250,7 +273,7 @@ def plan_apt(
     if mode.watch:  # decision 0080 r3: nothing admissible, no net read, no needs_human (R8)
         rows = [_row(host.id, a, "apt_watch", _watch_why(host, a)) if a.status in _WATCHED
                 else _final(host.id, a) for a in plan.rows]  # fmt: skip
-        return rows, [], plan, mode
+        return _promote(store, host, plan, rows, mode, now), [], plan, mode
     blocked = (
         f"open needs-human result {nh[-1].tag} since {nh[-1].at}: ack it first (decision 0023)"
         if nh
