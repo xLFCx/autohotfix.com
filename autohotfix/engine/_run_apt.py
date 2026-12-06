@@ -65,6 +65,7 @@ BUSY_WINDOW = timedelta(hours=24)  # decision 0080 r4: the third busy plan in 24
 CADENCE_WHY = "apt runs every 3 h and once per deploy window"  # `_cadence`'s wait row
 EVERY = timedelta(hours=3)  # spec section 7: apt every 3 h (stale detection stays hourly)
 REFRESH = "apt_index_refresh"
+MODE_ROW = "apt_mode"  # a mode change since the last read; `notify` announces it (0080 r1)
 # decision 0080 r1, r3: fixed strings
 MODE_UNKNOWN = "could not tell whether unattended-upgrades is on"
 CONFIG_OFF = "apt installs off in config"
@@ -247,6 +248,26 @@ def _mode(ctx, host: Host, runner) -> AptMode | RowPlan:
     return _host_row(host.id, "did_not_run", f"{MODE_UNKNOWN}: {reason} (decision 0021)"[:300])
 
 
+def _note_mode(store: Store, host: Host, mode: AptMode) -> None:
+    """Append an `apt_mode` row `{host, watch, why}` for a REAL read that differs from the
+    host's newest `apt_mode` row, or when there is none (decision 0080 r1). A forced
+    config-off mode is no read and writes nothing. Best effort: a ledger that cannot be read
+    or written never stops planning; the next pass compares again and retries."""
+    if _config_off(mode):
+        return
+    try:
+        rows = store.ledger(host.id, kinds=(MODE_ROW,))
+        last = (
+            rows[-1].payload.get("watch") if rows and isinstance(rows[-1].payload, dict) else None
+        )
+        if rows and last is mode.watch:
+            return
+        why = mode.why.replace("/", " ")[:200]  # a why never carries a path
+        store.ledger_append(MODE_ROW, host.id, {"host": host.id, "watch": mode.watch, "why": why})
+    except Exception:  # noqa: BLE001, S110 - best effort, see above
+        pass
+
+
 def _config_off(mode: AptMode) -> bool:
     """True for the forced watch mode of an `apt.enabled: false` host whose unattended-upgrades
     is off or unknown (R12); an on host returns the real read, whose why differs."""
@@ -337,6 +358,7 @@ def plan_apt(
     mode = _mode(ctx, host, runner)
     if isinstance(mode, RowPlan):  # never the index refresh on an unknown mode
         return [mode], [], None, None
+    _note_mode(store, host, mode)
     try:
         plan: AptPlan = ctx.apt.plan(runner, host)
     except AptBusy:

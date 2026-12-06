@@ -20,6 +20,7 @@ nothing, a renamed one is new. `record` writes `notify_sent` / `notify_failed` w
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -34,7 +35,7 @@ REPEAT = timedelta(hours=23)
 CAP = 20
 SENT = "notify_sent"
 FAILED = "notify_failed"
-Event = Literal["alert", "recovered", "test"]  # "test": `notify test` only, never recorded as sent
+Event = Literal["alert", "recovered", "test", "notice"]  # "test": `notify test` only, never sent
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,7 @@ def _for_channel(
     last: dict[tuple[str, str], LedgerRow],
     now: datetime,
     held: frozenset[str],
+    notices: Iterable[Alert] = (),
 ) -> list[Send]:
     alert_sends: list[tuple[Alert, Send]] = []
     for key, a in alerts.items():
@@ -113,7 +115,15 @@ def _for_channel(
         was = str(row.payload.get("title", ""))
         body = f"cleared at {now.isoformat(timespec='seconds')}; was: {was}"
         recovered.append(Send(name, key, "recovered", f"{was}: RECOVERED", body, "", "low"))
-    return [s for _, s in alert_sends] + recovered
+    # A notice is one-shot: due on a channel until a `notify_sent` row names its key there; never
+    # repeated and never recovered (a notice's last event is not `alert`). Last, so it never
+    # displaces an alert under CAP.
+    notes = [
+        Send(name, n.key, "notice", n.title, n.body, n.since, n.priority)
+        for n in notices
+        if (name, n.key) not in last
+    ]
+    return [s for _, s in alert_sends] + recovered + notes
 
 
 def due(
@@ -123,15 +133,18 @@ def due(
     now: datetime,
     *,
     covered: frozenset[str],
+    notices: Iterable[Alert] = (),
 ) -> tuple[list[Send], list[Send]]:
     """Return `(to_send, deferred)` (decision 0063 r1, r3, r6). No RECOVERED for a key of a
-    source that failed this pass, nor for a `covered` key (decisions 0061, 0021)."""
+    source that failed this pass, nor for a `covered` key (decisions 0061, 0021). `notices` are one-shot (0080 r1): each is due per channel
+    until a `notify_sent` row for its key exists there."""
     last = _last_sent(store)
     held = held_back(alerts, covered)
+    notices = tuple(notices)
     to_send: list[Send] = []
     deferred: list[Send] = []
     for ch in channels:
-        sends = _for_channel(ch.name, alerts, last, now, held)
+        sends = _for_channel(ch.name, alerts, last, now, held, notices)
         to_send += sends[:CAP]
         deferred += sends[CAP:]
     return to_send, deferred

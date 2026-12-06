@@ -1280,3 +1280,27 @@ def test_not_overdue_before_the_timer_ran_and_clocks_kept(mk, monkeypatch):
     env.run(apt=FakeApt([_auto("other")], mode=INSTALL).fns(),
             now=lambda: NOW + timedelta(hours=7))  # fmt: skip
     assert _seen_pairs(env) == [seen]
+
+
+def _modes(env):
+    return [(r.host_id, r.payload) for r in env.rows("apt_mode")]
+
+
+def test_apt_mode_row_only_on_a_change(mk):
+    """decision 0080 r1: the first real read writes an `apt_mode` row {host, watch, why}; the
+    same mode again writes none; a flip writes one. The notice itself is `notify`'s."""
+    env = mk(_apt_doc(hv="none"))
+    for i, m in enumerate((WATCH, WATCH, INSTALL, INSTALL, WATCH)):
+        env.run(apt=FakeApt([], mode=m).fns(), now=lambda i=i: NOW + timedelta(hours=3 * i))
+    got = _modes(env)
+    assert [p["watch"] for _, p in got] == [True, False, True]
+    assert got[0] == ("web1", {"host": "web1", "watch": True, "why": WATCH.why})
+
+
+def test_no_apt_mode_row_for_config_off_or_unknown(mk):
+    """A forced config-off mode and an unknown read are no read: no row."""
+    env = mk(_off_doc())
+    env.run(apt=FakeApt(_labelled(), mode=INSTALL).fns())
+    env2 = mk(_apt_doc(hv="none"))
+    env2.run(apt=FakeApt([], mode=AptModeUnknown("rc 2")).fns())
+    assert _modes(env) == [] and _modes(env2) == []

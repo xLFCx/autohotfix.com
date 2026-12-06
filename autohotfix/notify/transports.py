@@ -41,7 +41,7 @@ from autohotfix.notify.deliver import Send
 
 HTTP_TIMEOUT_S = 10.0
 SMTP_TIMEOUT_S = 20.0
-_PRIORITY = {"high": 4, "default": 3, "low": 2}  # ntfy's 1-5 scale
+_PRIORITY = {"urgent": 5, "high": 4, "default": 3, "low": 2}  # ntfy's 1-5 scale
 _TAGS = {"alert": ("warning",), "recovered": ("white_check_mark",)}
 _PIN_MISMATCH = "certificate does not match the pinned fingerprint"
 
@@ -189,6 +189,8 @@ def _message(ch: Email, send: Send, at: str) -> email.message.EmailMessage | str
         seed = f"{ch.name}\0{send.key}\0{send.event}\0{at}".encode()
         domain = ch.from_.rsplit("@", 1)[1]
         msg["Message-ID"] = f"<{hashlib.sha256(seed).hexdigest()[:32]}@{domain}>"
+        if send.priority == "urgent":  # the subject stays the title; only urgent gets a header
+            msg["Importance"] = "high"
         msg.set_content(f"{send.body}\n\nkey: {send.key}\nsince: {send.since}\n")
     except (ValueError, TypeError, IndexError, email.errors.MessageError) as e:
         return f"message could not be built ({_what(e)})"

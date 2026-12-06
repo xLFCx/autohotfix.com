@@ -18,7 +18,7 @@ from autohotfix._text import safe
 
 TITLE_MAX = 200
 BODY_MAX = 2000
-Priority = Literal["high", "default", "low"]
+Priority = Literal["urgent", "high", "default", "low"]
 _CUT = "…"
 
 
