@@ -441,7 +441,7 @@ def test_apt_disabled_still_scans_and_reads_pve_node_itself(mk):
     doc["hosts"][0]["apt"] = {"enabled": False}
     env = mk(doc)
     f = Fake([_scan("pveproxy.service")])
-    node = AptFns(plan=lambda r, h: AptPlan((), Step("apt-get update", True, ""), True))
+    node = AptFns(plan=lambda r, h, **kw: AptPlan((), Step("apt-get update", True, ""), True))
     rep = env.run(**(f.kw() | {"apt": node, "stale": StaleFns(scan=f.scan,
                                                               pve_node=_never_read)}))  # fmt: skip
     assert _row(rep, "pveproxy.service").status == "reboot_work"

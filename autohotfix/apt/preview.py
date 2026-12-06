@@ -5,6 +5,9 @@
 
 Everything after the recorded index refresh is read-only, except that a missing rollback
 copy may be downloaded into the 0700 save directory (decision 0028). Nothing is installed.
+`fetch_copies=False` (watch mode, decision 0080 r3) skips the rollback copies entirely, so
+the index refresh is the plan's only write; an `auto` row then has no copy (`rollback_deb`
+None) and such a plan must never be applied.
 Each candidate's Origin/Label comes from `apt.policy`; each change's closure from
 `apt.closure` (C1): rows apt upgrades together form one change set; the batch left after
 regrouping is simulated again as a whole (R2).
@@ -90,7 +93,7 @@ def _risky_why(name: str, units: tuple[str, ...]) -> str:
     return f"{name} ships a service unit ({', '.join(units)})"
 
 
-def apt_plan(runner: Runner, host: Host) -> AptPlan:
+def apt_plan(runner: Runner, host: Host, fetch_copies: bool = True) -> AptPlan:
     refreshed = refresh_index(runner)
     node = pve_node(runner)
     sim = simulate(runner)
@@ -139,11 +142,11 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
         elif verdict != "auto":
             rows.append(AptRow(up, verdict, _WHY[verdict]))
         else:
-            deb = rollback_copy(runner, up.name, up.old, up.arch)
+            deb = rollback_copy(runner, up.name, up.old, up.arch) if fetch_copies else None
             units = ships[up.qualified]
             if is_risky_name(up.name) or units:
                 rows.append(AptRow(up, "risky", _risky_why(up.name, units), deb, units=units))
-            elif deb is None:
+            elif deb is None and fetch_copies:
                 rows.append(AptRow(up, "risky", f"no rollback copy of {up.name} {up.old}"))
             else:
                 rows.append(AptRow(up, "auto", "", deb))

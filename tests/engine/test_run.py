@@ -151,7 +151,7 @@ class R:
         self.host = host
 
 
-def _no_apt(runner, host):
+def _no_apt(runner, host, **kw):
     return AptPlan((), Step("apt-get update", True, ""), False)
 
 

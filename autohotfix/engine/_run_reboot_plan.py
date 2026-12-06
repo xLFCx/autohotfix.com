@@ -5,7 +5,9 @@
 `reboot_need` (pure) joins the reasons of one host: pending `reboot_work` apt packages
 (0035; only from an install-mode apt plan, decision 0080 r3), `/var/run/reboot-required`, a
 running kernel that is not the newest installed, and the stale core units or pid 1 that
-plan 6 already found (0037). No reason: no need, no row.
+plan 6 already found (0037). No reason: no need, no row. A failed apt plan makes the need
+did_not_run (its reasons are incomplete) unless the host is known to be in watch mode (ruling
+R30: config off, or a mode read that is not install mode), where no package is handed on.
 
 `reboot_row` (pure) turns a need into the host's ONE row (tree and name ``reboot``):
 - by host kind: a Proxmox node is `needs_you` with steps (never rebooted by the appliance);
@@ -31,6 +33,7 @@ from autohotfix.apt.preview import AptRow
 from autohotfix.config.access import hypervisor_for
 from autohotfix.config.model import Config, Host
 from autohotfix.config.window import in_window, next_window_start
+from autohotfix.engine._run_apt import install_mode
 from autohotfix.engine._run_stale import PID1_WHY, STALE
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.reboot.facts import BootFacts, BootProbeFailed
@@ -166,7 +169,14 @@ def read_need(ctx, cfg: Config, host: Host, store, st, runner, plan) -> RebootNe
             f"open needs-human result {nh[-1].tag} since {nh[-1].at}: ack it first (decision 0023)"
         )
         return _row(host, "needs_human", why)
-    if plan.apt is None and any(r.tree == "apt" and r.status == "did_not_run" for r in plan.rows):
+    # Ruling R30: a failed apt plan blocks only where the plan could hand packages on (install
+    # mode, or a mode not read); a watch host (config off always is) reboots on its facts alone.
+    watch = not host.apt.enabled or (plan.apt_mode is not None and not install_mode(plan.apt_mode))
+    if (
+        plan.apt is None
+        and not watch
+        and any(r.tree == "apt" and r.status == "did_not_run" for r in plan.rows)
+    ):
         return _row(host, "did_not_run", "apt could not be planned, so the reboot reasons are "
                     "incomplete")  # fmt: skip
     try:
@@ -186,7 +196,7 @@ def read_need(ctx, cfg: Config, host: Host, store, st, runner, plan) -> RebootNe
         return _row(host, "did_not_run", f"cannot plan the reboot: {_exc(e)}")
     # Ruling R7 (decision 0080 r3): the reboot change INSTALLS the packages it is handed, so
     # only an install-mode plan hands any; in watch mode the host reboots on its facts alone.
-    install = plan.apt is not None and plan.apt_mode is not None and not plan.apt_mode.watch
+    install = plan.apt is not None and host.apt.enabled and install_mode(plan.apt_mode)  # M1
     pkgs = plan.apt.rows if install else ()
     stale = [r for r in plan.rows if r.tree == STALE]
     return reboot_need(host, facts, pkgs, stale, pve, lxc)

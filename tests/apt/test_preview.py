@@ -441,3 +441,42 @@ def test_new_path_rows_are_labelled():
         "curl": "security",
         "examplenew": "security",
     }
+
+
+def test_watch_plan_fetches_no_rollback_copies(monkeypatch):
+    """I2 (decision 0080 r3): with fetch_copies=False the plan never looks for or downloads a
+    rollback copy (no `test -f`, `install -d` or `apt-get download`): the index refresh is its
+    only write. Labels and the auto/risky split are unchanged; an auto row has no copy."""
+    from autohotfix.apt import preview
+
+    def boom(*a, **k):
+        raise AssertionError("rollback_copy called in watch mode")
+
+    monkeypatch.setattr(preview, "rollback_copy", boom)
+    r = FakeRunner(
+        head(inst("curl") + inst("examplesvc"))
+        + policy("curl", "examplesvc")
+        + [dpkg_l("curl"), dpkg_l("examplesvc", True)]
+        + [closure(["curl"]), closure(["examplesvc"])]
+    )
+    plan = apt_plan(r, host(), fetch_copies=False)
+    r.assert_done()
+    got = {x.up.name: (x.status, x.rollback_deb, x.security) for x in plan.rows}
+    assert got == {"curl": ("auto", None, "security"), "examplesvc": ("risky", None, "security")}
+
+
+def test_install_plan_still_fetches_rollback_copies(monkeypatch):
+    """I2: the default (install mode) still asks for every auto row's rollback copy."""
+    from autohotfix.apt import preview
+
+    asked = []
+
+    def spy(runner, name, old, arch):
+        asked.append(name)
+        return deb(name)
+
+    monkeypatch.setattr(preview, "rollback_copy", spy)
+    r = FakeRunner(head(inst("curl")) + policy("curl") + [dpkg_l("curl")] + [closure(["curl"])])
+    plan = apt_plan(r, host())
+    r.assert_done()
+    assert asked == ["curl"] and plan.rows[0].rollback_deb == deb("curl")

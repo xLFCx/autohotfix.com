@@ -184,7 +184,7 @@ def _rows(env, **kw):
 def _apt(rows, pve=False, watch=False):
     why = "unattended-upgrades on" if watch else "unattended-upgrades not installed"
     return AptFns(
-        plan=lambda runner, host: AptPlan(tuple(rows), Step("apt-get update", True, ""), pve),
+        plan=lambda runner, host, **kw: AptPlan(tuple(rows), Step("apt-get update", True, ""), pve),
         mode=lambda runner: AptMode(watch, why, None, None),  # decision 0080 r1
     )
 
@@ -382,7 +382,7 @@ def test_apt_plan_failed_is_did_not_run(mk):
     """decision 0021 (I2 minor): apt enabled but its plan failed: no need from partial reasons."""
     env = mk(_doc([_hostdoc(inside=True)]))
 
-    def bad(runner, host):
+    def bad(runner, host, **kw):
         raise RuntimeError("boom")
 
     rows, seen = _needs(
@@ -484,3 +484,64 @@ def test_watch_mode_hands_no_package_to_the_reboot_plan(mk):
     env3 = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))  # install mode: handed on
     rows, seen = _needs(env3, apt=_apt([kernel]), reboot=RebootFns(facts=_facts()))
     assert [a.up.name for a in seen["web1"].packages] == ["linux-image-6.1.0-2-amd64"]
+
+
+# --- ruling R30 (I3): a failed apt plan blocks the reboot only outside watch mode ---------
+
+
+def _boom(runner, host, **kw):
+    raise RuntimeError("boom")
+
+
+_DBUS = StaleScan({"dbus.service": ("/usr/lib/x86_64-linux-gnu/libexample.so.3",)}, ())
+
+
+def test_config_off_host_with_a_failed_apt_plan_keeps_its_stale_reboot(mk):
+    """R30: on an `apt.enabled: false` host (always watch mode) a failed apt plan does not
+    hide the stale core unit's reboot reason: the reboot plan never hands packages on there."""
+    h = _hostdoc(inside=True)
+    h["apt"] = {"enabled": False}
+    env = mk(_doc([h]))
+    stale = StaleFns(scan=lambda r: _DBUS, pve_node=lambda r: False)
+    rows, seen = _needs(env, apt=replace(_apt([]), plan=_boom), stale=stale,
+                        reboot=RebootFns(facts=_facts()))  # fmt: skip
+    assert [r.status for r in rows] == ["apply_in_window"] and "dbus.service" in rows[0].why
+    assert seen["web1"].packages == ()
+
+
+def test_watch_host_with_a_busy_escalated_plan_reboots_onto_a_newer_kernel(mk, monkeypatch):
+    """R30: a watch host whose apt plan is did_not_run (a busy dpkg escalated, 0080 r4) still
+    reboots onto the newer kernel unattended-upgrades installed, with no package handed on."""
+    from autohotfix.apt.probe import AptBusy
+    from autohotfix.engine import _run_apt
+
+    def busy(runner, host, **kw):
+        raise AptBusy("lock")
+
+    monkeypatch.setattr(_run_apt, "busy_status", lambda *a: "did_not_run")
+    env = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))
+    rep_rows, seen = _needs(env, apt=replace(_apt([], watch=True), plan=busy),
+                            reboot=RebootFns(facts=_facts(newest="6.1.0-2-amd64")))  # fmt: skip
+    assert [r.status for r in rep_rows] == ["apply_in_window"]
+    assert "not the newest installed" in rep_rows[0].why and seen["web1"].packages == ()
+
+
+def test_install_host_with_a_failed_apt_plan_is_still_blocked(mk):
+    """R30: in install mode (or a mode not read) the plan could have handed packages on, so a
+    failed plan still blocks: did_not_run, nothing handed to the phase."""
+    env = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))
+    stale = StaleFns(scan=lambda r: _DBUS, pve_node=lambda r: False)
+    rows, seen = _needs(env, apt=replace(_apt([]), plan=_boom), stale=stale,
+                        reboot=RebootFns(facts=_facts(newest="6.1.0-2-amd64")))  # fmt: skip
+    assert [r.status for r in rows] == ["did_not_run"] and seen == {}
+    assert "apt could not be planned" in rows[0].why
+
+
+def test_a_non_bool_watch_hands_no_package_to_the_reboot(mk):
+    """M1: only `watch is False` is install mode; a mode read of any other value hands the
+    reboot plan no package (it would install them)."""
+    kernel = _pkg("linux-image-6.1.0-2-amd64")
+    env = mk(_doc([_hostdoc("qemu", "allowed", inside=True)]))
+    apt = replace(_apt([kernel]), mode=lambda runner: AptMode(None, "odd", None, None))
+    rows, seen = _needs(env, apt=apt, reboot=RebootFns(facts=_facts()))
+    assert rows == [] and seen == {}

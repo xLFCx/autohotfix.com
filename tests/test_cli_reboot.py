@@ -137,7 +137,7 @@ def test_reboot_cmd_self_guard(mk, capsys):
 
     e = mk(_cfgdoc([_hostdoc("web1", 101)]))
     planned = []
-    e.extra = {"apt": AptFns(plan=lambda runner, host: planned.append(host.id))}
+    e.extra = {"apt": AptFns(plan=lambda runner, host, **kw: planned.append(host.id))}
     e.rig.fns = lambda **k: Rig.fns(e.rig, mine=_mid("web1"))
     assert cli.main(_argv(e)) == 2
     out = _out(capsys)

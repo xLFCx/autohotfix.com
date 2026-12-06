@@ -67,6 +67,7 @@ class FakeApt:
         self.mode_of = mode  # an AptMode, or an exception the mode read raises (0080 r1)
         self.modes = 0
         self.planned = 0
+        self.fetched: list[bool] = []
         self.raises = raises
         self.outcome = outcome
         self.rollback_ok = rollback_ok
@@ -80,8 +81,9 @@ class FakeApt:
             raise self.mode_of
         return self.mode_of
 
-    def plan(self, runner, host):
+    def plan(self, runner, host, fetch_copies=True):
         self.planned += 1
+        self.fetched.append(fetch_copies)  # I2: watch mode fetches no rollback copies
         if self.raises is not None:
             raise self.raises
         return AptPlan(self.rows, Step("apt-get update", True, "W: one warning"), False)
@@ -793,9 +795,9 @@ class CountingApt(FakeApt):
         super().__init__(*a, **k)
         self.plans = 0
 
-    def plan(self, runner, host):
+    def plan(self, runner, host, fetch_copies=True):
         self.plans += 1
-        return super().plan(runner, host)
+        return super().plan(runner, host, fetch_copies)
 
 
 def test_apt_plans_at_most_every_3_hours_and_says_when_next(mk):
@@ -1304,3 +1306,53 @@ def test_no_apt_mode_row_for_config_off_or_unknown(mk):
     env2 = mk(_apt_doc(hv="none"))
     env2.run(apt=FakeApt([], mode=AptModeUnknown("rc 2")).fns())
     assert _modes(env) == [] and _modes(env2) == []
+
+
+def test_watch_mode_plans_without_rollback_copies(mk, monkeypatch):
+    """I2 (decision 0080 r3): the plan is asked for rollback copies only in install mode; a
+    watch host and a config-off host (whatever its mode read says) never fetch one."""
+    cases = [(_apt_doc(hv="none"), WATCH, False), (_off_doc(), INSTALL, False),
+             (_off_doc(), WATCH, False), (_apt_doc(hv="none"), INSTALL, True)]  # fmt: skip
+    for doc, mode, fetch in cases:
+        env = mk(doc)
+        apt = FakeApt([_auto("examplelib")], mode=mode)
+        if fetch:
+            env.run(apt=apt.fns())
+        else:
+            _watch_run(env, apt, monkeypatch)
+        assert apt.fetched == [fetch]
+
+
+@pytest.mark.parametrize("watch", [None, 0, 1, "no", "false"])
+def test_a_non_bool_watch_is_watch_mode(mk, monkeypatch, watch):
+    """M1: install mode needs `watch is False` exactly; any other value (None, 0, a string)
+    is watch mode: nothing placed, applied or rolled back, no packages handed to a reboot."""
+    from autohotfix.engine._run_apt import install_mode
+
+    mode = AptMode(watch, "odd", None, None)
+    assert install_mode(mode) is False
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")], mode=mode)
+    rep, placed = _watch_run(env, apt, monkeypatch)
+    assert placed == [] and apt.applied == [] and apt.fetched == [False]
+    assert {s for _, s in _apt_rows(rep)} == {"apt_watch"}
+    assert install_mode(INSTALL) is True and install_mode(None) is False
+
+
+def test_install_then_watch_two_runs_install_nothing(mk, monkeypatch):
+    """T5 (decision 0080 r3): run 1 in install mode leaves a risky apt row waiting
+    (outside_window, its key marked seen); run 2, the same host now in watch mode, installs
+    nothing: no apply, no rollback, no apt row reaches place(), no change row."""
+    env = mk(_apt_doc(hv="none", window=("01:00", "02:00")))  # NOW 12:00: window closed
+    rows = [_risky("examplesvc"), _auto("examplelib")]
+    first = FakeApt(rows)
+    rep1 = env.run(apt=first.fns())
+    assert dict(_apt_rows(rep1))["examplesvc"] == "outside_window"
+    assert [n for n, _ in first.applied] == [("examplelib",)]  # install mode did install
+    started = len(env.rows("change_started"))
+    second = FakeApt(rows, mode=WATCH)
+    rep2, placed = _watch_run(env, second, monkeypatch, now=lambda: NOW + timedelta(hours=4))
+    assert second.planned == 1 and second.applied == [] and placed == []
+    assert {s for _, s in _apt_rows(rep2)} == {"apt_watch"}
+    assert len(env.rows("change_started")) == started and second.fetched == [False]
+    assert rep2.outcome == "passed"

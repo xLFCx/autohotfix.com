@@ -21,10 +21,11 @@ An open needs-human result on (host, "apt") makes the candidates needs_human (00
 apt plans at most every 3 h per host (I4), and once per deploy-window opening (R3).
 
 Who installs (decision 0080 r1, r3): after the cadence gate and before the plan, the mode is
-read (`AptFns.mode`, `apt.mode.read_mode`); `apt.enabled: false` forces watch mode (never install mode, whatever the read says; R12: the
+read (`AptFns.mode`, `apt.mode.read_mode`); install mode needs `watch is False` exactly, any
+other value is watch (M1, `install_mode`); `apt.enabled: false` forces watch mode (never install mode, whatever the read says; R12: the
 read still tells whether unattended-upgrades is on, else security rows are needs_you). A mode that cannot be read is one did_not_run row (0021): no index refresh, no plan,
-never install mode. In WATCH mode the plan runs as above (the index refresh is its only
-write), then nothing is admissible: auto, risky and reboot_work candidates are `apt_watch`
+never install mode. In WATCH mode the plan runs as above without rollback copies
+(`fetch_copies=False`, so the index refresh is its only write), then nothing is admissible: auto, risky and reboot_work candidates are `apt_watch`
 rows (whys: unattended-upgrades will install this / the fixed regular why), so
 nothing reaches `place()`, the apply or the rollback, `_risky` (hypervisor, nets) is never
 read, an open needs-human result changes nothing (ruling R8), and the reboot plan is handed
@@ -273,6 +274,12 @@ def _note_mode(store: Store, host: Host, mode: AptMode) -> None:
         pass
 
 
+def install_mode(mode: AptMode | None) -> bool:
+    """True only for a mode whose `watch` is exactly False (M1: fails closed). None, True or
+    any other value (a fake, a future type) is watch mode: nothing is installed."""
+    return mode is not None and mode.watch is False
+
+
 def _config_off(mode: AptMode) -> bool:
     """True for the forced watch mode of an `apt.enabled: false` host whose unattended-upgrades
     is off or unknown (R12); an on host returns the real read, whose why differs."""
@@ -352,7 +359,11 @@ def plan_apt(
     ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, now: datetime, hp
 ) -> tuple[list[RowPlan], list[tuple[RowPlan, bool]], AptPlan | None, AptMode | None]:
     """(final rows, admissible (row, disruptive) pairs for `place`, the plan or None, the
-    mode or None). The mode is None exactly when the plan is."""
+    mode or None). The mode is returned whenever it was read (or forced: config off), also
+    when the plan itself then failed (ruling R30: `_run_reboot_plan.read_need` blocks a reboot
+    on a failed apt plan only when the host is not known to be in watch mode); it is None
+    when the run stopped before the mode read (needs-human read, cadence, unknown mode).
+    Install mode needs `mode.watch is False`; any other value is watch (fails closed)."""
     try:
         nh = [n for n in open_needs_human(store) if n.host == host.id and n.tree == APT]
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is open: no more writes
@@ -364,23 +375,24 @@ def plan_apt(
     if isinstance(mode, RowPlan):  # never the index refresh on an unknown mode
         return [mode], [], None, None
     _note_mode(store, host, mode)
-    try:
-        plan: AptPlan = ctx.apt.plan(runner, host)
+    watch = not install_mode(mode)
+    try:  # watch mode: no rollback copies, the index refresh is the only write (0080 r3)
+        plan: AptPlan = ctx.apt.plan(runner, host, fetch_copies=not watch)
     except AptBusy:
-        return [_host_row(host.id, busy_status(store, host.id, now), BUSY)], [], None, None
+        return [_host_row(host.id, busy_status(store, host.id, now), BUSY)], [], None, mode
     except AptProbeFailed as e:
         why = f"apt probe failed: {e.reason}"
-        return [_host_row(host.id, "did_not_run", why)], [], None, None
+        return [_host_row(host.id, "did_not_run", why)], [], None, mode
     except Exception as e:  # noqa: BLE001 - a read that did not complete: did_not_run
-        return [_host_row(host.id, "did_not_run", f"apt plan failed: {_exc(e)}")], [], None, None
-    if mode.watch:  # decision 0080 r3: nothing admissible, no net read, no needs_human (R8)
+        return [_host_row(host.id, "did_not_run", f"apt plan failed: {_exc(e)}")], [], None, mode
+    if watch:  # decision 0080 r3: nothing admissible, no net read, no needs_human (R8)
         rows = [_row(host.id, a, "apt_watch", _watch_why(mode, a)) if a.status in _WATCHED
                 else _final(host.id, a) for a in plan.rows]  # fmt: skip
         try:
             rows = _promote(store, host, plan, rows, mode, now)
         except Exception as e:  # noqa: BLE001 - R13: the other lanes still plan
             why = f"cannot record first-seen: {_exc(e)}"
-            return [_host_row(host.id, "did_not_run", why)], [], None, None
+            return [_host_row(host.id, "did_not_run", why)], [], None, mode
         return rows, [], plan, mode
     blocked = (
         f"open needs-human result {nh[-1].tag} since {nh[-1].at}: ack it first (decision 0023)"
