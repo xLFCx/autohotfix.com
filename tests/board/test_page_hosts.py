@@ -184,6 +184,19 @@ def test_overview_header_in_order(tmp_path):
     assert _overview(body)[0] == HEAD
 
 
+def test_overview_header_breaks_after_underscore_and_slash(tmp_path):
+    """The long column names may wrap after `_` and `/` (a <wbr>), so the table fits a
+    1440 px screen; the text read out stays the plain column name."""
+    env = make(tmp_path)
+    _, body = render(env, page_hosts.render_list)
+    head = re.search(r"<thead>(.*?)</thead>", body).group(1)
+    assert '<th scope="col" class="num">needs_<wbr>human</th>' in head
+    assert '<th scope="col" class="num">did_<wbr>not_<wbr>run</th>' in head
+    assert '<th scope="col">load/<wbr>cores</th>' in head
+    assert '<th scope="col">kernel</th>' in head
+    assert _overview(body)[0] == HEAD
+
+
 def test_overview_counts_each_status_in_one_column(tmp_path):
     """0079 r6: every engine status counts in exactly one column, zero is `–`, total is all
     rows of that host."""
