@@ -42,11 +42,10 @@ toggle, the safety net, alert channels with their secrets and a test alert, and 
 
 ## Download the files
 
-Each release is published in two places, with the same files:
-
-- [autohotfix.com/download](https://autohotfix.com/download), after you sign in with a free
-  account whose email address you have confirmed;
-- the [GitHub releases page](https://github.com/xLFCx/autohotfix.com/releases).
+Releases are downloaded from [autohotfix.com/download](https://autohotfix.com/download), after
+you sign in with a free account whose email address you have confirmed. There are no downloads
+on GitHub: each release is a `v<version>` tag there (for example `v0.1.2`) on the commit the image
+is built from, and the tag's message lists the same SHA256SUMS as the download page.
 
 The current release is 0.1.2. The first published release was 0.1.1.
 

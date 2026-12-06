@@ -26,8 +26,8 @@ appliance.
 
 ## Quick links
 
-- Download: [autohotfix.com/download](https://autohotfix.com/download) (free account) or
-  [GitHub releases](https://github.com/xLFCx/autohotfix.com/releases)
+- Download: [autohotfix.com/download](https://autohotfix.com/download) (free account). Each
+  release is also a `v<version>` tag on GitHub whose message lists the release's SHA256SUMS.
 - [Verify the download](docs/install.md#verify-the-download)
 - [Install guide](docs/install.md)
 - [How it works](docs/overview.md)
