@@ -2,7 +2,8 @@
 
 # autohotfix
 
-Status: 0.1.1, the first release to be published (0.1.0 was tagged, never published).
+Status: 0.1.2, the current release (0.1.1 was the first to be published; 0.1.0 was tagged, never
+published).
 
 autohotfix is a self-hosted appliance for small IT teams and MSPs managing Linux servers. It
 finds the Python and Node.js environments on each host, applies security and maintenance
@@ -25,11 +26,12 @@ appliance.
 
 ## Quick links
 
-- Download: [autohotfix.com/download](https://autohotfix.com/download) (free account) or
-  [GitHub releases](https://github.com/xLFCx/autohotfix.com/releases)
+- Download: [autohotfix.com/download](https://autohotfix.com/download) (free account). Each
+  release is also a `v<version>` tag on GitHub whose message lists the release's SHA256SUMS.
 - [Verify the download](docs/install.md#verify-the-download)
 - [Install guide](docs/install.md)
 - [How it works](docs/overview.md)
+- [Network and firewall](docs/network.md)
 - [Reference](docs/reference/README.md)
 
 ## What the appliance never does
