@@ -222,3 +222,67 @@ def test_reboot_cmd_missing_host_key_is_did_not_run(mk, capsys):
     out = _out(capsys)
     assert out["row"]["why"] == f"no key for host web1 in {e.keys}"
     assert out["row"]["status"] == "did_not_run"
+
+
+# ---- decision 0081 r4 (review r1 #2): the reboot path honours package holds
+
+
+class _PkgRig(Rig):
+    """Rig that records the apt packages each reboot change would install."""
+
+    def __init__(self):
+        super().__init__()
+        self.packages: list[tuple[str, ...]] = []
+
+    def change(self, runner, cfg, host, need, tag, on_write_start, fns, sleep, clock):
+        self.packages.append(tuple(a.up.qualified for a in need.packages))
+        return super().change(runner, cfg, host, need, tag, on_write_start, fns, sleep, clock)
+
+
+def _kernel_apt():
+    from autohotfix.apt.parse import AptUpgrade
+    from autohotfix.apt.preview import AptPlan, AptRow
+    from autohotfix.engine._run_apt import AptFns
+    from autohotfix.lanes.result import Step
+    from tests.engine.test_run import _debian13, _install_mode, _no_sources
+
+    up = AptUpgrade("linux-image-amd64", "6.1.1", "6.1.2", "amd64", "Debian:12/stable-security")
+    row = AptRow(up, "reboot_work", "kernel/bootloader/microcode: reboot work, not automatic")
+
+    def plan(runner, host, fetch_copies=True):
+        return AptPlan((row,), Step("apt-get update", True, ""), False)
+
+    return AptFns(plan=plan, mode=_install_mode, os=_debian13, sources=_no_sources)
+
+
+def _pkg_hold_kernel(e):
+    from datetime import timedelta
+
+    until = (NOW + timedelta(days=1)).isoformat()
+    e.append("pkg_hold_set", "web1", {"tree": "apt", "package": "linux-image-amd64", "by": "op",
+                                      "reason": "breaks the nic", "until": until})  # fmt: skip
+
+
+def test_reboot_cmd_never_installs_a_held_kernel_package(mk, capsys):
+    """review r1 #2: `autohotfix reboot` reads the package holds like `run`: a held
+    reboot_work package is not handed to the reboot change (without the hold it is)."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]), _PkgRig())
+    e.extra = {"apt": _kernel_apt()}
+    _pkg_hold_kernel(e)
+    cli.main(_argv(e))
+    capsys.readouterr()
+    assert e.rig.packages == [()]
+    e2 = mk(_cfgdoc([_hostdoc("web1", 101)]), _PkgRig())
+    e2.extra = {"apt": _kernel_apt()}
+    assert cli.main(_argv(e2)) == 0
+    assert e2.rig.packages == [("linux-image-amd64",)]
+
+
+def test_reboot_cmd_unreadable_package_holds_refuses(mk, capsys):
+    """review r1 #2, decision 0021: package holds that cannot be read refuse the reboot
+    (exit 2) before any host is contacted."""
+    e = mk(_cfgdoc([_hostdoc("web1", 101)]))
+    e.append("pkg_hold_set", "web1", {"tree": "apt", "package": "x", "by": "op", "reason": "r",
+                                      "until": "not a time"})  # fmt: skip
+    assert cli.main(_argv(e)) == 2
+    assert e.rig.calls == [] and "cannot read package holds" in capsys.readouterr().err

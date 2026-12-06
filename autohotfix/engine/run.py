@@ -111,9 +111,11 @@ class RunCtx:
     # the apt check's OWN client (ruling R24): a failed apt lookup marks only this one failed,
     # so pip and npm are still checked; set together with `osv`
     osv_apt: Osv | None = None
-    # open package holds (decision 0081 r4), read ONCE by run_once before the first host; a
-    # held package is never previewed or installed. Revert and rollback never read them.
-    pkg_holds: Mapping[Key, PkgHold] = field(default_factory=dict)
+    # open package holds (decision 0081 r4), read ONCE by run_once (and by `reboot`) before
+    # any host; a held package is never previewed or installed. None = not read: every
+    # planner and change refuses (did_not_run), never "nothing is held" (0021). Revert and
+    # rollback never read them.
+    pkg_holds: Mapping[Key, PkgHold] | None = None
 
 
 @dataclass(frozen=True)

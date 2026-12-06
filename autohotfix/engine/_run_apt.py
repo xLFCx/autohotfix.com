@@ -361,9 +361,12 @@ def _promote(
     return [promoted.get(r.name, r) if r.status == "apt_watch" else r for r in rows]
 
 
-def _apt_holds(ctx, host_id: str) -> dict[str, pkg_holds.PkgHold]:
-    """The host's open apt package holds by (normalized) package name (decision 0081 r4)."""
-    holds: Mapping = ctx.pkg_holds
+def _apt_holds(ctx, host_id: str) -> dict[str, pkg_holds.PkgHold] | None:
+    """The host's open apt package holds by (normalized) package name (decision 0081 r4);
+    None when the run read none (`ctx.pkg_holds` None)."""
+    holds: Mapping | None = ctx.pkg_holds
+    if holds is None:
+        return None
     return {pkg_holds.normalize("apt", k[2]): h for k, h in holds.items()
             if k[0] == host_id and k[1] == pkg_holds.APT_TREE}  # fmt: skip
 
@@ -426,6 +429,8 @@ def plan_apt(
     _note_mode(store, host, mode)
     watch = not install_mode(mode)
     held = {} if watch else _apt_holds(ctx, host.id)  # watch: unattended-upgrades installs
+    if held is None:  # decision 0021: never "nothing is held"; nothing is refreshed either
+        return [_host_row(host.id, "did_not_run", pkg_holds.NOT_READ)], [], None, mode
     try:  # watch mode: no rollback copies, the index refresh is the only write (0080 r3)
         plan: AptPlan = ctx.apt.plan(runner, _excluding(host, held), fetch_copies=not watch)
     except AptBusy:

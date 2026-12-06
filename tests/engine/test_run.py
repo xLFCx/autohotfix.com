@@ -1047,3 +1047,75 @@ def test_hold_set_mid_run_applies_next_run(mk):
     assert [c[:3] for c in env.changes] == [("web1", APP, "examplepkg")]
     row = next(r for r in rep.rows if r.host == "web2" and r.name == "examplepkg")
     assert row.status == "held_upstream" and row.why == PKG_HOLD_WHY
+
+
+# ---- review round 1: a held package pulled in by another candidate; holds never unread
+
+
+class PullInLane(FakeLane):
+    """FakeLane whose decision for `name` also changes the packages in `extra[name]`
+    (a transitive change the lane would install with it)."""
+
+    def __init__(self, inv, extra):
+        super().__init__(inv)
+        self.extra = extra
+
+    def preview(self, runner, tree, row, fetcher, now, min_age_h, waivers):
+        self.previews.append(row)
+        name, new = row.named[0]
+        more = tuple(Change(n, "1.0.0", "2.0.0") for n in self.extra.get(name, ()))
+        d = Decision("apply", "all checks passed", None, (Change(name, "1.0.0", new), *more))
+        return LaneResult("passed", True, d, (), (), ())
+
+
+def test_held_package_pulled_in_by_another_candidate_is_not_installed(mk):
+    """review r1 #1: the hold is checked against every name the decision would change, not
+    only the row's own: a candidate that pulls in a held package is `held_upstream`, never
+    admissible; one that pulls in nothing held still applies."""
+    env = mk()
+    env.lane = PullInLane({}, {"alpha": ("Held_Dep",)})
+    _simple(env, ("alpha", "beta"))
+    _pkg_hold(env, "held-dep")
+    rep = env.run()
+    assert [c[2] for c in env.changes] == ["beta"]
+    row = next(r for r in rep.rows if r.name == "alpha")
+    assert (row.status, row.target) == ("held_upstream", "1.1.0")
+    assert row.why == f"would pull in held package held-dep ({PKG_HOLD_WHY})"
+
+
+def test_change_gets_the_runs_package_holds_and_a_pull_in_refusal_is_held_upstream(mk):
+    """review r1 #1: the change is handed the run's package holds (its pre-write re-preview
+    checks them); a refusal there for a held package is `held_upstream`, not did_not_run."""
+    env = mk()
+    _simple(env)
+    _pkg_hold(env, "other-dep")
+    seen = []
+    why = f"would pull in held package other-dep ({PKG_HOLD_WHY})"
+
+    def change(*a, **k):
+        seen.append(k["pkg_holds"])
+        return ChangeResult("did_not_run", True, None, (), "not_needed", (), why, False)
+
+    rep = env.run(change=change)
+    assert [set(h) for h in seen] == [{("web1", APP, "other-dep")}]
+    (row,) = rep.rows
+    assert row.status == "held_upstream" and why in row.why
+    assert rep.outcome == "passed"
+
+
+def test_plan_without_package_holds_read_is_did_not_run(mk):
+    """review r1 #2: a planner handed no package holds (None: not read) previews nothing and
+    every tree is did_not_run, never "nothing is held"."""
+    from autohotfix.config import load_live
+    from autohotfix.engine._run_plan import plan_host
+
+    env = mk()
+    _simple(env)
+    cfg = load_live(env.cfg)[1]
+    (host,) = cfg.hosts
+    ctx = env.ctx()
+    assert ctx.pkg_holds is None
+    plan = plan_host(ctx, cfg, host, R("web1"), {}, NOW)
+    assert [(r.tree, r.status) for r in plan.rows] == [(APP, "did_not_run")]
+    assert "package holds not read" in plan.rows[0].why
+    assert env.lane.previews == [] and plan.admissible == []

@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -351,8 +351,9 @@ class _BrokenStore:
     def __init__(self, path):
         pass
 
-    def ledger(self, *a, **k):
-        return [LedgerRow(1, "2026-11-23T00:00:00+00:00", "config_bootstrap", None, {})]
+    def ledger(self, *a, kinds=None, **k):
+        row = LedgerRow(1, "2026-11-23T00:00:00+00:00", "config_bootstrap", None, {})
+        return [row] if kinds is None or row.kind in kinds else []  # as Store filters kinds
 
     def ledger_append(self, kind, *a, **k):
         if kind == "change_started":  # these tests are about the change row at the end
@@ -1426,3 +1427,56 @@ def test_cli_waive_age_recorded_in_every_row(env, capsys, monkeypatch):
     rows = _all_rows(env)
     assert [r.kind for r in rows] == ["change_started", "change_pip"]
     assert [r.payload["waivers"] for r in rows] == [want, want]
+
+
+# ---- decision 0081 r4 (review r1 #3): no waiver bypasses a package hold
+
+
+def _set_pkg_hold(env, package="examplepkg", until=None):
+    until = until or (NOW + timedelta(days=1)).isoformat()
+    s = Store(env.state)
+    try:
+        payload = {"tree": TREE, "package": package, "by": "op", "reason": "breaks the app",
+                   "until": until}  # fmt: skip
+        s.ledger_append("pkg_hold_set", "web1", payload)
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("lane", ["pip", "npm"])
+def test_lane_refuses_a_held_package_whatever_the_waivers(request, capsys, lane):
+    """decision 0081 r4: `lane` apply refuses a held package (exit 2, no runner) even with
+    --allow-major and --allow-new; the message says to release the package hold."""
+    e = request.getfixturevalue("npm_env" if lane == "npm" else "env")
+    _set_pkg_hold(e, "ExamplePkg")
+    waive = ("--allow-new", "--allow-major", *BY_OP)
+    argv = _npm_argv(e, *waive) if lane == "npm" else e.argv(*waive)
+    code, _, err = _run_argv(argv, capsys)
+    assert code == 2 and e.runner.calls == []
+    assert "package hold" in err and "examplepkg" in err and "release" in err
+    assert _ledger(e, "change_started") == []
+
+
+def test_lane_unreadable_package_holds_exit_2(env, capsys):
+    """decision 0021: package holds that cannot be read refuse the apply before any runner."""
+    _set_pkg_hold(env, until="not a time")
+    code, _, err = _run(env, capsys)
+    assert code == 2 and env.runner.calls == [] and "cannot read package holds" in err
+
+
+def test_lane_hands_the_package_holds_to_the_change(env, capsys, monkeypatch):
+    """review r1 #3: the change gets the package holds, so its pre-write re-preview refuses a
+    change set that would pull in a held package."""
+    from autohotfix.engine.change import ChangeResult
+
+    _set_pkg_hold(env, "otherpkg")
+    seen = []
+
+    def fake(*a, **k):
+        seen.append(k.get("pkg_holds"))
+        return ChangeResult("passed", True, None, (), "not_needed", (), None, False)
+
+    env.use([])
+    monkeypatch.setattr(cli, "run_change", fake)
+    code, _, _ = _run(env, capsys)
+    assert code == 0 and [set(h) for h in seen] == [{("web1", TREE, "otherpkg")}]

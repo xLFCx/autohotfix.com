@@ -41,6 +41,7 @@ from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.state.controls import kill_switch, paused
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import breaker, record_breaker_trip
+from autohotfix.state.pkg_holds import PULL_IN
 from autohotfix.state.store import Store
 
 # A scheduler run waives nothing (decision 0011): the same shape `lane` records.
@@ -177,7 +178,7 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
         return ctx.change(
             lane, runner, cfg, host, tree, row, ctx.fetchers[lane.kind], ctx.now(), Waivers(),
             tag, sleep=ctx.sleep, clock=ctx.clock, on_write_start=on_start,
-            may_disrupt=may_disrupt,
+            may_disrupt=may_disrupt, pkg_holds=ctx.pkg_holds,
         )  # fmt: skip
 
     outcome, p, hold_why = settle(ctx, store, st, host.id, kind, tree.path, r.name, tag, change,
@@ -185,6 +186,8 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
     if outcome == "did_not_run":
         refused_why = p.get("refused") or "see the change row"
         why = keep_vuln_text(r, f"change {tag} did not run: {refused_why}")
+        if str(refused_why).startswith(PULL_IN):  # 0081 r4: the re-preview pulls in a held one
+            return replace(r, status="held_upstream", why=why, when=None), outcome, tag, None
         if not may_disrupt and str(refused_why).endswith(OUTSIDE_WINDOW):
             nxt = next_window_start(host.windows, "deploy", ctx.now())
             when = None if nxt is None else nxt.astimezone(UTC).isoformat(timespec="seconds")

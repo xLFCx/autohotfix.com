@@ -1453,3 +1453,26 @@ def test_package_hold_set_mid_change_does_not_block_the_rollback(mk):
     (ch,) = env.rows("change_apt")
     assert ch.payload["rollback"] == "ok"
     assert rep.outcome == "failed"
+
+
+def test_apt_plan_without_package_holds_read_is_did_not_run(mk):
+    """review r1 #2: in install mode, apt planned with no package holds read (None) is one
+    did_not_run row and the plan (index refresh, simulate) is never called."""
+    from autohotfix.config import load_live
+    from autohotfix.engine._run_apt import plan_apt
+    from autohotfix.engine._run_change import RunState
+    from tests.engine.test_run import R
+
+    env = mk(_apt_doc())
+    apt = FakeApt([_auto("examplelib")])
+    ctx = env.ctx(apt=apt.fns())
+    cfg = load_live(env.cfg)[1]
+    (host,) = cfg.hosts
+    s = env.store()
+    try:
+        rows, adm, plan, _ = plan_apt(ctx, cfg, host, s, RunState(tag_base="t"), R("web1"), NOW,
+                                      None)  # fmt: skip
+    finally:
+        s.close()
+    assert apt.planned == 0 and adm == [] and plan is None
+    assert [r.status for r in rows] == ["did_not_run"] and "package holds not read" in rows[0].why

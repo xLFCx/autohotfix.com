@@ -206,7 +206,7 @@ def go(
     entry = run_pip_change if via == "run_pip_change" else partial(change_mod.run_change, PIP_LANE)
     res = entry(
         r, config, host, tree, mk_row(), fetcher or good_fetcher(), NOW, Waivers(), tag,
-        sleep=c.sleep, clock=c.now,
+        sleep=c.sleep, clock=c.now, pkg_holds={},
     )  # fmt: skip
     r.assert_done()
     for st in _all_steps(res):  # a FakeRunner mismatch is swallowed by never-raise code
@@ -608,7 +608,7 @@ def _go_with_start(script, on_write_start, cfg=None):
     c = Clock()
     res = run_pip_change(
         r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
-        sleep=c.sleep, clock=c.now, on_write_start=on_write_start,
+        sleep=c.sleep, clock=c.now, pkg_holds={}, on_write_start=on_write_start,
     )  # fmt: skip
     r.assert_done()
     return res, r
@@ -629,7 +629,7 @@ def test_on_write_start_is_called_once_right_before_the_lane_writes():
     c = Clock()
     res = run_pip_change(
         r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
-        sleep=c.sleep, clock=c.now, on_write_start=started,
+        sleep=c.sleep, clock=c.now, pkg_holds={}, on_write_start=started,
     )  # fmt: skip
     r.assert_done()
     assert res.outcome == "passed"
@@ -822,7 +822,7 @@ def go_npm(script):
     c = Clock()
     res = change_mod.run_change(
         NPM_LANE, r, config, host, tree, _npm().mk_row(), _npm().good_fetcher(), _npm().NOW,
-        Waivers(), TAG, sleep=c.sleep, clock=c.now,
+        Waivers(), TAG, sleep=c.sleep, clock=c.now, pkg_holds={},
     )  # fmt: skip
     r.assert_done()
     for st in _all_steps(res):
@@ -1116,7 +1116,7 @@ def test_restart_when_disruption_is_not_allowed_is_refused_before_any_write():
     c = Clock()
     res = run_pip_change(
         r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
-        sleep=c.sleep, clock=c.now, on_write_start=lambda: started.append(1),
+        sleep=c.sleep, clock=c.now, pkg_holds={}, on_write_start=lambda: started.append(1),
         may_disrupt=False,
     )  # fmt: skip
     r.assert_done()
@@ -1132,7 +1132,7 @@ def test_generic_run_change_honours_may_disrupt():
     c = Clock()
     res = change_mod.run_change(
         PIP_LANE, r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
-        sleep=c.sleep, clock=c.now, may_disrupt=False,
+        sleep=c.sleep, clock=c.now, pkg_holds={}, may_disrupt=False,
     )  # fmt: skip
     r.assert_done()
     assert res.outcome == "did_not_run" and "outside the deploy window" in (res.refused or "")
@@ -1152,7 +1152,50 @@ def test_no_restart_planned_still_runs_when_disruption_is_not_allowed():
     c = Clock()
     res = run_pip_change(
         r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
-        sleep=c.sleep, clock=c.now, may_disrupt=False,
+        sleep=c.sleep, clock=c.now, pkg_holds={}, may_disrupt=False,
     )  # fmt: skip
     r.assert_done()
     assert res.outcome == "passed" and _restarts(r) == []
+
+
+# ---- decision 0081 r4 (review r1): package holds before any write
+
+
+def _held(names, host="app1", tree=TREE_PATH):
+    from datetime import timedelta
+
+    from autohotfix.state.pkg_holds import PkgHold
+
+    until = NOW + timedelta(days=1)
+    return {(host, tree, n): PkgHold(host, tree, n, until, "op", "breaks the app", 1)
+            for n in names}  # fmt: skip
+
+
+def test_prewrite_refuses_a_change_set_with_a_held_package():
+    """review r1 #1: the pre-write re-preview's change set is checked against the package
+    holds; a held name in it refuses the change before any write, naming the package."""
+    config, host, tree = mk_cfg()
+    r = FakeRunner([*preflight(), *probe(), *preview()])
+    started: list[int] = []
+    c = Clock()
+    res = change_mod.run_change(
+        PIP_LANE, r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG,
+        sleep=c.sleep, clock=c.now, pkg_holds=_held(["examplepkg"]),
+        on_write_start=lambda: started.append(1),
+    )  # fmt: skip
+    r.assert_done()
+    assert res.outcome == "did_not_run" and started == [] and _writes(r) == []
+    assert res.refused is not None
+    assert res.refused.startswith("would pull in held package examplepkg (package hold by op")
+
+
+def test_change_without_package_holds_read_runs_nothing():
+    """review r1 #2: run_change handed no package holds (None: not read) refuses before the
+    runner sees a single command."""
+    config, host, tree = mk_cfg()
+    r = FakeRunner([])
+    res = change_mod.run_change(
+        PIP_LANE, r, config, host, tree, mk_row(), good_fetcher(), NOW, Waivers(), TAG
+    )
+    assert res.outcome == "did_not_run" and "package holds not read" in (res.refused or "")
+    assert r.calls == []

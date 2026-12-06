@@ -770,3 +770,35 @@ def test_held_transitive_pip_fix_not_installed(mk):
     assert (row.status, row.target, row.vulns) == ("held_upstream", "2.3.1", (GHSA_LABEL,))
     assert row.why == f"{PKG_HOLD_WHY}; 2.3.1 would fix {GHSA_LABEL}"
     assert env.lane.previews == [] and env.changes == []
+
+
+class NpmPullInLane(CveLane):
+    def __init__(self, extra):
+        super().__init__("npm")
+        self.extra = extra
+
+    def preview(self, runner, tree, row, fetcher, now, min_age_h, waivers):
+        from autohotfix.engine.decide import Change
+
+        self.previews.append(row)
+        name, new = row.named[0]
+        more = tuple(Change(n, "1.0.0", "2.0.0") for n in self.extra.get(name, ()))
+        d = Decision("apply", "all checks passed", None, (Change(name, "1.0.0", new), *more))
+        return LaneResult("passed", True, d, (), (), ())
+
+    def changed_names(self, decision):  # as the npm lane: the last lock-path segment
+        return frozenset(c.name.rsplit("node_modules/", 1)[-1] for c in decision.changes)
+
+
+def test_held_npm_package_pulled_in_by_another_candidate_is_not_installed(mk):
+    """review r1 #1: an npm decision that changes a held package (by its lock path) besides
+    the row's own is `held_upstream`; the lane never applies it."""
+    env = mk(kind="npm")
+    env.lane = NpmPullInLane({"examplelib": ("node_modules/examplelib/node_modules/heldlib",)})
+    env.pkg("examplelib", "1.0.0", {"1.0.0": OLD, "1.1.0": OLD})
+    _pkg_hold(env, "HeldLib", tree=TREE)
+    rep = env.run(releases={"npm": pypi_releases})
+    (row,) = _rows(rep, "examplelib")
+    assert row.status == "held_upstream"
+    assert row.why == f"would pull in held package heldlib ({PKG_HOLD_WHY})"
+    assert env.changes == []

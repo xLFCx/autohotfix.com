@@ -5,7 +5,8 @@
 
 Order: preflight of the verify tools; a probe of every unit of the tree (LoadState must be
 `loaded`); `lane.preview` (verdict must be `apply`); `plan_pickup` for every unit with the
-lane's changed names (decision 0016; with ``may_disrupt`` False a plan that would restart
+lane's changed names (decision 0016; a change set with a package-held name is refused,
+decision 0081 r4; with ``may_disrupt`` False a plan that would restart
 or drain is refused here, decision 0029) and `plan_web` for the tree (decisions 0017, 0043);
 every root-run command (graceful pickups, each web plan's configtest and reload) checked by
 `check_root_argvs` (argv0 and every absolute-path argument; env, shells and inline
@@ -16,7 +17,7 @@ never blamed on the update, and a rollback never runs for it); then a re-probe o
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -30,6 +31,7 @@ from autohotfix.pickup.probe import ProbeFailed, UnitState, preflight, probe_uni
 from autohotfix.pickup.run import PickupPlan, PickupRefused
 from autohotfix.pickup.web import WebPlan, plan_web, run_configtest
 from autohotfix.registry import Fetcher
+from autohotfix.state.pkg_holds import Key, PkgHold, pulled_in
 from autohotfix.target.runner import Runner
 
 Planner = Callable[[Unit, UnitState, frozenset[str]], PickupPlan]
@@ -69,10 +71,14 @@ def before_any_write(
     waivers: Waivers,
     plan: Planner,
     may_disrupt: bool = True,
+    pkg_holds: Mapping[Key, PkgHold] | None = None,
 ) -> Ready | Stop:
     """``plan`` is `plan_pickup`, passed by the caller. ``may_disrupt`` False (a `run` row
     outside its deploy window at change time, final review I1): a fresh pickup plan that
-    would restart or drain a unit refuses the change here (decision 0029)."""
+    would restart or drain a unit refuses the change here (decision 0029). ``pkg_holds``
+    (decision 0081 r4): a change set (the re-preview's changed names and the row's own) with
+    a held package is refused here, whatever the waivers; None checks nothing (run_change
+    refuses None before it calls this)."""
     r = ctx.runner
     try:
         missing = preflight(r)
@@ -106,6 +112,11 @@ def before_any_write(
             f"preview did not reach apply (verdict {verdict})",
         )
     changed = ctx.lane.changed_names(d)
+    if pkg_holds is not None:
+        names = set(changed) | {n for n, _ in row.named}
+        why = pulled_in(pkg_holds, ctx.host.id, ctx.tree.path, ctx.lane.kind, names)
+        if why is not None:
+            return refused(why, True, pre)
     plans: list[PickupPlan] = []
     for u, st in zip(units, states, strict=True):
         try:

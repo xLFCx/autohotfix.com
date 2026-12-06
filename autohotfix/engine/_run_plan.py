@@ -85,6 +85,11 @@ def plan_host(
     for tree in host.trees:
         if not tree.enabled:
             continue
+        if ctx.pkg_holds is None:  # decision 0021: never "nothing is held"
+            plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run",
+                                  pkg_holds.NOT_READ))  # fmt: skip
+            plan.carry_trees.add(tree.path)
+            continue
         lane = ctx.lanes.get(tree.kind)
         if lane is None:
             plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run",
@@ -205,6 +210,9 @@ def _preview(ctx, cfg, host, runner, tree, lane, name, installed, target, now, p
         plan.rows.append(row("refused", d.reason))
     elif res.outcome != "passed":
         plan.rows.append(row("did_not_run", f"preview did not pass: {_first_failed(res)}"))
+    elif pulled := pkg_holds.pulled_in(ctx.pkg_holds, host.id, tree.path, lane.kind,
+                                       lane.changed_names(d)):  # fmt: skip
+        plan.rows.append(row("held_upstream", pulled))  # 0081 r4: never admissible
     else:
         cls = _disruptive(ctx, cfg, host, runner, tree, lane.changed_names(d), probes)
         if isinstance(cls, tuple):

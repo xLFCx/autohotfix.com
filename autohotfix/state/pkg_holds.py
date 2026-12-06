@@ -115,6 +115,17 @@ def expire(store: Store, now: datetime) -> list[PkgHold]:
 
 
 APT_TREE = "apt"  # the tree of an apt package hold (decision 0081 r4)
+# The why of a planner/change entry handed no package holds (None): never "none held" (0021).
+NOT_READ = "package holds not read (decision 0081)"
+PULL_IN = "would pull in held package"  # a change set with a held package besides its own
+
+
+def pulled_in(holds: Mapping[Key, PkgHold], host: str, tree: str, kind: str, names) -> str | None:
+    """The why when any of `names` (a change set) is held in (host, tree), else None."""
+    for n in sorted(names):
+        if (h := held(holds, host, tree, kind, n)) is not None:
+            return f"{PULL_IN} {normalize(kind, n)} ({why(h)})"
+    return None
 
 
 def held(
