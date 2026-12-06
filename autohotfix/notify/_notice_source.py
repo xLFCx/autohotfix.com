@@ -7,21 +7,28 @@ its newest such row (or there is none). A row that has an earlier row for the sa
 CHANGE and becomes one `notice` of priority `default`, key `notice/<row id>`; a host's first
 row is not a change. A notice is due on a channel until `deliver.record` has written its
 `notify_sent` row there, so a send that failed on a channel is tried again on the next pass,
-exactly like an alert. It is never repeated and never recovered. A row that cannot be read
-(wrong shape) is skipped: only this module's own engine writes these rows.
+exactly like an alert (`deliver._for_channel` drops a notice whose key already has a sent
+row on that channel). It is never repeated and never recovered. Only changes from the last
+`WINDOW` (7 days) and only for hosts in the live config are notices: a newly added channel
+does not get the whole history, and a host removed from the config stays quiet. A row that
+cannot be read (wrong shape, or an unreadable time) is skipped: only this module's own
+engine writes these rows.
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import replace
+from datetime import datetime, timedelta
 
 from autohotfix._text import safe
 from autohotfix.notify import TITLE_MAX, Alert, build
+from autohotfix.notify._run_sources import row_at
+from autohotfix.state.controls import ControlUnreadable
 from autohotfix.state.store import Store
 
 KIND = "apt_mode"
-_SENT = "notify_sent"
+WINDOW = timedelta(days=7)  # M2: older mode changes are history, not news
 _CLOSE = "nothing to do; check the host's unattended-upgrades setting if this was not intended"
 
 
@@ -34,22 +41,10 @@ def _read(p: object) -> tuple[str, bool, str] | None:
     return host, watch, why if isinstance(why, str) else ""
 
 
-def _sent(store: Store) -> dict[str, set[str]]:
-    """key -> the channels with a `notify_sent` row for it (only `notice/` keys)."""
-    out: dict[str, set[str]] = {}
-    for r in store.ledger(kinds=(_SENT,)):
-        p = r.payload
-        key, ch = (p.get("key"), p.get("channel")) if isinstance(p, dict) else (None, None)
-        if isinstance(key, str) and key.startswith("notice/") and isinstance(ch, str):
-            out.setdefault(key, set()).add(ch)
-    return out
-
-
-def notices(store: Store, channels: Collection[str] | None = None) -> list[Alert]:
-    """The mode-change notices not yet sent, oldest first. With `channels`, a notice stays
-    until every named channel has a sent row (`deliver.due` then sends it only where missing);
-    without, until any channel has one."""
-    sent = _sent(store)
+def notices(store: Store, hosts: Collection[str], now: datetime) -> list[Alert]:
+    """The mode-change notices of the last `WINDOW` for the live-config `hosts`, oldest
+    first. Which channel still needs one is `deliver`'s call (a sent row per channel)."""
+    live = set(hosts)
     prev: dict[str, bool] = {}
     out: list[Alert] = []
     for r in store.ledger(kinds=(KIND,)):
@@ -59,12 +54,14 @@ def notices(store: Store, channels: Collection[str] | None = None) -> list[Alert
         host, watch, why = got
         was = prev.get(host)
         prev[host] = watch
-        if was is None or was == watch:
+        if was is None or was == watch or host not in live:
             continue  # the first read is not a change; a repeat of the same mode is not either
-        key = f"notice/{r.id}"
-        done = sent.get(key, set())
-        if (set(channels) <= done) if channels is not None else bool(done):
+        try:
+            if now - row_at(r) > WINDOW:
+                continue
+        except ControlUnreadable:
             continue
+        key = f"notice/{r.id}"
         state = "on" if watch else "off"
         a = build(key, "apt mode", host, why or "mode changed", r.at, _CLOSE, "default")
         title = safe(f"apt mode {host}: unattended-upgrades is now {state}")[:TITLE_MAX]

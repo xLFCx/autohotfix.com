@@ -101,14 +101,13 @@ def _pass(ctx: NotifyCtx, store: Store, cfg) -> NotifyReport:
     now = ctx.now()
     try:
         found = alerts.derive(store, cfg, now)
-        names = [ch.name for ch in cfg.global_.notify]
         to_send, deferred = deliver.due(
             store,
             cfg.global_.notify,
             found.alerts,
             now,
             covered=found.covered,
-            notices=notices(store, names),
+            notices=notices(store, [h.id for h in cfg.hosts], now),
         )
     except deliver.SentUnreadable as e:
         return NotifyReport("did_not_run", str(e))
