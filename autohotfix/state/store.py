@@ -425,6 +425,21 @@ class Store:
         rows = self._conn.execute(sql + " ORDER BY id DESC LIMIT ?", [*args, limit]).fetchall()
         return [_ledger_row(r) for r in rows]
 
+    def ledger_after(self, kind: str, after: int) -> LedgerRow | None:
+        """The oldest row of `kind` whose id is above `after`, or None: one decode."""
+        r = self._conn.execute(
+            "SELECT id, at, kind, host_id, payload FROM ledger WHERE kind = ? AND id > ? "
+            "ORDER BY id LIMIT 1",
+            (kind, after),
+        ).fetchone()
+        return None if r is None else _ledger_row(r)
+
+    def ledger_min_id(self, kind: str) -> int | None:
+        """The oldest kept row id of `kind`, None when there is none; decodes nothing."""
+        return self._conn.execute("SELECT min(id) FROM ledger WHERE kind = ?", (kind,)).fetchone()[
+            0
+        ]
+
     def ledger_row(self, row_id: int) -> LedgerRow | None:
         """The row with that id, or None (never recorded, or a pruned `run_summary`)."""
         r = self._conn.execute(

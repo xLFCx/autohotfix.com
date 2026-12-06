@@ -60,3 +60,12 @@ def overdue(first: datetime, mode: AptMode, now: datetime) -> bool:
     if mode.last_run is not None:
         return mode.last_run > first + SLACK
     return now - first > NO_TIMER
+
+
+def recorded(store: Store, host_id: str) -> dict[Pair, datetime]:
+    """The host's recorded (name, candidate version) -> first_seen. A plain read, no
+    transaction, so it works on a read-only store (`notify` derives alerts on one)."""
+    rows = store._conn.execute(
+        "SELECT name, version, first_seen FROM apt_seen WHERE host_id = ?", (host_id,)
+    ).fetchall()
+    return {(n, v): datetime.fromisoformat(f) for n, v, f in rows}

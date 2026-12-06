@@ -61,3 +61,18 @@ def test_overdue_48h_without_timer():
 def test_naive_now_refused(store):
     with pytest.raises(ValueError):
         touch(store, "h_1", [P1], datetime(2026, 12, 5, 10, 0))
+
+
+def test_recorded_reads_without_writing(store, tmp_path):
+    """`recorded` is a plain read: it works on a read-only store (notify derives on one)."""
+    from autohotfix.state.apt_seen import recorded
+    from autohotfix.state.readonly import open_read_only
+
+    touch(store, "web1", [P1], T0)
+    touch(store, "web2", [P2], T0 + timedelta(hours=1))
+    ro = open_read_only(tmp_path / "state.db")
+    try:
+        assert recorded(ro, "web1") == {P1: T0}
+        assert recorded(ro, "nope") == {}
+    finally:
+        ro.close()

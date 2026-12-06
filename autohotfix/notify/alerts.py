@@ -13,7 +13,10 @@ keys of a failed source are held back by `deliver.due` itself (`_recovery`, 0021
 
 Sources (priority): `needs_human/<host>/<tag>` (high, 0023), `breaker` (high, a RECORDED trip,
 0025), `hold/<host>` (high, 0026; skipped when its tag is an open needs-human tag on that host),
-`did_not_run/<host>`, `did_not_run/run`, `no_run` (`_run_sources`), `vulnerability_lookup`
+`did_not_run/<host>`, `did_not_run/run`, `no_run` (`_run_sources`), `apt_security/<host>`
+(high, `urgent` with a priority package; a live-config host's newest COMPLETED apt plan has a
+pending security update that did not apply, 0080 r5; `_apt_source`: a host with no completed
+plan is unknown, its key covered, never RECOVERED), `vulnerability_lookup`
 (`_vuln_source`, default), `kill_switch` (low, 0034),
 `observe/<host>` (an `observe_failed` row with no later `observe_recovered`, at least
 `OBSERVE_AFTER` old, for a host in the live config, 0056). "Later" is by ledger row id.
@@ -38,6 +41,7 @@ from autohotfix.config.model import Config
 from autohotfix.importer import access
 from autohotfix.localrun import SubprocessRunner
 from autohotfix.notify import BODY_MAX, TITLE_MAX, Alert, build
+from autohotfix.notify._apt_source import apt_security
 from autohotfix.notify._run_sources import NO_RUN_AFTER, did_not_run, no_run, row_at
 from autohotfix.notify._vuln_source import vulnerability_lookup
 from autohotfix.observe.sample import FAILED, RECOVERED
@@ -171,6 +175,7 @@ SOURCES: tuple[tuple[str, _Source], ...] = (
     ("breaker", lambda s, c, n: breaker(s)),
     ("hold", lambda s, c, n: _holds(s)),
     ("did_not_run", lambda s, c, n: did_not_run(s)),
+    ("apt_security", lambda s, c, n: apt_security(s, c)),  # decision 0080 r5
     ("no_run", lambda s, c, n: no_run(s, n)),
     ("kill_switch", lambda s, c, n: kill(s)),
     ("observe", observe),
@@ -209,7 +214,9 @@ def _failed(store: Store, name: str, e: Exception) -> Alert:
 @dataclass(frozen=True)
 class Derived:
     alerts: dict[str, Alert]
-    covered: frozenset[str]  # still open, reported under another key: never RECOVERED (0063)
+    # still open under another key (0063), or unknown (`apt_security/<host>` with no completed
+    # apt plan, 0021): never RECOVERED
+    covered: frozenset[str]
 
 
 def derive(store: Store, cfg: Config, now: datetime) -> Derived:

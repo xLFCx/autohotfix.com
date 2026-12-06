@@ -408,3 +408,15 @@ def test_has_ledger_kind(store):
     assert store.has_ledger_kind(("config_bootstrap",)) is False
     with pytest.raises(ValueError):
         store.has_ledger_kind(())
+
+
+def test_ledger_after_and_min_id(store):
+    """The oldest row of a kind above an id (one decode), and the oldest kept id (none)."""
+    assert store.ledger_min_id("k") is None and store.ledger_after("k", 0) is None
+    a = store.ledger_append("k", None, {"n": 1})
+    store.ledger_append("other", None, {})
+    b = store.ledger_append("k", None, {"n": 2})
+    assert store.ledger_min_id("k") == a
+    assert store.ledger_after("k", a).id == b
+    assert store.ledger_after("k", 0).payload == {"n": 1}
+    assert store.ledger_after("k", b) is None
