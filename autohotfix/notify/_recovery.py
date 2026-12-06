@@ -24,6 +24,7 @@ OWNED: dict[str, tuple[str, ...]] = {
     "did_not_run": ("did_not_run/",),
     "apt_security": ("apt_security/",),  # decision 0080 r5
     "apt_unoffered": ("apt_unoffered/",),  # decision 0064 r7 amended, 0080
+    "vuln_unfixed": ("vuln_unfixed/",),  # decision 0081 r5
     "no_run": ("no_run",),
     "kill_switch": ("kill_switch",),
     "observe": ("observe/",),

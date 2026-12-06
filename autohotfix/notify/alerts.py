@@ -19,7 +19,9 @@ of its newest COMPLETED apt plan, has a pending security update that did not app
 `_apt_source`: no outcome or one older than 7 days is unknown, its key covered, never
 RECOVERED), `apt_unoffered/<host>` (high; the same outcome lists vulnerability fixes the host's
 apt sources do not offer, 0064 r7; an outcome with no completed check is unknown too),
-`vulnerability_lookup`
+`vuln_unfixed/<host>` (high; the newest run summary has a row of the host with an `unfixed`
+vulnerability, any status, a package hold never silences it, 0081 r5; `_vuln_unfixed`: no
+summary, one older than 7 days, or only did_not_run rows is unknown), `vulnerability_lookup`
 (`_vuln_source`, default), `kill_switch` (low, 0034),
 `observe/<host>` (an `observe_failed` row with no later `observe_recovered`, at least
 `OBSERVE_AFTER` old, for a host in the live config, 0056). "Later" is by ledger row id.
@@ -47,6 +49,7 @@ from autohotfix.notify import BODY_MAX, TITLE_MAX, Alert, build
 from autohotfix.notify._apt_source import apt_security, apt_unoffered
 from autohotfix.notify._run_sources import NO_RUN_AFTER, did_not_run, no_run, row_at
 from autohotfix.notify._vuln_source import vulnerability_lookup
+from autohotfix.notify._vuln_unfixed import vuln_unfixed
 from autohotfix.observe.sample import FAILED, RECOVERED
 from autohotfix.state.controls import ControlUnreadable, kill_switch
 from autohotfix.state.holds import open_holds
@@ -180,6 +183,7 @@ SOURCES: tuple[tuple[str, _Source], ...] = (
     ("did_not_run", lambda s, c, n: did_not_run(s)),
     ("apt_security", apt_security),  # decision 0080 r5, ruling R16
     ("apt_unoffered", apt_unoffered),  # decision 0064 r7 amended, 0080
+    ("vuln_unfixed", vuln_unfixed),  # decision 0081 r5
     ("no_run", lambda s, c, n: no_run(s, n)),
     ("kill_switch", lambda s, c, n: kill(s)),
     ("observe", observe),
