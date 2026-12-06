@@ -214,6 +214,13 @@ again, as on the first boot. To keep the old address, give the new VM the old VM
 static address (`N`, then `S`). Keep the address: every imported host accepts the appliance's key
 only from the old address, so with a new address they all refuse it until you re-key them.
 
+### Upgrading to 0.1.3
+
+0.1.3 reads, before every apt plan, whether `unattended-upgrades` installs on the host
+(see [apt and unattended-upgrades](overview.md#apt-and-unattended-upgrades)). Hosts with
+`apt.enabled: false` were not touched by apt before; from 0.1.3 they get read-only apt reads, the
+package index refresh (`apt-get update`) and the apt alerts. Nothing is ever installed there.
+
 ### When the appliance's address changed
 
 The appliance notices when none of its current addresses is the one an imported host's key line

@@ -114,7 +114,8 @@ plan (decision 0080) which of two modes the host is in.
 - **`unattended-upgrades` is on: autohotfix watches.** It reads what is pending, labels it, alerts
   you and never installs, removes or holds an apt package there. That includes kernels: the reboot
   plan is handed no packages. A host that `unattended-upgrades` has brought a newer kernel on is
-  still rebooted (when you allow it), as before.
+  still rebooted (when you allow it), as before, even when that run's apt plan could not be made.
+  The only write on the host is the package index refresh: no rollback copies are downloaded.
 - **`unattended-upgrades` is off: autohotfix installs**, as before 0.1.3, with the same windows,
   rollbacks and safety nets.
 - **`apt.enabled: false`** in a host's config means autohotfix never installs apt packages there,
@@ -141,8 +142,11 @@ read counts as security for alerting. Every apt row says which it is.
   package is a priority package (`openssl`, `libssl*`, kernel images (signed ones too),
   `grub*`, `shim*`, `nginx*`,
   `postgresql*`, `docker*`, `containerd*`, `openvpn*`, `openssh-server`, `sudo`, `libc6`). It is
-  repeated every 23 hours while any is pending, and this includes updates that are held, kept
-  back or phased: they are not installed, so they keep alerting. It sends RECOVERED when none is
+  repeated every 23 hours while any is pending, and this includes updates that are held
+  (`apt-mark hold`), kept back or phased: they are not installed, so they keep alerting. Updates
+  you excluded in the config (`apt.exclude`, or an origin in `apt.origins_off`) are not alerted
+  and not counted: you chose to leave them, and the host page still lists them. A kernel that the
+  same run's reboot installs never alerts. It sends RECOVERED when none is
   pending. It reads the host's newest completed apt plan, so the runs between plans (apt plans at
   most every 3 hours) do not recover it. When that plan is more than 7 days old, `apt_security` and
   `apt_unoffered` are held back (neither alerted nor recovered) and the host page shows
@@ -158,7 +162,8 @@ read counts as security for alerting. Every apt row says which it is.
   second busy plan in a row, or the third in 24 hours, becomes `did_not_run` and alerts as usual.
 - **A change of mode.** When a host switches (the updater is turned on or off, its timer disabled)
   you get one notice, `apt mode <host>: unattended-upgrades is now on` or `off`. A notice is
-  sent once, never repeated and never recovered.
+  sent once, never repeated and never recovered. Only changes of the last 7 days, for hosts still
+  in the config, are sent: a channel added later does not get older ones.
 
 **Vulnerabilities in apt packages.** The same OSV check as for pip and npm (see
 [Vulnerabilities](reference/vulnerabilities.md)) covers apt, by source package, on Debian 12 and
