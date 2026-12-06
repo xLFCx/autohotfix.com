@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from autohotfix import _commands
-from autohotfix.board import html, page_host_forms, page_proposals, page_workers
+from autohotfix.board import html, page_apt, page_host_forms, page_proposals, page_workers
 from autohotfix.board._guard import read
 from autohotfix.board._shape import check_last_run, check_rows
 from autohotfix.board.html import esc
@@ -82,7 +82,8 @@ def _badge(text: str, kind: str = "") -> str:
     return f'<span class="{cls}">{esc(text)}</span>'
 
 
-def _badges(h: dict, sampled: bool, snap: HostSnap | None, stale: int) -> str:
+def _badges(h: dict, sampled: bool, snap: HostSnap | None, stale: int,
+            apt: page_apt.AptView | None = None) -> str:  # fmt: skip
     out = []
     if h["approved"]:
         out.append(_badge("approved", "b-ok"))
@@ -98,6 +99,8 @@ def _badges(h: dict, sampled: bool, snap: HostSnap | None, stale: int) -> str:
         out.append(_badge("reboot needed", "b-warn"))
     if stale:
         out.append(_badge(f"stale libraries: {stale}", "b-warn"))
+    if (word := page_apt.badge_text(apt)) is not None:
+        out.append(_badge(word, "b-info"))
     return " ".join(out)
 
 
@@ -110,7 +113,7 @@ def _metric(text: str, cls: str = "num") -> str:
 
 
 def _overview_row(h: dict, snap: HostSnap | None, units: list[UnitSnap], rows: list[dict],
-                  now: datetime) -> str:  # fmt: skip
+                  now: datetime, apt: page_apt.AptView | None = None) -> str:  # fmt: skip
     hid = h["id"]
     mine = [r for r in rows if r["host"] == hid]
     sampled, why = workers.host_sampled(snap, now)
@@ -141,7 +144,7 @@ def _overview_row(h: dict, snap: HostSnap | None, units: list[UnitSnap], rows: l
     else:
         cells += [_metric(DASH) for _ in range(5)]
     stale = sum(1 for r in mine if r.get("tree") == STALE)
-    cells.append(f'<td class="badges">{_badges(h, sampled, snap, stale)}</td>')
+    cells.append(f'<td class="badges">{_badges(h, sampled, snap, stale, apt)}</td>')
     return "<tr>" + "".join(cells) + "</tr>"
 
 
@@ -154,7 +157,8 @@ def _breakable(name: str) -> str:
     return esc(name).replace("_", "_<wbr>").replace("/", "/<wbr>")
 
 
-def overview(got: list[dict], latest, rows: list[dict], now: datetime) -> str:
+def overview(got: list[dict], latest, rows: list[dict], now: datetime,
+             apt: dict | None = None) -> str:  # fmt: skip
     nums = {*workers.COLUMNS, "total"}
     head = "".join(
         f'<th scope="col" class="num">{_breakable(c)}</th>'
@@ -164,7 +168,10 @@ def overview(got: list[dict], latest, rows: list[dict], now: datetime) -> str:
     )
     snaps, units = latest
     body = "".join(
-        _overview_row(h, snaps.get(h["id"]), units.get(h["id"], []), rows, now) for h in got
+        _overview_row(
+            h, snaps.get(h["id"]), units.get(h["id"], []), rows, now, (apt or {}).get(h["id"])
+        )
+        for h in got
     )
     return (
         f'<div class="table-wrap"><table class="hosts"><thead><tr>{head}</tr></thead>'
@@ -223,13 +230,14 @@ def _load_list(cfg, store, now) -> tuple[list[dict], set[str], list[dict]]:
 
 def _load_overview(cfg, store, now):
     got, _, rows = _load_list(cfg, store, now)
-    return got, page_workers.configured_latest(store, {h.id for h in cfg.hosts}), rows
+    latest = page_workers.configured_latest(store, {h.id for h in cfg.hosts})
+    return got, latest, rows, {h.id: page_apt.view(store, h.id) for h in cfg.hosts}
 
 
 def render_list(ctx, store, cfg, params) -> tuple[int, str]:
     now = ctx.clock()
-    got, latest, rows = read(lambda: _load_overview(cfg, store, now))
-    body = overview(got, latest, rows, now)
+    got, latest, rows, apt = read(lambda: _load_overview(cfg, store, now))
+    body = overview(got, latest, rows, now, apt)
     return 200, html.page("Hosts", body, params["csrf"], params.get("message"))
 
 
@@ -258,6 +266,7 @@ def render_one(ctx, store, cfg, params) -> tuple[int, str]:
     body += page_proposals.form(props, cfg.version, params["csrf"], back)  # 0070 r3
     if not this["approved"] and all(p.path != f"hosts[{host}].approved" for p in props):
         body += _sign_off(host, params["csrf"], back)  # 0070 r7
+    body += page_apt.section(read(lambda: page_apt.view(store, host)), ctx.clock())
     body += _forms(ctx, store, cfg, host, params["csrf"], back)
     snaps, units = read(lambda: page_workers.configured_latest(store, {host}))  # 503: unreadable
     body += page_workers.host_section(snaps.get(host), units.get(host, []), ctx.clock())  # r7

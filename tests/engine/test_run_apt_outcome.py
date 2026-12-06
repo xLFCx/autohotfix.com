@@ -131,3 +131,16 @@ def test_change_set_is_split_and_applied_rows_dropped():
     ]  # fmt: skip
     got = [(x["name"], x["installed"], x["version"]) for x in ao.pending(rows)]
     assert got == [("a", "1", "2"), ("b", "3", "4")]
+
+
+def test_outcome_carries_mode_and_counts_for_the_board(mk):  # noqa: F811
+    """Ruling R28: `mode` and `counts` ride in the outcome; regular rows are counted, an
+    unconfirmed one counts as security, a removal counts nowhere."""
+    env = mk(_apt_doc())
+    reg = AptRow(_up("examplereg"), "auto", "", None, security="regular")
+    env.run(apt=FakeApt([_auto("examplelib"), reg], mode=WATCH).fns())
+    (p,) = _outcomes(env)
+    assert p["counts"] == {"security": 1, "regular": 1}
+    m = p["mode"]
+    assert m["watch"] is True and set(m) == {"watch", "why", "last_run", "next_run"}
+    assert all(v is None or isinstance(v, str) for k, v in m.items() if k != "watch")
