@@ -23,11 +23,14 @@ KEYS = DATA / "keys"
 SECRETS = DATA / "secrets"
 SSH_DIR = DATA / "ssh"
 KNOWN_HOSTS = SSH_DIR / "known_hosts"
-STATUS_DIR = DATA / "appliance"  # the board's job-*.json and the engine lock
+STATUS_DIR = DATA / "appliance"  # the board's job-*.json, running-*.json and the engine lock
 ENGINE_LOCK = STATUS_DIR / "engine.lock"
+JOB_LOG_DIR = STATUS_DIR / "log"  # the board jobs' <job>.log (+ one .1), decision 0081 r1
+RUN_PROGRESS = STATUS_DIR / "progress-run.json"  # the engine pass's host and lane (0081 r1)
 TLS_DIR = DATA / "tls"  # root's: board-tls.key (root 0600), board-tls.crt (root:autohotfix 0640)
-ROOT_STATUS = DATA / "appliance-root"  # root's: patch.json, readdress.json (root:autohotfix 0640)
+ROOT_STATUS = DATA / "appliance-root"  # root's, root:autohotfix 0640: patch.*, readdress.json
 PATCH_STATUS = ROOT_STATUS / "patch.json"
+PATCH_LOG = ROOT_STATUS / "patch.log"  # root:autohotfix 0640, like patch.json (0081 r1)
 MARKER = DATA / ".autohotfix-data"
 RUN = Path("/run/autohotfix")
 FRONT_SOCKET = RUN / "board.sock"
@@ -61,9 +64,12 @@ _NAMES = [
     "KNOWN_HOSTS",
     "STATUS_DIR",
     "ENGINE_LOCK",
+    "JOB_LOG_DIR",
+    "RUN_PROGRESS",
     "TLS_DIR",
     "ROOT_STATUS",
     "PATCH_STATUS",
+    "PATCH_LOG",
     "MARKER",
     "RUN",
     "FRONT_SOCKET",

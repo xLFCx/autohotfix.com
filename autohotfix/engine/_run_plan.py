@@ -21,7 +21,7 @@ from autohotfix.apt.mode import AptMode
 from autohotfix.apt.preview import AptPlan
 from autohotfix.config.access import units_for
 from autohotfix.config.model import Config, Host, Tree
-from autohotfix.engine import _run_cve
+from autohotfix.engine import _run_cve, _run_progress
 from autohotfix.engine._prewrite import DISRUPTIVE
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import payload
@@ -102,6 +102,7 @@ def plan_host(
             plan.carry_trees.add(tree.path)
             continue
         plan.trees[tree.path] = (tree, lane)
+        _run_progress.note(ctx, host.id, tree.kind)  # decision 0081 r1
         try:
             inv = lane.direct_installed(runner, tree)
         except InventoryFailed as e:

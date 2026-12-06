@@ -39,6 +39,7 @@ from pathlib import Path
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
 from autohotfix.cve.osv import Osv
+from autohotfix.engine import _run_progress
 from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_change import RunChange, RunState, tag_base
 from autohotfix.engine._run_host import host_row, run_host
@@ -116,6 +117,7 @@ class RunCtx:
     # planner and change refuses (did_not_run), never "nothing is held" (0021). Revert and
     # rollback never read them.
     pkg_holds: Mapping[Key, PkgHold] | None = None
+    progress: Path | None = None  # `run --progress`: host and lane for Activity (0081 r1)
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,7 @@ def run_once(ctx: RunCtx) -> RunReport:
         return _run(ctx, store)
     finally:
         store.close()
+        _run_progress.done(ctx)
 
 
 def _run(ctx: RunCtx, store: Store) -> RunReport:
@@ -192,6 +195,7 @@ def _run(ctx: RunCtx, store: Store) -> RunReport:
         return _finish(store, st, "did_not_run", why, [], None)
     rows: list[RowPlan] = []
     for h in hosts:
+        _run_progress.note(ctx, h.id, "start")
         try:
             rows.extend(run_host(ctx, cfg, h, store, st))
         except Exception as e:  # noqa: BLE001 - run_host catches its own; belt and braces

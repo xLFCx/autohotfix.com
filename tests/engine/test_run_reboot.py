@@ -760,3 +760,17 @@ def test_busy_peer_before_the_take_takes_no_net(mk, monkeypatch):
     _run(env, rig)
     assert taken == [] and rig.refusals and rig.refusals[0].startswith("group g1 busy: web2")
     assert env.rows("safety_net_intent") == [] and env.rows("change_started")[0].host_id == "web2"
+
+
+def test_progress_names_the_reboot_lane(mk, monkeypatch):
+    """decision 0081 r1: the reboot phase writes host + lane `reboot` before each host's turn."""
+    from autohotfix.appliance import joblog
+
+    env = mk(_cfgdoc([_hostdoc("web1", 101, "a")]))
+    _seen(env, "web1", 5)
+    seen: list[tuple[str, str]] = []
+    monkeypatch.setattr(joblog, "progress_write", lambda p, h, lane, at: seen.append((h, lane)))
+    rig = Rig()
+    _run(env, rig, progress=env.tmp / "progress-run.json")
+    assert [c[0] for c in rig.calls] == ["web1"]
+    assert seen[-1] == ("web1", "reboot") and seen[0] == ("web1", "start")

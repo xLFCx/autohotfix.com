@@ -1151,3 +1151,56 @@ def test_read_trees_is_empty_on_a_kill_switch_run(mk):
     env.append(KILL_SET, None, {"by": "op", "reason": "incident"})
     env.run()
     assert _summary(env)["read_trees"] == []
+
+
+# ---- decision 0081 r1: run --progress names the host and the lane ----
+
+
+def test_progress_names_each_host_and_lane_then_is_removed(mk, monkeypatch):
+    """0081 r1: with a progress path, the run writes host + lane at each host start and each
+    lane start (pip/npm per tree, apt, os) and removes the file at the end."""
+    from autohotfix.appliance import joblog
+
+    env = mk(_doc(hosts=[_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])]))
+    _simple(env)
+    env.lane.inv[("web2", APP)] = {"examplepkg": "1.0.0"}
+    path = env.tmp / "progress-run.json"
+    seen: list[tuple[str, str]] = []
+    real = joblog.progress_write
+
+    def rec(p, host, lane, at):
+        assert p == path and at == NOW.isoformat()
+        seen.append((host, lane))
+        real(p, host, lane, at)
+
+    monkeypatch.setattr(joblog, "progress_write", rec)
+    rep = env.run(progress=path)
+    assert rep.outcome == "passed"
+    for h in ("web1", "web2"):
+        mine = [lane for host, lane in seen if host == h]
+        assert mine[0] == "start"
+        assert {"pip", "apt", "os"} <= set(mine)
+    assert [h for h, _ in seen] == sorted(h for h, _ in seen)  # one host after another
+    assert not path.exists()
+
+
+def test_progress_write_failure_never_changes_the_run(mk, monkeypatch):
+    from autohotfix.appliance import joblog
+
+    env = mk()
+    _simple(env)
+
+    def boom(*a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(joblog, "progress_write", boom)
+    assert env.run(progress=env.tmp / "progress-run.json").outcome == "passed"
+
+
+def test_no_progress_path_writes_nothing(mk, monkeypatch):
+    from autohotfix.appliance import joblog
+
+    env = mk()
+    _simple(env)
+    monkeypatch.setattr(joblog, "progress_write", lambda *a: pytest.fail("written"))
+    assert env.run().outcome == "passed"

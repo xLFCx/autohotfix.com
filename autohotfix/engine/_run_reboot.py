@@ -30,6 +30,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 
 from autohotfix.config.model import Config
+from autohotfix.engine import _run_progress
 from autohotfix.engine._run_change import RunState
 from autohotfix.engine._run_reboot_checks import fresh_need, group_of, stopped_groups
 from autohotfix.engine._run_reboot_plan import REBOOT, RebootNeed
@@ -125,6 +126,7 @@ def _phase(ctx, cfg: Config, needs, store: Store, st: RunState, out: dict) -> No
         if stop is not None:
             out[need.host] = reboot_row(need.host, "queued", stop, retry)
             continue
+        _run_progress.note(ctx, need.host, "reboot")  # decision 0081 r1
         turn = host_turn(ctx, cfg, hosts[need.host], store, st, fresh_need(ctx, store, need))
         out[need.host] = turn.row
         if turn.verdict in ("failed", "held"):

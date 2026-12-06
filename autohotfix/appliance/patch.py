@@ -16,6 +16,10 @@ O_NOFOLLOW|O_NONBLOCK, checks S_ISREG, and never creates it. Root never steals i
 waits up to ENGINE_WAIT_S, then the night is did_not_run `engine pass running`, and
 `lock_blocked_nights` counts such nights in a row (any other result sets it to 0); the console
 warns from the second.
+
+`main` also writes `running-patch.json` while the job runs and appends each night's commands
+and output to `patch.log` (decision 0081 r1), both beside patch.json, root:autohotfix 0640,
+through ROOT_STATUS's descriptor; the board only reads them.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ import time
 from pathlib import Path
 
 from autohotfix._time import utc_now_iso
-from autohotfix.appliance import layout, readdress, rootio
+from autohotfix.appliance import joblog, layout, readdress, rootio
 from autohotfix.board import tls
 
 __all__ = ["main", "run"]
@@ -45,6 +49,8 @@ VERIFY_S = 60.0
 VERIFY_PAUSE_S = 2.0
 APK_TIMEOUT_S = 1800.0
 NAME = "patch.json"
+LOG = "patch.log"  # decision 0081 r1, beside patch.json and as root's
+MARKER = "running-patch.json"
 # apk right-aligns the index to the width of the total: "( 1/12)", "(  7/100)" (launch review r5).
 # The verbs are apk-tools 3.0.11's change lines (read from libapk.so.3.0.0); `Updating pinning`
 # changes no installed file and a "[APK unavailable, skipped]" line did not run, so neither counts.
@@ -414,5 +420,92 @@ def _patch(L, lr, clock, fetch, out: _Out) -> int:
     return out.finish("passed", reason, changed, kernel, 0, False)
 
 
-def main(L, lr) -> int:
-    return run(L, lr, time)
+class _Recorder:
+    """The runner `run` sees: every command's output kept, in order, for patch.log."""
+
+    def __init__(self, lr) -> None:
+        self.lr = lr
+        self.out = bytearray()
+
+    def run(self, argv, *a, **k):
+        self.out += ("$ " + " ".join(argv) + "\n").encode()
+        res = self.lr.run(argv, *a, **k)
+        for b in (res.stdout, res.stderr):
+            if b:
+                self.out += b if b.endswith(b"\n") else b + b"\n"
+        return res
+
+
+def _group() -> int:
+    return rootio.gid_of(readdress.BOARD_USER)
+
+
+def _mark(L, started: str) -> bool:
+    """running-patch.json in ROOT_STATUS (decision 0081 r1); False when it cannot be."""
+    fd = _status_dir(L)
+    if fd is None:
+        return False
+    try:
+        joblog.mark_running_at(fd, MARKER, "patch", os.getpid(), started, gid=_group())
+    except (OSError, LookupError) as e:
+        print(f"autohotfix patch: running marker not written: {type(e).__name__}",
+              file=sys.stderr)  # fmt: skip
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def _unmark(L) -> None:
+    fd = _status_dir(L)
+    if fd is None:
+        return
+    try:
+        joblog.clear_running_at(fd, MARKER)
+    except OSError as e:
+        print(f"autohotfix patch: {MARKER} not removed: {type(e).__name__}", file=sys.stderr)
+    finally:
+        os.close(fd)
+
+
+def _log(L, started: str, rc: int, rec: _Recorder) -> None:
+    """patch.log in ROOT_STATUS, root:autohotfix 0640 (decision 0081 r1): the header, every
+    command and its output, then the outcome line. A failure never changes the rc: patch.json
+    gets `log: not written: <type>`."""
+    fd = _status_dir(L)
+    if fd is None:
+        return
+    try:
+        outcome = {0: "passed", 1: "failed"}.get(rc, "did_not_run")
+        doc = _read(L)
+        tail = f"{doc.get('outcome', outcome)}: {doc.get('reason', '')}\n".encode()
+        try:
+            gid = _group()
+        except LookupError as e:
+            note: str | None = f"not written: {type(e).__name__}"
+            print(f"autohotfix patch: {LOG} not written: {type(e).__name__}", file=sys.stderr)
+        else:
+            note = joblog.append_at(fd, LOG, "patch", started, utc_now_iso(), rc, outcome,
+                                    bytes(rec.out) + tail, b"", gid=gid)  # fmt: skip
+        if note is not None and doc:
+            try:
+                _write(fd, doc | {"log": note})
+            except (OSError, LookupError) as e:
+                print(f"autohotfix patch: cannot record the log failure: {e}", file=sys.stderr)
+    finally:
+        os.close(fd)
+
+
+def main(L, lr, clock=time, fetch=https_fetch) -> int:
+    """`run` with its running marker, and its log afterwards (decision 0081 r1)."""
+    started = utc_now_iso()
+    marked = _mark(L, started)
+    rec = _Recorder(lr)
+    try:
+        rc = run(L, rec, clock, fetch=fetch)
+    finally:
+        if marked:
+            _unmark(L)
+    if marked:
+        _log(L, started, rc, rec)
+    return rc

@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 
 from autohotfix.config.model import Config
 from autohotfix.config.window import in_window, next_window_start
+from autohotfix.engine import _run_progress
 from autohotfix.engine._prewrite import OUTSIDE_WINDOW
 from autohotfix.engine._run_cve_text import keep_vuln_text
 from autohotfix.engine._run_plan import HostPlan
@@ -54,6 +55,9 @@ WAIVERS = {
 }
 # Change numbers are unique per process, so two runs in one second never share a tag (M3).
 _SEQ = itertools.count(1)
+# the OS trees' progress lanes (decision 0081 r1): _run_apt.APT, _run_stale.STALE (they import
+# this module, so the names are spelled here)
+_OS_LANES = {"apt": "apt", "stale": "os"}
 
 
 def tag_base(now: datetime) -> str:
@@ -104,6 +108,7 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
     held = ""
     stopped: tuple[Status, str] | None = None  # this host only: paused or held meanwhile
     trees: dict[str, tuple[Status, str]] = {}  # tree -> why its later rows do not start
+    lanes = {t.path: t.kind for t in host.trees} | _OS_LANES  # progress (decision 0081 r1)
     os_halt: tuple[Status, str] | None = None  # an OS change did not pass: no later one
     for group in todo:
         tree = group[0].tree
@@ -115,6 +120,7 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
         if (why := st.stop or stopped or (("held", held) if held else None) or halt) is not None:
             out.extend(unstarted(r, *why) for r in group)
             continue
+        _run_progress.note(ctx, host.id, lanes.get(tree, tree))
         if tree in os_ops.trees:
             rows, outcome, tag, hold = os_ops.run(ctx, cfg, host, store, st, runner, plan, group)
         else:

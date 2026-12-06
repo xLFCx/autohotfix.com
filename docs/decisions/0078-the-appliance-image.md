@@ -85,11 +85,13 @@ choices 2026-12-04:
      directory's descriptor, so the board can create, rename or remove nothing at its top level.
      The board's things live in its own subdirectories (`autohotfix:autohotfix`): `state/`
      (`state.db` and its `-wal`/`-shm`/`-journal`, 0700), `config/`, `keys/`, `secrets/` (0700),
-     `ssh/known_hosts` (0700, file 0600) and `appliance/` (0750: `job-*.json`, `engine.lock`).
+     `ssh/known_hosts` (0700, file 0600) and `appliance/` (0750: `job-*.json`, `engine.lock`;
+     since 2026-12-06 also `log/`, `running-*.json` and `progress-run.json`, r8).
      Root's things live in root's subdirectories (`root:autohotfix` 0750): `tls/` (the board TLS
      key `root` 0600 and certificate `root:autohotfix` 0640; the board reads the certificate via
      `board serve --tls-dir`, never the key) and `appliance-root/` (`patch.json` and the
-     readdress stamp, 0640). The marker is `root:autohotfix` 0640.
+     readdress stamp, 0640; since 2026-12-06 also `patch.log` and `running-patch.json`, r8). The
+     marker is `root:autohotfix` 0640.
    - (amended 2026-12-05, r9 C1/I1 and the p26 review) Root opens every subdirectory of DATA
      relative to DATA's descriptor, `O_DIRECTORY|O_NOFOLLOW`, on DATA's device, with its owner
      checked: `tls/` and `appliance-root/` must be root's; the board's directories the board's or
@@ -204,6 +206,19 @@ choices 2026-12-04:
      nights in a row in `lock_blocked_nights` (any other result sets it to 0, capped at 999). From
      the second, the console shows one warning line, read from root's `patch.json` only and drawn
      through the same sanitiser.
+   - (amended 2026-12-06, decision 0081 r1) The jobs also write what the Activity page reads. Each
+     board job (`sample`, `notify`, `run`, as `autohotfix`) appends its output to
+     `appliance/log/<job>.log` (one header line, then each output line, timestamped, control
+     characters made `?`) and keeps `appliance/running-<job>.json` (job, pid, start) while its
+     command runs; `run` passes `--progress appliance/progress-run.json`, which the engine
+     rewrites with the host and lane at each host and lane start and removes at the end. The patch
+     job (root) writes `appliance-root/patch.log` and `appliance-root/running-patch.json`,
+     `root:autohotfix` 0640 like `patch.json`, through `appliance-root/`'s descriptor and opened
+     `O_NOFOLLOW`; root never writes into `appliance/` for them. Every log is capped at 256 KiB and
+     rotated once to `<name>.1`. Nothing ran (no data disk, waiting for the first config): no
+     marker and no log line; a `run` that finds the engine lock busy logs one `did_not_run` record
+     and writes no marker. A log that cannot be written never changes a job's exit code: its status
+     file gets `"log": "not written: <type>"`.
 9. **Image build and manifest.** `alpine-make-vm-image` in a disposable Alpine build VM (tag
    `autohotfix-lab`, in: SSH from forge only; out: DNS and public 80/443 only). The image is BIOS
    and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF and a `.mf`). `manifest.json`
