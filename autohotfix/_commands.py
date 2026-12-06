@@ -38,3 +38,10 @@ def pause_set(host: str) -> str:
 
 def pause_release(host: str) -> str:
     return f"autohotfix pause release --state <state> --config-dir <config-dir> --host {host} {WHO}"
+
+
+def pkg_hold_release(host: str, tree: str, pkg: str) -> str:
+    return (
+        f"autohotfix pkg-hold release --state <state> --config-dir <config-dir> --host {host} "
+        f"--tree {tree} --package {pkg} {WHO}"
+    )

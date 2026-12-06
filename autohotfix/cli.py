@@ -305,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     if a.cmd == "hold":
         return _hold_cmd(a)
-    if a.cmd in ("kill", "pause"):
+    if a.cmd in ("kill", "pause", "pkg-hold"):
         return run_control(a, _now(), _check_state)
     if a.cmd in ("needs-human", "breaker"):
         return run_review(a, _now(), _check_state)

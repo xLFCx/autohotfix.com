@@ -21,6 +21,7 @@ from autohotfix._ids import HOST_ID_RE
 from autohotfix.config import load_live
 from autohotfix.config.model import Config
 from autohotfix.state import controls as c
+from autohotfix.state import pkg_holds as ph
 from autohotfix.state.store import Store
 from autohotfix.views.explain import pause_list
 
@@ -65,10 +66,34 @@ def add_parsers(sub, parser_class) -> None:
         p.add_argument("--config-dir", required=True, type=Path)
         if name == "set":
             p.add_argument("--for", dest="for_", type=duration, default=None)
+    pk = sub.add_parser("pkg-hold", help="hold one package on one tree (decision 0081)")
+    pksub = pk.add_subparsers(dest="action", required=True, parser_class=parser_class)
+    for name in ("list", "set", "release"):
+        p = pksub.add_parser(name)
+        common(p)
+        p.add_argument("--config-dir", required=True, type=Path)
+        p.add_argument("--host", type=host_id, default=None)
+        p.add_argument("--tree", type=one_line, default=None)
+        p.add_argument("--package", type=one_line, default=None)
+        if name == "set":
+            p.add_argument("--for", dest="for_", type=pkg_duration, default=None)
+
+
+def pkg_duration(value: str) -> timedelta:
+    if value not in actions.PKG_HOLD_FOR:
+        raise argparse.ArgumentTypeError(
+            f"--for must be one of {', '.join(actions.PKG_HOLD_FOR)}, got {value!r}"
+        )
+    return actions.PKG_HOLD_FOR[value]
 
 
 def _need(a: argparse.Namespace) -> str:
     missing = [f"--{k}" for k in ("by", "reason") if getattr(a, k) is None]
+    if a.cmd == "pkg-hold":
+        missing += [f"--{k}" for k in ("host", "tree", "package") if getattr(a, k) is None]
+        if a.action == "set" and a.for_ is None:
+            missing.append("--for")
+        return f"{a.cmd} {a.action} needs {', '.join(missing)}" if missing else ""
     if a.cmd == "pause" and a.host is None:
         missing.append("--host")
     if a.cmd == "pause" and a.action == "set" and a.for_ is None:
@@ -79,6 +104,20 @@ def _need(a: argparse.Namespace) -> str:
 _flag_json = actions.flag_json
 
 
+def _pkg_hold_list(store: Store, now: datetime) -> list[dict]:
+    return [
+        {
+            "host": h.host,
+            "tree": h.tree,
+            "package": h.package,
+            "until": h.until.isoformat(),
+            "by": h.by,
+            "reason": h.reason,
+        }
+        for _, h in sorted(ph.open_pkg_holds(store, now).items())
+    ]
+
+
 def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | None):
     if a.cmd == "kill":
         if a.action == "status":
@@ -87,6 +126,15 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | Non
         r = actions.kill(store, a.action, who, None)
         return r.code, r.out
     assert cfg is not None
+    if a.cmd == "pkg-hold":
+        if a.action == "list":
+            return 0, _pkg_hold_list(store, now)
+        who = actions.Who(a.by, a.reason)
+        if a.action == "set":
+            r = actions.pkg_hold_set(store, cfg, a.host, a.tree, a.package, a.for_, now, who, None)
+        else:
+            r = actions.pkg_hold_release(store, cfg, a.host, a.tree, a.package, now, who, None)
+        return r.code, r.out
     if (bad := actions.unknown_host(cfg, a.host)) is not None:
         return 2, bad
     if a.action == "list":
