@@ -36,18 +36,19 @@ ECOSYSTEMS = {
 
 Sources = dict[tuple[str, str], tuple[str, ...]]
 
-KERNEL_ABI_RE = re.compile(
-    r"^linux-(?:(?:image|modules|modules-extra|headers|objects|tools|cloud-tools|buildinfo"
-    r"|lib-rust|support)-[0-9]|kbuild-[0-9])"
-)
-"""Kernel packages named for one kernel ABI (`linux-image-6.8.0-45-generic`,
-`linux-modules-6.8.0-45-generic`, Debian's `linux-headers-6.1.0-25-common` and
-`linux-kbuild-6.1`), left out of the OSV check (ruling R22, decision 0064 r7). A new kernel
-arrives as a NEW package name and the old ones stay installed, so the old ABI's binaries are
-never upgraded in place: their `linux` source advisories would read as "not offered" for ever.
-Kernel security is covered by the security label of the meta-package rows (`linux-image-amd64`,
-`linux-generic`, which ARE checked), the `apt_security` alert and the reboot facts (a newer
-kernel installed). Matched on the bare name (without `:arch`)."""
+KERNEL_ABI_RE = re.compile(r"^linux-.*?-\d+\.\d+(?:\.\d+)*[-+]")
+"""A linux-* package whose name carries a kernel version followed by `-` or `+` is a per-ABI
+package (ruling R27, which replaces the enumerated list of R22): `linux-image-6.8.0-45-generic`,
+`linux-headers-6.1.0-25-common`, `linux-kbuild-6.12.57+deb13`, and Ubuntu's flavoured names such
+as `linux-hwe-6.8-headers-6.8.0-45`, `linux-image-unsigned-6.8.0-45-generic`,
+`linux-modules-nvidia-550-6.8.0-45-generic`, `linux-oem-6.5-tools-6.5.0-1027`. They are left out
+of the OSV check (decision 0064 r7): a new kernel arrives as a NEW package name and the old ones
+stay installed, so the old ABI's binaries are never upgraded in place and their `linux` source
+advisories would read as "not offered" for ever. Names with no such version (`linux-image-amd64`,
+`linux-generic-hwe-22.04`, `linux-libc-dev`, `linux-kbuild-6.1`, upgraded in place) ARE checked.
+Kernel security is covered by the security label of the meta-package rows, the `apt_security`
+alert and the reboot facts (a newer kernel installed). Matched on the bare name (without
+`:arch`)."""
 
 
 def ecosystem(os_name: str) -> str | None:

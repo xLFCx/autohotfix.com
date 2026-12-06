@@ -22,7 +22,7 @@ version}` leaves the appliance. Per source package with advisories (r7, anti-flo
   entry for the host's `apt_outcome` (`notify._apt_source.apt_unoffered`);
 - no known fix: no row and no alert, only counted per binary (`unfixed` in `apt_outcome`).
 
-Kernel-ABI binaries are not in the source listing (`apt.sources.KERNEL_ABI_RE`, ruling R22). A
+Kernel-ABI binaries are not in the source listing (`apt.sources.KERNEL_ABI_RE`, rulings R22, R27). A
 kept-back or phased row carries apt's candidate as its target (ruling R23), so a fix it
 reaches is pending, not unoffered.
 

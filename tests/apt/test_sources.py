@@ -101,46 +101,63 @@ KERNELS = (
     "linux-generic\tlinux-meta\t6.8.0-50.51\t6.8.0-50.51\tii \n"
     # Debian: headers and kbuild named for one ABI; the meta image from linux-signed-amd64
     "linux-headers-6.1.0-25-common\tlinux\t6.1.106-3\t6.1.106-3\tii \n"
-    "linux-kbuild-6.1\tlinux\t6.1.106-3\t6.1.106-3\tii \n"
+    "linux-kbuild-6.12.57+deb13\tlinux\t6.1.106-3\t6.1.106-3\tii \n"
+    # Ubuntu 22.04 HWE: flavoured per-ABI names (ruling R27)
+    "linux-hwe-6.8-headers-6.8.0-45\tlinux-hwe-6.8\t6.8.0-45.45~22.04.1\t6.8.0-45.45~22.04.1\tii \n"
+    "linux-hwe-6.8-tools-6.8.0-45\tlinux-hwe-6.8\t6.8.0-45.45~22.04.1\t6.8.0-45.45~22.04.1\tii \n"
+    "linux-generic-hwe-22.04\tlinux-meta-hwe-6.8\t6.8.0-45.45~22.04.1\t6.8.0-45.45~22.04.1\tii \n"
     "linux-image-amd64\tlinux-signed-amd64\t6.1.106+3\t6.1.106+3\tii \n"
 )
 
 
 def test_kernel_abi_binaries_are_left_out():
-    """Ruling R22: an ABI-named kernel package is never upgraded in place (a new kernel is a
+    """Rulings R22, R27: an ABI-named kernel package is never upgraded in place (a new kernel is a
     new name), so it is not checked; a source left with none is dropped. The meta packages and
     linux-libc-dev (upgraded in place) are still checked."""
     assert installed_sources(_r(KERNELS)) == {
         ("linux", "6.8.0-50.51"): ("linux-libc-dev:amd64",),
         ("linux-meta", "6.8.0-50.51"): ("linux-generic",),
+        ("linux-meta-hwe-6.8", "6.8.0-45.45~22.04.1"): ("linux-generic-hwe-22.04",),
         ("linux-signed-amd64", "6.1.106+3"): ("linux-image-amd64",),
     }
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "linux-image-6.8.0-45-generic",
-        "linux-modules-6.8.0-45-generic",
-        "linux-modules-extra-6.8.0-45-generic",
-        "linux-headers-6.1.0-25-common",
-        "linux-headers-6.1.0-25-amd64",
-        "linux-kbuild-6.1",
-        "linux-tools-6.8.0-45",
-        "linux-cloud-tools-6.8.0-45-generic",
-        "linux-buildinfo-6.8.0-45-generic",
-        "linux-objects-6.8.0-45-generic",
-        "linux-lib-rust-6.8.0-45-generic",
-        "linux-support-6.1.0-25",
-    ],
-)
-def test_kernel_abi_pattern(name):
-    assert KERNEL_ABI_RE.match(name)
+ABI = [  # ruling R27: MUST match (per-ABI: never upgraded in place)
+    "linux-image-6.12.57+deb13-amd64",
+    "linux-image-6.8.0-45-generic",
+    "linux-modules-extra-6.8.0-45-generic",
+    "linux-headers-6.1.0-25-common",
+    "linux-kbuild-6.12.57+deb13",
+    "linux-hwe-6.8-headers-6.8.0-45",
+    "linux-hwe-6.8-tools-6.8.0-45",
+    "linux-image-unsigned-6.8.0-45-generic",
+    "linux-modules-nvidia-550-6.8.0-45-generic",
+    "linux-oem-6.5-tools-6.5.0-1027",
+    "linux-headers-6.8.0-45",
+    "linux-buildinfo-6.8.0-45-generic",
+    "linux-image-6.12.57+deb13-amd64-unsigned",
+]
+NOT_ABI = [  # must NOT match (meta packages, upgraded in place: checked)
+    "linux-base",
+    "linux-libc-dev",
+    "linux-sysctl-defaults",
+    "linux-image-amd64",
+    "linux-generic",
+    "linux-image-generic",
+    "linux-headers-amd64",
+    "linux-tools-common",
+    "linux-firmware",
+    "linux-generic-hwe-22.04",
+    "linux-image-generic-hwe-24.04",
+    "linux-headers-generic-hwe-22.04",
+    "linux-cpupower",
+    "linux-perf",
+    "linux-source",
+    "linux-compiler-gcc-12-x86",
+]
 
 
-@pytest.mark.parametrize(
-    "name", ["linux-image-amd64", "linux-generic", "linux-libc-dev", "linux-headers-generic",
-             "linux-tools-common", "linux-base", "linux-firmware"]
-)  # fmt: skip
-def test_kernel_meta_and_in_place_names_are_checked(name):
-    assert not KERNEL_ABI_RE.match(name)
+@pytest.mark.parametrize(("name", "abi"), [(n, True) for n in ABI] + [(n, False) for n in NOT_ABI])
+def test_kernel_abi_pattern(name, abi):
+    """Ruling R27: a linux-* name carrying a kernel version followed by - or + is per-ABI."""
+    assert bool(KERNEL_ABI_RE.match(name)) is abi
