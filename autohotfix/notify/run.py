@@ -25,6 +25,7 @@ from pathlib import Path
 from autohotfix.config import load_live
 from autohotfix.config.model import Channel
 from autohotfix.notify import alerts, deliver, transports
+from autohotfix.notify._notice_source import notices
 from autohotfix.state import check as _check
 from autohotfix.state.lock import NOTIFY_LOCK, LockTimeout, named_lock
 from autohotfix.state.readonly import StateTooOld, open_read_only
@@ -101,7 +102,12 @@ def _pass(ctx: NotifyCtx, store: Store, cfg) -> NotifyReport:
     try:
         found = alerts.derive(store, cfg, now)
         to_send, deferred = deliver.due(
-            store, cfg.global_.notify, found.alerts, now, covered=found.covered
+            store,
+            cfg.global_.notify,
+            found.alerts,
+            now,
+            covered=found.covered,
+            notices=notices(store, [h.id for h in cfg.hosts], now),
         )
     except deliver.SentUnreadable as e:
         return NotifyReport("did_not_run", str(e))

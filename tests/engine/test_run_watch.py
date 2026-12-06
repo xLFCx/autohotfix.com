@@ -215,6 +215,9 @@ def test_watch_apt_auto_applies(mk):
     assert rep.outcome == "passed"
 
 
+UNCONFIRMED = "security update (unconfirmed); "  # an unlabelled apt row's label (0080 R9)
+
+
 def test_watch_apt_ships_unit_waits(mk):
     """decision 0058 r3/r4: a risky row (it ships a unit) waits even when it would be
     automatic inside the window (pre_risky none); a risky row with no net waits too; the auto
@@ -226,13 +229,13 @@ def test_watch_apt_ships_unit_waits(mk):
     rows = {r.name: r for r in rep.rows if r.tree == "apt"}
     assert rows["examplelib"].status == "apply_now"
     assert (rows["examplesvc"].status, rows["examplesvc"].why) == (
-        "watch", _why("apt change restarts or needs a net"))  # fmt: skip
+        "watch", UNCONFIRMED + _why("apt change restarts or needs a net"))  # fmt: skip
     env2 = mk(_apt_watch_doc())  # no hypervisor: needs_you on an approved host
     apt2 = FakeApt([_risky("examplesvc")])
     rep2 = env2.run(apt=apt2.fns())
     assert apt2.applied == []
     assert [(r.status, r.why) for r in rep2.rows if r.tree == "apt"] == [
-        ("watch", _why("apt change restarts or needs a net"))]  # fmt: skip
+        ("watch", UNCONFIRMED + _why("apt change restarts or needs a net"))]  # fmt: skip
 
 
 def test_watch_apt_change_set_waits(mk):
@@ -291,7 +294,7 @@ def test_watch_apt_reboot_work_waits(mk):
     rep = env.run(apt=apt.fns())
     assert apt.applied == []
     assert [(r.status, r.why) for r in rep.rows if r.tree == "apt"] == [
-        ("watch", _why("reboot work"))]  # fmt: skip
+        ("watch", UNCONFIRMED + _why("reboot work"))]  # fmt: skip
 
 
 # ---- every other gate still applies (rule 6) ----

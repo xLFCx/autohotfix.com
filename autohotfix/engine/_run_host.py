@@ -13,6 +13,8 @@ pause/hold/needs-human reads, the plan (`_run_plan`), `mark_seen`, `place`, and 
   disruptive row of the host goes into ONE `place()` call (decision 0030, ruling R2).
 - The changes: `_run_change.run_changes`; then prune (`_run_prune.prune_host`, 0048 rule 6)
   unless the kill switch or breaker stopped the run.
+- Last, when this run's apt plan completed and nothing raised: the host's `apt_outcome` row
+  (`_apt_outcome`, decision 0080 r5, ruling R16). A write error is `failed`, like evidence.
 """
 
 from __future__ import annotations
@@ -25,7 +27,9 @@ from datetime import datetime
 from pathlib import Path
 
 from autohotfix.config.model import Config, Host
+from autohotfix.engine import _apt_outcome as apt_outcome
 from autohotfix.engine import _run_cve
+from autohotfix.engine._run_apt import label_rows
 from autohotfix.engine._run_change import WAIVERS, RunState, check_stops, run_changes, unstarted
 from autohotfix.engine._run_cve_text import final_note
 from autohotfix.engine._run_os import OS, plan_into
@@ -141,10 +145,18 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
         placed = [unstarted(r, "did_not_run", why) for r in placed]
     done = run_changes(ctx, cfg, host, store, st, runner, plan, placed, OS)
     check_stops(store, cfg, ctx.now(), st, f"before prune on {host.id}")
+    rows = label_rows(plan.apt, plan.rows + done)  # ruling R9: after every status rewrite
     if st.stop is not None:  # kill switch or breaker (read again): prune deletes nothing
-        return plan.rows + done + [host_row(host.id, *st.stop)]
-    keep_debs = host.id in st.reboot_needs  # ruling S: the reboot phase installs from them
-    return plan.rows + done + prune_host(ctx, cfg, host, runner, store, ctx.now(), keep_debs)
+        out = rows + [host_row(host.id, *st.stop)]
+    else:
+        keep_debs = host.id in st.reboot_needs  # ruling S: the reboot phase installs from them
+        out = rows + prune_host(ctx, cfg, host, runner, store, ctx.now(), keep_debs)
+    if plan.apt is not None:  # a completed apt plan, and nothing raised (ruling R16)
+        try:
+            apt_outcome.record(store, host.id, rows, now, plan.apt_vulns, plan.apt_mode)
+        except Exception as e:  # noqa: BLE001 - the alert keeps its previous state
+            st.failed.append(f"{host.id}: apt outcome not recorded: {_exc(e)}")
+    return out
 
 
 def _place(store: Store, host: Host, plan: HostPlan, now: datetime) -> list[RowPlan]:

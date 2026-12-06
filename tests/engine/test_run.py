@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from autohotfix.approve import bootstrap
+from autohotfix.apt.mode import AptMode
 from autohotfix.apt.preview import AptPlan
 from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_prune import PruneFns
@@ -22,6 +23,7 @@ from autohotfix.engine._run_stale import StaleFns
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
 from autohotfix.engine.run import SUMMARY, RunCtx, exit_code, run_once
+from autohotfix.inventory.probes import OsFacts, Section
 from autohotfix.lanes._common import TAG_RE
 from autohotfix.lanes.protocol import InventoryFailed
 from autohotfix.lanes.result import LaneResult, Step
@@ -149,8 +151,22 @@ class R:
         self.host = host
 
 
-def _no_apt(runner, host):
+def _no_apt(runner, host, **kw):
     return AptPlan((), Step("apt-get update", True, ""), False)
+
+
+def _install_mode(runner):
+    """unattended-upgrades not installed: autohotfix installs apt (decision 0080 r1)."""
+    return AptMode(False, "unattended-upgrades not installed", None, None)
+
+
+def _debian13(runner):
+    """The OS release the apt vulnerability check reads (tests/engine/test_run_apt_cve.py)."""
+    return Section(True, OsFacts("debian-13", "6.12.0-1-amd64", False))
+
+
+def _no_sources(runner):
+    return {}
 
 
 def _calm_facts(runner, **kw):
@@ -232,7 +248,7 @@ class Env:
             "change": self._change,
             "probe": lambda runner, unit: UnitState("loaded", "active", 7, 1, (), frozenset()),
             "lock_timeout_s": 0.0,
-            "apt": AptFns(plan=_no_apt),  # apt has its own tests (test_run_apt.py)
+            "apt": AptFns(plan=_no_apt, mode=_install_mode, os=_debian13, sources=_no_sources),
             "stale": StaleFns(scan=_no_stale, pve_node=lambda r: False),  # test_run_stale.py
             "prune": PruneFns(debs=lambda runner, hours: None),  # test_run_prune.py
             "reboot": RebootFns(facts=_calm_facts),  # test_run_reboot_plan.py

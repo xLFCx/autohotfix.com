@@ -182,3 +182,33 @@ def test_keep_bounds_a_month_of_runs(tmp_path):
     finally:
         s.close()
     assert timedelta(minutes=15) * RUN_SUMMARY_KEEP == timedelta(days=7)
+
+
+def test_apt_security_with_many_hosts_and_a_long_pending_streak(tmp_path, decodes):
+    """Ruling R16: 24 hosts, each with weeks of completed plans all leaving a kernel pending,
+    among large summaries: one outcome decode per host, no summary decode."""
+    from types import SimpleNamespace
+
+    from autohotfix.engine._apt_outcome import record
+    from autohotfix.engine.schedule import RowPlan
+    from autohotfix.notify._apt_source import apt_security
+
+    hosts = [f"h{i:02d}" for i in range(24)]
+    s = Store(tmp_path / "s.db")
+    try:
+        why = f"security update; {MARK}-outcome"
+        for n in range(224):  # 4 weeks of plans every 3 h
+            for h in hosts:
+                row = RowPlan(h, "apt", f"linux-image-{MARK}", "1", "2", "reboot_work", why, None)
+                record(s, h, [row], NOW - timedelta(minutes=224 - n))
+            _old_summary(s, n)
+        cfg = SimpleNamespace(hosts=tuple(SimpleNamespace(id=h) for h in hosts))
+        decodes["n"] = 0
+        found, covered = apt_security(s, cfg, NOW)
+        assert len(found) == len(hosts) and covered == frozenset()
+        assert decodes["n"] == len(hosts)  # the outcome rows carry MARK; no summary decoded
+        decodes["n"] = 0
+        s.ledger(kinds=("apt_outcome",))  # positive control: a full read decodes them all
+        assert decodes["n"] == 224 * len(hosts)
+    finally:
+        s.close()

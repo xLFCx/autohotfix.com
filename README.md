@@ -47,7 +47,8 @@ appliance.
     packages it checks for updates (package names and versions in the request URL; no host name
     or address of yours). They cannot be turned off or replaced;
   - `https://api.osv.dev` (the vulnerability database, see [Vulnerabilities](docs/reference/vulnerabilities.md)):
-    the name and installed version of every package of every tree. It is on by default; turn it
+    the name and installed version of every package of every tree (for apt also the OS release,
+    in the ecosystem string). It is on by default; turn it
     off with `"global": {"cve": {"enabled": false}}`, or point `osv_url` at your own mirror;
   - two that come preconfigured with Alpine: the Alpine package mirror (`dl-cdn.alpinelinux.org`,
     in `/etc/apk/repositories`), which the nightly patch fetches signed packages from, and the

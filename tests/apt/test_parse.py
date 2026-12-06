@@ -225,6 +225,19 @@ def test_show_versions_kept_back_and_phased_lines_parse():
     assert [u.name for u in r.upgrades] == ["curl"]
 
 
+def test_show_versions_keep_the_candidate():
+    """Ruling R23: a kept-back or deferred `name (old => new)` keeps (installed, candidate);
+    a bare-listed name has none."""
+    r = parse_simulate(SHOW_VERSIONS_KEPT)
+    assert r.versions == {
+        "examplekept": ("1.0-1", "1.0-2"),
+        "libexamplekept1:i386": ("2:3.1-1", "2:3.1-2"),
+        "examplephased": ("0.9-1", "0.9-1ubuntu1"),
+    }
+    bare = "The following packages have been kept back:\n  examplekept\n"
+    assert parse_simulate(bare).versions == {}
+
+
 @pytest.mark.parametrize(
     "line",
     [

@@ -104,6 +104,9 @@ class RunCtx:
     key: Path | None = None  # one key for every host, instead of keys_dir (decision 0053 r5)
     osv_fetcher: Fetcher | None = None  # OSV (decision 0064); None: no vulnerability check
     osv: Osv | None = None  # set by run_once: ONE client (one memo) per pass
+    # the apt check's OWN client (ruling R24): a failed apt lookup marks only this one failed,
+    # so pip and npm are still checked; set together with `osv`
+    osv_apt: Osv | None = None
 
 
 @dataclass(frozen=True)
@@ -145,7 +148,11 @@ def _run(ctx: RunCtx, store: Store) -> RunReport:
     except Exception as e:  # noqa: BLE001
         return _finish(store, st, "did_not_run", f"config: {_exc(e)}", [], None)
     on = cfg.global_.cve.enabled and ctx.osv_fetcher is not None  # decision 0064 r2
-    ctx = replace(ctx, osv=Osv(ctx.osv_fetcher, cfg.global_.cve.osv_url) if on else None)
+
+    def client() -> Osv | None:
+        return Osv(ctx.osv_fetcher, cfg.global_.cve.osv_url) if on else None
+
+    ctx = replace(ctx, osv=client(), osv_apt=client())
     hosts = sorted((h for h in cfg.hosts if selected(h)), key=lambda h: h.id)  # 0058 r1
     try:
         kill = kill_switch(store)

@@ -119,7 +119,7 @@ def test_mixed_plan():
              "examplebanned"]  # fmt: skip
     r = FakeRunner(
         head(sim)
-        + policy(*names)
+        + policy(*names, "examplekept", "examplephased")
         + [dpkg_l("curl"), dpkg_l("examplesvc", True), dpkg_l("libc6"), dpkg_l("exampleorphan")]
         + [have("curl"), have("examplesvc"), have("libc6")]
         + no_copy("exampleorphan")
@@ -151,7 +151,7 @@ def test_mixed_plan():
 
 def test_remove_makes_everything_new_and_probes_nothing_more():
     sim = inst("curl") + "Remv examplegone [1.0-1]\n"
-    r = FakeRunner(head(sim))
+    r = FakeRunner(head(sim) + policy("curl"))
     plan = apt_plan(r, host())
     r.assert_done()
     assert [row.status for row in plan.rows] == ["new", "new"]
@@ -357,3 +357,126 @@ def test_r2_a_gap_no_single_row_explains_takes_every_row_out_of_the_batch():
     for n in ("curl", "examplepkg"):
         assert got[n].status == "pulls_in"
         assert got[n].why == "the any-hour batch as a whole also changes: examplepkg not upgraded"
+
+
+UPD = "http://deb.example.org/debian trixie-updates/main amd64 Packages"
+FILES_UPD = FILES + f" 500 {UPD}\n     release o=Debian,a=stable-updates,n=trixie-updates,c=main\n"
+
+
+BARE = "https://bare.example.com/repo x/main amd64 Packages"
+FILES_BARE = FILES_UPD + f" 500 {BARE}\n     release o=examplevendor,c=main\n"
+
+
+def _policy_held(blocks, files=FILES_BARE):
+    return [
+        step(["apt-cache", "policy"], res(0, files)),
+        step(["apt-cache", "policy", "--", "examplekept"], res(0, blocks)),
+    ]
+
+
+def _block(name, cand, src):
+    return (
+        f"{name}:\n  Installed: 1.0-1\n  Candidate: {cand}\n  Version table:\n"
+        f"     {cand} 500\n        500 {src}\n *** 1.0-1 100\n        100 /var/lib/dpkg/status\n"
+    )
+
+
+KEPT = "The following packages have been kept back:\n  examplekept\n"
+PHASED = "The following upgrades have been deferred due to phasing:\n  examplekept\n"
+
+
+@pytest.mark.parametrize(
+    ("tail", "src", "want"),
+    [
+        (KEPT, UPD, "regular"),
+        (KEPT, SEC, "security"),
+        (PHASED, UPD, "regular"),
+    ],
+)
+def test_held_back_and_deferred_rows_are_labelled_from_their_candidate(tail, src, want):
+    r = FakeRunner(head(tail) + _policy_held(_block("examplekept", "1.0-2", src)))
+    plan = apt_plan(r, host())
+    r.assert_done()
+    assert [row.security for row in plan.rows] == [want]
+
+
+KEPT_V = "The following packages have been kept back:\n   examplekept (1.0-1 => 1.0-2)\n"
+PHASED_V = (
+    "The following upgrades have been deferred due to phasing:\n   examplekept (1.0-1 => 1.0-2)\n"
+)
+
+
+@pytest.mark.parametrize(("tail", "status"), [(KEPT_V, "held_back"), (PHASED_V, "deferred")])
+def test_kept_and_phased_rows_carry_the_printed_candidate(tail, status):
+    """Ruling R23: the row's old/new are apt's printed (installed, candidate), and its label
+    is read for that same version (one source of truth with the policy read)."""
+    r = FakeRunner(head(tail) + _policy_held(_block("examplekept", "1.0-2", SEC)))
+    plan = apt_plan(r, host())
+    r.assert_done()
+    (row,) = plan.rows
+    assert (row.status, row.up.old, row.up.new, row.security) == (status, "1.0-1", "1.0-2",
+                                                                  "security")  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "blocks",
+    [
+        "examplekept:\n  Installed: 1.0-1\n  Candidate: (none)\n  Version table:\n",
+        "",
+        _block("examplekept", "1.0-2", BARE),
+    ],
+)
+def test_held_back_with_no_or_unreadable_candidate_stays_unknown(blocks):
+    r = FakeRunner(head(KEPT) + _policy_held(blocks))
+    plan = apt_plan(r, host())
+    assert [row.security for row in plan.rows] == ["unknown"]
+
+
+def test_new_path_rows_are_labelled():
+    sim = inst("curl") + "Inst examplenew (1.0-2 Debian:12/stable [amd64])\n"
+    r = FakeRunner(head(sim) + policy("curl", "examplenew"))
+    plan = apt_plan(r, host())
+    r.assert_done()
+    assert {row.up.name: row.security for row in plan.rows} == {
+        "curl": "security",
+        "examplenew": "security",
+    }
+
+
+def test_watch_plan_fetches_no_rollback_copies(monkeypatch):
+    """I2 (decision 0080 r3): with fetch_copies=False the plan never looks for or downloads a
+    rollback copy (no `test -f`, `install -d` or `apt-get download`): the index refresh is its
+    only write. Labels and the auto/risky split are unchanged; an auto row has no copy."""
+    from autohotfix.apt import preview
+
+    def boom(*a, **k):
+        raise AssertionError("rollback_copy called in watch mode")
+
+    monkeypatch.setattr(preview, "rollback_copy", boom)
+    r = FakeRunner(
+        head(inst("curl") + inst("examplesvc"))
+        + policy("curl", "examplesvc")
+        + [dpkg_l("curl"), dpkg_l("examplesvc", True)]
+        + [closure(["curl"]), closure(["examplesvc"])]
+    )
+    plan = apt_plan(r, host(), fetch_copies=False)
+    r.assert_done()
+    got = {x.up.name: (x.status, x.rollback_deb, x.security) for x in plan.rows}
+    assert got == {"curl": ("auto", None, "security"), "examplesvc": ("risky", None, "security")}
+
+
+def test_install_plan_still_fetches_rollback_copies(monkeypatch):
+    """I2: the default (install mode) still asks for every auto row's rollback copy."""
+    from autohotfix.apt import preview
+
+    asked = []
+
+    def spy(runner, name, old, arch):
+        asked.append(name)
+        return deb(name)
+
+    monkeypatch.setattr(preview, "rollback_copy", spy)
+    r = FakeRunner(head(inst("curl")) + policy("curl") + [dpkg_l("curl")] + [closure(["curl"])])
+    plan = apt_plan(r, host())
+    r.assert_done()
+    assert asked == ["curl"] and plan.rows[0].rollback_deb == deb("curl")

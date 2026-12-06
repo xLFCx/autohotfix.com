@@ -14,6 +14,19 @@ Upgrading during an OSV outage: on the first notify pass after the upgrade, each
 sends RECOVERED once (those rows no longer count for the host), and a single
 `vulnerability_lookup` alert opens in their place. Nothing else changes.
 
+apt adds two alert sources and one event (decision 0080). `apt_security/<host>` is open while a
+security update is pending (installed by nobody yet; held, kept-back and phased ones included,
+updates excluded by `apt.exclude` or `apt.origins_off` not alerted and not counted); its
+priority is `high`, or `urgent` when a priority package is listed (ntfy priority 5, webhook
+value `urgent`, email header `Importance: high`). `apt_unoffered/<host>` (high) is open while a
+vulnerability has a fix the host's apt sources do not offer. Both repeat every 23 h and send
+RECOVERED. When a host's newest completed apt plan is more than 7 days old, both are held back: not
+alerted and not recovered. A `notice` event
+(`apt mode <host>: unattended-upgrades is now on|off`) is sent once
+and never repeated or recovered; only changes of the last 7 days, for hosts in the config, are
+sent. A busy dpkg (`apt_busy`) is not counted by `did_not_run/<host>`
+until it is the second in a row or the third in 24 h.
+
 Channels live in `global.notify`; the name is the channel's identity (a renamed channel is
 a new one and gets the open alerts again, a removed one gets nothing more):
 

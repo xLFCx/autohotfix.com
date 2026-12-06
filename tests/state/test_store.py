@@ -33,7 +33,7 @@ def test_fresh_store_creates_tables_and_records_migration(tmp_path):
     c = sqlite3.connect(p)
     rows = c.execute("select version, applied_at from schema_migrations").fetchall()
     c.close()
-    assert [r[0] for r in rows] == [f"{i:04d}" for i in range(1, 10)]
+    assert [r[0] for r in rows] == [f"{i:04d}" for i in range(1, 11)]
     assert rows[0][1]
 
 
@@ -53,7 +53,7 @@ def test_reopen_does_not_reapply(tmp_path):
     ).fetchall()
     c.close()
     assert [a[1] for a in after] == [b[0] for b in before]
-    assert [a[0] for a in after] == [f"{i:04d}" for i in range(1, 10)]
+    assert [a[0] for a in after] == [f"{i:04d}" for i in range(1, 11)]
 
 
 def test_wal_and_foreign_keys(store):
@@ -300,6 +300,7 @@ def test_concurrent_fresh_open_all_succeed(tmp_path):
             "0007",
             "0008",
             "0009",
+            "0010",
         ]
     finally:
         c.close()
@@ -407,3 +408,14 @@ def test_has_ledger_kind(store):
     assert store.has_ledger_kind(("config_bootstrap",)) is False
     with pytest.raises(ValueError):
         store.has_ledger_kind(())
+
+
+def test_ledger_newest_by_host(store):
+    """`host_id` narrows the newest-first read to one host's rows of the kind."""
+    a = store.ledger_append("k", "h1", {"n": 1})
+    store.ledger_append("k", "h2", {"n": 2})
+    store.ledger_append("other", "h1", {})
+    b = store.ledger_append("k", "h1", {"n": 3})
+    assert [r.id for r in store.ledger_newest("k", 5, host_id="h1")] == [b, a]
+    assert store.ledger_newest("k", 5, host_id="h3") == []
+    assert [r.id for r in store.ledger_newest("k", 1, host_id="h1", before=b)] == [a]

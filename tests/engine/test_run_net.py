@@ -223,7 +223,9 @@ def test_risky_backend_down_is_did_not_run_rows_only(mk, make):
     assert _apt_rows(rep) == [("examplesvc", "did_not_run"), ("examplesvc2", "did_not_run"),
                               ("examplelib", "apply_now")]  # fmt: skip
     why = _row(rep, "examplesvc").why
-    assert why.startswith("examplesvc ships a systemd service unit; hypervisor lab: "), why
+    assert why.startswith(
+        "security update (unconfirmed); examplesvc ships a systemd service unit; hypervisor lab: "
+    ), why  # the label in front: ruling R9
     assert [n for n, _ in apt.applied] == [("examplelib",)]
     assert len(hv.built) == 1 and env.rows(SAFETY_NET) == []
     assert rep.outcome == "did_not_run" and exit_code(rep) == 2

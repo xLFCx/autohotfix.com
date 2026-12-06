@@ -1,0 +1,2 @@
+APT::Architecture "amd64";
+APT::Periodic::Unattended-Upgrade "0";

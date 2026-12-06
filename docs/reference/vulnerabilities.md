@@ -1,6 +1,7 @@
 # Vulnerabilities
 
-Each `run` checks every installed package of every enabled pip and npm tree against
+Each `run` checks every installed package of every enabled pip and npm tree (and the apt
+packages of Debian and Ubuntu hosts, below) against
 [OSV](https://osv.dev) (decision 0064): for pip every distribution in the tree's venv, for
 npm every entry of the lock, nested ones included.
 
@@ -58,7 +59,11 @@ it is refused before anything runs.
 
 **Known limits in v1.**
 
-- apt packages are not checked.
+- apt is checked by source package on Debian 12 and 13 and Ubuntu 22.04 and 24.04 only (see
+  [apt and unattended-upgrades](../overview.md#apt-and-unattended-upgrades)). Kernel packages
+  named for one ABI are excluded, advisories with no fix are counted and never alerted, and
+  `apt_unoffered/<host>` (high) opens when a fix exists that the host's sources do not offer.
+  For apt, the ecosystem sent to OSV carries the OS release (`Debian:13`, `Ubuntu:24.04:LTS`).
 - An npm tree whose lock has workspace entries (paths outside `node_modules`) cannot be
   read, so its check is `did_not_run` on every run: the lock reader refuses such a lock,
   the tree gets one `did_not_run` row (`inventory failed: … invalid lock path …`), and its

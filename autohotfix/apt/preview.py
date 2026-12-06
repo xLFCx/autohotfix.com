@@ -5,6 +5,9 @@
 
 Everything after the recorded index refresh is read-only, except that a missing rollback
 copy may be downloaded into the 0700 save directory (decision 0028). Nothing is installed.
+`fetch_copies=False` (watch mode, decision 0080 r3) skips the rollback copies entirely, so
+the index refresh is the plan's only write; an `auto` row then has no copy (`rollback_deb`
+None) and such a plan must never be applied.
 Each candidate's Origin/Label comes from `apt.policy`; each change's closure from
 `apt.closure` (C1): rows apt upgrades together form one change set; the batch left after
 regrouping is simulated again as a whole (R2).
@@ -19,8 +22,10 @@ from typing import Literal
 from autohotfix.apt.classify import classify, is_risky_name
 from autohotfix.apt.closure import change_sets, outside, simulate_install
 from autohotfix.apt.parse import AptUpgrade, SimResult
-from autohotfix.apt.policy import candidate_origins
+from autohotfix.apt.policy import UNREAD, candidate_files
+from autohotfix.apt.probe import _spec as _spec_name
 from autohotfix.apt.probe import pve_node, refresh_index, rollback_copy, ships_services, simulate
+from autohotfix.apt.security import label
 from autohotfix.config.model import Host
 from autohotfix.lanes.result import Step
 from autohotfix.target.runner import Runner
@@ -49,6 +54,8 @@ class AptRow:
     group: tuple[str, ...] = ()
     # The service units the package ships (`dpkg -L`): verified after a risky change (I1).
     units: tuple[str, ...] = ()
+    # security / regular / unknown, from the archive and codename of every offering file.
+    security: Literal["security", "regular", "unknown"] = "unknown"
 
 
 @dataclass(frozen=True)
@@ -58,9 +65,26 @@ class AptPlan:
     pve_node: bool
 
 
+def _valid(token: str) -> bool:
+    try:
+        _spec_name(token)
+    except ValueError:
+        return False
+    return True
+
+
 def _bare(token: str) -> AptUpgrade:
     """A name apt printed without a version pair (held back, deferred, new, removed)."""
     return AptUpgrade(token.partition(":")[0], "", "", "", "", token)
+
+
+def _kept(token: str, sim: SimResult) -> AptUpgrade:
+    """A kept-back or deferred name: with the (installed, candidate) apt printed for it
+    (Show-Versions, ruling R23), else bare."""
+    if token not in sim.versions:
+        return _bare(token)
+    old, new = sim.versions[token]
+    return AptUpgrade(token.partition(":")[0], old, new, "", "", token)
 
 
 def _risky_why(name: str, units: tuple[str, ...]) -> str:
@@ -69,26 +93,42 @@ def _risky_why(name: str, units: tuple[str, ...]) -> str:
     return f"{name} ships a service unit ({', '.join(units)})"
 
 
-def apt_plan(runner: Runner, host: Host) -> AptPlan:
+def apt_plan(runner: Runner, host: Host, fetch_copies: bool = True) -> AptPlan:
     refreshed = refresh_index(runner)
     node = pve_node(runner)
     sim = simulate(runner)
 
+    # One policy read for every upgrade (its new version) and every name apt printed without
+    # a version (its Candidate), so each row can be labelled security or regular.
+    wanted = {u.qualified: u.new for u in sim.upgrades}
+    bare = [*sim.new, *sim.held_back, *sim.deferred]
+    # a kept-back or deferred name with a printed candidate is labelled from THAT version, the
+    # same one its row carries as target (R23); "" reads the `Candidate:` line
+    kept = {n: sim.versions.get(n, ("", ""))[1] for n in bare}
+    wanted.update({n: kept[n] for n in bare if n not in wanted and _valid(n)})
+    seen = candidate_files(runner, wanted)
+
+    def sec(token: str) -> Literal["security", "regular", "unknown"]:
+        return label(seen.get(token, UNREAD).suites)
+
     if sim.new or sim.removed:
         names = [*sim.new, *sim.removed]
         why = f"upgrade would install/remove packages: {', '.join(names)}"
-        rows = [AptRow(u, "new", why) for u in sim.upgrades]
-        rows += [AptRow(_bare(n), "new", why) for n in names]
-        rows += [AptRow(_bare(n), "held_back", "held back by apt") for n in sim.held_back]
+        rows = [AptRow(u, "new", why, security=sec(u.qualified)) for u in sim.upgrades]
+        rows += [AptRow(_bare(n), "new", why, security=sec(n)) for n in names]
         rows += [
-            AptRow(_bare(n), "deferred", "phased update not offered yet") for n in sim.deferred
+            AptRow(_kept(n, sim), "held_back", "held back by apt", security=sec(n))
+            for n in sim.held_back
+        ]
+        rows += [
+            AptRow(_kept(n, sim), "deferred", "phased update not offered yet", security=sec(n))
+            for n in sim.deferred
         ]
         return AptPlan(tuple(rows), refreshed, node)
 
-    origins = candidate_origins(runner, {u.qualified: u.new for u in sim.upgrades})
     verdicts = [
         (u, classify(u, exclude=host.apt.exclude, origins_off=host.apt.origins_off,
-                     pve_node=node, origins=origins[u.qualified]))
+                     pve_node=node, origins=seen[u.qualified].origins))
         for u in sim.upgrades
     ]  # fmt: skip
     auto = [u for u, v in verdicts if v == "auto"]
@@ -97,22 +137,28 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
     rows: list[AptRow] = []
     for up, verdict in verdicts:
         if verdict == "origin_off":
-            off = sorted((origins[up.qualified] or frozenset()) & set(host.apt.origins_off))
+            off = sorted((seen[up.qualified].origins or frozenset()) & set(host.apt.origins_off))
             rows.append(AptRow(up, verdict, f"origin {', '.join(off)} switched off"))
         elif verdict != "auto":
             rows.append(AptRow(up, verdict, _WHY[verdict]))
         else:
-            deb = rollback_copy(runner, up.name, up.old, up.arch)
+            deb = rollback_copy(runner, up.name, up.old, up.arch) if fetch_copies else None
             units = ships[up.qualified]
             if is_risky_name(up.name) or units:
                 rows.append(AptRow(up, "risky", _risky_why(up.name, units), deb, units=units))
-            elif deb is None:
+            elif deb is None and fetch_copies:
                 rows.append(AptRow(up, "risky", f"no rollback copy of {up.name} {up.old}"))
             else:
                 rows.append(AptRow(up, "auto", "", deb))
-    rows += [AptRow(_bare(n), "held_back", "held back by apt") for n in sim.held_back]
+    rows = [replace(r, security=label(seen[r.up.qualified].suites)) for r in rows]
     rows += [
-        AptRow(_bare(n), "deferred", "phased update not offered to this host yet")
+        AptRow(_kept(n, sim), "held_back", "held back by apt", security=sec(n))
+        for n in sim.held_back
+    ]
+    rows += [
+        AptRow(
+            _kept(n, sim), "deferred", "phased update not offered to this host yet", security=sec(n)
+        )
         for n in sim.deferred
     ]
     return AptPlan(tuple(_closures(runner, rows)), refreshed, node)

@@ -22,6 +22,8 @@ OWNED: dict[str, tuple[str, ...]] = {
     "breaker": ("breaker",),
     "hold": ("hold/",),
     "did_not_run": ("did_not_run/",),
+    "apt_security": ("apt_security/",),  # decision 0080 r5
+    "apt_unoffered": ("apt_unoffered/",),  # decision 0064 r7 amended, 0080
     "no_run": ("no_run",),
     "kill_switch": ("kill_switch",),
     "observe": ("observe/",),

@@ -115,6 +115,31 @@ def test_ntfy_priority_mapping():
         assert json.loads(tr.http_request(_ntfy(1), s, AT)[1])["priority"] == n
 
 
+def test_urgent_ntfy_5():
+    """decision 0061 r5 (0080): `urgent` is ntfy priority 5; the webhook carries no priority."""
+    s = Send("n1", "k", "alert", "t", "b", AT, "urgent")
+    assert json.loads(tr.http_request(_ntfy(1), s, AT)[1])["priority"] == 5
+
+
+def _mail(priority):
+    s = Smtp().start()
+    try:
+        tr.send(_email(s.port), Send("m1", "k", "alert", "web1: t", "b", AT, priority), None, AT)
+    finally:
+        s.close()
+    return s.messages[0][2].decode()
+
+
+def test_urgent_email_importance_header():
+    text = _mail("urgent")
+    assert "Importance: high" in text and "Subject: web1: t" in text
+
+
+def test_high_email_no_header():
+    for pri in ("high", "default", "low"):
+        assert "Importance" not in _mail(pri)
+
+
 def test_webhook_posts_json_fields(http_srv):
     """decision 0062 r3, decision 0041: JSON {key, event, title, body, since, at}."""
     ch = Webhook("w1", f"http://127.0.0.1:{http_srv.port}/hook/in", False, None)

@@ -84,3 +84,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0077](0077-lan-access-through-a-tls-front.md) | LAN access through a TLS front | H. Self-protection |
 | [0078](0078-the-appliance-image.md) | The appliance image | H. Self-protection |
 | [0079](0079-hosts-overview-and-workers.md) | Hosts overview and workers page | G. Alerts and visibility |
+| [0080](0080-apt-beside-unattended-upgrades.md) | apt updates beside unattended-upgrades | F. OS packages |

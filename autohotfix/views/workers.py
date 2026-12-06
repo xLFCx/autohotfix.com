@@ -128,8 +128,13 @@ def host_sampled(h: HostSnap | None, now: datetime) -> tuple[bool, str]:
     return True, ""
 
 
+# Statuses counted in another status's column: apt_watch (decision 0080 r3) is watched work.
+_ALIAS = {"apt_watch": "watch"}
+
+
 def column_of(status: str) -> str:
     """The Hosts column a row status counts in; every other status is "other"."""
+    status = _ALIAS.get(status, status)
     return status if status in COLUMNS[:-1] else "other"
 
 

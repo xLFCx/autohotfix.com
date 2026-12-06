@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 
 from autohotfix._cli_explain import explain
+from autohotfix.apt.mode import AptMode, AptModeUnknown
 from autohotfix.apt.parse import AptUpgrade
 from autohotfix.apt.preview import AptPlan, AptRow
 from autohotfix.apt.probe import AptBusy, AptProbeFailed
@@ -24,11 +25,14 @@ from autohotfix.pickup.probe import UnitState
 from autohotfix.pickup.run import PickupResult
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import open_needs_human
-from tests.engine.test_run import APP, NOW, SVC, Env, _doc, _host, _simple
+from tests.engine.test_run import APP, NOW, OLD, SVC, Env, _doc, _host, _simple
 
 DEB = "/var/cache/apt/archives/{}_{}_amd64.deb"
 NET = {"kind": "proxmox", "cluster": "lab", "vmid": 101, "node": "pve1", "guest_type": "lxc"}
 BUSY = "apt is busy (another package manager is running)"
+INSTALL = AptMode(False, "unattended-upgrades not installed", None, None)  # decision 0080 r1
+WATCH = AptMode(True, "unattended-upgrades on", None, None)
+UNCONFIRMED = "security update (unconfirmed); "  # the label of an unlabelled row (R9)
 
 
 @pytest.fixture
@@ -57,8 +61,13 @@ def _risky(name, deb=True):
 
 
 class FakeApt:
-    def __init__(self, rows=(), *, raises=None, outcome="passed", rollback_ok=True, busy=False):
+    def __init__(self, rows=(), *, raises=None, outcome="passed", rollback_ok=True, busy=False,
+                 mode=INSTALL):  # fmt: skip
         self.rows = tuple(rows)
+        self.mode_of = mode  # an AptMode, or an exception the mode read raises (0080 r1)
+        self.modes = 0
+        self.planned = 0
+        self.fetched: list[bool] = []
         self.raises = raises
         self.outcome = outcome
         self.rollback_ok = rollback_ok
@@ -66,7 +75,15 @@ class FakeApt:
         self.applied: list[tuple[tuple[str, ...], str]] = []
         self.rolled: list[LaneResult] = []
 
-    def plan(self, runner, host):
+    def mode(self, runner):
+        self.modes += 1
+        if isinstance(self.mode_of, BaseException):
+            raise self.mode_of
+        return self.mode_of
+
+    def plan(self, runner, host, fetch_copies=True):
+        self.planned += 1
+        self.fetched.append(fetch_copies)  # I2: watch mode fetches no rollback copies
         if self.raises is not None:
             raise self.raises
         return AptPlan(self.rows, Step("apt-get update", True, "W: one warning"), False)
@@ -94,7 +111,7 @@ class FakeApt:
         return RollbackResult(ok, True, (Step("versions restored", ok, "" if ok else "x"),))
 
     def fns(self):
-        return AptFns(plan=self.plan, apply=self.apply, rollback=self.rollback)
+        return AptFns(plan=self.plan, apply=self.apply, rollback=self.rollback, mode=self.mode)
 
 
 def _apt_doc(hv=None, window=("10:00", "14:00"), trees=(APP,)):
@@ -239,13 +256,129 @@ def test_the_risky_apt_row_waiting_longest_wins_the_shared_slot(mk):
 
 
 def test_apt_busy_is_one_did_not_run_row_and_exit_2(mk):
-    """Review Focus 3: another package manager holds the lock: did_not_run, nothing retried."""
+    """Review Focus 3, decision 0080 r4: a busy plan twice in a row is did_not_run, nothing
+    retried (the first one is the quiet apt_busy skip)."""
     env = mk(_apt_doc())
+    env.run(apt=FakeApt(raises=AptBusy("lock-frontend")).fns())
     apt = FakeApt(raises=AptBusy("lock-frontend"))
     rep = env.run(apt=apt.fns())
     (r,) = [r for r in rep.rows if r.tree == "apt"]
     assert (r.name, r.status, r.why) == ("", "did_not_run", BUSY)
     assert apt.applied == [] and rep.outcome == "did_not_run" and exit_code(rep) == 2
+
+
+def _busy_store(tmp_path, monkeypatch, seq):
+    """A state DB with one run summary per entry of `seq` (hourly): 'busy', 'ok' or 'wait'
+    (the cadence gate row), then the time of the next run."""
+    from datetime import UTC, datetime
+
+    from autohotfix.engine import _run_apt
+    from autohotfix.state import store as store_mod
+    from autohotfix.state.store import Store
+
+    t0 = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    cur = {"t": t0}
+    monkeypatch.setattr(store_mod, "_now", lambda: cur["t"].isoformat(timespec="microseconds"))
+    st = Store(tmp_path / f"b{len(list(tmp_path.iterdir()))}.db")
+    for i, k in enumerate(seq):
+        cur["t"] = t0 + timedelta(hours=i)
+        row = {"host": "web1", "tree": "apt", "name": "", "installed": None, "target": None}
+        row |= {"status": {"busy": "apt_busy", "ok": "passed", "wait": "wait"}[k],
+                "why": _run_apt.CADENCE_WHY + "; last" if k == "wait" else "x"}  # fmt: skip
+        st.append_run_summary({"outcome": "passed", "rows": [row], "changes": []}, 672)
+    return st, t0 + timedelta(hours=len(seq)), _run_apt.busy_status
+
+
+def test_first_busy_quiet(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["ok", "ok"])
+    assert busy_status(st, "web1", now) == "apt_busy"
+    st2, now2, _ = _busy_store(tmp_path, monkeypatch, [])  # no history at all
+    assert busy_status(st2, "web1", now2) == "apt_busy"
+
+
+def test_second_in_a_row_did_not_run(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["ok", "busy"])
+    assert busy_status(st, "web1", now) == "did_not_run"
+    # a cadence wait between them is no attempt: still "in a row"
+    st2, now2, _ = _busy_store(tmp_path, monkeypatch, ["ok", "busy", "wait", "wait"])
+    assert busy_status(st2, "web1", now2) == "did_not_run"
+
+
+def test_third_in_24h_did_not_run(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy", "ok", "busy", "ok"])
+    assert busy_status(st, "web1", now) == "did_not_run"  # the third busy plan in 24 h
+    st2, now2, _ = _busy_store(tmp_path, monkeypatch, ["busy", "ok", "ok"])
+    assert busy_status(st2, "web1", now2) == "apt_busy"  # only one earlier
+
+
+def test_busy_outside_24h_does_not_count(tmp_path, monkeypatch):
+    seq = ["busy", "ok", "busy", "ok"] + ["ok"] * 22  # the two busy rows are over 24 h old
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, seq)
+    assert busy_status(st, "web1", now) == "apt_busy"
+
+
+def test_stuck_host_stays_did_not_run_and_never_flaps(tmp_path, monkeypatch):
+    """Replay an hourly stuck dpkg for 30 plans, feeding each answer back as the stored row:
+    apt_busy once, then did_not_run every time, also after the first rows leave the 24 h window."""
+    from datetime import UTC, datetime
+
+    from autohotfix.engine import _run_apt
+    from autohotfix.state import store as store_mod
+    from autohotfix.state.store import Store
+
+    t0 = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+    cur = {"t": t0}
+    monkeypatch.setattr(store_mod, "_now", lambda: cur["t"].isoformat(timespec="microseconds"))
+    st = Store(tmp_path / "stuck.db")
+    got = []
+    for i in range(30):
+        cur["t"] = t0 + timedelta(hours=i)
+        status = _run_apt.busy_status(st, "web1", cur["t"])
+        got.append(status)
+        row = {"host": "web1", "tree": "apt", "name": "", "installed": None, "target": None,
+               "status": status, "why": _run_apt.BUSY}  # fmt: skip
+        st.append_run_summary({"outcome": "x", "rows": [row], "changes": []}, 672)
+    assert got == ["apt_busy"] + ["did_not_run"] * 29
+
+
+def test_other_did_not_run_between_busy_plans_resets_the_streak(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy"])
+    row = {"host": "web1", "tree": "apt", "name": "", "installed": None, "target": None,
+           "status": "did_not_run", "why": "apt probe failed: rc 100"}  # fmt: skip
+    st.append_run_summary({"outcome": "x", "rows": [row], "changes": []}, 672)
+    assert busy_status(st, "web1", now) == "apt_busy"  # one busy in 24 h, previous attempt not busy
+
+
+def test_ok_resets(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy", "ok"])
+    assert busy_status(st, "web1", now) == "apt_busy"
+
+
+def test_other_host_busy_does_not_count(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["busy"])
+    assert busy_status(st, "web2", now) == "apt_busy"
+
+
+def test_unreadable_ledger_alerts(tmp_path, monkeypatch):
+    st, now, busy_status = _busy_store(tmp_path, monkeypatch, ["ok"])
+    monkeypatch.setattr(st, "ledger_newest", lambda *a, **k: 1 / 0)
+    assert busy_status(st, "web1", now) == "did_not_run"
+    st3, now3, _ = _busy_store(tmp_path, monkeypatch, [])
+    st3.ledger_append("run_summary", None, {"outcome": "x", "rows": "bad"})
+    assert busy_status(st3, "web1", now3) == "did_not_run"
+
+
+def test_busy_plan_run_first_quiet_then_alerting(mk):
+    """Through `run`: the first busy plan is an apt_busy row and exit 0; the next one in a
+    row is did_not_run and exit 2."""
+    env = mk(_apt_doc())
+    first = env.run(apt=FakeApt(raises=AptBusy("lock-frontend")).fns())
+    (r,) = [r for r in first.rows if r.tree == "apt"]
+    assert (r.status, r.why) == ("apt_busy", BUSY)
+    assert first.outcome == "passed" and exit_code(first) == 0
+    second = env.run(apt=FakeApt(raises=AptBusy("lock-frontend")).fns())
+    (r,) = [r for r in second.rows if r.tree == "apt"]
+    assert (r.status, r.why) == ("did_not_run", BUSY) and exit_code(second) == 2
 
 
 def test_apt_probe_failed_is_did_not_run_with_the_reason(mk):
@@ -329,13 +462,75 @@ def test_apply_that_raises_after_its_start_holds_the_host(mk):
     assert rep.outcome == "failed" and exit_code(rep) == 1
 
 
-def test_apt_disabled_gives_no_apt_rows_and_no_plan(mk):
-    doc = _apt_doc()
+def _off_doc():
+    doc = _apt_doc(hv="none")
     doc["hosts"][0]["apt"] = {"enabled": False}
-    env = mk(doc)
-    rep = env.run(apt=FakeApt(raises=AssertionError("apt must not be planned")).fns())
-    assert _apt_rows(rep) == [] and env.rows("apt_index_refresh") == []
-    assert rep.outcome == "passed"
+    return doc
+
+
+def test_enabled_false_uu_unknown_or_off(mk):
+    """decision 0080 r1, R12: `apt.enabled: false` is always watch mode (nothing installs);
+    with unattended-upgrades off or its mode unknown, security/unconfirmed rows are
+    needs_you with the config-off why and regular ones stay apt_watch. An unknown mode is
+    NOT a did_not_run row there, and nothing is recorded in the first-seen store."""
+    for m in (INSTALL, AptModeUnknown("rc 2"), OSError("ssh gone")):
+        env = mk(_off_doc())
+        apt = FakeApt(_labelled(), mode=m)
+        apt.apply = apt.rollback = _never
+        rep = env.run(apt=apt.fns())
+        assert apt.modes == 1 and apt.planned == 1 and apt.applied == []
+        assert _row(rep, "examplelib").status == "needs_you"
+        assert _row(rep, "examplelib").why == "security update; apt installs off in config"
+        assert _row(rep, "examplepkg").status == "apt_watch"
+        assert _row(rep, "examplepkg").why == "regular update; apt installs off in config"
+        assert not [r for r in rep.rows if r.status == "did_not_run"]
+        assert len(env.rows("apt_index_refresh")) == 1 and env.rows("change_started") == []
+        assert [r for r in rep.rows if r.tree == "reboot"] == []  # no packages handed on
+        assert _seen_pairs(env) == []
+        assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_enabled_false_uu_on_is_a_normal_watch_host(mk, monkeypatch):
+    """R12: with unattended-upgrades on, a config-off host gets the ordinary watch whys and
+    the overdue rule."""
+    env = mk(_off_doc())
+    rows = [_sec("examplelib"), _sec("examplepkg", "regular")]
+    rep, _ = _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
+    assert _row(rep, "examplelib").why == "security update; unattended-upgrades will install this"
+    assert _row(rep, "examplepkg").why.startswith("regular update; unattended-upgrades on this")
+    ran = AptMode(True, "unattended-upgrades on", NOW + timedelta(hours=4), None)
+    rep, _ = _watch_run(env, FakeApt(rows, mode=ran), monkeypatch,
+                        now=lambda: NOW + timedelta(hours=5))  # fmt: skip
+    assert _apt_rows(rep) == [("examplelib", "needs_you"), ("examplepkg", "apt_watch")]
+    assert _row(rep, "examplelib").why == f"security update; {OVERDUE}"
+
+
+def test_enabled_false_never_reaches_install_mode(mk, monkeypatch):
+    """R12: whatever read_mode says (watch=False), a config-off host never installs: no
+    apply, no rollback, nothing reaches place()."""
+    env = mk(_off_doc())
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")], mode=INSTALL)
+    rep, placed = _watch_run(env, apt, monkeypatch)
+    assert placed == [] and apt.applied == []
+    assert {s for _, s in _apt_rows(rep)} <= {"apt_watch", "needs_you"}
+
+
+def test_first_seen_store_error_is_did_not_run(mk, monkeypatch):
+    """R13: a store error from touch() is one apt did_not_run row; the host's other lanes
+    still plan."""
+    from autohotfix.engine import _run_apt
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(_run_apt, "touch", boom)
+    env = mk(_apt_doc(hv="none"))
+    _simple(env, ("examplepkg",), APP, versions={"1.0.0": OLD, "1.1.0": OLD})
+    rep, _ = _watch_run(env, FakeApt([_sec("examplelib")], mode=WATCH), monkeypatch)
+    (r,) = [r for r in rep.rows if r.tree == "apt"]
+    assert (r.name, r.status) == ("", "did_not_run")
+    assert r.why == "cannot record first-seen: OSError: disk full"
+    assert [r for r in rep.rows if r.tree == APP and r.name == "examplepkg"]  # lane planned
 
 
 def test_final_row_statuses_from_the_plan(mk):
@@ -361,7 +556,9 @@ def test_final_row_statuses_from_the_plan(mk):
         ("examplephase", "wait"),
         ("exampleunk", "needs_you"),
     ]
-    assert _row(rep, "examplephase").why == "phased update not offered to this host yet"
+    assert (
+        _row(rep, "examplephase").why == f"{UNCONFIRMED}phased update not offered to this host yet"
+    )
     assert _row(rep, "examplehold").installed is None
     assert all(r.why for r in rep.rows)
     assert rep.outcome == "passed" and exit_code(rep) == 0
@@ -433,7 +630,7 @@ def test_pulls_in_row_is_needs_you_with_its_why(mk):
     why = "upgrading examplepkg also upgrades linux-image-amd64 (reboot_work)"
     rep = env.run(apt=FakeApt([AptRow(_up("examplepkg"), "pulls_in", why)]).fns())
     r = _row(rep, "examplepkg")
-    assert (r.status, r.why) == ("needs_you", why) and exit_code(rep) == 0
+    assert (r.status, r.why) == ("needs_you", UNCONFIRMED + why) and exit_code(rep) == 0
 
 
 # --- I1: a risky apt change verifies the services its packages ship (decision 0019) ---
@@ -552,7 +749,7 @@ def test_r2_a_row_taken_out_of_the_batch_is_needs_you_and_the_rest_apply(mk):
     apt = FakeApt([AptRow(_up("curl"), "pulls_in", why), _auto("examplepkg")])
     rep = env.run(apt=apt.fns())
     assert _apt_rows(rep) == [("curl", "needs_you"), ("examplepkg", "apply_now")]
-    assert _row(rep, "curl").why == why
+    assert _row(rep, "curl").why == UNCONFIRMED + why
     assert [names for names, _ in apt.applied] == [("examplepkg",)]
 
 
@@ -598,9 +795,9 @@ class CountingApt(FakeApt):
         super().__init__(*a, **k)
         self.plans = 0
 
-    def plan(self, runner, host):
+    def plan(self, runner, host, fetch_copies=True):
         self.plans += 1
-        return super().plan(runner, host)
+        return super().plan(runner, host, fetch_copies)
 
 
 def test_apt_plans_at_most_every_3_hours_and_says_when_next(mk):
@@ -768,3 +965,394 @@ def test_r3_an_unproven_package_rollback_still_holds_without_a_reverify(mk):
     p = env.rows("change_apt")[0].payload
     assert p["host_hold"] is True and p["rollback"] == "failed"
     assert not any(s["name"].startswith("after rollback") for s in p["rollback_steps"])
+
+
+# --- decision 0080 r1, r3: watch mode (unattended-upgrades installs, autohotfix watches) ---
+
+
+def _labelled():
+    """One row of every plan status, each labelled (decision 0080 r2), for the golden and
+    the watch-mode tests."""
+
+    def s(r, label):
+        return replace(r, security=label)
+
+    reboot_why = "kernel/bootloader/microcode: reboot work, not automatic"
+    pull_why = "upgrading examplepull also upgrades linux-image-amd64 (reboot_work)"
+    return [
+        s(_auto("examplelib"), "security"),
+        s(_auto("examplepkg"), "regular"),
+        s(_risky("examplesvc"), "security"),
+        *[s(r, "regular") for r in _set(["nginx", "nginx-common"], deb=False)],
+        s(AptRow(_up("linux-image-amd64"), "reboot_work", reboot_why), "security"),
+        s(AptRow(_up("exampleexcl"), "excluded", "excluded by config"), "regular"),
+        s(AptRow(_up("exampledock"), "origin_off", "origin Example switched off"), "security"),
+        s(AptRow(_up("examplehold", "", ""), "held_back", "held back by apt"), "security"),
+        s(
+            AptRow(_up("examplenew", "", ""), "new", "upgrade would install/remove packages: x"),
+            "regular",
+        ),
+        s(
+            AptRow(_up("examplephase", "", ""), "deferred", "phased update not offered yet"),
+            "security",
+        ),
+        AptRow(_up("exampleunk"), "origin_unknown", "origin unknown: no Origin or Label"),
+        s(AptRow(_up("examplepull"), "pulls_in", pull_why), "security"),
+    ]
+
+
+def _golden_rows(rep):
+    import re
+
+    return [(r.tree, r.name, r.installed, r.target, r.status,
+             re.sub(r"run-[0-9-]+", "run-TAG", r.why), r.when)
+            for r in rep.rows]  # fmt: skip
+
+
+_EXC = "no way back without a rollback copy of nginx-common (decision 0028)"
+_LXC = ("reboot_work packages (kernel, firmware, microcode, dkms) have no effect in a "
+        "container; exclude them: linux-image-amd64")  # fmt: skip
+GOLDEN = [
+    ("apt", "nginx nginx-common", "1.0-1 1.0-1", "1.0-2 1.0-2", "needs_you",
+     f"nginx is in the risky package class; nginx-common is in the risky package class; {_EXC}",
+     None),
+    ("apt", "linux-image-amd64", "1.0-1", "1.0-2", "reboot_work",
+     "kernel/bootloader/microcode: reboot work, not automatic (decision 0035)", None),
+    ("apt", "exampleexcl", "1.0-1", "1.0-2", "refused", "excluded by config", None),
+    ("apt", "exampledock", "1.0-1", "1.0-2", "refused", "origin Example switched off", None),
+    ("apt", "examplehold", None, None, "needs_you", "held back by apt", None),
+    ("apt", "examplenew", None, None, "needs_you", "upgrade would install/remove packages: x",
+     None),
+    ("apt", "examplephase", None, None, "wait", "phased update not offered to this host yet",
+     None),
+    ("apt", "exampleunk", "1.0-1", "1.0-2", "needs_you", "origin unknown: no Origin or Label",
+     None),
+    ("apt", "examplepull", "1.0-1", "1.0-2", "needs_you",
+     "upgrading examplepull also upgrades linux-image-amd64 (reboot_work)", None),
+    ("reboot", "reboot", None, None, "refused", _LXC, None),
+    ("apt", "examplelib", "1.0-1", "1.0-2", "apply_now",
+     "no restart needed; change run-TAG passed", None),
+    ("apt", "examplepkg", "1.0-1", "1.0-2", "apply_now",
+     "no restart needed; change run-TAG passed", None),
+    ("apt", "examplesvc", "1.0-1", "1.0-2", "apply_in_window",
+     "inside the deploy window; change run-TAG passed", None),
+]  # fmt: skip
+
+
+_LABELS = {  # ruling R9: the label each package row of `_labelled()` must carry
+    "examplelib": "security update", "examplepkg": "regular update",
+    "examplesvc": "security update", "nginx nginx-common": "regular update",
+    "linux-image-amd64": "security update", "exampleexcl": "regular update",
+    "exampledock": "security update", "examplehold": "security update",
+    "examplenew": "regular update", "examplephase": "security update",
+    "exampleunk": "security update (unconfirmed)", "examplepull": "security update",
+}  # fmt: skip
+
+
+def test_install_mode_unchanged(mk):
+    """decision 0080 (non-goal: install mode changes in no way): the same plan gives exactly
+    the rows, changes and reboot hand-off it gave before watch mode existed (golden captured
+    from the code before the change); ruling R9: the ONLY difference is the label in front
+    of each apt package row's why, whatever status place() or the change gave it."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt(_labelled())
+    rep = env.run(apt=apt.fns())
+    got = _golden_rows(rep)
+    stripped = []
+    for row in got:
+        tree, name, why = row[0], row[1], row[5]
+        if tree == "apt" and name:
+            prefix = f"{_LABELS[name]}; "
+            assert why.startswith(prefix), (name, why)
+            row = (*row[:5], why.removeprefix(prefix), row[6])
+        stripped.append(row)
+    assert stripped == GOLDEN
+    assert [n for n, _ in apt.applied] == [("examplelib", "examplepkg"), ("examplesvc",)]
+    assert len(env.rows("change_apt")) == 2 and len(env.rows("apt_index_refresh")) == 1
+    assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_host_level_apt_rows_carry_no_label(mk):
+    """ruling R9: a host-level apt row (did_not_run, the cadence wait) has no label."""
+    env = mk(_apt_doc())
+    rep = env.run(apt=FakeApt([_auto("examplelib")]).fns())
+    assert _row(rep, "examplelib").why.startswith("security update (unconfirmed); ")
+    later = env.run(apt=FakeApt([_auto("examplelib")]).fns(), now=lambda: NOW + timedelta(hours=1))
+    (wait,) = [r for r in later.rows if r.tree == "apt"]
+    assert wait.status == "wait" and wait.why.startswith("apt runs every 3 h")
+    env2 = mk(_apt_doc())
+    busy = env2.run(apt=FakeApt([_auto("examplelib")], raises=AptBusy("lock")).fns())
+    assert [r.why for r in busy.rows if r.tree == "apt"] == [BUSY]
+
+
+def _never(*a, **k):
+    raise AssertionError("watch mode must not install or roll back (decision 0080 r3)")
+
+
+WATCH_STATUS = [
+    ("nginx", "apt_watch"),
+    ("nginx-common", "apt_watch"),
+    ("linux-image-amd64", "apt_watch"),
+    ("exampleexcl", "refused"),
+    ("exampledock", "refused"),
+    ("examplehold", "needs_you"),
+    ("examplenew", "needs_you"),
+    ("examplephase", "wait"),
+    ("exampleunk", "needs_you"),
+    ("examplepull", "needs_you"),
+]
+
+
+def _watch_run(env, apt, monkeypatch, **kw):
+    """One run in watch mode with every write path wired to fail: apply, rollback, the risky
+    net read (`_risky` reads the hypervisor and nets) and any apt row reaching `place()`."""
+    from autohotfix.engine import _run_apt, _run_host
+
+    placed = []
+    real = _run_host.place
+
+    def spy(host, rows, now):
+        placed.extend(r for r, _, _ in rows)
+        assert not [r for r, _, _ in rows if r.tree == "apt"], "an apt row reached place()"
+        return real(host, rows, now)
+
+    monkeypatch.setattr(_run_host, "place", spy)
+    monkeypatch.setattr(_run_apt, "_risky", _never)
+    apt.apply = apt.rollback = _never
+    return env.run(apt=apt.fns(), **kw), placed
+
+
+def test_watch_mode_places_nothing(mk, monkeypatch):
+    """decision 0080 r3: in watch mode every would-be install (auto, risky, change sets and
+    reboot work, ruling R7) is `apt_watch`; refused, wait and needs_you rows are as in install
+    mode; nothing reaches place(), apply or rollback; the index refresh is still recorded."""
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt(_labelled(), mode=WATCH)
+    rep, placed = _watch_run(env, apt, monkeypatch)
+    assert sorted(_apt_rows(rep)) == sorted(
+        [("examplelib", "apt_watch"), ("examplepkg", "apt_watch"), ("examplesvc", "apt_watch")]
+        + WATCH_STATUS
+    )
+    assert placed == [] and apt.applied == [] and apt.modes == 1
+    assert env.rows("change_started") == [] and env.rows("change_apt") == []
+    assert len(env.rows("apt_index_refresh")) == 1
+    assert [r for r in rep.rows if r.tree == "reboot"] == []  # reboot work is not handed on
+    assert all(r.when is None for r in rep.rows if r.status == "apt_watch")
+    assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_watch_mode_plan_apt_admits_nothing(mk):
+    """decision 0080 r3: `plan_apt` itself returns an empty admissible list and the mode."""
+    from types import SimpleNamespace
+
+    from autohotfix.config.write import load_live
+    from autohotfix.engine._run_apt import plan_apt
+    from autohotfix.engine._run_change import RunState
+    from autohotfix.state.store import Store
+
+    env = mk(_apt_doc(hv="none"))
+    cfg = load_live(env.cfg)[1]
+    apt = FakeApt(_labelled(), mode=WATCH)
+    ctx = SimpleNamespace(apt=apt.fns())
+    store = Store(env.state)
+    try:
+        rows, admissible, plan, mode = plan_apt(ctx, cfg, cfg.hosts[0], store, RunState("t"),
+                                                None, NOW, None)  # fmt: skip
+    finally:
+        store.close()
+    assert admissible == [] and mode == WATCH and plan is not None
+    assert {r.status for r in rows} == {"apt_watch", "refused", "wait", "needs_you"}
+
+
+def test_label_in_why(mk, monkeypatch):
+    """decision 0080 r2, r3: a watch row's why carries its label: a security update says
+    unattended-upgrades will install it; a regular one gives the fixed regular why; an
+    unlabelled one is `security update (unconfirmed)` (fail toward telling, ruling R9)."""
+    env = mk(_apt_doc(hv="none"))
+    rows = [*_labelled(), _auto("exampleunlabelled")]  # security "unknown" by default
+    rep, _ = _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
+    sec = "security update; unattended-upgrades will install this"
+    reg = "regular update; unattended-upgrades on this host is not set to install it"
+    assert _row(rep, "examplelib").why == sec
+    assert _row(rep, "examplesvc").why == sec
+    assert _row(rep, "linux-image-amd64").why == sec
+    assert _row(rep, "examplepkg").why == reg and _row(rep, "nginx").why == reg
+    unk = _row(rep, "exampleunlabelled").why
+    assert unk == "security update (unconfirmed); unattended-upgrades will install this"
+    assert _row(rep, "exampleexcl").why == "regular update; excluded by config"  # R9
+
+
+def test_unknown_mode_installs_nothing(mk):
+    """decisions 0080 r1, 0021: a mode read that could not run is ONE did_not_run row with
+    the mode-unknown why; no index refresh, no plan, nothing installed (exit 2)."""
+    for err in (AptModeUnknown("dpkg-query unattended-upgrades: rc 2"), OSError("ssh gone")):
+        env = mk(_apt_doc(hv="none"))
+        apt = FakeApt([_auto("examplelib")], mode=err)
+        apt.apply = apt.rollback = _never
+        rep = env.run(apt=apt.fns())
+        (r,) = [r for r in rep.rows if r.tree == "apt"]
+        assert (r.name, r.status) == ("", "did_not_run")
+        assert r.why.startswith("could not tell whether unattended-upgrades is on")
+        assert "rc 2" in r.why or "ssh gone" in r.why
+        assert apt.planned == 0 and env.rows("apt_index_refresh") == []
+        assert rep.outcome == "did_not_run" and exit_code(rep) == 2
+
+
+def test_cadence_gate_runs_before_the_mode_read(mk):
+    """decision 0080 r1 (I4): inside the 3 h the cadence wait row comes first: no mode read."""
+    env = mk(_apt_doc())
+    env.run(apt=FakeApt([_auto("examplelib")], mode=WATCH).fns())
+    apt = FakeApt([_auto("examplelib")], mode=AssertionError("no mode read in the 3 h"))
+    rep = env.run(apt=apt.fns(), now=lambda: NOW + timedelta(hours=1))
+    assert [r.status for r in rep.rows if r.tree == "apt"] == ["wait"] and apt.modes == 0
+
+
+def test_watch_mode_ignores_an_open_needs_human(mk, monkeypatch):
+    """ruling R8 (decisions 0023, 0080 r3): an open needs-human on apt blocks installs; in
+    watch mode nothing installs, so the rows are watch rows, not needs_human."""
+    env = mk(_apt_doc(hv="none"))
+    env.run(apt=FakeApt([_auto("examplelib")], outcome="failed").fns())
+    s = env.store()
+    try:
+        assert [n.tree for n in open_needs_human(s)] == ["apt"]
+    finally:
+        s.close()
+    apt = FakeApt([replace(_auto("examplelib"), security="security")], mode=WATCH)
+    rep, _ = _watch_run(env, apt, monkeypatch, now=lambda: NOW + timedelta(hours=3))
+    assert _apt_rows(rep) == [("examplelib", "apt_watch")]
+
+
+# ----- decision 0080 r3: past the next run -----------------------------------------------
+
+OVERDUE = ("unattended-upgrades has not installed this (held back, filtered by its origins, "
+           "or failing); see its log")  # fmt: skip
+
+
+def _sec(name, label="security"):
+    return replace(_auto(name), security=label)
+
+
+def _seen_pairs(env):
+    s = env.store()
+    try:
+        return s._conn.execute("select name, version, first_seen from apt_seen").fetchall()
+    finally:
+        s.close()
+
+
+def test_overdue_security_is_needs_you(mk, monkeypatch):
+    """decision 0080 r3: a security (or unconfirmed) update first seen before the timer's
+    last run + 1 h is needs_you with the overdue why; the stored why has the label."""
+    env = mk(_apt_doc(hv="none"))
+    rows = [_sec("examplelib"), _auto("exampleunk")]
+    first = _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)[0]
+    assert {r.status for r in first.rows if r.tree == "apt"} == {"apt_watch"}
+    ran = AptMode(True, "unattended-upgrades on", NOW + timedelta(hours=4), None)
+    rep, _ = _watch_run(env, FakeApt(rows, mode=ran), monkeypatch,
+                        now=lambda: NOW + timedelta(hours=5))  # fmt: skip
+    assert _apt_rows(rep) == [("examplelib", "needs_you"), ("exampleunk", "needs_you")]
+    assert _row(rep, "examplelib").why == f"security update; {OVERDUE}"
+    assert _row(rep, "exampleunk").why == f"security update (unconfirmed); {OVERDUE}"
+
+
+def test_regular_never_overdue(mk, monkeypatch):
+    env = mk(_apt_doc(hv="none"))
+    rows = [_sec("examplelib", "regular")]
+    _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
+    ran = AptMode(True, "unattended-upgrades on", NOW + timedelta(hours=4), None)
+    rep, _ = _watch_run(env, FakeApt(rows, mode=ran), monkeypatch,
+                        now=lambda: NOW + timedelta(days=9))  # fmt: skip
+    assert _apt_rows(rep) == [("examplelib", "apt_watch")]
+
+
+def test_not_overdue_before_the_timer_ran_and_clocks_kept(mk, monkeypatch):
+    """The run after the update appeared has not happened: still apt_watch. A cadence wait
+    and install mode do not touch the first-seen store."""
+    env = mk(_apt_doc(hv="none"))
+    rows = [_sec("examplelib")]
+    _watch_run(env, FakeApt(rows, mode=WATCH), monkeypatch)
+    (seen,) = _seen_pairs(env)
+    assert seen[:2] == ("examplelib", "1.0-2")
+    early = AptMode(True, "unattended-upgrades on", NOW - timedelta(hours=1), None)
+    rep, _ = _watch_run(env, FakeApt(rows, mode=early), monkeypatch,
+                        now=lambda: NOW + timedelta(hours=3))  # fmt: skip
+    assert _apt_rows(rep) == [("examplelib", "apt_watch")]
+    env.run(apt=FakeApt([], mode=WATCH).fns(), now=lambda: NOW + timedelta(hours=4))  # wait
+    assert _seen_pairs(env) == [seen]
+    env.run(apt=FakeApt([_auto("other")], mode=INSTALL).fns(),
+            now=lambda: NOW + timedelta(hours=7))  # fmt: skip
+    assert _seen_pairs(env) == [seen]
+
+
+def _modes(env):
+    return [(r.host_id, r.payload) for r in env.rows("apt_mode")]
+
+
+def test_apt_mode_row_only_on_a_change(mk):
+    """decision 0080 r1: the first real read writes an `apt_mode` row {host, watch, why}; the
+    same mode again writes none; a flip writes one. The notice itself is `notify`'s."""
+    env = mk(_apt_doc(hv="none"))
+    for i, m in enumerate((WATCH, WATCH, INSTALL, INSTALL, WATCH)):
+        env.run(apt=FakeApt([], mode=m).fns(), now=lambda i=i: NOW + timedelta(hours=3 * i))
+    got = _modes(env)
+    assert [p["watch"] for _, p in got] == [True, False, True]
+    assert got[0] == ("web1", {"host": "web1", "watch": True, "why": WATCH.why})
+
+
+def test_no_apt_mode_row_for_config_off_or_unknown(mk):
+    """A forced config-off mode and an unknown read are no read: no row."""
+    env = mk(_off_doc())
+    env.run(apt=FakeApt(_labelled(), mode=INSTALL).fns())
+    env2 = mk(_apt_doc(hv="none"))
+    env2.run(apt=FakeApt([], mode=AptModeUnknown("rc 2")).fns())
+    assert _modes(env) == [] and _modes(env2) == []
+
+
+def test_watch_mode_plans_without_rollback_copies(mk, monkeypatch):
+    """I2 (decision 0080 r3): the plan is asked for rollback copies only in install mode; a
+    watch host and a config-off host (whatever its mode read says) never fetch one."""
+    cases = [(_apt_doc(hv="none"), WATCH, False), (_off_doc(), INSTALL, False),
+             (_off_doc(), WATCH, False), (_apt_doc(hv="none"), INSTALL, True)]  # fmt: skip
+    for doc, mode, fetch in cases:
+        env = mk(doc)
+        apt = FakeApt([_auto("examplelib")], mode=mode)
+        if fetch:
+            env.run(apt=apt.fns())
+        else:
+            _watch_run(env, apt, monkeypatch)
+        assert apt.fetched == [fetch]
+
+
+@pytest.mark.parametrize("watch", [None, 0, 1, "no", "false"])
+def test_a_non_bool_watch_is_watch_mode(mk, monkeypatch, watch):
+    """M1: install mode needs `watch is False` exactly; any other value (None, 0, a string)
+    is watch mode: nothing placed, applied or rolled back, no packages handed to a reboot."""
+    from autohotfix.engine._run_apt import install_mode
+
+    mode = AptMode(watch, "odd", None, None)
+    assert install_mode(mode) is False
+    env = mk(_apt_doc(hv="none"))
+    apt = FakeApt([_auto("examplelib"), _risky("examplesvc")], mode=mode)
+    rep, placed = _watch_run(env, apt, monkeypatch)
+    assert placed == [] and apt.applied == [] and apt.fetched == [False]
+    assert {s for _, s in _apt_rows(rep)} == {"apt_watch"}
+    assert install_mode(INSTALL) is True and install_mode(None) is False
+
+
+def test_install_then_watch_two_runs_install_nothing(mk, monkeypatch):
+    """T5 (decision 0080 r3): run 1 in install mode leaves a risky apt row waiting
+    (outside_window, its key marked seen); run 2, the same host now in watch mode, installs
+    nothing: no apply, no rollback, no apt row reaches place(), no change row."""
+    env = mk(_apt_doc(hv="none", window=("01:00", "02:00")))  # NOW 12:00: window closed
+    rows = [_risky("examplesvc"), _auto("examplelib")]
+    first = FakeApt(rows)
+    rep1 = env.run(apt=first.fns())
+    assert dict(_apt_rows(rep1))["examplesvc"] == "outside_window"
+    assert [n for n, _ in first.applied] == [("examplelib",)]  # install mode did install
+    started = len(env.rows("change_started"))
+    second = FakeApt(rows, mode=WATCH)
+    rep2, placed = _watch_run(env, second, monkeypatch, now=lambda: NOW + timedelta(hours=4))
+    assert second.planned == 1 and second.applied == [] and placed == []
+    assert {s for _, s in _apt_rows(rep2)} == {"apt_watch"}
+    assert len(env.rows("change_started")) == started and second.fetched == [False]
+    assert rep2.outcome == "passed"

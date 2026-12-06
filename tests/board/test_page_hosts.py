@@ -13,7 +13,7 @@ from typing import get_args
 
 import pytest
 
-from autohotfix.board import page_hosts
+from autohotfix.board import page_apt, page_hosts
 from autohotfix.engine.schedule import Status
 from autohotfix.observe.hoststat import HostStat, UnitStat
 from autohotfix.state import hoststat
@@ -181,6 +181,19 @@ def test_overview_header_in_order(tmp_path):
     badges."""
     env = make(tmp_path)
     _, body = render(env, page_hosts.render_list)
+    assert _overview(body)[0] == HEAD
+
+
+def test_overview_header_breaks_after_underscore_and_slash(tmp_path):
+    """The long column names may wrap after `_` and `/` (a <wbr>), so the table fits a
+    1440 px screen; the text read out stays the plain column name."""
+    env = make(tmp_path)
+    _, body = render(env, page_hosts.render_list)
+    head = re.search(r"<thead>(.*?)</thead>", body).group(1)
+    assert '<th scope="col" class="num">needs_<wbr>human</th>' in head
+    assert '<th scope="col" class="num">did_<wbr>not_<wbr>run</th>' in head
+    assert '<th scope="col">load/<wbr>cores</th>' in head
+    assert '<th scope="col">kernel</th>' in head
     assert _overview(body)[0] == HEAD
 
 
@@ -405,3 +418,126 @@ def test_hostile_kernel_and_distro_escaped_and_redacted(tmp_path):
     assert "<script" not in body.lower() and "<b>" not in row and "192.0.2" not in body
     assert "&lt;script&gt;x&lt;/script&gt; &lt;address of web1&gt;" in row
     assert "&lt;b&gt;os&lt;/b&gt; &lt;address of web1&gt;" in row
+
+
+# --- the apt section and badge (decision 0080 r6, ruling R28) --------------------------------
+
+
+def _outcome(env, host="web1", mode=None, counts=(2, 3), unfixed=None, **extra):
+    payload = {"host": host, "at": "x", "pending": []}
+    if mode is not False:
+        payload["mode"] = {"watch": True, "why": "unattended-upgrades is on",
+                           "last_run": None, "next_run": "2026-11-29T06:30:00+00:00"} | (mode or {})  # fmt: skip
+    if counts is not None:
+        payload["counts"] = {"security": counts[0], "regular": counts[1]}
+    if unfixed is not None:
+        payload["unfixed"] = unfixed
+    env.append("apt_outcome", host, payload | extra)
+
+
+def _apt_text(body: str) -> str:
+    return body.split("<h2>apt</h2>", 1)[1].split("<h2>", 1)[0]
+
+
+def test_apt_section_without_outcome(tmp_path):
+    env = make(tmp_path)
+    _, body = render(env, page_hosts.render_one, {"id": "web1"})
+    assert "apt not checked yet" in _apt_text(body)
+    _, lst = render(env, page_hosts.render_list)
+    assert "u-u" not in lst and "apt auto" not in lst and "apt off" not in lst
+
+
+def test_apt_mode_on_with_next_run_and_counts(tmp_path):
+    env = make(tmp_path)
+    _outcome(env, unfixed={"a": 2, "b": 1})
+    _, body = render(env, page_hosts.render_one, {"id": "web1"})
+    t = _apt_text(body)
+    assert "unattended-upgrades: on (next run 2026-11-29T06:30:00+00:00)" in t
+    assert "security 2 · regular 3 · unfixed advisories 3" in t
+    assert "last checked" not in t
+    _, lst = render(env, page_hosts.render_list)
+    assert "u-u" in _overview(lst)[1]["web1"]["badges"]
+    assert "u-u" not in _overview(lst)[1]["web2"]["badges"]
+
+
+def test_apt_mode_on_without_next_run_and_missing_unfixed(tmp_path):
+    env = make(tmp_path)
+    _outcome(env, mode={"next_run": None}, counts=(0, 0))
+    t = _apt_text(render(env, page_hosts.render_one, {"id": "web1"})[1])
+    assert "unattended-upgrades: on</p>" in t and "next run" not in t
+    assert "security 0 · regular 0 · unfixed advisories 0" in t
+
+
+def test_apt_mode_off_and_config_off(tmp_path):
+    env = make(tmp_path)
+    _outcome(env, mode={"watch": False, "why": "unattended-upgrades is off"})
+    _outcome(env, "web2", mode={"watch": True, "why": "apt installs off in config"})
+    t1 = _apt_text(render(env, page_hosts.render_one, {"id": "web1"})[1])
+    t2 = _apt_text(render(env, page_hosts.render_one, {"id": "web2"})[1])
+    assert "unattended-upgrades: off; autohotfix installs apt updates" in t1
+    assert "<p>apt installs off in config</p>" in t2 and "unattended-upgrades" not in t2
+    rows = _overview(render(env, page_hosts.render_list)[1])[1]
+    assert "apt auto" in rows["web1"]["badges"] and "apt off" in rows["web2"]["badges"]
+
+
+def test_apt_stale_outcome_adds_last_checked(tmp_path):
+    env = make(tmp_path)
+    _outcome(env)  # the ledger stamps the real time; judge it from a later page clock
+    s = env.store()
+    try:
+        v = page_apt.view(s, "web1")
+    finally:
+        s.close()
+    assert "last checked" not in page_apt.section(v, v.at + timedelta(days=7))
+    t = page_apt.section(v, v.at + timedelta(days=7, minutes=1))
+    assert f"(last checked {v.at.date().isoformat()})" in t
+
+
+def test_apt_hostile_why_escaped_and_csp_clean(tmp_path):
+    """Ruling R2: a mode why with markup is escaped; no inline style or script on the page."""
+    env = make(tmp_path)
+    _outcome(env, mode={"why": "<script>alert(1)</script>"})
+    _, body = render(env, page_hosts.render_one, {"id": "web1"})
+    assert "<script" not in body.lower() and "&lt;script&gt;" in _apt_text(body)
+    assert "style=" not in _apt_text(body) and "onclick" not in body.lower()
+
+
+def test_apt_outcome_of_the_wrong_shape_cannot_tell(tmp_path):
+    env = make(tmp_path)
+    _outcome(env, counts=None, mode=False, unfixed={"a": "many"})
+    c = app_client(env, tmp_path)
+    r = c.call("GET", "/hosts/web1")
+    assert r["status"] == 503 and "cannot tell" in r["body"]
+
+
+def test_apt_statuses_stay_out_of_red_and_amber():
+    assert "apt_watch" not in workers._RED_ROWS | workers._AMBER_ROWS
+    assert "apt_busy" not in workers._RED_ROWS | workers._AMBER_ROWS
+    assert workers.column_of("apt_watch") == "watch" and workers.column_of("apt_busy") == "other"
+
+
+def test_overview_one_unreadable_apt_outcome_marks_only_that_host(tmp_path):
+    env = make(tmp_path)
+    _outcome(env, "web1", counts=None, mode=False, unfixed={"a": "many"})
+    _outcome(env, "web2")
+    env2 = app_client(env, tmp_path)
+    r = env2.call("GET", "/hosts")
+    assert r["status"] == 200
+    rows = _overview(r["body"])[1]
+    assert "?" in rows["web1"]["badges"] and "u-u" not in rows["web1"]["badges"]
+    assert "u-u" in rows["web2"]["badges"] and "?" not in rows["web2"]["badges"]
+    assert 'title="apt state unreadable"' in _row_html(r["body"], "web1")
+    assert env2.call("GET", "/hosts/web1")["status"] == 503
+
+
+def test_apt_stale_outcome_shows_no_next_run(tmp_path):
+    env = make(tmp_path)
+    _outcome(env)
+    s = env.store()
+    try:
+        v = page_apt.view(s, "web1")
+    finally:
+        s.close()
+    t = page_apt.section(v, v.at + timedelta(days=8))
+    assert "<p>unattended-upgrades: on</p>" in t and "next run" not in t
+    assert "(last checked" in t

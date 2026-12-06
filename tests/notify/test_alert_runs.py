@@ -95,3 +95,10 @@ def test_no_run_with_no_summary_and_no_init_is_source_failed(store, clock):
     """decision 0061 / 0021: no summary and no init row cannot tell: source_failed/no_run."""
     a = open_(store)["source_failed/no_run"]
     assert "no_run" in a.title
+
+
+def test_apt_busy_not_alerted(store, clock):
+    """Decision 0080 r4: a busy dpkg is a quiet skip; two summaries with it raise nothing."""
+    summary(store, [("web1", "apt_busy", "apt is busy")])
+    summary(store, [("web1", "apt_busy", "apt is busy")])
+    assert "did_not_run/web1" not in keys(store)
