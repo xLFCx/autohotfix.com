@@ -75,6 +75,15 @@ def _bare(token: str) -> AptUpgrade:
     return AptUpgrade(token.partition(":")[0], "", "", "", "", token)
 
 
+def _kept(token: str, sim: SimResult) -> AptUpgrade:
+    """A kept-back or deferred name: with the (installed, candidate) apt printed for it
+    (Show-Versions, ruling R23), else bare."""
+    if token not in sim.versions:
+        return _bare(token)
+    old, new = sim.versions[token]
+    return AptUpgrade(token.partition(":")[0], old, new, "", "", token)
+
+
 def _risky_why(name: str, units: tuple[str, ...]) -> str:
     if is_risky_name(name):
         return f"{name} is in the risky package class (restarts something on upgrade)"
@@ -90,7 +99,10 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
     # a version (its Candidate), so each row can be labelled security or regular.
     wanted = {u.qualified: u.new for u in sim.upgrades}
     bare = [*sim.new, *sim.held_back, *sim.deferred]
-    wanted.update({n: "" for n in bare if n not in wanted and _valid(n)})
+    # a kept-back or deferred name with a printed candidate is labelled from THAT version, the
+    # same one its row carries as target (R23); "" reads the `Candidate:` line
+    kept = {n: sim.versions.get(n, ("", ""))[1] for n in bare}
+    wanted.update({n: kept[n] for n in bare if n not in wanted and _valid(n)})
     seen = candidate_files(runner, wanted)
 
     def sec(token: str) -> Literal["security", "regular", "unknown"]:
@@ -102,11 +114,11 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
         rows = [AptRow(u, "new", why, security=sec(u.qualified)) for u in sim.upgrades]
         rows += [AptRow(_bare(n), "new", why, security=sec(n)) for n in names]
         rows += [
-            AptRow(_bare(n), "held_back", "held back by apt", security=sec(n))
+            AptRow(_kept(n, sim), "held_back", "held back by apt", security=sec(n))
             for n in sim.held_back
         ]
         rows += [
-            AptRow(_bare(n), "deferred", "phased update not offered yet", security=sec(n))
+            AptRow(_kept(n, sim), "deferred", "phased update not offered yet", security=sec(n))
             for n in sim.deferred
         ]
         return AptPlan(tuple(rows), refreshed, node)
@@ -137,10 +149,13 @@ def apt_plan(runner: Runner, host: Host) -> AptPlan:
                 rows.append(AptRow(up, "auto", "", deb))
     rows = [replace(r, security=label(seen[r.up.qualified].suites)) for r in rows]
     rows += [
-        AptRow(_bare(n), "held_back", "held back by apt", security=sec(n)) for n in sim.held_back
+        AptRow(_kept(n, sim), "held_back", "held back by apt", security=sec(n))
+        for n in sim.held_back
     ]
     rows += [
-        AptRow(_bare(n), "deferred", "phased update not offered to this host yet", security=sec(n))
+        AptRow(
+            _kept(n, sim), "deferred", "phased update not offered to this host yet", security=sec(n)
+        )
         for n in sim.deferred
     ]
     return AptPlan(tuple(_closures(runner, rows)), refreshed, node)

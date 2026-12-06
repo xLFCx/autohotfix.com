@@ -15,6 +15,8 @@ back to the binary version when dpkg prints none.
 
 from __future__ import annotations
 
+import re
+
 from autohotfix.apt.parse import ARCH_RE, NAME_RE, VERSION_RE
 from autohotfix.apt.probe import AptProbeFailed, _run, _text
 from autohotfix.target.runner import Runner
@@ -34,6 +36,19 @@ ECOSYSTEMS = {
 
 Sources = dict[tuple[str, str], tuple[str, ...]]
 
+KERNEL_ABI_RE = re.compile(
+    r"^linux-(?:(?:image|modules|modules-extra|headers|objects|tools|cloud-tools|buildinfo"
+    r"|lib-rust|support)-[0-9]|kbuild-[0-9])"
+)
+"""Kernel packages named for one kernel ABI (`linux-image-6.8.0-45-generic`,
+`linux-modules-6.8.0-45-generic`, Debian's `linux-headers-6.1.0-25-common` and
+`linux-kbuild-6.1`), left out of the OSV check (ruling R22, decision 0064 r7). A new kernel
+arrives as a NEW package name and the old ones stay installed, so the old ABI's binaries are
+never upgraded in place: their `linux` source advisories would read as "not offered" for ever.
+Kernel security is covered by the security label of the meta-package rows (`linux-image-amd64`,
+`linux-generic`, which ARE checked), the `apt_security` alert and the reboot facts (a newer
+kernel installed). Matched on the bare name (without `:arch`)."""
+
 
 def ecosystem(os_name: str) -> str | None:
     """The OSV ecosystem of an `os_facts` name (`debian-13`), or None: no check for it."""
@@ -46,7 +61,8 @@ def _binary(token: str) -> bool:
 
 
 def installed_sources(runner: Runner) -> Sources:
-    """(source, source version) -> the installed binaries built from it, sorted."""
+    """(source, source version) -> the installed binaries built from it, sorted; kernel-ABI
+    binaries (`KERNEL_ABI_RE`) are left out, and a source left with none is dropped."""
     res = _run(runner, ["dpkg-query", "-W", "-f", QUERY_FORMAT], _WHAT)
     if res.rc != 0:
         raise AptProbeFailed(f"{_WHAT}: rc {res.rc}")
@@ -69,4 +85,7 @@ def installed_sources(runner: Runner) -> Sources:
     if not out:
         why = "empty listing" if not rows else "no installed package"
         raise AptProbeFailed(f"{_WHAT}: {why}")
-    return {k: tuple(sorted(v)) for k, v in out.items()}
+    kept = {
+        k: {b for b in v if not KERNEL_ABI_RE.match(b.partition(":")[0])} for k, v in out.items()
+    }
+    return {k: tuple(sorted(v)) for k, v in kept.items() if v}

@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from autohotfix.apt.probe import ENV, AptProbeFailed
-from autohotfix.apt.sources import QUERY_FORMAT, ecosystem, installed_sources
+from autohotfix.apt.sources import KERNEL_ABI_RE, QUERY_FORMAT, ecosystem, installed_sources
 from autohotfix.target.runner import FakeRunner, Result, TargetUnreachable
 
 ARGV = ENV + ["dpkg-query", "-W", "-f", QUERY_FORMAT]
@@ -89,3 +89,58 @@ def test_rc_and_unreachable_fail():
 )
 def test_ecosystem(os_name, eco):
     assert ecosystem(os_name) == eco
+
+
+KERNELS = (
+    # Ubuntu: the running ABI and a newer one installed beside it, plus the meta packages
+    "linux-image-6.8.0-45-generic\tlinux-signed\t6.8.0-45.45\t6.8.0-45.45\tii \n"
+    "linux-modules-6.8.0-45-generic\tlinux\t6.8.0-45.45\t6.8.0-45.45\tii \n"
+    "linux-image-6.8.0-50-generic\tlinux-signed\t6.8.0-50.51\t6.8.0-50.51\tii \n"
+    "linux-modules-6.8.0-50-generic\tlinux\t6.8.0-50.51\t6.8.0-50.51\tii \n"
+    "linux-libc-dev:amd64\tlinux\t6.8.0-50.51\t6.8.0-50.51\tii \n"
+    "linux-generic\tlinux-meta\t6.8.0-50.51\t6.8.0-50.51\tii \n"
+    # Debian: headers and kbuild named for one ABI; the meta image from linux-signed-amd64
+    "linux-headers-6.1.0-25-common\tlinux\t6.1.106-3\t6.1.106-3\tii \n"
+    "linux-kbuild-6.1\tlinux\t6.1.106-3\t6.1.106-3\tii \n"
+    "linux-image-amd64\tlinux-signed-amd64\t6.1.106+3\t6.1.106+3\tii \n"
+)
+
+
+def test_kernel_abi_binaries_are_left_out():
+    """Ruling R22: an ABI-named kernel package is never upgraded in place (a new kernel is a
+    new name), so it is not checked; a source left with none is dropped. The meta packages and
+    linux-libc-dev (upgraded in place) are still checked."""
+    assert installed_sources(_r(KERNELS)) == {
+        ("linux", "6.8.0-50.51"): ("linux-libc-dev:amd64",),
+        ("linux-meta", "6.8.0-50.51"): ("linux-generic",),
+        ("linux-signed-amd64", "6.1.106+3"): ("linux-image-amd64",),
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "linux-image-6.8.0-45-generic",
+        "linux-modules-6.8.0-45-generic",
+        "linux-modules-extra-6.8.0-45-generic",
+        "linux-headers-6.1.0-25-common",
+        "linux-headers-6.1.0-25-amd64",
+        "linux-kbuild-6.1",
+        "linux-tools-6.8.0-45",
+        "linux-cloud-tools-6.8.0-45-generic",
+        "linux-buildinfo-6.8.0-45-generic",
+        "linux-objects-6.8.0-45-generic",
+        "linux-lib-rust-6.8.0-45-generic",
+        "linux-support-6.1.0-25",
+    ],
+)
+def test_kernel_abi_pattern(name):
+    assert KERNEL_ABI_RE.match(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["linux-image-amd64", "linux-generic", "linux-libc-dev", "linux-headers-generic",
+             "linux-tools-common", "linux-base", "linux-firmware"]
+)  # fmt: skip
+def test_kernel_meta_and_in_place_names_are_checked(name):
+    assert not KERNEL_ABI_RE.match(name)

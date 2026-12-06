@@ -22,16 +22,20 @@ import pytest
 from autohotfix.apt.mode import AptMode
 from autohotfix.apt.parse import AptUpgrade
 from autohotfix.apt.preview import AptRow
-from autohotfix.apt.probe import AptProbeFailed
+from autohotfix.apt.probe import ENV, AptProbeFailed
+from autohotfix.apt.sources import QUERY_FORMAT, installed_sources
 from autohotfix.config import load_live
 from autohotfix.engine import _apt_outcome as ao
 from autohotfix.engine import _run_apt, _run_apt_cve
 from autohotfix.engine.run import exit_code
 from autohotfix.inventory.probes import OsFacts, Section
+from autohotfix.lanes.protocol import Installed
 from autohotfix.notify import _apt_source as src
-from tests.engine.test_run import NOW, Env
+from autohotfix.registry.fetch import FetchError
+from autohotfix.target.runner import FakeRunner, Result
+from tests.engine.test_run import NOW, OLD, Env, _doc, _host
 from tests.engine.test_run_apt import DEB, WATCH, FakeApt, _apt_doc
-from tests.engine.test_run_cve import FakeOsv
+from tests.engine.test_run_cve import CVE, GHSA, GHSA_LABEL, TREE, CveEnv, FakeOsv, _body, _fixed
 
 OSV_URL = "https://api.osv.dev"
 FIXED = "3.5.1-2"
@@ -380,3 +384,128 @@ def test_apt_constant_matches():
 
 def _cfg(env):
     return load_live(env.cfg)[1]
+
+
+# ---- fix round 1: rulings R22 (kernel ABI), R23 (kept back / phased), R24, R25 ----
+
+UBUNTU_KERNELS = (
+    "linux-image-6.8.0-45-generic\tlinux-signed\t6.8.0-45.45\t6.8.0-45.45\tii \n"
+    "linux-modules-6.8.0-45-generic\tlinux\t6.8.0-45.45\t6.8.0-45.45\tii \n"
+    "linux-image-6.8.0-50-generic\tlinux-signed\t6.8.0-50.51\t6.8.0-50.51\tii \n"
+    "linux-modules-6.8.0-50-generic\tlinux\t6.8.0-50.51\t6.8.0-50.51\tii \n"
+    "linux-generic\tlinux-meta\t6.8.0-50.51\t6.8.0-50.51\tii \n"
+)
+DEBIAN_KERNELS = (
+    "linux-headers-6.1.0-25-common\tlinux\t6.1.106-3\t6.1.106-3\tii \n"
+    "linux-image-amd64\tlinux-signed-amd64\t6.1.106+3\t6.1.106+3\tii \n"
+)
+
+
+def _listed(text):
+    """The REAL source reader over a scripted dpkg-query listing."""
+    runner = FakeRunner([(ENV + ["dpkg-query", "-W", "-f", QUERY_FORMAT], None,
+                          Result(0, text.encode(), b""))])  # fmt: skip
+    return installed_sources(runner)
+
+
+def test_ubuntu_old_kernel_abi_is_never_unoffered(mk):
+    """R22: the old ABI's linux-image/linux-modules stay installed beside a newer kernel and
+    are never upgraded in place: not queried, so no unoffered; the meta package is checked."""
+    env = mk()
+    ac = AptCve(_listed(UBUNTU_KERNELS), "ubuntu-24.04")
+    ac.vuln("linux", "6.8.0-45.45", usn(fixed="6.8.0-50.51", name="linux"))
+    ac.vuln("linux-signed", "6.8.0-45.45", usn(fixed="6.8.0-50.51", name="linux-signed",
+                                                vid="USN-9999-2"))  # fmt: skip
+    rep = _run(env, FakeApt([]), ac)
+    ((_, body),) = ac.osv.posts
+    assert [q["package"]["name"] for q in body["queries"]] == ["linux-meta"]
+    assert _apt(rep) == [] and _outcome(env)["unoffered"] == []
+
+
+def test_debian_headers_common_is_never_unoffered_meta_still_checked(mk):
+    env = mk()
+    ac = AptCve(_listed(DEBIAN_KERNELS))
+    ac.vuln("linux", "6.1.106-3", dsa(fixed="6.1.112-1", name="linux"))
+    ac.vuln("linux-signed-amd64", "6.1.106+3", dsa(fixed="6.1.112+1", name="linux-signed-amd64",
+                                                   vid="DSA-9999-3"))  # fmt: skip
+    rep = _run(env, FakeApt([]), ac)
+    ((_, body),) = ac.osv.posts
+    assert [q["package"]["name"] for q in body["queries"]] == ["linux-signed-amd64"]
+    assert [(r.name, r.status) for r in _apt(rep)] == [("linux-signed-amd64", "needs_you")]
+    assert [x["source"] for x in _outcome(env)["unoffered"]] == ["linux-signed-amd64"]
+
+
+def _kept(status, new=FIXED):
+    return AptRow(_up("libssl3t64", new=new), status, "held back by apt", security="security")
+
+
+@pytest.mark.parametrize(("status", "row_status"), [("held_back", "needs_you"),
+                                                    ("deferred", "wait")])  # fmt: skip
+def test_kept_back_or_phased_candidate_reaching_the_fix_is_pending(mk, status, row_status):
+    """R23: a kept-back (or phased) package carries apt's candidate as target; a candidate at
+    or above the fix makes it pending: annotated, not unoffered."""
+    env = mk()
+    ac = AptCve()
+    ac.vuln("openssl", "3.5.1-1", dsa())
+    rep = _run(env, FakeApt([_kept(status)]), ac)
+    (row,) = _apt(rep)
+    assert (row.name, row.status, row.target) == ("libssl3t64", row_status, FIXED)
+    assert row.why.endswith(" (fixes DSA-9999-1)") and row.vulns == ("DSA-9999-1",)
+    assert _outcome(env)["unoffered"] == []
+
+
+def test_held_package_with_no_candidate_reaching_the_fix_is_unoffered(mk):
+    """R23: apt-mark held, candidate below the fix: unoffered (design §6: held)."""
+    env = mk()
+    ac = AptCve()
+    ac.vuln("openssl", "3.5.1-1", dsa())
+    rep = _run(env, FakeApt([_kept("held_back", new="3.5.1-1+deb13u0")]), ac)
+    assert [(r.name, r.status) for r in _apt(rep)] == [("libssl3t64", "needs_you"),
+                                                       ("openssl", "needs_you")]  # fmt: skip
+    assert next(r for r in _apt(rep) if r.name == "openssl").why == UNOFFERED
+
+
+def test_unoffered_why_caps_ids_at_five(mk):
+    """R25: at most 5 ids in the why, then ` and <n> more`; the row and the outcome keep all."""
+    env = mk()
+    ac = AptCve()
+    for i in range(7):
+        ac.vuln("openssl", "3.5.1-1", dsa(vid=f"DSA-999{i}-1"))
+    rep = _run(env, FakeApt([]), ac)
+    (row,) = _apt(rep)
+    shown = ", ".join(f"DSA-999{i}-1" for i in range(5))
+    assert row.why == f"vulnerability {shown} and 2 more fixed in {FIXED}, not offered by this host's apt sources"  # fmt: skip
+    assert len(row.vulns) == 7 and len(_outcome(env)["unoffered"][0]["ids"]) == 7
+
+
+class AptOnlyFailOsv(FakeOsv):
+    """OSV that fails only the apt (Debian) queries."""
+
+    def post_json(self, url, body, timeout):
+        if body["queries"][0]["package"]["ecosystem"].startswith("Debian"):
+            self.posts.append((url, body))
+            raise FetchError(url, "timed out")
+        return super().post_json(url, body, timeout)
+
+
+def test_apt_lookup_failure_does_not_poison_pip(tmp_path):
+    """R24: the apt check has its own OSV client: web1's apt lookup fails, web2's pip tree
+    (later in the same pass) is still checked."""
+    doc = _doc([_host("web1", "192.0.2.10", []), _host("web2", "192.0.2.11", [TREE])])
+    env = CveEnv(tmp_path, doc)
+    env.osv = AptOnlyFailOsv()
+    env.lane.all[("web2", TREE)] = [Installed("examplelib", "2.3.0", "", True)]
+    env.lane.inv[("web2", TREE)] = {"examplelib": "2.3.0"}
+    env.fetcher.bodies["examplelib"] = _body({"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1", CVE))
+    base = env.ctx().apt
+    apt = replace(base, sources=lambda r: OPENSSL if r.host == "web1" else {})
+    rep = env.run(apt=apt)
+    dnr = [
+        r for r in rep.rows if r.host == "web1" and r.tree == "apt" and r.status == "did_not_run"
+    ]
+    assert [r.why for r in dnr] == [
+        "vulnerability lookup failed: OSV /v1/querybatch: timed out (decision 0004)"
+    ]
+    (pip,) = [r for r in rep.rows if r.host == "web2" and r.tree == TREE]
+    assert pip.vulns == (GHSA_LABEL,) and f"; fixes {GHSA_LABEL}" in pip.why

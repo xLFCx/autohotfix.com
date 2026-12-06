@@ -4,7 +4,8 @@
 
 `check` runs in `_run_apt.plan_into` after a COMPLETED apt plan, in both modes, only when the
 pass has an OSV client (`global.cve.enabled`, decision 0064 r2); otherwise it reads, sends and
-adds nothing. It reads the OS release (`AptFns.os`, `inventory.probes.os_facts`) and the
+adds nothing. It asks its OWN client, `ctx.osv_apt` (ruling R24), so a failed apt lookup
+never fails the pip and npm checks of the same pass. It reads the OS release (`AptFns.os`, `inventory.probes.os_facts`) and the
 installed source packages (`AptFns.sources`, `apt.sources.installed_sources`), and asks OSV once
 per distinct (source, source version) in the release's ecosystem: only `{ecosystem, name,
 version}` leaves the appliance. Per source package with advisories (r7, anti-flood):
@@ -20,6 +21,10 @@ version}` leaves the appliance. Per source package with advisories (r7, anti-flo
   sources` (no label: it is no update row, `label_rows` skips `PREFIX`), and an `unoffered`
   entry for the host's `apt_outcome` (`notify._apt_source.apt_unoffered`);
 - no known fix: no row and no alert, only counted per binary (`unfixed` in `apt_outcome`).
+
+Kernel-ABI binaries are not in the source listing (`apt.sources.KERNEL_ABI_RE`, ruling R22). A
+kept-back or phased row carries apt's candidate as its target (ruling R23), so a fix it
+reaches is pending, not unoffered.
 
 A read that did not complete is ONE did_not_run row `(host, "apt", "")` (0021): the OS release
 or the source listing could not be read (`_run_cve.unreadable`), or OSV failed
@@ -47,6 +52,7 @@ from autohotfix.versions.scheme import DPKG
 APT = "apt"  # engine._run_apt.APT (that module imports this one)
 PREFIX = "vulnerability "  # the unoffered why; `label_rows` gives such a row no label
 UNOFFERED = "vulnerability {ids} fixed in {ver}, not offered by this host's apt sources"
+MAX_IDS = 5  # ruling R25: the unoffered why names at most this many ids
 UNSUPPORTED = "vulnerability check not done: OSV has no Debian or Ubuntu data for {os}"
 
 _Loc = tuple[str, int]  # ("rows" | "admissible", index into that list of the HostPlan)
@@ -54,6 +60,13 @@ _Loc = tuple[str, int]  # ("rows" | "admissible", index into that list of the Ho
 
 def _exc(e: BaseException) -> str:
     return f"{type(e).__name__}: {e}"[:300]
+
+
+def _capped(vulns: tuple[Vuln, ...]) -> str:
+    """The ids for the unoffered why: at most MAX_IDS, then ` and <n> more` (R25)."""
+    labs = labels(vulns)
+    more = len(labs) - MAX_IDS
+    return ", ".join(labs[:MAX_IDS]) + (f" and {more} more" if more > 0 else "")
 
 
 def _host_row(host: str, status: Status, why: str) -> RowPlan:
@@ -79,7 +92,7 @@ def _read(ctx, host: str, runner):
     except Exception as e:  # noqa: BLE001
         return _host_row(host, "did_not_run", unreadable(_exc(e)))
     try:
-        found = ctx.osv.lookup(eco, sorted(srcs))
+        found = ctx.osv_apt.lookup(eco, sorted(srcs))
     except OsvFailed as e:
         return _host_row(host, "did_not_run", osv_failed(e.why))
     except Exception as e:  # noqa: BLE001 - no answer is never "clean" (0021)
@@ -134,7 +147,7 @@ def _annotate(plan, host: str, hits: dict[_Loc, dict[str, Vuln]]) -> None:
 
 def check(ctx, host, runner, plan) -> None:
     """Add the host's apt vulnerability rows and notes to its `HostPlan` (see the module)."""
-    if ctx.osv is None:  # global.cve.enabled false: nothing is read, sent or added (0064 r2)
+    if ctx.osv_apt is None:  # global.cve.enabled false: nothing read, sent or added (0064 r2)
         return
     got = _read(ctx, host.id, runner)
     if isinstance(got, RowPlan):
@@ -164,7 +177,7 @@ def check(ctx, host, runner, plan) -> None:
         if missing:
             ids = tuple(v for v, _ in missing)
             top = max((f for _, f in missing), key=DPKG.parse)
-            why = UNOFFERED.format(ids=_ids(ids), ver=top)
+            why = UNOFFERED.format(ids=_capped(ids), ver=top)
             plan.rows.append(RowPlan(host.id, APT, source, version, None, "needs_you", why, None,
                                      labels(ids)))  # fmt: skip
             unoffered.append({"source": source, "ids": list(labels(ids)), "fixed": top})

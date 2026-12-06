@@ -400,6 +400,24 @@ def test_held_back_and_deferred_rows_are_labelled_from_their_candidate(tail, src
     assert [row.security for row in plan.rows] == [want]
 
 
+KEPT_V = "The following packages have been kept back:\n   examplekept (1.0-1 => 1.0-2)\n"
+PHASED_V = (
+    "The following upgrades have been deferred due to phasing:\n   examplekept (1.0-1 => 1.0-2)\n"
+)
+
+
+@pytest.mark.parametrize(("tail", "status"), [(KEPT_V, "held_back"), (PHASED_V, "deferred")])
+def test_kept_and_phased_rows_carry_the_printed_candidate(tail, status):
+    """Ruling R23: the row's old/new are apt's printed (installed, candidate), and its label
+    is read for that same version (one source of truth with the policy read)."""
+    r = FakeRunner(head(tail) + _policy_held(_block("examplekept", "1.0-2", SEC)))
+    plan = apt_plan(r, host())
+    r.assert_done()
+    (row,) = plan.rows
+    assert (row.status, row.up.old, row.up.new, row.security) == (status, "1.0-1", "1.0-2",
+                                                                  "security")  # fmt: skip
+
+
 @pytest.mark.parametrize(
     "blocks",
     [

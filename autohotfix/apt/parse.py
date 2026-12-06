@@ -60,6 +60,9 @@ class SimResult:
     deferred: tuple[str, ...]
     new: tuple[str, ...]
     removed: tuple[str, ...]
+    # token -> (installed, candidate) for a kept-back or deferred entry apt printed as
+    # `name (old => new)` (APT::Get::Show-Versions=1, ruling R23); bare-listed names: absent.
+    versions: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 def _check(rx: re.Pattern[str], value: str, what: str, line: str) -> str:
@@ -87,14 +90,17 @@ def _inst(m: re.Match[str], line: str) -> tuple[str, AptUpgrade | None]:
     return m["name"], AptUpgrade(name, old, new, arch, m["origin"].strip(), m["name"])
 
 
-def _section_names(line: str) -> list[str]:
-    """Bare names (`  a b c`), or one `name (old => new)` entry (APT::Get::Show-Versions=1)."""
+def _section_names(line: str, versions: dict[str, tuple[str, str]]) -> list[str]:
+    """Bare names (`  a b c`), or one `name (old => new)` entry (APT::Get::Show-Versions=1),
+    whose (old, new) goes into `versions` (ruling R23: the candidate of a kept-back or phased
+    package)."""
     body = line.strip()
     m = _VERSIONED.fullmatch(body)
     if m:
         _token(m["name"], line)
-        _check(VERSION_RE, m["old"], "version", line)
-        _check(VERSION_RE, m["new"], "version", line)
+        old = _check(VERSION_RE, m["old"], "version", line)
+        new = _check(VERSION_RE, m["new"], "version", line)
+        versions[m["name"]] = (old, new)
         return [m["name"]]
     toks = body.split()
     for tok in toks:
@@ -112,11 +118,12 @@ def parse_simulate(text: str, *, upgrade: bool = True) -> SimResult:
     """
     upgrades: list[AptUpgrade] = []
     lists: dict[str, list[str]] = {"held_back": [], "deferred": [], "new": [], "removed": []}
+    versions: dict[str, tuple[str, str]] = {}
     section: str | None = None
     not_upgraded: int | None = None
     for line in text.splitlines():
         if section and line.startswith(" "):
-            lists[section] += _section_names(line)
+            lists[section] += _section_names(line, versions)
             continue
         if m := _SUMMARY.match(line.strip()):
             not_upgraded = int(m["n"])
@@ -148,6 +155,7 @@ def parse_simulate(text: str, *, upgrade: bool = True) -> SimResult:
         tuple(lists["deferred"]),
         tuple(lists["new"]),
         tuple(lists["removed"]),
+        versions,
     )
 
 
