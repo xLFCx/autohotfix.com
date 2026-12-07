@@ -3,7 +3,7 @@
 The board's Activity page shows what each autohotfix job is doing now, and what the jobs and the
 recorded events said, newest first (decision 0081).
 
-<!-- screenshot: board-activity.png -->
+![The Activity page: what each job is doing now, then the merged log of jobs and recorded events](../images/board-activity.png)
 
 `/activity` is in the navigation between Observation and Runs. It is a plain page with no script,
 like every other board page. Each run and its rows stay on the Runs page; Activity links into it.

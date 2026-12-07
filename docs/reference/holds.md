@@ -8,7 +8,7 @@ or a vulnerability with no fixed release yet, is not a question for a person. It
 `held_upstream`, stays out of Needs you, and clears by itself when the blocker moves. A package
 you hold back on purpose, with a reason and an end date, is `held_upstream` too.
 
-<!-- screenshot: board-home.png -->
+![The board Home page: Automatic rows waiting, then Held upstream with an unfixed vulnerability, a pin blocking a fix, and a package hold](../images/board-home.png)
 
 ## What is held upstream
 
@@ -64,7 +64,7 @@ A package hold stops autohotfix from installing one package on one tree of one h
 reason and an end date. Use it when you know an update must wait: a vendor has not tested the
 new version yet, or a release is known to break your app.
 
-<!-- screenshot: board-hold-form.png -->
+![A package hold form on an update row: hold for 14 days, by admin, with a reason](../images/board-hold-form.png)
 
 - **Scope.** Exactly one host, one tree and one package. The tree is the tree's configured path,
   or `apt` for an apt package. There are no wildcards. Package names are compared as their

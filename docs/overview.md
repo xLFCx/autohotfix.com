@@ -216,7 +216,7 @@ alerts: holding stops the install, never the warning. Set and release package ho
 board or with `autohotfix pkg-hold set|release|list`. See
 [Held upstream and package holds](reference/holds.md).
 
-<!-- screenshot: board-hold-form.png -->
+![A package hold form on an update row: hold for 14 days, by admin, with a reason](images/board-hold-form.png)
 
 ### The board
 
@@ -227,8 +227,7 @@ whose fingerprint the console shows (decision 0077). It shows no secret and, out
 page, no host address (decision 0067). Every action needs who and why, and is recorded
 (decision 0069). See [Board](reference/board.md).
 
-<!-- screenshot: board-home.png -->
-![The board Home page after the first run on three imported hosts](images/board-home.png)
+![The board Home page: Automatic rows waiting, then Held upstream with an unfixed vulnerability, a pin blocking a fix, and a package hold](images/board-home.png)
 
 ![A host page: each row of the newest run with its status, the reason and the vulnerabilities it would fix](images/board-host.png)
 
@@ -238,9 +237,9 @@ page, no host address (decision 0067). Every action needs who and why, and is re
 
 ![Proposals: three hosts' sign-offs, waiting for approval](images/board-proposals.png)
 
-<!-- screenshot: board-runs.png -->
+![The Runs page listing each run with its time, outcome and row count](images/board-runs.png)
 
-<!-- screenshot: board-run.png -->
+![One run's detail page: every row with its status, the reason and the vulnerabilities it fixes](images/board-run.png)
 
 ### Activity
 
@@ -254,7 +253,7 @@ and a source that cannot be read is named, never shown as an empty log (decision
 only autohotfix's own jobs, never the appliance's system log. See
 [Activity](reference/activity.md).
 
-<!-- screenshot: board-activity.png -->
+![The Activity page: what each job is doing now, then the merged log of jobs and recorded events](images/board-activity.png)
 
 ## What the appliance never does
 
