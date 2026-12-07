@@ -55,7 +55,8 @@ hold back one package on purpose, with a reason and an end date.
    | npm: `blocked by <the npm ERESOLVE line>` (0009) | `held_upstream` |
    | pip direct or transitive: `known vulnerability <ids>; no fixed release` | `held_upstream` |
    | npm transitive: `<lock path> <installed> has <ids>; no fixed release` | `held_upstream` |
-   | a package hold (r4): `held by <by> until <until>: <reason>` | `held_upstream` |
+   | a package hold (r4): `package hold by <by> until <YYYY-MM-DD HH:MM> UTC: <reason>` | `held_upstream` |
+   | a change that would also update a held package (r4): `would pull in held package <name> (package hold by …)` | `held_upstream` |
    | a host hold (0026, 0011) | `refused`, as before |
    | apt: `phased update not offered to this host yet` | `wait`, as before (it clears by itself) |
    | pip: `known vulnerability <ids>; inventory reads disagree on the manifest` | `needs_you`, as before |
@@ -74,8 +75,8 @@ hold back one package on purpose, with a reason and an end date.
    blocker (the why), sorted vulnerable first, then package holds, then by number of hosts. Columns:
    held by, package, hosts and trees, held at → available (each row's `installed` and `target`;
    none for an unfixed vulnerability), since (from the first-seen store), and how it clears (by
-   itself when the pin moves, by itself when a fixed release appears, or at expiry or Release).
-   The header reads "N blockers hold back M updates". The host page shows the same rows for that
+   itself when the pin moves, by itself when a fixed release appears, or `at <YYYY-MM-DD HH:MM> UTC, or Release`).
+   The header reads "N blocker(s) hold back M update(s)"; with none, "nothing held upstream". The host page shows the same rows for that
    host. Held upstream rows never count in Needs you.
 4. **Package holds.** A person holds one package on one tree of one host: `pkg_hold_set` with host,
    tree, package, reason, by and until. Apt uses the tree `apt`. Scope is exact: no wildcards.
@@ -88,8 +89,8 @@ hold back one package on purpose, with a reason and an end date.
      updates and vulnerability fixes alike. A change already started finishes. A package hold never
      blocks a revert or a rollback, and no waiver bypasses it: to install a held package, release
      the hold.
-   - The board offers Hold on an update row and Release on a Held upstream row (each package hold
-     its own Release; no release-all). The CLI is `autohotfix pkg-hold set|release|list`.
+   - The board offers a **Package hold** form on an update row and **Release package hold** on a
+     Held upstream row (each package hold its own Release; no release-all). The CLI is `autohotfix pkg-hold set|release|list`.
    - It is a runtime control like a pause, not a config proposal (0070): it applies at once and the
      ledger is its audit. The words are "package hold" everywhere; a bare "hold" means a host hold
      (0026).
