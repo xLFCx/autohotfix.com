@@ -162,7 +162,8 @@ def _row(g: held.Group, d: Data, f: Forms | None) -> str:
             by += f'<br><span class="note">{esc(WATCH_NOTE)}</span>'
     clears = esc(g.clears)
     if f is not None:
-        clears += "".join(f.release(h) for h in g.holds)
+        # each Release on its own line: inline, the command ran on from "…, or Release"
+        clears += "".join(f'<div class="release">{f.release(h)}</div>' for h in g.holds)
     cls = ' class="held-vuln"' if held.vulnerable_group(g) else ""
     cells = [by, esc(g.package), esc(_where(g)), esc(_versions(g)), esc(g.since or ""), clears]
     return f"<tr{cls}>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
