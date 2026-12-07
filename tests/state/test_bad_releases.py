@@ -22,17 +22,17 @@ def store(tmp_path):
     s.close()
 
 
-OTEL = (Change("OpenTelemetry_API", "1.45.0", "1.46.0"),)
+OTEL = Change("OpenTelemetry_API", "1.45.0", "1.46.0")
 
 
-def _record(store, changes=OTEL, kind="pip", cause="rolled_back", host="web1", tree="/srv/app"):
-    return br.record(store, host, tree, kind, changes, "run-1", cause)
+def _record(store, change=OTEL, kind="pip", cause="rolled_back", host="web1", tree="/srv/app"):
+    return br.record(store, host, tree, kind, change, "run-1", cause)
 
 
 def test_record_and_read_back(store):
-    """decision 0082: one `bad_release_set` row per change, the package normalized (PEP 503),
-    host and tree of the rollback kept; `open_bad_releases` reads it back."""
-    assert _record(store) == ["opentelemetry-api==1.46.0"]
+    """decision 0082: one `bad_release_set` row for the one change, the package normalized
+    (PEP 503), host and tree of the rollback kept; `open_bad_releases` reads it back."""
+    assert _record(store) == "opentelemetry-api==1.46.0"
     (r,) = store.ledger(kinds={br.SET})
     assert r.host_id == "web1"
     assert r.payload | {} == {
@@ -47,13 +47,14 @@ def test_record_and_read_back(store):
     assert br.why(b).endswith(" UTC")
 
 
-def test_multi_package_change_records_each_real_change(store):
-    """decision 0082: every package==version of the change set, a package it added too;
-    an unchanged entry is not a release it installed."""
-    got = _record(store, (Change("alpha", "1.0", "1.1"), Change("beta", None, "2.0"),
-                          Change("gamma", "3.0", "3.0.0")))  # fmt: skip
-    assert got == ["alpha==1.1", "beta==2.0"]
-    assert set(br.open_bad_releases(store)) == {("pip", "alpha", "1.1"), ("pip", "beta", "2.0")}
+def test_record_writes_one_change_a_package_it_added_too(store):
+    """decision 0082: the state layer writes exactly the one change it is handed (the
+    one-package rule is the engine's); a package the change added is a release it installed."""
+    assert _record(store, Change("beta", None, "2.0")) == "beta==2.0"
+    assert set(br.open_bad_releases(store)) == {("pip", "beta", "2.0")}
+    with pytest.raises(ValueError):
+        _record(store, Change("gamma", "3.0", "3.0.0"))  # not a change: nothing installed
+    assert len(store.ledger(kinds={br.SET})) == 1
 
 
 def test_failed_rollback_cause_has_its_own_why(store):
@@ -76,7 +77,7 @@ def test_exact_version_only_and_newer_is_not_held(store):
 
 
 def test_apt_name_arch_matches_both_ways(store):
-    _record(store, (Change("libexample1:amd64", "1.0-1", "1.0-2"),), kind="apt", tree="apt")
+    _record(store, Change("libexample1:amd64", "1.0-1", "1.0-2"), kind="apt", tree="apt")
     bad = br.open_bad_releases(store)
     assert br.held(bad, "apt", "libexample1", "1.0-2") is not None
     assert br.held(bad, "apt", "libexample1:amd64", "1.0-2") is not None

@@ -126,10 +126,10 @@ wildcard, a missing `--by` or `--reason`, nothing open to release), and write no
 
 ## Bad releases
 
-When autohotfix rolls back a change because the new version failed after a good install, the
-rollback is the evidence that this exact version is bad. autohotfix then holds that version on
-every other host and tree that has the package, by itself (decision 0082). This is the step a
-person used to do by hand after a rollback.
+When autohotfix rolls back a change of one package because the new version failed after a good
+install, the rollback is the evidence that this exact version is bad. autohotfix then holds that
+version on every other host and tree that has the package, by itself (decision 0082). This is the
+step a person used to do by hand after a rollback.
 
 - **When.** The install passed its own checks, something after it failed (a pickup, a health
   check, a web reload, a service the apt package ships), and the rollback proved the old version
@@ -138,10 +138,17 @@ person used to do by hand after a rollback.
   when the install failed by itself (a download, a lock, a dpkg error, a broken range: that may be
   the host or the network), when nothing was installed, or when the failure stays on the old
   version too.
-- **What.** Every package and version the change installed, one ledger row each:
-  `bad_release_set` with the ecosystem (`pip`, `npm` or `apt`), the package (named as a package
-  hold names it), the version, the host, tree and change tag that rolled it back, and
-  `by: autohotfix`. The change row lists them in `bad_releases`.
+- **Only a change of one package.** The change must have installed exactly one package
+  version (a package it added counts; an entry left at the same version does not). A change that
+  moved several packages together records nothing: a pip or npm update that brought co-movers or
+  a dependency with it, or an apt change set of several packages. Which one broke it is unknown,
+  and holding all of them on every host would stop releases that did nothing wrong. Its row on the
+  host that rolled back ends with `N packages moved together, so no single release is marked bad
+  (which one broke it is unknown; hold the culprit with a package hold if it is known)`; if you
+  know the culprit, set a [package hold](#package-holds) on it.
+- **What.** One ledger row, `bad_release_set`, with the ecosystem (`pip`, `npm` or `apt`), the
+  package (named as a package hold names it), the version, the host, tree and change tag that
+  rolled it back, and `by: autohotfix`. The change row lists it in `bad_releases`.
 - **Effect.** That exact version of that package, in that ecosystem, is not installed anywhere,
   from the next change on, even later in the same run: not as its own update, not as a
   vulnerability fix, and not pulled in by another update. Those rows are `held_upstream` with the

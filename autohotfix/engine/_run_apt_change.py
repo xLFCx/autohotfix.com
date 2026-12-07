@@ -82,7 +82,7 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
             tag,
             None,
         )
-    tail = f"; change {tag} {outcome}{_bad_release.note(p.get('bad_releases') or [])}"
+    tail = f"; change {tag} {outcome}{_bad_release.row_note(p)}"
     return [replace(r, why=f"{r.why}{tail}") for r in group], outcome, tag, hold
 
 

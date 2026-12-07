@@ -113,16 +113,17 @@ def test_lane_unreadable_bad_releases_exit_2(env, capsys):  # noqa: F811
     assert code == 2 and env.runner.calls == [] and "cannot read bad releases" in err
 
 
-@pytest.mark.parametrize(("rollback", "installed_ok", "want"),
-                         [("ok", True, ["examplepkg==1.2.3"]), ("ok", False, None)])  # fmt: skip
+@pytest.mark.parametrize(("rollback", "installed_ok", "want", "more"),
+                         [("ok", True, ["examplepkg==1.2.3"], ()), ("ok", False, None, ()),
+                          ("ok", True, None, (Change("otherpkg", "1.0", "1.1"),))])  # fmt: skip
 def test_lane_rollback_records_the_bad_release(env, capsys, monkeypatch, rollback, installed_ok,  # noqa: F811
-                                               want):  # fmt: skip
+                                               want, more):  # fmt: skip
     """decision 0082: a hand `lane` change that rolls back records it as `run` does, and its
-    change row lists it."""
+    change row lists it; a change of several packages records nothing and says so."""
 
     def fake(*a, **k):
         k["on_write_start"]()
-        d = Decision("apply", "ok", None, (Change("examplepkg", "1.2.0", "1.2.3"),))
+        d = Decision("apply", "ok", None, (Change("examplepkg", "1.2.0", "1.2.3"), *more))
         lane = LaneResult("passed", True, d, (), (), (), install_sent=True)
         return ChangeResult("failed", True, lane, (), rollback, (), None, False,
                             installed_ok=installed_ok, restored=True)  # fmt: skip
@@ -134,3 +135,4 @@ def test_lane_rollback_records_the_bad_release(env, capsys, monkeypatch, rollbac
     (ch,) = _rows(env, "change_pip")
     assert ch.payload.get("bad_releases") == want
     assert len(_rows(env, br.SET)) == (1 if want else 0)
+    assert ch.payload.get("bad_releases_skipped") == (len(more) + 1 if more else None)

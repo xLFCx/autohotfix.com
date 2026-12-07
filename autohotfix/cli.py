@@ -279,8 +279,11 @@ def _record_bad(state: Path, host_id: str, tree: str, kind: str, res, tag: str, 
     try:
         store = Store(state)
         try:
-            if written := _bad_release.record(store, host_id, tree, kind, res, tag):
+            written, several = _bad_release.record(store, host_id, tree, kind, res, tag)
+            if written:
                 payload["bad_releases"] = written
+            if several:  # several packages moved together: none is marked (decision 0082)
+                payload["bad_releases_skipped"] = several
         finally:
             store.close()
     except Exception as e:  # noqa: BLE001 - the change row still follows; never silent

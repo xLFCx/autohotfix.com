@@ -201,7 +201,7 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
             when = None if nxt is None else nxt.astimezone(UTC).isoformat(timespec="seconds")
             return replace(r, status="outside_window", why=why, when=when), outcome, tag, None
         return replace(r, status="did_not_run", why=why, when=None), outcome, tag, None
-    why = f"{r.why}; change {tag} {outcome}{_bad_release.note(p.get('bad_releases') or [])}"
+    why = f"{r.why}; change {tag} {outcome}{_bad_release.row_note(p)}"
     return replace(r, why=why), outcome, tag, hold_why
 
 
@@ -253,12 +253,15 @@ def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_w
 
 
 def _hold_bad(ctx, store, st: RunState, host_id, tree, kind, res, tag, p: dict) -> None:
-    """Decision 0082: record the change's new versions as bad releases when its rollback says
-    so (`p["bad_releases"]`), then read them again into the run's own map, so no later change
+    """Decision 0082: record the change's one new version as a bad release when its rollback
+    says so (`p["bad_releases"]`; a change of several packages records none and sets
+    `p["bad_releases_skipped"]` to their number), then read them again into the run's own map, so no later change
     of THIS run (another tree, another host) installs one either. A record or a re-read that
     fails stops every later change of the run (0021: never "nothing is held")."""
     try:
-        bad = _bad_release.record(store, host_id, tree, kind, res, tag)
+        bad, several = _bad_release.record(store, host_id, tree, kind, res, tag)
+        if several:  # several packages moved together: none is marked (op 2026-12-07)
+            p["bad_releases_skipped"] = several
         if not bad:
             return
         p["bad_releases"] = bad

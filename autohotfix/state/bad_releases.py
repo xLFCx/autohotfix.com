@@ -163,25 +163,26 @@ def pulled_in(bad: Mapping[Key, BadRelease], kind: str, changes: Iterable) -> st
     return None
 
 
-def record(store: Store, host: str, tree: str, kind: str, changes: Iterable, tag: str,
-           cause: str) -> list[str]:  # fmt: skip
-    """One `bad_release_set` row per real change (`decide.Change`: name, old, new) of a change
-    set that `cause` names. Returns `<package>==<version>` of each row written. Raises when a
-    row cannot be appended (the caller reports it: never silent)."""
-    if kind not in LANES or cause not in CAUSES:
-        raise ValueError(f"bad release of kind {kind!r}, cause {cause!r}")
-    out: list[str] = []
-    for c in sorted(changes, key=lambda c: (c.name, c.new)):
-        if c.old is not None and same_version(kind, c.old, c.new):
-            continue  # not a change: nothing new was installed
-        pkg = normalize(kind, c.name)
-        reason = (
-            f"{pkg} {c.new} rolled back by change {tag}"
-            if cause == "rolled_back"
-            else f"{pkg} {c.new} failed in change {tag}; its rollback was not proven"
-        )
-        payload = {"kind": kind, "package": pkg, "version": c.new, "old": c.old, "tree": tree,
-                   "tag": tag, "cause": cause, "by": BY, "reason": reason}  # fmt: skip
-        store.ledger_append(SET, host, payload)
-        out.append(f"{pkg}=={c.new}")
-    return out
+def real(kind: str, changes: Iterable) -> list:
+    """The changes that installed something (`decide.Change`: name, old, new): an added
+    package, or a new version; an entry at the same version (1.0 == 1.0.0) is not one."""
+    return [c for c in changes if c.old is None or not same_version(kind, c.old, c.new)]
+
+
+def record(store: Store, host: str, tree: str, kind: str, change, tag: str, cause: str) -> str:
+    """One `bad_release_set` row for the one real change (`decide.Change`) of a change that
+    `cause` names (decision 0082: only a change of exactly one package records; the caller
+    checks). Returns `<package>==<version>`. Raises ValueError for a bad kind or cause or a
+    change that installed nothing, and when the row cannot be appended (never silent)."""
+    if kind not in LANES or cause not in CAUSES or not real(kind, [change]):
+        raise ValueError(f"bad release of kind {kind!r}, cause {cause!r}: {change!r}")
+    pkg = normalize(kind, change.name)
+    reason = (
+        f"{pkg} {change.new} rolled back by change {tag}"
+        if cause == "rolled_back"
+        else f"{pkg} {change.new} failed in change {tag}; its rollback was not proven"
+    )
+    payload = {"kind": kind, "package": pkg, "version": change.new, "old": change.old,
+               "tree": tree, "tag": tag, "cause": cause, "by": BY, "reason": reason}  # fmt: skip
+    store.ledger_append(SET, host, payload)
+    return f"{pkg}=={change.new}"

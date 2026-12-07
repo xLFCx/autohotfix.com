@@ -5,11 +5,12 @@ Status: accepted (op 2026-12-07) · Area: D. Failure and rollback
 
 ## Decision
 
-When autohotfix rolls back a change because the new versions failed after a good install, and the
-rollback proves the old versions healthy again, each package and version that change installed is
-a **bad release**. From then on autohotfix does not install that exact version on any host or tree
-that has the package. A change whose rollback is not proven (the host is held, 0026) records its
-versions as bad releases too. A bad release lifts by itself when a newer release is out, because the
+When autohotfix rolls back a change of exactly ONE package because the new version failed after a
+good install, and the rollback proves the old version healthy again, that package and version is a
+**bad release**. From then on autohotfix does not install that exact version on any host or tree
+that has the package. A one-package change whose rollback is not proven (the host is held, 0026)
+records its version as a bad release too. A change that moved several packages together records
+nothing (op 2026-12-07, as the internal updater does). A bad release lifts by itself when a newer release is out, because the
 rows then target another version, or when an admin releases it.
 
 This amends decision 0011: a bad release is a hold that autohotfix sets by itself, fleet-wide, on
@@ -36,12 +37,21 @@ from it at once, before the next host's turn in the same run.
    - Nothing is recorded for a change that passed or did not run, sent no install, whose install
      failed by itself (a download, a lock, a dpkg error, a broken range may be the host or the
      network), or whose failure remains on the old versions.
-2. **What is recorded.** One `bad_release_set` ledger row per package and version that the change
-   installed (a package it added too; an unchanged entry is not), with host_id the host that rolled
-   back and `kind` (pip, npm or apt), `package` (normalized like a package hold: PEP 503 for pip,
-   lowercase for npm and apt), `version`, `old`, `tree` (`apt` for apt), `tag`, `cause`,
-   `by: autohotfix` and a `reason`. The rows are written after the hold row (0026) and before the
-   change row, which lists them in `bad_releases`. The run then reads the bad releases again, so no
+   - **Exactly one package.** Only a change whose real change set is one package records: one
+     package==version it installed (a package it added counts; an entry left at the same version
+     does not). A change that moved several packages together records NOTHING: a pip or npm lane
+     with co-movers or a dependency it pulled in or added, or an apt change set of several
+     packages. Which package broke it is unknown, and holding every one of them on every host would
+     stop innocent releases. Its needs-human row ends with
+     `; N packages moved together, so no single release is marked bad (which one broke it is
+     unknown; hold the culprit with a package hold if it is known) (decision 0082)`
+     instead, and its change row carries `bad_releases_skipped: N`. If the culprit is known, a
+     person holds it with a package hold (0081 r4).
+2. **What is recorded.** One `bad_release_set` ledger row for the one package and version, with
+   host_id the host that rolled back and `kind` (pip, npm or apt), `package` (normalized like a
+   package hold: PEP 503 for pip, lowercase for npm and apt), `version`, `old`, `tree` (`apt` for
+   apt), `tag`, `cause`, `by: autohotfix` and a `reason`. The row is written after the hold row
+   (0026) and before the change row, which lists it in `bad_releases`. The run then reads the bad releases again, so no
    later change of the same run installs one. A record or a re-read that fails stops every later
    change of the run (0021).
 3. **Effect.** Exactly `<package>==<version>` of the same ecosystem, on every host and tree, from the
@@ -103,7 +113,9 @@ from it at once, before the next host's turn in the same run.
 - r1: a proven rollback after a passed install records `rolled_back`; a failed rollback records
   `rollback_failed`; a failure on the old version, an install that failed by itself, a change that
   sent no install or passed records nothing.
-- r2: a multi-package change records each package and version; the change row lists them.
+- r1: a change of several packages (pip/npm co-movers or a pulled-in dependency, an apt set
+  of two) records nothing and its row says the packages moved together; an entry left at
+  the same version does not count as a moved package.
 - r3: another host's row for that version is `held_upstream` in the same run and later runs; a
   newer version is not; a candidate that pulls it in is held; npm and pip are separate; apt excludes
   it and installs a newer candidate.

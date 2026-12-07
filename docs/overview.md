@@ -216,9 +216,10 @@ alerts: holding stops the install, never the warning. Set and release package ho
 board or with `autohotfix pkg-hold set|release|list`. See
 [Held upstream and package holds](reference/holds.md).
 
-When a change is rolled back because the new version failed its checks after a good install,
-autohotfix holds that exact version on every other host and tree that has the package: a **bad
-release** (decision 0082). It lifts by itself once a newer release is out, or when you release it
+When a change of one package is rolled back because the new version failed its checks after a
+good install, autohotfix holds that exact version on every other host and tree that has the
+package: a **bad release** (decision 0082). A change that moved several packages together marks
+none of them. It lifts by itself once a newer release is out, or when you release it
 from the board or with `autohotfix bad-release release`. See
 [Bad releases](reference/holds.md#bad-releases).
 

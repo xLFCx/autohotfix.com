@@ -276,15 +276,37 @@ def test_record_only_on_evidence(mk, kw, recorded):
     assert [r.payload["cause"] for r in rows] == ([recorded] if recorded else [])
 
 
-def test_multi_package_lane_records_each_package(mk):
-    """decision 0082: every package==version the rolled-back change installed."""
+SEVERAL = (
+    "packages moved together, so no single release is marked bad "
+    "(which one broke it is unknown; hold the culprit with a package hold if it is known) (decision 0082)"
+)
+
+
+def test_multi_package_lane_records_nothing(mk):
+    """decision 0082 (op 2026-12-07): a change that moved several packages together (co-movers,
+    a dependency it pulled in or added) records NOTHING, even after a proven rollback: which
+    one broke it is unknown. The failing row says so; another host is not held."""
     env = _two_hosts(mk)
     more = (Change("opentelemetry-sdk", "1.45.0", "1.46.0"), Change("protobuf", None, "6.0.1"))
-    change, _seen = _failing_on("web1", more=more)
+    change, seen = _failing_on("web1", more=more)
+    rep = env.run(change=change)
+    assert env.rows(br.SET) == []
+    w1 = next(r for r in rep.rows if r.host == "web1")
+    assert w1.why.endswith(f"; 3 {SEVERAL}")
+    assert "now held" not in w1.why
+    (ch,) = [c for c in env.rows("change_pip") if c.host_id == "web1"]
+    assert "bad_releases" not in ch.payload
+    assert ("web2", "opentelemetry-api", "1.46.0") in seen  # nothing held: web2 installs
+
+
+def test_unchanged_entries_do_not_count_as_moved_packages(mk):
+    """decision 0082: only the real change set counts; an entry at the same version (1.0 ==
+    1.0.0) is not a package the change moved, so one real change still records."""
+    env = _two_hosts(mk)
+    change, _seen = _failing_on("web1", more=(Change("protobuf", "6.0", "6.0.0"),))
     env.run(change=change)
-    got = sorted((r.payload["package"], r.payload["version"]) for r in env.rows(br.SET))
-    assert got == [("opentelemetry-api", "1.46.0"), ("opentelemetry-sdk", "1.46.0"),
-                   ("protobuf", "6.0.1")]  # fmt: skip
+    assert [(r.payload["package"], r.payload["version"]) for r in env.rows(br.SET)] == [
+        ("opentelemetry-api", "1.46.0")]  # fmt: skip
 
 
 def test_malformed_bad_release_row_stops_the_run(mk):
@@ -330,6 +352,22 @@ def test_apt_rollback_after_a_unit_failure_records_the_bad_release(mk):
         "apt", "examplesvc", "1.0-2")  # fmt: skip
     assert row.payload["tree"] == "apt" and row.payload["cause"] == "rolled_back"
     assert "examplesvc==1.0-2 now held on every other host" in tapt._row(rep, "examplesvc").why
+
+
+def test_apt_change_of_two_packages_records_nothing(mk):
+    """decision 0082: an apt change set of two packages (a lockstep risky set) that fails a
+    shipped unit and rolls back records nothing; its row says the packages moved together."""
+    env = mk(tapt._apt_doc(hv="none"))
+    rows = [
+        replace(r, units=(tapt.OTHER_UNIT,)) for r in tapt._set(["examplesvc", "examplesvc-data"])
+    ]
+    apt = tapt.FakeApt(rows)
+    rep = env.run(apt=replace(apt.fns(), pickup=tapt.FakePickup()),
+                  probe=tapt._states("active", "failed", "active"))  # fmt: skip
+    (ch,) = env.rows("change_apt")
+    assert ch.payload["outcome"] == "failed" and ch.payload["rollback"] == "ok"
+    assert env.rows(br.SET) == []
+    assert tapt._row(rep, "examplesvc examplesvc-data").why.endswith(f"; 2 {SEVERAL}")
 
 
 def test_apt_apply_failure_by_itself_is_not_recorded(mk):
@@ -387,8 +425,11 @@ def test_store_round_trip_after_record_reads_the_new_row(tmp_path):
     try:
         ch = ChangeResult("failed", True, _lane("foo", "1.0", "1.1"), (), "ok", (), None, False,
                           installed_ok=True, restored=True)  # fmt: skip
-        assert _bad_release.record(s, "web1", APP, "pip", ch, "t1") == ["foo==1.1"]
-        assert _bad_release.record(s, "web1", APP, "stale", ch, "t2") == []
+        assert _bad_release.record(s, "web1", APP, "pip", ch, "t1") == (["foo==1.1"], 0)
+        assert _bad_release.record(s, "web1", APP, "stale", ch, "t2") == ([], 0)
+        two = replace(ch, lane=_lane("foo", "1.0", "1.1", more=(Change("bar", "1", "2"),)))
+        assert _bad_release.record(s, "web1", APP, "pip", two, "t3") == ([], 2)
+        assert _bad_release.note([], 2).startswith("; 2 packages moved together")
         assert set(br.open_bad_releases(s)) == {("pip", "foo", "1.1")}
     finally:
         s.close()
