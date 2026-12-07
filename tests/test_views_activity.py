@@ -318,3 +318,21 @@ def test_layout_of_the_status_file(tmp_path):
     assert got is not None and got.STATUS_DIR == L.STATUS_DIR and got.PATCH_LOG == L.PATCH_LOG
     assert activity.layout_of(None) is None
     assert activity.layout_of(tmp_path / "patch.json") is None
+
+
+def test_malformed_ledger_payload_keeps_the_log(tmp_path):
+    """A ledger row whose payload is not a mapping is one line under its kind; the rest stays."""
+    s = _store(tmp_path)
+    try:
+        for bad in ("[1]", "null", '"s"'):
+            s._conn.execute(
+                "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, NULL, ?)",
+                ("2026-12-06T10:00:00.000000+00:00", "host_pause", bad),
+            )
+        s.ledger_append("host_pause", "web1", {"by": "op"})
+        lines, problems = activity.log(s, None, {"events"}, 25)
+    finally:
+        s.close()
+    assert problems == []
+    assert [ln.text for ln in lines][1:] == ["host paused"] * 3
+    assert lines[0].text.startswith("host paused web1")

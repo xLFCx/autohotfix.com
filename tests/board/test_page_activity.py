@@ -234,3 +234,51 @@ def test_home_last_run_links_activity(tmp_path):
     c = _client(env, tmp_path)
     body = c.call("GET", "/")["body"]
     assert '<a href="/activity">Activity</a>' in body.split("<h2>", 1)[0]
+
+
+def _raw_ledger(env, kind, payload_json, host=None):
+    s = env.store()
+    try:
+        s._conn.execute(
+            "INSERT INTO ledger (at, kind, host_id, payload) VALUES (?, ?, ?, ?)",
+            (T0, kind, host, payload_json),
+        )
+    finally:
+        s.close()
+
+
+def test_malformed_ledger_payload_page_still_200(tmp_path):
+    """Fix round 1, Important 1: a list, null or string payload is its kind's line; the page
+    is 200 and every other line is still there."""
+    env = make(tmp_path)
+    L = _L(tmp_path)
+    _sample_lines(L, 1)
+    for bad in ("[1]", "null", '"s"'):
+        _raw_ledger(env, "host_pause", bad)
+        _raw_ledger(env, "run_summary", bad)
+    env.append("host_pause", "web1", {"by": "op", "reason": "maint"})
+    c = _client(env, tmp_path, L)
+    items = _log_items(_get(c))
+    texts = " | ".join(items)
+    assert texts.count(">host paused</span>") == 3
+    assert texts.count("no outcome recorded") == 3
+    assert "maint" in texts and any('class="src">sample<' in i for i in items)
+
+
+def test_times_are_free_text_redacted(tmp_path):
+    """Ruling (fix round 1): a log line's time and a marker's start are free text: a
+    single-label host address in either is redacted."""
+    from tests.engine.test_run import APP as _APP
+    from tests.engine.test_run import _doc, _host
+
+    env = make(tmp_path, _doc([_host("web1", "192.0.2.10", [_APP]),
+                               _host("web2", "dbbox", [_APP])]))  # fmt: skip
+    L = _L(tmp_path)
+    (L.JOB_LOG_DIR).mkdir(parents=True)
+    (L.JOB_LOG_DIR / "sample.log").write_text("dbbox sample odd line\n")
+    joblog.mark_running(L.STATUS_DIR / "running-notify.json", "notify",
+                        __import__("os").getpid(), "dbbox")  # fmt: skip
+    c = _client(env, tmp_path, L)
+    body = _get(c)
+    assert "dbbox" not in body
+    assert body.count("&lt;address of web2&gt;") >= 2

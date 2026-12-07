@@ -11,7 +11,7 @@ redacts the text like every other free text (0068 r7). A `run_summary` reads `ru
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from autohotfix._ids import HOST_ID_RE
 from autohotfix.state.store import RUN_SUMMARY, LedgerRow
@@ -126,7 +126,10 @@ def _summary(row: LedgerRow) -> Line:
 
 
 def event_line(row: LedgerRow) -> Line | None:
-    """The row as one line (never None today: an unknown kind is its bare kind)."""
+    """The row as one line (never None today: an unknown kind is its bare kind). A payload that
+    is not a mapping is read as `{}`: the row still shows under its kind's words."""
+    if not isinstance(row.payload, dict):
+        row = replace(row, payload={})
     if row.kind == RUN_SUMMARY:
         return _summary(row)
     words = _words(row.kind)
@@ -134,8 +137,7 @@ def event_line(row: LedgerRow) -> Line | None:
         return Line(row.at, SOURCE, row.kind, None)
     host = _host(row)
     parts = [words] + ([_value(host) or ""] if host else [])
-    payload = row.payload if isinstance(row.payload, dict) else {}
-    fields = [f"{k} {v}" for k in FIELDS if (v := _value(payload.get(k))) is not None]
+    fields = [f"{k} {v}" for k in FIELDS if (v := _value(row.payload.get(k))) is not None]
     text = " ".join(parts) + (": " + ", ".join(fields) if fields else "")
     link = f"/hosts/{host}" if host and HOST_ID_RE.fullmatch(host) else None
     return Line(row.at, SOURCE, text, link)

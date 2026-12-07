@@ -50,8 +50,8 @@ def _now_table(rows: list[JobNow]) -> str:
         cls = _STATE_CLASS.get(r.state)
         state = f'<td class="{cls}">' if cls else "<td>"
         body += (
-            f"<tr><td>{esc(r.job)}</td>{state}{esc(r.state)}</td><td>{esc(r.since)}</td>"
-            f"{outcome_cell(r.last_outcome)}<td>{esc(r.last_at)}</td><td>{esc(r.next_due)}</td>"
+            f"<tr><td>{esc(r.job)}</td>{state}{esc(r.state)}</td><td>{html.free(r.since)}</td>"
+            f"{outcome_cell(r.last_outcome)}<td>{html.free(r.last_at)}</td><td>{esc(r.next_due)}</td>"
             f"<td>{html.free(r.detail)}</td></tr>"
         )
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
@@ -97,7 +97,7 @@ def _item(line: Line) -> str:
     text = html.free(line.text)
     if (url := _safe_link(line.link)) is not None:
         text = f'<a href="{html.attr(url)}">{text}</a>'
-    return (f'<li><time>{esc(line.at)}</time> <span class="src">{esc(line.source)}</span> '
+    return (f'<li><time>{html.free(line.at)}</time> <span class="src">{esc(line.source)}</span> '
             f'<span class="text">{text}</span></li>')  # fmt: skip
 
 

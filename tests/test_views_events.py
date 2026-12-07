@@ -91,3 +91,16 @@ def test_never_shows_an_address_field_or_a_nested_value():
 def test_long_value_is_cut():
     line = events.event_line(_row("host_pause", "web1", {"reason": "x" * 5000}))
     assert line is not None and len(line.text) < 600
+
+
+def test_malformed_payload_renders_its_kind():
+    """A payload that is not a mapping (a list, null, a string) never raises: the row still shows
+    as its words, with no field and no payload host (fix round 1, Important 1)."""
+    for bad in ([1], None, "s"):
+        for kind in ("host_pause", "run_summary", "something_new"):
+            line = events.event_line(_row(kind, None, bad))  # type: ignore[arg-type]
+            assert line is not None and line.source == "events", (kind, bad)
+        assert events.event_line(_row("host_pause", None, bad)).text == "host paused"  # type: ignore[arg-type,union-attr]
+        assert events.event_line(_row("run_summary", None, bad, rid=3)).text == (  # type: ignore[arg-type,union-attr]
+            "run 3: no outcome recorded"
+        )
