@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The Held upstream section (decision 0081 r3) of Home and of a host's page, and the package
-hold forms (0081 r4): a Hold form on an update row, a Release form on each package hold.
+hold forms (0081 r4): a Hold form on an update row, a Release form on each package hold, and
+a Release form on each bad release (decision 0082). Home lists every open bad release; a host
+page lists those that hold a row of the host, or that the host rolled back.
 
-The groups come from `views.held.groups`. An unreadable package-hold store makes the section
+The groups come from `views.held.groups`. An unreadable package-hold or bad-release store makes the section
 say it cannot tell (0021), never "nothing held upstream", and no Hold or Release form is
 offered. A host whose apt mode is watch gets no apt Hold form (unattended-upgrades installs its
 apt updates), and its apt package holds carry a note saying so. Every value goes through
@@ -21,6 +23,7 @@ from autohotfix._ids import HOST_ID_RE
 from autohotfix.board import html, page_apt
 from autohotfix.board.html import esc
 from autohotfix.config.model import Config
+from autohotfix.state import bad_releases as br
 from autohotfix.state.controls import ControlUnreadable
 from autohotfix.state.pkg_holds import APT_TREE, PACKAGE_RE, Key, PkgHold, open_pkg_holds
 from autohotfix.state.seen import first_seen
@@ -40,6 +43,8 @@ class Data:
     apt: dict  # host id -> page_apt.AptView | None | page_apt.UNREADABLE
     trees: dict[str, frozenset[str]]  # host id -> its configured tree paths
     kinds: dict[tuple[str, str], str]  # (host id, tree path) -> the tree's kind
+    bad: dict[br.Key, br.BadRelease] | None = None  # None: cannot be read (0021, 0082)
+    host: str | None = None  # the host page's host; None on Home
 
 
 def load(cfg: Config, store: Store, now: datetime, host: str | None = None) -> Data:
@@ -53,6 +58,11 @@ def load(cfg: Config, store: Store, now: datetime, host: str | None = None) -> D
         bad = ""
     except ControlUnreadable as e:
         holds, bad = None, f"package holds unreadable: ledger row {e.row_id}"
+    try:  # decision 0082: fleet-wide; `groups` keeps the ones this page shows
+        bads: dict[br.Key, br.BadRelease] | None = br.open_bad_releases(store)
+    except ControlUnreadable as e:
+        bads = None
+        bad = bad or f"bad releases unreadable: ledger row {e.row_id}"
     seen: dict = {}
     for h in hosts:
         seen |= first_seen(store, h.id)
@@ -63,6 +73,8 @@ def load(cfg: Config, store: Store, now: datetime, host: str | None = None) -> D
         {h.id: page_apt.view_or_unreadable(store, h.id) for h in cfg.hosts},
         {h.id: frozenset(t.path for t in h.trees) for h in cfg.hosts},
         {(h.id, t.path): t.kind for h in cfg.hosts for t in h.trees},
+        bads,
+        host,
     )
 
 
@@ -126,6 +138,22 @@ class Forms:
             "pkg_hold_set", fields, "Package hold", self.csrf, self.back, hold_choice=True
         )
 
+    def release_bad(self, b: br.BadRelease) -> str:
+        """The Release form of a bad release (decision 0082), with its CLI command."""
+        cmd = f"<code>{esc(_commands.bad_release_release(b.kind, b.package, b.version))}</code>"
+        ok = (
+            b.kind in br.LANES
+            and PACKAGE_RE.fullmatch(b.package) is not None
+            and br.VERSION_RE.fullmatch(b.version) is not None
+            and all(_plain(v) for v in (b.package, b.version))
+        )
+        if not ok:
+            return cmd
+        fields = {"kind": b.kind, "name": b.package, "version": b.version}
+        return cmd + html.action_form(
+            "bad_release_release", fields, "Release bad release", self.csrf, self.back
+        )
+
     def release(self, h: PkgHold) -> str:
         cmd = f"<code>{esc(_commands.pkg_hold_release(h.host, h.tree, h.package))}</code>"
         if not _release_ok(h):
@@ -137,7 +165,7 @@ class Forms:
 
 
 def forms(d: Data, csrf: str, back: str) -> Forms | None:
-    return None if d.holds is None else Forms(d, csrf, back)
+    return None if d.holds is None or d.bad is None else Forms(d, csrf, back)
 
 
 def _where(g: held.Group) -> str:
@@ -164,6 +192,7 @@ def _row(g: held.Group, d: Data, f: Forms | None) -> str:
     if f is not None:
         # each Release on its own line: inline, the command ran on from "…, or Release"
         clears += "".join(f'<div class="release">{f.release(h)}</div>' for h in g.holds)
+        clears += "".join(f'<div class="release">{f.release_bad(b)}</div>' for b in g.bads)
     cls = ' class="held-vuln"' if held.vulnerable_group(g) else ""
     cells = [by, esc(g.package), esc(_where(g)), esc(_versions(g)), esc(g.since or ""), clears]
     return f"<tr{cls}>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
@@ -173,9 +202,10 @@ def section(rows: list[dict], d: Data, f: Forms | None) -> str:
     """`<h2>Held upstream</h2>` and its body for `rows` (any statuses; the held_upstream ones
     are shown)."""
     title = "<h2>Held upstream</h2>"
-    if d.holds is None:
+    if d.holds is None or d.bad is None:
         return f'{title}<p class="cannot-tell">cannot tell: {esc(d.unreadable)}</p>'
-    got = held.groups(rows, d.holds, d.seen, d.kinds)
+    keep = (lambda b: True) if d.host is None else (lambda b: b.host == d.host)
+    got = held.groups(rows, d.holds, d.seen, d.kinds, d.bad, keep)
     if not got:
         return f"{title}<p>nothing held upstream</p>"
     n_rows = sum(len(g.rows) for g in got)

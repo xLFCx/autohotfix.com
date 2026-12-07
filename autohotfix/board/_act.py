@@ -52,6 +52,7 @@ from autohotfix.board.app import (
 )
 from autohotfix.config.write import has_version, load_live
 from autohotfix.lanes._common import TAG_RE
+from autohotfix.state.bad_releases import LANES, VERSION_RE
 from autohotfix.state.check import check_state
 from autohotfix.state.controls import ControlUnreadable
 from autohotfix.state.pkg_holds import APT_TREE, PACKAGE_RE
@@ -75,6 +76,7 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     # 0081 r4; the package is posted as `name` (no action field starts with `p`: _ap.ids)
     "pkg_hold_set": ("host", "tree", "name", "hold_for"),
     "pkg_hold_release": ("host", "tree", "name"),
+    "bad_release_release": ("kind", "name", "version"),  # decision 0082
     **_ob.FIELDS,  # launch review B8 (0069 as amended 2026-12-05)
 }
 _FIELD_OK: dict[str, Callable[[str], bool]] = {
@@ -92,6 +94,8 @@ _FIELD_OK: dict[str, Callable[[str], bool]] = {
     "tree": lambda v: v == APT_TREE or _TREE_RE.fullmatch(v) is not None,
     "name": lambda v: PACKAGE_RE.fullmatch(v) is not None,  # no wildcards (0081 r4)
     "hold_for": lambda v: v in actions.PKG_HOLD_FOR,  # at most 30 days
+    "kind": lambda v: v in LANES,  # decision 0082: pip, npm or apt
+    "version": lambda v: VERSION_RE.fullmatch(v) is not None,
     **_ob.FIELD_OK,
 }
 _TREE_RE = re.compile(r"\A/[^\x00-\x1f\x7f]{0,4095}\Z")
@@ -165,6 +169,8 @@ def _call(name: str, f: dict[str, str], store, cfg, now: datetime, who) -> actio
                                     who, via)  # fmt: skip
     if name == "pkg_hold_release":
         return actions.pkg_hold_release(store, cfg, f["host"], f["tree"], f["name"], now, who, via)
+    if name == "bad_release_release":
+        return actions.bad_release_release(store, f["kind"], f["name"], f["version"], who, via)
     return actions.breaker_resume(store, cfg, now, who, via)
 
 
@@ -183,6 +189,7 @@ def _done(name: str, f: dict[str, str], out: dict) -> str:
         f"until {out.get('until')}",
         "pkg_hold_release": f"released the package hold on {out.get('released')} in {host} "
         f"{f.get('tree')}",
+        "bad_release_release": f"released the bad release {out.get('released')} ({f.get('kind')})",
     }[name]
     if still := out.get("config_pause_still_holds_until"):
         text += f"; the config pause still holds until {still}"

@@ -28,6 +28,8 @@ WORDS = {
     "apt_index_refresh": "apt index refresh",
     "apt_mode": "apt mode",
     "apt_outcome": "apt outcome",
+    "bad_release_release": "bad release released",
+    "bad_release_set": "bad release held everywhere",
     "board_discover": "discovery from the board",
     "board_inventory": "inventory from the board",
     "board_observe_propose": "observation proposal from the board",

@@ -63,7 +63,7 @@ from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.inventory.probes import os_facts
 from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.pickup.run import PickupResult, run_pickup
-from autohotfix.state import pkg_holds
+from autohotfix.state import bad_releases, pkg_holds
 from autohotfix.state.apt_seen import overdue, touch
 from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.store import RUN_SUMMARY, Store
@@ -382,6 +382,28 @@ def _excluding(host: Host, held: dict) -> Host:
     return replace(host, apt=replace(host.apt, exclude=(*host.apt.exclude, *extra)))
 
 
+def _why(h) -> str:
+    """The why of a package hold (0081 r4) or of a bad release (0082) on an apt row."""
+    return bad_releases.why(h) if isinstance(h, bad_releases.BadRelease) else pkg_holds.why(h)
+
+
+def _bad_rows(ctx, plan: AptPlan, held: dict) -> dict[str, bad_releases.BadRelease]:
+    """Decision 0082: each candidate the plan would install whose exact new version is a bad
+    release, by its (normalized) qualified name, unless a package hold already has it. They
+    are excluded like held packages (a second plan), so no change set contains them."""
+    out = {}
+    for a in plan.rows:
+        if a.status not in _BAD_STATUSES or _hold_of(a, held) is not None:
+            continue
+        if (b := bad_releases.held(ctx.bad_releases, "apt", a.up.qualified, a.up.new)) is not None:
+            out[pkg_holds.normalize("apt", a.up.qualified)] = b
+    return out
+
+
+# the plan statuses that may install a package: a bad release among them is excluded (0082)
+_BAD_STATUSES = frozenset({"auto", "risky", "reboot_work", "pulls_in"})
+
+
 def _hold_of(a: AptRow, held: dict) -> pkg_holds.PkgHold | None:
     for k in (a.up.qualified.lower(), a.up.name.lower()):
         if k in held:
@@ -402,7 +424,7 @@ def _held_out(plan: AptPlan, held: dict) -> AptPlan | str:
         if h is not None and a.status in ("auto", "risky"):
             return f"apt plan did not exclude the package-held {a.up.qualified} (decision 0081)"
         if h is not None and a.status == "reboot_work":
-            a = replace(a, status="excluded", why=pkg_holds.why(h))
+            a = replace(a, status="excluded", why=_why(h))
         out.append(a)
     return replace(plan, rows=tuple(out))
 
@@ -431,8 +453,13 @@ def plan_apt(
     held = {} if watch else _apt_holds(ctx, host.id)  # watch: unattended-upgrades installs
     if held is None:  # decision 0021: never "nothing is held"; nothing is refreshed either
         return [_host_row(host.id, "did_not_run", pkg_holds.NOT_READ)], [], None, mode
+    if not watch and ctx.bad_releases is None:  # decision 0082, the same
+        return [_host_row(host.id, "did_not_run", bad_releases.NOT_READ)], [], None, mode
     try:  # watch mode: no rollback copies, the index refresh is the only write (0080 r3)
         plan: AptPlan = ctx.apt.plan(runner, _excluding(host, held), fetch_copies=not watch)
+        if not watch and (bad := _bad_rows(ctx, plan, held)):  # 0082: excluded, planned again
+            held = held | bad
+            plan = ctx.apt.plan(runner, _excluding(host, held), fetch_copies=True)
     except AptBusy:
         return [_host_row(host.id, busy_status(store, host.id, now), BUSY)], [], None, mode
     except AptProbeFailed as e:
@@ -463,7 +490,7 @@ def plan_apt(
     done: set[tuple[str, ...]] = set()
     for a in plan.rows:
         if a.status == "excluded" and (h := _hold_of(a, held)) is not None:
-            rows.append(_row(host.id, a, "held_upstream", pkg_holds.why(h)))
+            rows.append(_row(host.id, a, "held_upstream", _why(h)))
         elif a.status in ("auto", "risky") and blocked:
             rows.append(_row(host.id, a, "needs_human", blocked))
         elif a.status == "auto":

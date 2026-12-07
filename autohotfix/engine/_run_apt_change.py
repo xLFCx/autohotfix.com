@@ -23,6 +23,7 @@ from functools import partial
 
 from autohotfix.apt.preview import AptPlan, AptRow
 from autohotfix.config.model import Host
+from autohotfix.engine import _bad_release
 from autohotfix.engine._run_apt import APT, BUSY, _exc
 from autohotfix.engine._run_apt_verify import reverify_units, shipped, units_before, verify_units
 from autohotfix.engine._run_change import WAIVERS, RunState, next_tag, settle
@@ -68,7 +69,8 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
         before = units_before(ctx, runner, shipped(rows) if window else ())  # raises: not run
         res = ctx.apt.apply(runner, rows, tag, on_start)
         again = partial(reverify_units, ctx, cfg, host, runner, before)  # after a rollback
-        return _change(ctx, runner, verify_units(ctx, cfg, host, runner, before, res), rows, again)
+        checked = verify_units(ctx, cfg, host, runner, before, res)
+        return _change(ctx, runner, checked, rows, again, installed_ok=res.outcome == "passed")
 
     name = " ".join(r.name for r in group)
     outcome, p, hold = settle(ctx, store, st, host.id, "change_apt", APT, name, tag, change, wrote)
@@ -80,14 +82,19 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
             tag,
             None,
         )
-    return [replace(r, why=f"{r.why}; change {tag} {outcome}") for r in group], outcome, tag, hold
+    tail = f"; change {tag} {outcome}{_bad_release.note(p.get('bad_releases') or [])}"
+    return [replace(r, why=f"{r.why}{tail}") for r in group], outcome, tag, hold
 
 
-def _change(ctx, runner, res: LaneResult, rows: list[AptRow], reverify=None) -> ChangeResult:
+def _change(ctx, runner, res: LaneResult, rows: list[AptRow], reverify=None,
+            installed_ok: bool = False) -> ChangeResult:  # fmt: skip
     """The apply's LaneResult as a change; a failed write is rolled back (0028, 0026).
     Ruling R1: apt has no lane decision, so one is built from the rows. ``reverify()`` ->
     (ok, ran, steps): after a PROVEN package rollback, the units checked again on the old
-    packages (launch review r3, decision 0022); not ok or not run holds the host (0026)."""
+    packages (launch review r3, decision 0022); not ok or not run holds the host (0026).
+    ``installed_ok``: the apply itself passed, before the shipped units were verified; with
+    the proven package state (`restored`) it says whether the new versions are the evidenced
+    cause (decision 0082)."""
     changes = tuple(Change(a.up.qualified, a.up.old, a.up.new) for a in rows)
     lane = replace(res, decision=Decision("apply", "apt", None, changes))
     if res.outcome == "did_not_run":
@@ -114,4 +121,5 @@ def _change(ctx, runner, res: LaneResult, rows: list[AptRow], reverify=None) -> 
             ok, again_ran, again = False, False, (Step("after rollback: verify", False, _exc(e)),)
         steps, ran = (*steps, *again), ran and again_ran
     return ChangeResult("failed", ran, lane, (), "ok" if ok else "failed", steps, None,
-                        not ok)  # fmt: skip
+                        not ok, installed_ok=installed_ok,
+                        restored=rb.ok is True and rb.all_checks_ran is True)  # fmt: skip

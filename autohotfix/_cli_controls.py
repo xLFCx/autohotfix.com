@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
-"""`kill` and `pause` subcommands: logged operator controls (decisions 0033, 0034).
+"""`kill`, `pause`, `pkg-hold` and `bad-release` subcommands: logged operator controls
+(decisions 0033, 0034, 0081, 0082).
 
 Exit 0 ok, 2 refused or could not run (bad input, a state DB that is not ours, a control
 row that cannot be read, nothing to clear or release). A refusal writes no row.
@@ -77,6 +78,14 @@ def add_parsers(sub, parser_class) -> None:
         p.add_argument("--package", type=one_line, default=None)
         if name == "set":
             p.add_argument("--for", dest="for_", type=pkg_duration, default=None)
+    bad = sub.add_parser("bad-release", help="a rolled-back release held everywhere (0082)")
+    bsub = bad.add_subparsers(dest="action", required=True, parser_class=parser_class)
+    for name in ("list", "release"):
+        p = bsub.add_parser(name)
+        common(p)
+        p.add_argument("--kind", choices=("pip", "npm", "apt"), default=None)
+        p.add_argument("--package", type=one_line, default=None)
+        p.add_argument("--version", type=one_line, default=None)
 
 
 def pkg_duration(value: str) -> timedelta:
@@ -89,6 +98,9 @@ def pkg_duration(value: str) -> timedelta:
 
 def _need(a: argparse.Namespace) -> str:
     missing = [f"--{k}" for k in ("by", "reason") if getattr(a, k) is None]
+    if a.cmd == "bad-release":
+        missing += [f"--{k}" for k in ("kind", "package", "version") if getattr(a, k) is None]
+        return f"{a.cmd} {a.action} needs {', '.join(missing)}" if missing else ""
     if a.cmd == "pkg-hold":
         missing += [f"--{k}" for k in ("host", "tree", "package") if getattr(a, k) is None]
         if a.action == "set" and a.for_ is None:
@@ -124,6 +136,12 @@ def _apply(a: argparse.Namespace, store: Store, now: datetime, cfg: Config | Non
             return 0, _flag_json(c.kill_switch(store))
         who = actions.Who(a.by, a.reason)
         r = actions.kill(store, a.action, who, None)
+        return r.code, r.out
+    if a.cmd == "bad-release":  # decision 0082: fleet-wide, no host or tree
+        if a.action == "list":
+            return 0, actions.bad_release_list(store)
+        who = actions.Who(a.by, a.reason)
+        r = actions.bad_release_release(store, a.kind, a.package, a.version, who, None)
         return r.code, r.out
     assert cfg is not None
     if a.cmd == "pkg-hold":

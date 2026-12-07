@@ -57,9 +57,12 @@ def rollback_and_reverify(
     cause: str,
     web: tuple[WebPlan, ...] = (),
     webs: list[PickupResult] | None = None,
+    restored: list[bool] | None = None,
 ) -> tuple[bool, bool, tuple[Step, ...]]:
     """Returns (proven ok, all checks ran, steps). ``webs``: the forward results of ``web``,
-    in order (a plan with no result never ran)."""
+    in order (a plan with no result never ran). ``restored`` (decision 0082), when given, gets
+    one value appended: whether the lane's own rollback proved the old versions back, before
+    any unit was checked on the old code."""
     steps = [Step(CAUSE, False, cause)]
     try:
         rb = ctx.lane.rollback(ctx.runner, ctx.tree, res)
@@ -67,6 +70,8 @@ def rollback_and_reverify(
         rb = RollbackResult(False, False, (Step("rollback", False, _exc(e)),))
     steps += rb.steps
     ok, ran = rb.ok, rb.all_checks_ran
+    if restored is not None:
+        restored.append(rb.ok is True and rb.all_checks_ran is True)
     for i, u in enumerate(units):
         acted = i < len(pickups) and pickups[i].acted and i < len(plans)
         try:

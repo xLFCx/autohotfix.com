@@ -36,7 +36,7 @@ The log merges five sources, newest first:
 - `run`, `sample`, `notify` and `patch`: what each job wrote. Each run of a job is one entry: a
   header line, then its output in the order it was written. `run` writes its error output and one
   summary line (`summary outcome=… rows=… apply_now=…`), never its full JSON.
-- `events`: the ledger, one line per row: approvals, pauses and holds, package holds, the kill
+- `events`: the ledger, one line per row: approvals, pauses and holds, package holds, bad releases, the kill
   switch, the breaker, changes, reboots, alerts sent, each with who and why where the row has
   them. A line about a run links to `/runs/<n>`; a line about a host links to `/hosts/<id>`.
 

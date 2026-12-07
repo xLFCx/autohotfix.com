@@ -42,6 +42,7 @@ from autohotfix.lanes.result import LaneResult, Outcome, Step
 from autohotfix.pickup.run import PickupPlan, PickupRefused, PickupResult, plan_pickup, run_pickup
 from autohotfix.pickup.web import run_web
 from autohotfix.registry import Fetcher
+from autohotfix.state import bad_releases as br
 from autohotfix.state.pkg_holds import NOT_READ, Key, PkgHold
 from autohotfix.target.runner import Runner
 
@@ -64,6 +65,12 @@ class ChangeResult:
     # Decision 0049 rule 7 (ruling O): a did_not_run that a person must act on (the row is
     # needs_you, not a self-closing refusal). `refused` carries the same text.
     needs_you: str | None = None
+    # Decision 0082: the facts that make a rollback evidence against the new version.
+    # installed_ok: the install itself passed its own checks (then something after it failed).
+    # restored: the package rollback alone proved the old versions back (None: no rollback,
+    # or not known), so a failure that remains is on the old version too.
+    installed_ok: bool = False
+    restored: bool | None = None
 
     __hash__ = None  # type: ignore[assignment]  # holds a LaneResult (dicts)
 
@@ -97,12 +104,13 @@ def run_pip_change(
     on_write_start: Callable[[], None] | None = None,
     may_disrupt: bool = True,
     pkg_holds: Mapping[Key, PkgHold] | None = None,
+    bad_releases: Mapping[br.Key, br.BadRelease] | None = None,
 ) -> ChangeResult:
     """One pip change: `run_change(PIP_LANE, ...)`."""
     return run_change(
         PIP_LANE, runner, cfg, host, tree, row, fetcher, now, waivers, tag,
         sleep=sleep, clock=clock, on_write_start=on_write_start, may_disrupt=may_disrupt,
-        pkg_holds=pkg_holds,
+        pkg_holds=pkg_holds, bad_releases=bad_releases,
     )  # fmt: skip
 
 
@@ -122,10 +130,12 @@ def run_change(
     on_write_start: Callable[[], None] | None = None,
     may_disrupt: bool = True,
     pkg_holds: Mapping[Key, PkgHold] | None = None,
+    bad_releases: Mapping[br.Key, br.BadRelease] | None = None,
 ) -> ChangeResult:
     """``pkg_holds``: the open package holds (decision 0081 r4); None (not read) refuses
     before any runner call, and a change set that contains a held package is refused before
-    any write. ``may_disrupt`` False refuses, before any write, a change whose fresh pickup plan
+    any write. ``bad_releases`` (decision 0082) the same: None refuses, and a change set that
+    would install one is refused before any write. ``may_disrupt`` False refuses, before any write, a change whose fresh pickup plan
     would restart or drain a unit (decision 0029; `run` passes it, `lane` keeps True).
     ``on_write_start`` is called once, immediately before ``lane.apply`` (the first
     write). The CLI records a `change_started` row there, so a process that dies mid-change
@@ -136,11 +146,13 @@ def run_change(
         raise ValueError(f"tree {tree.path} is of kind {tree.kind!r}, not {lane.kind!r}")
     if pkg_holds is None:  # never "nothing is held" (decision 0021)
         return _refused(NOT_READ, False)
+    if bad_releases is None:
+        return _refused(br.NOT_READ, False)
     ctx = Ctx(runner, cfg, host, tree, sleep, clock, lane)
     try:
         # plan_pickup is looked up here, at call time (tests replace it on this module).
         ready = before_any_write(ctx, row, fetcher, now, waivers, plan_pickup, may_disrupt,
-                                 pkg_holds)  # fmt: skip
+                                 pkg_holds, bad_releases)  # fmt: skip
         if isinstance(ready, Stop):
             return _stopped(ready)
     except Exception as e:  # noqa: BLE001 - nothing was written yet
@@ -172,16 +184,19 @@ def run_change(
     if cause is None:
         ran = res.all_checks_ran and all(p.all_checks_ran for p in pickups)
         return ChangeResult("passed", ran, res, tuple(pickups), "not_needed", (), None, False)
+    restored: list[bool] = []
     try:
         ok, ran, steps = rollback_and_reverify(
-            ctx, res, ready.units, ready.states, plans, pickups, cause, ready.web, webs
-        )
+            ctx, res, ready.units, ready.states, plans, pickups, cause, ready.web, webs,
+            restored=restored,
+        )  # fmt: skip
     except Exception as e:  # noqa: BLE001 - never raises; an unproven rollback holds (0026)
         ok, ran, steps = False, False, (Step("rollback", False, _exc(e)),)
     ran = ran and not crashed and res.all_checks_ran and all(p.all_checks_ran for p in pickups)
     return ChangeResult(
-        "failed", ran, res, tuple(pickups), "ok" if ok else "failed", steps, None, not ok
-    )
+        "failed", ran, res, tuple(pickups), "ok" if ok else "failed", steps, None, not ok,
+        installed_ok=res.outcome == "passed", restored=restored[0] if restored else None,
+    )  # fmt: skip
 
 
 def _unrestored_write(res: LaneResult) -> bool:

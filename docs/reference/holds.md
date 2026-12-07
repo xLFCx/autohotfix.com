@@ -1,7 +1,7 @@
 # Held upstream and package holds
 
-This page explains the `held_upstream` status, the board's Held upstream section, package holds
-and the `vuln_unfixed` alert (decision 0081).
+This page explains the `held_upstream` status, the board's Held upstream section, package holds,
+bad releases and the `vuln_unfixed` alert (decisions 0081, 0082).
 
 An update that waits on something outside your control, such as another package's version range
 or a vulnerability with no fixed release yet, is not a question for a person. It gets the status
@@ -22,6 +22,8 @@ A row is `held_upstream` when its why is one of these:
 | npm, not direct: `<lock path> <installed> has <ids>; no fixed release` | by itself when a fixed release appears |
 | a package hold: `package hold by <by> until <date> UTC: <reason>` | at its expiry, or Release |
 | a change that would also update a held package: `would pull in held package <name> (…)` | when the package hold ends |
+| a bad release: `bad release: <package> <version> was rolled back on <host> <tree> at <date> UTC` (decision 0082) | by itself when a newer release is out, or Release |
+| a change that would also install a bad release: `would pull in held package <name> (bad release: …)` | by itself when a newer release is out, or Release |
 
 These stay as they were:
 
@@ -46,13 +48,14 @@ for that host. Held upstream rows never count in Needs you.
   only the installed version for a vulnerability with no fix), **Since** (when autohotfix first
   saw the row) and **Clears** (how it ends).
 - The rows are sorted: every row that holds back a known vulnerability first, then
-  vulnerabilities with no fix, then package holds, then the rest, most rows first.
+  vulnerabilities with no fix, then package holds, then bad releases, then the rest, most rows
+  first.
 - A row that holds back a known vulnerability, with a fix or without one, is marked and shows
   the ids after **Held by**, for example `no fixed release of foo yet (CVE-…)`. Holding stops the
   install, never the warning: see [The vuln_unfixed alert](#the-vuln_unfixed-alert).
 - The line above the table reads `N blocker(s) hold back M update(s)`. With nothing held it reads
-  `nothing held upstream`. When the package holds cannot be read, it says `cannot tell` with the
-  reason, and no Hold or Release form is shown.
+  `nothing held upstream`. When the package holds or the bad releases cannot be read, it says
+  `cannot tell` with the reason, and no Hold or Release form is shown.
 
 On the Hosts page, `held_upstream` has its own column, **Held upstream**. A held row alone does
 not turn a host's status dot amber; a held row with a known vulnerability does, with or without
@@ -120,6 +123,55 @@ autohotfix pkg-hold release --state S --config-dir C --host web1 --tree /srv/app
 `--for` is one of `1d`, `7d`, `14d` or `30d`. `list` prints the open package holds as JSON. `set`
 and `release` exit 0 when done and 2 when refused (an unknown host or tree, a name with a
 wildcard, a missing `--by` or `--reason`, nothing open to release), and write nothing then.
+
+## Bad releases
+
+When autohotfix rolls back a change because the new version failed after a good install, the
+rollback is the evidence that this exact version is bad. autohotfix then holds that version on
+every other host and tree that has the package, by itself (decision 0082). This is the step a
+person used to do by hand after a rollback.
+
+- **When.** The install passed its own checks, something after it failed (a pickup, a health
+  check, a web reload, a service the apt package ships), and the rollback proved the old version
+  healthy again. A rollback that is not proven, which holds the host, records the versions too:
+  the cause is unknown, and holding one exact version elsewhere is cheap. Nothing is recorded
+  when the install failed by itself (a download, a lock, a dpkg error, a broken range: that may be
+  the host or the network), when nothing was installed, or when the failure stays on the old
+  version too.
+- **What.** Every package and version the change installed, one ledger row each:
+  `bad_release_set` with the ecosystem (`pip`, `npm` or `apt`), the package (named as a package
+  hold names it), the version, the host, tree and change tag that rolled it back, and
+  `by: autohotfix`. The change row lists them in `bad_releases`.
+- **Effect.** That exact version of that package, in that ecosystem, is not installed anywhere,
+  from the next change on, even later in the same run: not as its own update, not as a
+  vulnerability fix, and not pulled in by another update. Those rows are `held_upstream` with the
+  why `bad release: <package> <version> was rolled back on <host> <tree> at <date> UTC`. A hand
+  `lane` run refuses it whatever its waivers. It never blocks a revert or a rollback. In apt watch
+  mode it has no effect, as for an apt package hold.
+- **The host that rolled back** keeps its needs-human row (decision 0023); its text ends with
+  `<package>==<version> now held on every other host as a bad release (decision 0082)`.
+- **How it ends.** By itself when a newer release of the package is out: the rows then target
+  the newer version, which is not held. Or by an admin, with who and why: the **Release bad
+  release** form on its Held upstream row, or the CLI below. It has no expiry, because it only
+  ever matches one exact version. A new rollback of the same version holds it again.
+- **On the board.** Each open bad release is its own row in Held upstream, with the rows it holds
+  back. Home shows every one; a host page shows the ones that hold a row of that host, or that
+  the host rolled back. No new alert is sent: the failed change on the host that rolled back
+  already alerts.
+- **When the bad releases cannot be read**, the run, `autohotfix reboot` and a hand `lane` run do
+  not run (`cannot read bad releases`), and no host is contacted (decision 0021).
+
+```sh
+autohotfix bad-release list --state S
+autohotfix bad-release release --state S --kind pip --package opentelemetry-api \
+  --version 1.46.0 --by admin --reason "tested 1.46.0 with our framework"
+```
+
+`list` prints the open bad releases as JSON. `release` exits 0 when done and 2 when refused (a
+missing `--by`, `--reason`, `--kind`, `--package` or `--version`, a name with a wildcard,
+nothing open for that version), and writes nothing then. The ledger rows are `bad_release_set`
+and `bad_release_release` (ecosystem, package, version, by, reason); each one is a line on the
+[Activity](activity.md) page.
 
 ## The vuln_unfixed alert
 
