@@ -5,7 +5,8 @@
 its container, now, run by a person (decision 0049 rule 10). It is the reboot phase's own
 per-host path (`_run_reboot_turn.host_turn`) for ONE host, outside of the group queue; but
 another member of its reboot group with an open hold or a change in flight refuses it
-("group G busy: H", exit 2, ruling V).
+("group G busy: H", exit 2, ruling V). Package holds (decision 0081 r4) are read as `run`
+reads them: a held reboot_work package is never installed; unreadable: refused (exit 2).
 
 Refused before anything is read from the host (exit 2): a state DB that is not ours, a config
 that does not load, an unknown or unapproved host, `reboot: never` ("reboot is never for this
@@ -29,7 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from autohotfix import _cli_run
 from autohotfix._cli_args import one_line
@@ -44,6 +45,7 @@ from autohotfix.engine._run_reboot_turn import OUTSIDE, Turn, host_turn, reboot_
 from autohotfix.engine._run_stale import plan_stale
 from autohotfix.engine.record import record_result
 from autohotfix.engine.schedule import RowPlan
+from autohotfix.state.pkg_holds import expire, open_pkg_holds
 from autohotfix.state.store import Store
 
 NEVER = "reboot is never for this host"
@@ -122,6 +124,11 @@ def reboot_one(
         person["via"] = via
     store = Store(ctx.state)
     try:
+        try:  # decision 0081 r4: as `run` reads them; never "nothing is held" (0021)
+            expire(store, now)
+            ctx = replace(ctx, pkg_holds=open_pkg_holds(store, now))
+        except Exception as e:  # noqa: BLE001 - nothing was read from the host yet
+            raise _Refused(f"cannot read package holds: {_exc(e)}") from None
         turn: Turn = host_turn(ctx, cfg, host, store, st, _need_of(ctx, cfg, host, store, st, now),
                                person)  # fmt: skip
     finally:

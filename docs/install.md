@@ -319,6 +319,13 @@ the last result:
   [Watch mode](reference/watch-mode.md)). An imported host that is not signed off gets nothing;
 - at 03:40: the nightly patch of the appliance's own operating system (below).
 
+Each job also writes what it said to its own log on the data disk, which the board's
+[Activity](reference/activity.md) page shows, redacted, beside the recorded events:
+`/var/lib/autohotfix/appliance/log/sample.log`, `notify.log` and `run.log`, and
+`/var/lib/autohotfix/appliance-root/patch.log` for the patch (owned by root, group autohotfix,
+mode 0640, like the patch's status file). Each log is capped at 256 KiB and rotated once, to
+`<name>.1`. Activity's Now table shows which job is running, its last result and its next start.
+
 ## Reboot needed and the nightly patch
 
 At 03:40 on the appliance's clock, which is UTC (the image sets no timezone), the appliance patches its own operating system (Alpine packages), restarts

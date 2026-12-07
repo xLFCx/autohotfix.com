@@ -8,6 +8,9 @@ Order (each step's refusal is did_not_run with its reason; decision 0039 for eve
 2. The controls: kill switch (0034), breaker (0025), pauses, holds, open needs-human. A read
    failure: did_not_run, no host contacted. Kill switch set or breaker tripped: did_not_run,
    one row per selected host (a tripped breaker is recorded as `breaker_tripped` first).
+2b. Package holds (decision 0081 r4): expired ones get their one `pkg_hold_expired` row, the
+   open ones are read ONCE into `ctx.pkg_holds` (one set mid-run holds from the next run).
+   A read or write failure: did_not_run "cannot read package holds", no host contacted.
 3. Each selected host, sorted by id, one at a time (`_run_host`): key check, the host lock
    (0032), and inside it pause / hold / needs-human, the plan (pip/npm, then apt and the
    stale-library scan: `_run_os`), `mark_seen`, ONE `place` per host (0029, 0030) and the changes.
@@ -36,6 +39,7 @@ from pathlib import Path
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
 from autohotfix.cve.osv import Osv
+from autohotfix.engine import _run_progress
 from autohotfix.engine._run_apt import AptFns
 from autohotfix.engine._run_change import RunChange, RunState, tag_base
 from autohotfix.engine._run_host import host_row, run_host
@@ -56,6 +60,7 @@ from autohotfix.state.check import check_state
 from autohotfix.state.controls import kill_switch, pauses
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import breaker, open_needs_human, record_breaker_trip
+from autohotfix.state.pkg_holds import Key, PkgHold, expire, open_pkg_holds
 from autohotfix.state.store import RUN_SUMMARY, Store
 from autohotfix.target.runner import Runner
 
@@ -107,6 +112,12 @@ class RunCtx:
     # the apt check's OWN client (ruling R24): a failed apt lookup marks only this one failed,
     # so pip and npm are still checked; set together with `osv`
     osv_apt: Osv | None = None
+    # open package holds (decision 0081 r4), read ONCE by run_once (and by `reboot`) before
+    # any host; a held package is never previewed or installed. None = not read: every
+    # planner and change refuses (did_not_run), never "nothing is held" (0021). Revert and
+    # rollback never read them.
+    pkg_holds: Mapping[Key, PkgHold] | None = None
+    progress: Path | None = None  # `run --progress`: host and lane for Activity (0081 r1)
 
 
 @dataclass(frozen=True)
@@ -136,6 +147,7 @@ def run_once(ctx: RunCtx) -> RunReport:
         return _run(ctx, store)
     finally:
         store.close()
+        _run_progress.done(ctx)
 
 
 def _run(ctx: RunCtx, store: Store) -> RunReport:
@@ -175,8 +187,15 @@ def _run(ctx: RunCtx, store: Store) -> RunReport:
             why += f"; trip not recorded: {_exc(e)}"
         rows = [host_row(h.id, "breaker", why) for h in hosts]
         return _finish(store, st, "did_not_run", why, rows, None)
+    try:  # decision 0081 r4: an expired package hold is written once, then ignored
+        expire(store, now)
+        ctx = replace(ctx, pkg_holds=open_pkg_holds(store, now))
+    except Exception as e:  # noqa: BLE001 - never "nothing is held" (decision 0021)
+        why = f"cannot read package holds: {_exc(e)}"
+        return _finish(store, st, "did_not_run", why, [], None)
     rows: list[RowPlan] = []
     for h in hosts:
+        _run_progress.note(ctx, h.id, "start")
         try:
             rows.extend(run_host(ctx, cfg, h, store, st))
         except Exception as e:  # noqa: BLE001 - run_host catches its own; belt and braces
@@ -213,6 +232,7 @@ def _finish(
         "breaker": st.breaker,
         "rows": [asdict(r) for r in rows],
         "changes": [asdict(c) for c in st.changes],
+        "read_trees": sorted([h, t] for h, t in st.read_trees),  # 0081 r5
     }
     try:
         store.append_run_summary(summary, RUN_SUMMARY_KEEP)

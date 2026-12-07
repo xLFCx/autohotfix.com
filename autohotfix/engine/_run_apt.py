@@ -18,6 +18,10 @@ one-disruptive-change-per-run cap with pip/npm restarts (decisions 0029, 0030):
   removed packages, a change set pulling in a non-candidate: pulls_in), wait (phased
   update): final rows.
 An open needs-human result on (host, "apt") makes the candidates needs_human (0023).
+A package hold (decision 0081 r4, tree "apt", install mode only: in watch mode
+unattended-upgrades installs and a package hold cannot stop it) is handed to the plan as a
+config exclusion, so no simulated change set contains it; held reboot work is taken out of
+the plan too; each held row is `held_upstream` with the hold's why.
 apt plans at most every 3 h per host (I4), and once per deploy-window opening (R3).
 
 Who installs (decision 0080 r1, r3): after the cadence gate and before the plan, the mode is
@@ -39,7 +43,8 @@ The changes themselves (the apply_now batch, then the window row): `_run_apt_cha
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import glob
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 
@@ -58,6 +63,7 @@ from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.inventory.probes import os_facts
 from autohotfix.lanes.result import LaneResult, RollbackResult
 from autohotfix.pickup.run import PickupResult, run_pickup
+from autohotfix.state import pkg_holds
 from autohotfix.state.apt_seen import overdue, touch
 from autohotfix.state.needs_human import open_needs_human
 from autohotfix.state.store import RUN_SUMMARY, Store
@@ -355,6 +361,52 @@ def _promote(
     return [promoted.get(r.name, r) if r.status == "apt_watch" else r for r in rows]
 
 
+def _apt_holds(ctx, host_id: str) -> dict[str, pkg_holds.PkgHold] | None:
+    """The host's open apt package holds by (normalized) package name (decision 0081 r4);
+    None when the run read none (`ctx.pkg_holds` None)."""
+    holds: Mapping | None = ctx.pkg_holds
+    if holds is None:
+        return None
+    return {pkg_holds.normalize("apt", k[2]): h for k, h in holds.items()
+            if k[0] == host_id and k[1] == pkg_holds.APT_TREE}  # fmt: skip
+
+
+def _excluding(host: Host, held: dict) -> Host:
+    """The host as the plan sees it: every held package excluded like a config exclusion, so
+    `apt_plan` never simulates a change set containing it (decision 0081 r4). An arch-qualified
+    hold (`name:arch`) excludes the bare name: apt.classify matches bare names (fails toward
+    holding)."""
+    if not held:
+        return host
+    extra = sorted({glob.escape(n.partition(":")[0]) for n in held})
+    return replace(host, apt=replace(host.apt, exclude=(*host.apt.exclude, *extra)))
+
+
+def _hold_of(a: AptRow, held: dict) -> pkg_holds.PkgHold | None:
+    for k in (a.up.qualified.lower(), a.up.name.lower()):
+        if k in held:
+            return held[k]
+    return next((h for k, h in held.items() if k.partition(":")[0] == a.up.name.lower()), None)
+
+
+def _held_out(plan: AptPlan, held: dict) -> AptPlan | str:
+    """Held reboot work (classified before any exclusion, apt.classify) becomes `excluded` with
+    the hold's why, so neither the changes nor the reboot phase install it. A held package the
+    plan still offers as a candidate means the exclusion did not take: the why of a did_not_run
+    (never install what may be part of a held change set)."""
+    if not held:
+        return plan
+    out = []
+    for a in plan.rows:
+        h = _hold_of(a, held)
+        if h is not None and a.status in ("auto", "risky"):
+            return f"apt plan did not exclude the package-held {a.up.qualified} (decision 0081)"
+        if h is not None and a.status == "reboot_work":
+            a = replace(a, status="excluded", why=pkg_holds.why(h))
+        out.append(a)
+    return replace(plan, rows=tuple(out))
+
+
 def plan_apt(
     ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, now: datetime, hp
 ) -> tuple[list[RowPlan], list[tuple[RowPlan, bool]], AptPlan | None, AptMode | None]:
@@ -376,8 +428,11 @@ def plan_apt(
         return [mode], [], None, None
     _note_mode(store, host, mode)
     watch = not install_mode(mode)
+    held = {} if watch else _apt_holds(ctx, host.id)  # watch: unattended-upgrades installs
+    if held is None:  # decision 0021: never "nothing is held"; nothing is refreshed either
+        return [_host_row(host.id, "did_not_run", pkg_holds.NOT_READ)], [], None, mode
     try:  # watch mode: no rollback copies, the index refresh is the only write (0080 r3)
-        plan: AptPlan = ctx.apt.plan(runner, host, fetch_copies=not watch)
+        plan: AptPlan = ctx.apt.plan(runner, _excluding(host, held), fetch_copies=not watch)
     except AptBusy:
         return [_host_row(host.id, busy_status(store, host.id, now), BUSY)], [], None, mode
     except AptProbeFailed as e:
@@ -385,6 +440,9 @@ def plan_apt(
         return [_host_row(host.id, "did_not_run", why)], [], None, mode
     except Exception as e:  # noqa: BLE001 - a read that did not complete: did_not_run
         return [_host_row(host.id, "did_not_run", f"apt plan failed: {_exc(e)}")], [], None, mode
+    plan = _held_out(plan, held)
+    if isinstance(plan, str):
+        return [_host_row(host.id, "did_not_run", plan)], [], None, mode
     if watch:  # decision 0080 r3: nothing admissible, no net read, no needs_human (R8)
         rows = [_row(host.id, a, "apt_watch", _watch_why(mode, a)) if a.status in _WATCHED
                 else _final(host.id, a) for a in plan.rows]  # fmt: skip
@@ -404,7 +462,9 @@ def plan_apt(
     by_tok = {a.up.qualified: a for a in plan.rows}
     done: set[tuple[str, ...]] = set()
     for a in plan.rows:
-        if a.status in ("auto", "risky") and blocked:
+        if a.status == "excluded" and (h := _hold_of(a, held)) is not None:
+            rows.append(_row(host.id, a, "held_upstream", pkg_holds.why(h)))
+        elif a.status in ("auto", "risky") and blocked:
             rows.append(_row(host.id, a, "needs_human", blocked))
         elif a.status == "auto":
             admissible.append((_row(host.id, a, "apply_now", "no restart needed"), False))
@@ -439,7 +499,8 @@ def plan_into(ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, 
     if plan.apt is None:  # did not run: keep the waiting-since of every apt key (0030)
         plan.carry_trees.add(APT)
         return
-    cands = [r for r in rows if r.status == "needs_human"] + [r for r, _ in admissible]
+    cands = [r for r in rows if r.status in ("needs_human", "held_upstream")]
+    cands += [r for r, _ in admissible]
     plan.carry_keys |= {(host.id, APT, r.name) for r in rows if r.status == "did_not_run"}
     plan.keys += [(host.id, APT, r.name) for r in cands]
     _run_apt_cve.check(ctx, host, runner, plan)  # decision 0064 amended: both modes

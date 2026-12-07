@@ -498,3 +498,22 @@ def test_row_under_another_hosts_id_is_not_selectable(r, capsys):
     r.env.append(SAFETY_NET, "web2", r.payload())
     code, _, err = r.apply(capsys)
     assert code == 2 and NOT_OURS in err and r.backend.reverts == []
+
+
+def test_hold_does_not_block_revert(r, capsys, monkeypatch):
+    """decision 0081 r4: a package hold never blocks a revert. With an open package hold on the
+    host, and every package-hold read made to raise, the revert still runs: it reads none."""
+    from autohotfix.state import pkg_holds
+
+    r.net()
+    until = "2099-01-01T00:00:00+00:00"
+    r.env.append("pkg_hold_set", "web1", {"tree": APP, "package": "examplepkg", "by": "op",
+                                          "reason": "breaks the app", "until": until})  # fmt: skip
+
+    def boom(*a, **k):
+        raise AssertionError("the revert read the package holds")
+
+    monkeypatch.setattr(pkg_holds, "_rows", boom)
+    code, out, err = r.apply(capsys)
+    assert code == 0, err
+    assert r.backend.reverts == [("snapshot", SNAP)] and json.loads(out)["ok"] is True

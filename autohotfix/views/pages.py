@@ -29,6 +29,7 @@ from autohotfix.views.explain import SUMMARY, explain_data, last_run, summary_ro
 NEEDS_YOU = ("needs_you", "needs_human", "major", "refused")
 DID_NOT_RUN = ("did_not_run", "lock_busy")
 AUTOMATIC = ("wait", "apply_in_window", "queued", "outside_window", "watch", "apt_watch")
+HELD_UPSTREAM = ("held_upstream",)  # waits on upstream, not on a person (decision 0081)
 STATUSES = frozenset(get_args(Status))  # every status a summary row can carry (the engine's set)
 _OUTCOMES = ("passed", "failed", "did_not_run")
 _APPLIED_SKIP = "change_started"  # the start marker, not a result
@@ -78,7 +79,7 @@ def _applied_row(r) -> dict:
 
 def home(cfg: Config, store: Store, now: datetime) -> dict:
     """The Home page (decision 0068 rule 2): rows by status (needs you, did not run,
-    automatic), applied, held, alerts.
+    automatic, held upstream (0081 r3)), applied, held, alerts.
     `alerts` is `open_alerts` (the open set the notifier sends from; covered keys unused)."""
     data = explain_data(cfg, store, now)
     rows = data["rows"]
@@ -88,6 +89,7 @@ def home(cfg: Config, store: Store, now: datetime) -> dict:
         "needs_you": [r for r in rows if r["status"] in NEEDS_YOU],
         "did_not_run": [r for r in rows if r["status"] in DID_NOT_RUN],
         "automatic": [r for r in rows if r["status"] in AUTOMATIC],
+        "held_upstream": [r for r in rows if r["status"] in HELD_UPSTREAM],  # 0081 r3
         "applied": applied(store, now),
         "held": {k: data[k] for k in ("kill_switch", "breaker", "holds", "pauses")},
         "alerts": [asdict(a) for a in open_alerts(store, cfg, now).values()],

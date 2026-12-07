@@ -746,3 +746,95 @@ def test_simulate_output_over_the_cap_is_failed_and_upgrades_nothing(L):
     assert rc == 1 and "apk upgrade" not in lr.calls
     d = status(L)
     assert d["outcome"] == "failed" and d["reason"] == "apk upgrade --simulate: output too large"
+
+
+# ---- decision 0081 r1: patch.log and running-patch.json, root's, beside patch.json ----
+
+
+def main_go(L, lr=None, fetch=good_fetch):
+    lr = lr or Runner()
+    return patch.main(L, lr, clock=Clock(), fetch=fetch), lr
+
+
+def test_patch_log_and_marker_are_roots_0640_group_autohotfix(L, monkeypatch):
+    """0081 r1: patch writes patch.log and running-patch.json in ROOT_STATUS, root:autohotfix
+    0640 like patch.json; the marker exists while apk runs and is gone after."""
+    groups: list[str] = []
+    monkeypatch.setattr(rootio, "gid_of", lambda g: (groups.append(g), os.getegid())[1])
+    seen = []
+
+    class R(Runner):
+        def run(self, argv, *a, **k):
+            m = L.ROOT_STATUS / "running-patch.json"
+            seen.append((json.loads(m.read_text()), stat.S_IMODE(m.stat().st_mode)))
+            return super().run(argv, *a, **k)
+
+    rc, lr = main_go(L, R(sim=b""))
+    assert rc == 0 and len(seen) == len(lr.calls) == 2
+    doc, mode = seen[0]
+    assert doc["job"] == "patch" and doc["pid"] == os.getpid() and doc["started"]
+    assert mode == 0o640
+    assert sorted(p.name for p in L.ROOT_STATUS.iterdir()) == ["patch.json", "patch.log"]
+    log = L.ROOT_STATUS / "patch.log"
+    assert stat.S_IMODE(log.stat().st_mode) == 0o640
+    assert set(groups) == {"autohotfix"}
+    lines = log.read_text().splitlines()
+    assert " patch passed rc=0 started " in lines[0]
+    assert any(ln.endswith(" patch $ apk update") for ln in lines)
+    assert lines[-1].endswith(" patch passed: nothing to upgrade")
+    assert sorted(p.name for p in L.STATUS_DIR.iterdir()) == ["engine.lock"]  # never the board's
+
+
+def test_patch_marker_removed_when_the_run_raises(L, monkeypatch):
+    def boom(*a, **k):
+        assert (L.ROOT_STATUS / "running-patch.json").exists()
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(patch, "run", boom)
+    with pytest.raises(RuntimeError):
+        main_go(L)
+    assert not (L.ROOT_STATUS / "running-patch.json").exists()
+
+
+def test_patch_log_failure_keeps_rc_and_marks_the_status(L, monkeypatch, capsys):
+    (L.ROOT_STATUS / "patch.log").mkdir()  # cannot be appended to
+    rc, _ = main_go(L, Runner(fail={"apk update": b"down\n"}))
+    assert rc == 1
+    d = status(L)
+    assert d["outcome"] == "failed" and d["log"].startswith("not written: ")
+    assert "patch" in capsys.readouterr().err
+
+
+def test_patch_without_root_status_writes_no_log_or_marker(L, capsys):
+    import shutil
+
+    shutil.rmtree(L.ROOT_STATUS)
+    rc, lr = main_go(L)
+    assert rc == 2 and lr.calls == [] and not L.ROOT_STATUS.exists()
+    assert sorted(p.name for p in L.STATUS_DIR.iterdir()) == ["engine.lock"]
+
+
+def test_patch_never_writes_the_log_through_a_planted_symlink(L, tmp_path):
+    victim = tmp_path / "victim"
+    victim.write_text("root file\n")
+    (L.ROOT_STATUS / "patch.log").symlink_to(victim)
+    main_go(L, Runner(sim=b""))
+    assert victim.read_text() == "root file\n"
+
+
+def test_patch_log_tail_is_this_runs_result_not_an_older_file(L, monkeypatch):
+    """Ruling 4: the outcome line comes from this run, never from a patch.json an earlier run
+    left (here the status dir check fails after the marker: run writes nothing)."""
+    (L.ROOT_STATUS / "patch.json").write_text(json.dumps(
+        {"outcome": "passed", "reason": "an older night", "at": "2020-01-01T00:00:00Z"}))  # fmt: skip
+    monkeypatch.setattr(patch, "run", lambda L_, lr, clock, fetch, report=None: 2)
+    main_go(L)
+    tail = (L.ROOT_STATUS / "patch.log").read_text().splitlines()[-1]
+    assert "an older night" not in tail and tail.endswith(" patch outcome unknown")
+
+
+def test_patch_log_tail_from_a_failed_run(L):
+    main_go(L, Runner(fail={"apk update": b"down\n"}))
+    lines = (L.ROOT_STATUS / "patch.log").read_text().splitlines()
+    assert " patch failed rc=1 started " in lines[0]
+    assert lines[-1].endswith(" patch failed: apk update: down")

@@ -30,6 +30,8 @@ a vulnerable package is fixed through the normal lanes and gates where that can 
    - `explain` shows them with their `vulns`;
    - on a watch host, r3 rows follow 0058 like any row.
 
+(amended 2026-12-06, 0081 r2: a row with no fixed release (r2, r3, and the npm `no fixed release` of r4) has the status `held_upstream`, not `needs_you`, with its why unchanged; every vulnerable row also carries `unfixed`, the labels with no fixed release. The pip row whose inventory reads disagree stays `needs_you`.)
+
 ## Tests
 
 - A direct row annotated "fixes".
@@ -39,3 +41,5 @@ a vulnerable package is fixed through the normal lanes and gates where that can 
 - A transitive fix outside the parent's range is held (0009).
 - An npm transitive is needs_you with its lock path.
 - A clean transitive gets no row.
+
+(amended 2026-12-06, 0081 r2: "No fix gives needs_you" now reads "No fix gives held_upstream", and r4's npm transitive with `no fixed release` is a `held_upstream` row, not `needs_you`; an npm transitive with a known fix stays `needs_you` with its lock path. r5's "vulnerability rows do not alert" still holds for vulnerabilities that have a fix; a row whose `unfixed` is not empty opens `vuln_unfixed/<host>` (0061 as amended, 0081 r5).)

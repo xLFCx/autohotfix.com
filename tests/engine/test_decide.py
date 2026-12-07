@@ -44,10 +44,18 @@ def test_held_wins_over_everything():
     assert d.verdict == "hold" and d.reason == "held: op says wait"
 
 
-def test_blocked_by():
-    """decision 0009."""
-    d = run([FOO], blocked_by="bar-lib 2.0 (<1.3)")
-    assert d.verdict == "hold" and d.reason == "blocked by bar-lib 2.0 (<1.3)"
+def test_blocked_by_is_held_upstream():
+    """decisions 0009, 0081: an upstream pin is `held_upstream`; the reason text is unchanged
+    (it is the Held upstream grouping key)."""
+    d = run([FOO], blocked_by="playwright 1.60.0's pin (pyee<15)")
+    assert d.verdict == "held_upstream"
+    assert d.reason == "blocked by playwright 1.60.0's pin (pyee<15)"
+
+
+def test_host_hold_still_refuses():
+    """decisions 0011, 0081: a host hold stays verdict `hold` (the row is refused)."""
+    d = run([FOO], held="x")
+    assert d.verdict == "hold" and d.reason == "x"
 
 
 def test_held_beats_blocked():

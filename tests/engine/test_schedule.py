@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 from datetime import UTC, datetime, timedelta
+from typing import get_args
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -114,3 +115,11 @@ def test_every_placed_status_has_why():
     assert all(p.why.strip() for p in out)
     out = place(host(), adm(OUT_WIN, [("a", True, 1)]), OUT_WIN)
     assert all(p.why.strip() for p in out)
+
+
+def test_held_upstream_is_a_status_and_unfixed_defaults_empty():
+    """decision 0081: `held_upstream` is in the closed Status set; a row carries no unfixed
+    vulnerabilities unless told."""
+    assert "held_upstream" in get_args(Status)
+    r = RowPlan("h", "/srv/app", "x", "1.0", None, "held_upstream", "blocked by y", None)
+    assert r.unfixed == () and r.vulns == ()

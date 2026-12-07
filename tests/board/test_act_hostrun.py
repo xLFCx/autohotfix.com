@@ -223,3 +223,15 @@ def test_unreachable_target_needs_the_box(tmp_path, monkeypatch):
     msg = _msg(c, _post(c, "revert", host="web1", snapshot=SNAP, confirm=SNAP, unreachable="yes"))
     assert msg.endswith(HOLD_WHY)
     assert r.env.rows("snapshot_revert")[0].payload["target_check"] == "skipped-unreachable"
+
+
+def test_reboot_button_never_installs_a_held_kernel_package(mk, tmp_path):  # noqa: F811
+    """review r1 #2: the board's Reboot button goes through the same package-hold read."""
+    from tests.test_cli_reboot import _kernel_apt, _pkg_hold_kernel, _PkgRig
+
+    e = mk(_cfgdoc([_hostdoc("web1", 101, window=OUTSIDE)]), _PkgRig())
+    e.extra = {"apt": _kernel_apt()}
+    _pkg_hold_kernel(e)
+    c = _board(e, tmp_path)
+    _post(c, "reboot_now", host="web1", outside="yes")
+    assert e.rig.packages == [()]

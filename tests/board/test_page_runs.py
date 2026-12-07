@@ -237,3 +237,22 @@ def test_run_pruned_between_reads_is_never_cannot_tell(tmp_path, monkeypatch):
     assert status == 200 and "soon pruned" in body and calls == [n]
     status, body = render(env, page_runs.render_one, {"n": str(n)})
     assert status == 404  # gone now: the ordinary not-found
+
+
+def test_run_page_held_upstream_and_unfixed_rows(tmp_path):
+    """decision 0081: a `held_upstream` row with `unfixed` reads; an old summary row without
+    `unfixed` still reads (readers default to [])."""
+    env = make(tmp_path)
+    held = _row("web1", "examplelib", "held_upstream", "known vulnerability X; no fixed release")
+    _summary(env, [held | {"vulns": ["X"], "unfixed": ["X"]}, _row("web1", "other", "wait", "w")])
+    status, body = render(env, page_runs.render_one, {"n": str(_ids(env)[0])})
+    assert status == 200 and "examplelib" in body and "held_upstream" in body
+
+
+@pytest.mark.parametrize("bad", ["X", [1], {"X": 1}])
+def test_run_page_malformed_unfixed_is_cannot_tell(tmp_path, bad):
+    """decisions 0021, 0081: an `unfixed` that is not a list of strings cannot be told."""
+    env = make(tmp_path)
+    _summary(env, [_row("web1", "examplelib", "held_upstream", "w") | {"unfixed": bad}])
+    with pytest.raises(CannotTell):
+        render(env, page_runs.render_one, {"n": str(_ids(env)[0])})

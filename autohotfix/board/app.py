@@ -104,6 +104,7 @@ ROUTES: dict[str, Callable] = {
     "/proposals": _lazy("page_proposals", "render"),
     "/about": _lazy("page_about", "render"),
     "/observation": _lazy("page_observation", "render"),
+    "/activity": _lazy("page_activity", "render"),
     "/workers": _lazy("page_workers", "render"),
     "/setup": _lazy("page_setup", "render"),
 }
@@ -190,6 +191,22 @@ def _match(path: str) -> dict[str, str] | None:
 
 
 _length = _import_body._length  # the one Content-Length parser (board._login reads it here)
+
+
+def activity_query(raw: str) -> dict:
+    """/activity's `lines`, `src` and `follow` (decision 0081 r1), never refused: a `lines` not in
+    LINES is DEFAULT_LINES, an unknown `src` is ignored and none left means every source, and
+    `follow` is on only when it is exactly "1". The first `lines` and `follow` count."""
+    from autohotfix.views import activity
+
+    try:
+        got = parse_qs(raw, keep_blank_values=True, max_num_fields=40)
+    except ValueError:
+        got = {}
+    n = (got.get("lines") or [""])[0]
+    lines = int(n) if n in {str(x) for x in activity.LINES} else activity.DEFAULT_LINES
+    src = {s for s in got.get("src", []) if s in activity.SOURCES} or set(activity.SOURCES)
+    return {"lines": lines, "src": src, "follow": (got.get("follow") or [""])[0] == "1"}
 
 
 def _form(environ: dict) -> dict[str, str] | None:
@@ -623,6 +640,8 @@ def _handle(ctx: BoardCtx, environ: dict) -> _Resp:
     if params is None:
         return _Resp(404, html.page("Not found", "<p>No such page.</p>", session.csrf))
     params["query"] = environ.get("QUERY_STRING", "")
+    if params["_pattern"] == "/activity":
+        params |= activity_query(params["query"])
     return _read_and_route(ctx, params, session)
 
 

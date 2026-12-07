@@ -18,7 +18,7 @@ from autohotfix.views import pages
 from tests.engine.test_run import APP, NOW, Env, _doc, _host
 from tests.test_cli_explain import _row, _summary
 
-STATUSES = (*pages.NEEDS_YOU, *pages.DID_NOT_RUN, *pages.AUTOMATIC)
+STATUSES = (*pages.NEEDS_YOU, *pages.DID_NOT_RUN, *pages.AUTOMATIC, *pages.HELD_UPSTREAM)
 
 
 def _env(tmp_path, doc=None):
@@ -58,8 +58,10 @@ def test_home_sections_by_status(tmp_path):
     assert [r["status"] for r in home["did_not_run"]] == list(pages.DID_NOT_RUN)
     assert [r["status"] for r in home["automatic"]] == list(pages.AUTOMATIC)
     assert next(r for r in home["needs_you"] if r["status"] == "refused")["vulns"]
+    assert [r["status"] for r in home["held_upstream"]] == list(pages.HELD_UPSTREAM)  # 0081 r3
     assert set(home) == {
-        "needs_you", "did_not_run", "automatic", "applied", "held", "alerts", "needs_human", "last_run",
+        "needs_you", "did_not_run", "automatic", "held_upstream", "applied", "held", "alerts",
+        "needs_human", "last_run",
     }  # fmt: skip
     assert set(home["held"]) == {"kill_switch", "breaker", "holds", "pauses"}
     assert home["last_run"]["outcome"] == "passed"

@@ -16,6 +16,10 @@ O_NOFOLLOW|O_NONBLOCK, checks S_ISREG, and never creates it. Root never steals i
 waits up to ENGINE_WAIT_S, then the night is did_not_run `engine pass running`, and
 `lock_blocked_nights` counts such nights in a row (any other result sets it to 0); the console
 warns from the second.
+
+`main` also writes `running-patch.json` while the job runs and appends each night's commands
+and output to `patch.log` (decision 0081 r1), both beside patch.json, root:autohotfix 0640,
+through ROOT_STATUS's descriptor; the board only reads them.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ import time
 from pathlib import Path
 
 from autohotfix._time import utc_now_iso
-from autohotfix.appliance import layout, readdress, rootio
+from autohotfix.appliance import joblog, layout, readdress, rootio
 from autohotfix.board import tls
 
 __all__ = ["main", "run"]
@@ -45,6 +49,8 @@ VERIFY_S = 60.0
 VERIFY_PAUSE_S = 2.0
 APK_TIMEOUT_S = 1800.0
 NAME = "patch.json"
+LOG = "patch.log"  # decision 0081 r1, beside patch.json and as root's
+MARKER = "running-patch.json"
 # apk right-aligns the index to the width of the total: "( 1/12)", "(  7/100)" (launch review r5).
 # The verbs are apk-tools 3.0.11's change lines (read from libapk.so.3.0.0); `Updating pinning`
 # changes no installed file and a "[APK unavailable, skipped]" line did not run, so neither counts.
@@ -108,8 +114,9 @@ class _Out:
     """Writes patch.json for one run. Carries over from the previous file: `reboot_needed` (until
     the boot id changes) and `pending` (an apk upgrade whose restart chain has not verified)."""
 
-    def __init__(self, L) -> None:
+    def __init__(self, L, report: dict | None = None) -> None:
         self.L = L
+        self.report = report  # this run's outcome and reason, for patch.log (0081 r1)
         self.prev = _read(L)
         self.boot = _boot_id()
         self.carried = bool(self.prev.get("reboot_needed")) and (
@@ -143,6 +150,8 @@ class _Out:
         pending: bool | None = None,
     ) -> int:  # fmt: skip
         now = utc_now_iso()
+        if self.report is not None:
+            self.report.update(outcome=outcome, reason=reason)
         pend = self.pending if pending is None else pending
         blocked = 0
         if outcome == "did_not_run" and reason == LOCK_REASON:
@@ -325,8 +334,8 @@ def _verify(L, clock, fetch) -> str | None:
         clock.sleep(VERIFY_PAUSE_S)
 
 
-def run(L, lr, clock, fetch=https_fetch) -> int:
-    out = _Out(L)
+def run(L, lr, clock, fetch=https_fetch, report: dict | None = None) -> int:
+    out = _Out(L, report)
     sd = _status_dir(L)
     if sd is None:  # nowhere to say what happened: change nothing (an unset data disk)
         print(f"autohotfix patch: {L.ROOT_STATUS} is missing or not root's; did not run",
@@ -414,5 +423,103 @@ def _patch(L, lr, clock, fetch, out: _Out) -> int:
     return out.finish("passed", reason, changed, kernel, 0, False)
 
 
-def main(L, lr) -> int:
-    return run(L, lr, time)
+class _Recorder:
+    """The runner `run` sees: every command's output kept, in order, for patch.log."""
+
+    def __init__(self, lr) -> None:
+        self.lr = lr
+        self.out = bytearray()
+
+    def run(self, argv, *a, **k):
+        self.out += ("$ " + " ".join(argv) + "\n").encode()
+        res = self.lr.run(argv, *a, **k)
+        for b in (res.stdout, res.stderr):
+            if b:
+                self.out += b if b.endswith(b"\n") else b + b"\n"
+        return res
+
+
+def _group() -> int:
+    return rootio.gid_of(readdress.BOARD_USER)
+
+
+def _mark(L, started: str) -> bool:
+    """running-patch.json in ROOT_STATUS (decision 0081 r1); False when it cannot be."""
+    fd = _status_dir(L)
+    if fd is None:
+        return False
+    try:
+        joblog.mark_running_at(fd, MARKER, "patch", os.getpid(), started, gid=_group())
+    except (OSError, LookupError) as e:
+        print(f"autohotfix patch: running marker not written: {type(e).__name__}",
+              file=sys.stderr)  # fmt: skip
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def _unmark(L) -> None:
+    fd = _status_dir(L)
+    if fd is None:
+        return
+    try:
+        joblog.clear_running_at(fd, MARKER)
+    except OSError as e:
+        print(f"autohotfix patch: {MARKER} not removed: {type(e).__name__}", file=sys.stderr)
+    finally:
+        os.close(fd)
+
+
+def _log(L, started: str, rc: int, rec: _Recorder, report: dict) -> None:
+    """patch.log in ROOT_STATUS, root:autohotfix 0640 (decision 0081 r1): the header, every
+    command and its output, then this run's outcome line, from `report` in memory, never from an
+    older patch.json (task 6 review ruling 4). A failure never changes the rc: patch.json gets
+    `log: not written: <type>`, only when this run wrote it."""
+    fd = _status_dir(L)
+    if fd is None:
+        return
+    try:
+        outcome = report.get("outcome") or {0: "passed", 1: "failed"}.get(rc, "did_not_run")
+        tail = f"{outcome}: {report['reason']}" if "reason" in report else "outcome unknown"
+        try:
+            gid = _group()
+        except LookupError as e:
+            note: str | None = f"not written: {type(e).__name__}"
+            print(f"autohotfix patch: {LOG} not written: {type(e).__name__}", file=sys.stderr)
+        else:
+            note = joblog.append_at(fd, LOG, "patch", started, utc_now_iso(), rc, outcome,
+                                    bytes(rec.out) + (tail + "\n").encode(), b"",
+                                    gid=gid)  # fmt: skip
+        doc = _read(L) if note is not None and "reason" in report else {}
+        if _this_run(doc, started):
+            try:
+                _write(fd, doc | {"log": note})
+            except (OSError, LookupError) as e:
+                print(f"autohotfix patch: cannot record the log failure: {e}", file=sys.stderr)
+    finally:
+        os.close(fd)
+
+
+def _this_run(doc: dict, started: str) -> bool:
+    """patch.json was written by the run that began at `started` (its `at`, or the newer
+    attempt a standing failure carries)."""
+    last = doc.get("last_attempt")
+    at = last.get("at") if isinstance(last, dict) else doc.get("at")
+    return isinstance(at, str) and at >= started
+
+
+def main(L, lr, clock=time, fetch=https_fetch) -> int:
+    """`run` with its running marker, and its log afterwards (decision 0081 r1)."""
+    started = utc_now_iso()
+    marked = _mark(L, started)
+    rec = _Recorder(lr)
+    report: dict = {}
+    try:
+        rc = run(L, rec, clock, fetch=fetch, report=report)
+    finally:
+        if marked:
+            _unmark(L)
+    if marked:
+        _log(L, started, rc, rec, report)
+    return rc

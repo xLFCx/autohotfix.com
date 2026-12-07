@@ -19,6 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC
 
 from autohotfix.config.window import in_window, next_window_start
+from autohotfix.engine import _run_progress
 from autohotfix.engine._run_apt import APT, apt_groups
 from autohotfix.engine._run_apt import plan_into as plan_apt_into
 from autohotfix.engine._run_apt_change import run_apt_group
@@ -32,7 +33,9 @@ OS_TREES = (APT, STALE)
 
 
 def plan_into(ctx, cfg, host, store, st, runner, now, plan) -> None:
+    _run_progress.note(ctx, host.id, "apt")  # decision 0081 r1
     plan_apt_into(ctx, cfg, host, store, st, runner, now, plan)
+    _run_progress.note(ctx, host.id, "os")
     plan_stale(ctx, host, store, st, runner, plan)
     plan_reboot(
         ctx, cfg, host, store, st, runner, plan, now

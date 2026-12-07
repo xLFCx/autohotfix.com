@@ -86,7 +86,7 @@ def test_alert_derivation_reads_only_the_newest_summaries(env, decodes):
     try:
         cfg = load_live(env.cfg)[1]
         found = al.derive(s, cfg, NOW)
-        assert decodes["n"] <= 5  # did_not_run 2, vulnerability_lookup 2, no_run 1
+        assert decodes["n"] <= 6  # did_not_run 2, vulnerability_lookup 2, no_run 1, vuln_unfixed 1
         assert not any(k.startswith("source_failed/") for k in found.alerts)
         decodes["n"] = 0
         deliver.due(s, cfg.global_.notify, found.alerts, NOW, covered=found.covered)

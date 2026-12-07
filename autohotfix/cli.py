@@ -13,7 +13,10 @@ only and records `lane_<lane>_plan`. A rollback that is not proven also appends 
 "host held since <ts>: <reason>" without creating a runner. Waivers (`--allow-new`,
 `--allow-major`) need `--by` and `--reason` and are recorded in every row of the run as
 `waivers` (decision 0011; `_cli_args`). `hold list` prints the open holds as JSON;
-`hold release` records who released a hold and why (decision 0011).
+`hold release` records who released a hold and why (decision 0011). Apply mode reads the
+package holds (decision 0081 r4) and refuses (exit 2) a named package that is held, whatever
+the waivers, or any package hold it cannot read; the change refuses a change set that pulls
+one in.
 `run` (one scheduler pass over every approved host) lives in `_cli_run` / `engine/run.py`;
 `reboot` (one host, a person) in `_cli_reboot`.
 
@@ -86,6 +89,7 @@ from autohotfix.lanes.npm import NPM_LANE
 from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.lanes.protocol import Lane
 from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
+from autohotfix.state import pkg_holds as ph
 from autohotfix.state.check import check_state as _check_state
 from autohotfix.state.holds import open_holds
 from autohotfix.state.lock import LockTimeout, host_lock
@@ -206,6 +210,19 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
         return 2, _refusal(why, kind) | {"_kind": kind}, why
     assert host is not None and tree is not None
     row = Row(host.id, tree.path, tuple(a.pkg))
+    holds: dict = {}
+    if not a.plan_only:  # decision 0081 r4: no waiver bypasses a package hold
+        got = _pkg_holds(a.state, now)
+        if isinstance(got, str):
+            return 2, _refusal(got, kind) | {"_kind": kind}, got
+        holds = got
+        for name, _ in row.named:
+            if (h := ph.held(holds, host.id, tree.path, lane.kind, name)) is not None:
+                why = (
+                    f"package {ph.normalize(lane.kind, name)} is held: {ph.why(h)}; release "
+                    "the package hold to install it (no waiver bypasses it, decision 0081)"
+                )
+                return 2, _refusal(why, kind) | {"_kind": kind}, why
     waivers, rec = waivers_of(a)
     cap = _FETCH_CAP.get(lane.kind)
     try:
@@ -227,6 +244,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
                 runner, cfg, host, tree, row, fetcher, now, waivers, tag,
                 sleep=_sleep, clock=_clock,
                 on_write_start=lambda: _start(a.state, host.id, tag, tree.path, lane.kind, rec),
+                pkg_holds=holds,
             )  # fmt: skip
     except Exception as e:  # noqa: BLE001 - never a traceback exit 1
         msg = f"{type(e).__name__}: {e}"
@@ -246,6 +264,18 @@ def _start(state: Path, host_id: str, tag: str, tree: str, lane: str, w: dict) -
         record_start(store, host_id, tag, tree, lane, w)
     finally:
         store.close()
+
+
+def _pkg_holds(state: Path, now: datetime) -> dict | str:
+    """The open package holds, or the refusal when they cannot be read (fail closed, 0021)."""
+    try:
+        store = Store(state)
+        try:
+            return ph.open_pkg_holds(store, now)
+        finally:
+            store.close()
+    except Exception as e:  # noqa: BLE001 - cannot prove nothing is held: do not run
+        return f"cannot read package holds: {type(e).__name__}: {e}"
 
 
 def _held(state: Path, host_id: str) -> str:
@@ -305,7 +335,7 @@ def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     if a.cmd == "hold":
         return _hold_cmd(a)
-    if a.cmd in ("kill", "pause"):
+    if a.cmd in ("kill", "pause", "pkg-hold"):
         return run_control(a, _now(), _check_state)
     if a.cmd in ("needs-human", "breaker"):
         return run_review(a, _now(), _check_state)

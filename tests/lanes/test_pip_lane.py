@@ -1470,7 +1470,7 @@ def test_blocked_by_an_installed_range_is_held_before_any_write():
     assert res.outcome == "did_not_run"
     assert res.all_checks_ran is True
     d = res.decision
-    assert d.verdict == "hold"
+    assert d.verdict == "held_upstream"  # decision 0081
     assert d.reason == "blocked by otherapp 4.1.0 requires examplepkg<1.2.3"
     assert d.changes == (Change("examplepkg", "1.2.0", "1.2.3"),)
     assert step(res, "dependents").detail == "otherapp 4.1.0 requires examplepkg<1.2.3"
@@ -1490,7 +1490,7 @@ def test_blocked_by_several_names_the_first_and_counts_the_rest():
     )
     s.stop_after("fp_after_plan")
     res, _ = run(s)
-    assert res.decision.verdict == "hold"
+    assert res.decision.verdict == "held_upstream"  # decision 0081
     assert res.decision.reason == "blocked by alphaapp 1.0 requires examplepkg>=1.0,<1.2 (+2 more)"
 
 
@@ -1640,7 +1640,7 @@ def test_preview_runs_the_range_check_and_baseline_too():
     res = _preview(r, good_fetcher())
     r.assert_done()
     assert res.outcome == "did_not_run"
-    assert res.decision.verdict == "hold"
+    assert res.decision.verdict == "held_upstream"  # decision 0081
 
 
 # --------------------- fix round 2: a failed read after the dry run still gets the proof (0015)

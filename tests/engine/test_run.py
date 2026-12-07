@@ -948,3 +948,276 @@ def test_two_runs_in_the_same_second_use_different_tags(mk):
     tags = [c[4] for c in env.changes]
     assert len(tags) == 2 and tags[0] != tags[1]
     assert all(t.startswith(f"run-20261124120000-{os.getpid()}-") for t in tags)
+
+
+# ---- decision 0081 r4: package holds stop pip and npm installs
+
+
+PKG_HOLD_UNTIL = NOW + timedelta(days=1)
+PKG_HOLD_WHY = "package hold by op until 2026-11-25 12:00 UTC: breaks the app"
+
+
+def _pkg_hold(env, package, tree=APP, host="web1", until=PKG_HOLD_UNTIL):
+    """One `pkg_hold_set` row, as `autohotfix pkg-hold set` writes it (state/pkg_holds.py)."""
+    payload = {"tree": tree, "package": package, "by": "op", "reason": "breaks the app",
+               "until": until.isoformat()}  # fmt: skip
+    env.append("pkg_hold_set", host, payload)
+
+
+def test_held_pip_package_not_installed(mk):
+    """decision 0081 r4: the held package is dropped before the lane preview (the lane never
+    sees it), its row is `held_upstream` with the package hold's why and the target it would
+    have installed; the other package of the tree still applies. Names match after PEP 503."""
+    env = mk()
+    _simple(env, ("Example_Pkg", "otherpkg"))
+    env.fetcher.bodies["example-pkg"] = env.fetcher.bodies["Example_Pkg"]  # PyPI's own name
+    _pkg_hold(env, "example-pkg")
+    rep = env.run()
+    assert [r.named for r in env.lane.previews] == [(("otherpkg", "1.1.0"),)]
+    assert [c[2] for c in env.changes] == ["otherpkg"]
+    row = next(r for r in rep.rows if r.name == "Example_Pkg")
+    assert (row.status, row.installed, row.target) == ("held_upstream", "1.0.0", "1.1.0")
+    assert row.why == PKG_HOLD_WHY
+    stored = next(r for r in _summary(env)["rows"] if r["name"] == "Example_Pkg")
+    assert stored["status"] == "held_upstream" and stored["why"] == PKG_HOLD_WHY
+    assert rep.outcome == "passed"
+
+
+def test_package_hold_scope_is_exact(mk):
+    """decision 0081 r4: (host, tree, package) exactly: a hold on another tree, another host
+    or another package changes nothing here."""
+    env = mk()
+    _simple(env, ("examplepkg",))
+    _pkg_hold(env, "examplepkg", tree=OTHER)
+    _pkg_hold(env, "examplepkg", host="web2")
+    _pkg_hold(env, "examplepkg2")
+    rep = env.run()
+    assert [c[2] for c in env.changes] == ["examplepkg"]
+    assert [r.status for r in rep.rows] == ["apply_now"]
+
+
+def test_released_or_expired_package_hold_installs_and_expiry_written_once(mk):
+    """decision 0081 r4: a released hold and an expired one hold nothing; the expired one
+    leaves exactly one `pkg_hold_expired` line, not one per run."""
+    env = mk()
+    _simple(env, ("alpha", "beta"))
+    _pkg_hold(env, "alpha", until=NOW - timedelta(minutes=1))
+    _pkg_hold(env, "beta")
+    env.append("pkg_hold_release", "web1",
+               {"tree": APP, "package": "beta", "by": "op", "reason": "fixed"})  # fmt: skip
+    env.run()
+    assert sorted(c[2] for c in env.changes) == ["alpha", "beta"]
+    env.run()
+    (exp,) = env.rows("pkg_hold_expired")
+    assert exp.host_id == "web1" and exp.payload["package"] == "alpha"
+
+
+def test_unreadable_holds_stop_writes(mk):
+    """decision 0021: package holds that cannot be read are never "none held": did_not_run,
+    no runner made on any host, nothing written but the run summary."""
+    env = mk(_doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])]))
+    _simple(env)
+    env.lane.inv[("web2", APP)] = {"examplepkg": "1.0.0"}
+    env.append("pkg_hold_set", "web1", {"tree": APP, "package": "examplepkg", "by": "op",
+                                        "reason": "r", "until": "not a time"})  # fmt: skip
+    before = [r.kind for r in env.rows()]
+    rep = env.run()
+    assert rep.outcome == "did_not_run" and exit_code(rep) == 2
+    assert env.made == [] and env.changes == []
+    assert rep.reason.startswith("cannot read package holds: ")
+    assert [r.kind for r in env.rows()] == [*before, SUMMARY]
+    assert _summary(env)["reason"] == rep.reason
+
+
+def test_hold_set_mid_run_applies_next_run(mk):
+    """decision 0081 r4: package holds are read once per run; one set while the run is under
+    way holds from the next run (a change already started finishes)."""
+    env = mk(_doc([_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])]))
+    _simple(env)
+    env.lane.inv[("web2", APP)] = {"examplepkg": "1.0.0"}
+    payload = {"tree": APP, "package": "examplepkg", "by": "op", "reason": "breaks the app",
+               "until": PKG_HOLD_UNTIL.isoformat()}  # fmt: skip
+    env.run(change=_then_append(env, "pkg_hold_set", "web2", payload))
+    assert [c[:3] for c in env.changes] == [
+        ("web1", APP, "examplepkg"),
+        ("web2", APP, "examplepkg"),
+    ]
+    env.changes.clear()
+    rep = env.run()
+    assert [c[:3] for c in env.changes] == [("web1", APP, "examplepkg")]
+    row = next(r for r in rep.rows if r.host == "web2" and r.name == "examplepkg")
+    assert row.status == "held_upstream" and row.why == PKG_HOLD_WHY
+
+
+# ---- review round 1: a held package pulled in by another candidate; holds never unread
+
+
+class PullInLane(FakeLane):
+    """FakeLane whose decision for `name` also changes the packages in `extra[name]`
+    (a transitive change the lane would install with it)."""
+
+    def __init__(self, inv, extra):
+        super().__init__(inv)
+        self.extra = extra
+
+    def preview(self, runner, tree, row, fetcher, now, min_age_h, waivers):
+        self.previews.append(row)
+        name, new = row.named[0]
+        more = tuple(Change(n, "1.0.0", "2.0.0") for n in self.extra.get(name, ()))
+        d = Decision("apply", "all checks passed", None, (Change(name, "1.0.0", new), *more))
+        return LaneResult("passed", True, d, (), (), ())
+
+
+def test_held_package_pulled_in_by_another_candidate_is_not_installed(mk):
+    """review r1 #1: the hold is checked against every name the decision would change, not
+    only the row's own: a candidate that pulls in a held package is `held_upstream`, never
+    admissible; one that pulls in nothing held still applies."""
+    env = mk()
+    env.lane = PullInLane({}, {"alpha": ("Held_Dep",)})
+    _simple(env, ("alpha", "beta"))
+    _pkg_hold(env, "held-dep")
+    rep = env.run()
+    assert [c[2] for c in env.changes] == ["beta"]
+    row = next(r for r in rep.rows if r.name == "alpha")
+    assert (row.status, row.target) == ("held_upstream", "1.1.0")
+    assert row.why == f"would pull in held package held-dep ({PKG_HOLD_WHY})"
+
+
+def test_change_gets_the_runs_package_holds_and_a_pull_in_refusal_is_held_upstream(mk):
+    """review r1 #1: the change is handed the run's package holds (its pre-write re-preview
+    checks them); a refusal there for a held package is `held_upstream`, not did_not_run."""
+    env = mk()
+    _simple(env)
+    _pkg_hold(env, "other-dep")
+    seen = []
+    why = f"would pull in held package other-dep ({PKG_HOLD_WHY})"
+
+    def change(*a, **k):
+        seen.append(k["pkg_holds"])
+        return ChangeResult("did_not_run", True, None, (), "not_needed", (), why, False)
+
+    rep = env.run(change=change)
+    assert [set(h) for h in seen] == [{("web1", APP, "other-dep")}]
+    (row,) = rep.rows
+    assert row.status == "held_upstream" and why in row.why
+    assert rep.outcome == "passed"
+
+
+def test_plan_without_package_holds_read_is_did_not_run(mk):
+    """review r1 #2: a planner handed no package holds (None: not read) previews nothing and
+    every tree is did_not_run, never "nothing is held"."""
+    from autohotfix.config import load_live
+    from autohotfix.engine._run_plan import plan_host
+
+    env = mk()
+    _simple(env)
+    cfg = load_live(env.cfg)[1]
+    (host,) = cfg.hosts
+    ctx = env.ctx()
+    assert ctx.pkg_holds is None
+    plan = plan_host(ctx, cfg, host, R("web1"), {}, NOW)
+    assert [(r.tree, r.status) for r in plan.rows] == [(APP, "did_not_run")]
+    assert "package holds not read" in plan.rows[0].why
+    assert env.lane.previews == [] and plan.admissible == []
+
+
+# ---- run_summary `read_trees` (decisions 0081 r5, 0021): which trees were fully planned ----
+
+
+class _CleanOsv:
+    """An OSV fetcher that finds nothing: a vulnerability scan that RAN (final review M1)."""
+
+    def post_json(self, url, body, timeout):
+        return {"results": [{"vulns": []} for _ in body["queries"]]}
+
+    def get_json(self, url, timeout):
+        raise AssertionError("no details to fetch")
+
+
+def _scanned(env):
+    """A tree whose vulnerability scan runs (installed_all lists nothing; OSV answers)."""
+    env.lane.osv_ecosystem = "PyPI"
+    env.lane.installed_all = lambda runner, tree: ()
+    return {"osv_fetcher": _CleanOsv()}
+
+
+def test_read_trees_lists_a_clean_zero_row_tree(mk):
+    env = mk()
+    _simple(env, versions={"1.0.0": OLD})
+    assert env.run(**_scanned(env)).rows == ()
+    assert _summary(env)["read_trees"] == [["web1", APP]]
+
+
+def test_read_trees_omits_a_tree_that_did_not_run(mk):
+    env = mk(_doc([_host("web1", "192.0.2.10", [OTHER, APP])]))
+    _simple(env, versions={"1.0.0": OLD})
+    env.lane.fail = {("web1", OTHER)}
+    env.run(**_scanned(env))
+    assert _summary(env)["read_trees"] == [["web1", APP]]
+
+
+def test_read_trees_is_empty_when_the_host_is_paused(mk):
+    env = mk()
+    env.append(PAUSE, "web1", {"by": "op", "reason": "x", "until": "2026-11-25T00:00:00Z"})
+    env.run()
+    assert _summary(env)["read_trees"] == []
+
+
+def test_read_trees_is_empty_on_a_kill_switch_run(mk):
+    env = mk()
+    env.append(KILL_SET, None, {"by": "op", "reason": "incident"})
+    env.run()
+    assert _summary(env)["read_trees"] == []
+
+
+# ---- decision 0081 r1: run --progress names the host and the lane ----
+
+
+def test_progress_names_each_host_and_lane_then_is_removed(mk, monkeypatch):
+    """0081 r1: with a progress path, the run writes host + lane at each host start and each
+    lane start (pip/npm per tree, apt, os) and removes the file at the end."""
+    from autohotfix.appliance import joblog
+
+    env = mk(_doc(hosts=[_host("web1", "192.0.2.10", [APP]), _host("web2", "192.0.2.11", [APP])]))
+    _simple(env)
+    env.lane.inv[("web2", APP)] = {"examplepkg": "1.0.0"}
+    path = env.tmp / "progress-run.json"
+    seen: list[tuple[str, str]] = []
+    real = joblog.progress_write
+
+    def rec(p, host, lane, at):
+        assert p == path and at == NOW.isoformat()
+        seen.append((host, lane))
+        real(p, host, lane, at)
+
+    monkeypatch.setattr(joblog, "progress_write", rec)
+    rep = env.run(progress=path)
+    assert rep.outcome == "passed"
+    for h in ("web1", "web2"):
+        mine = [lane for host, lane in seen if host == h]
+        assert mine[0] == "start"
+        assert {"pip", "apt", "os"} <= set(mine)
+    assert [h for h, _ in seen] == sorted(h for h, _ in seen)  # one host after another
+    assert not path.exists()
+
+
+def test_progress_write_failure_never_changes_the_run(mk, monkeypatch):
+    from autohotfix.appliance import joblog
+
+    env = mk()
+    _simple(env)
+
+    def boom(*a):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(joblog, "progress_write", boom)
+    assert env.run(progress=env.tmp / "progress-run.json").outcome == "passed"
+
+
+def test_no_progress_path_writes_nothing(mk, monkeypatch):
+    from autohotfix.appliance import joblog
+
+    env = mk()
+    _simple(env)
+    monkeypatch.setattr(joblog, "progress_write", lambda *a: pytest.fail("written"))
+    assert env.run().outcome == "passed"

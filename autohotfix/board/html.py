@@ -14,7 +14,7 @@ from contextvars import ContextVar
 
 from autohotfix import SOURCE_URL, __version__
 from autohotfix._text import safe
-from autohotfix.actions import PAUSE_FOR
+from autohotfix.actions import PAUSE_FOR, PKG_HOLD_FOR
 from autohotfix.board._redact import Redactors
 
 NAV = (
@@ -23,6 +23,7 @@ NAV = (
     ("/hosts", "Hosts"),
     ("/workers", "Workers"),
     ("/observation", "Observation"),
+    ("/activity", "Activity"),
     ("/runs", "Runs"),
     ("/proposals", "Proposals"),
     ("/about", "About"),
@@ -119,6 +120,8 @@ def table(headers: list[str], rows: list[list[object]]) -> str:
 
 _PAUSE_TEXT = {"1h": "1 hour", "4h": "4 hours", "24h": "24 hours", "7d": "7 days"}
 _PAUSE_LABELS = tuple((k, _PAUSE_TEXT.get(k, k)) for k in PAUSE_FOR)
+_HOLD_TEXT = {"1d": "1 day", "7d": "7 days", "14d": "14 days", "30d": "30 days"}
+_HOLD_LABELS = tuple((k, _HOLD_TEXT.get(k, k)) for k in PKG_HOLD_FOR)
 
 
 _BOX = 'type="text" required maxlength="200" autocomplete="off"'
@@ -142,9 +145,11 @@ def action_form(
     csrf: str,
     back: str,
     pause_choice: bool = False,
+    hold_choice: bool = False,
 ) -> str:
     """One `POST /act/<name>` form (decision 0069 r1): hidden fixed fields, csrf and back,
-    required by/reason inputs (never prefilled), and for a pause a length `<select>`.
+    required by/reason inputs (never prefilled), and for a pause or a package hold (0081 r4,
+    at most 30 days) a length `<select>`.
     Every attribute value goes through `attr` and the label through `esc`; no script is involved."""
     hidden = "".join(
         f'<input type="hidden" name="{attr(k)}" value="{attr(v)}">'
@@ -154,6 +159,9 @@ def action_form(
     if pause_choice:
         opts = "".join(f'<option value="{k}">{t}</option>' for k, t in _PAUSE_LABELS)
         length = f'<label>for <select name="for">{opts}</select></label> '
+    elif hold_choice:
+        opts = "".join(f'<option value="{k}">{t}</option>' for k, t in _HOLD_LABELS)
+        length = f'<label>for (at most 30 days) <select name="hold_for">{opts}</select></label> '
     return (
         f'<form class="act" method="post" action="/act/{attr(name)}">{hidden}{length}'
         f'{WHO_INPUTS}<button type="submit">{esc(label)}</button></form>'
@@ -161,11 +169,17 @@ def action_form(
 
 
 def page(
-    title: str, body: str, csrf: str | None, message: str | None = None, door: bool = False
+    title: str,
+    body: str,
+    csrf: str | None,
+    message: str | None = None,
+    door: bool = False,
+    refresh: int | None = None,
 ) -> str:
     """The layout. ``body`` is trusted HTML the caller built with esc(); ``csrf`` shows logout;
     ``message`` is the session's one-shot action result (0069 r4), escaped, at the top.
-    ``door`` is the narrow, nav-less layout of the pages before login (log in, claim)."""
+    ``door`` is the narrow, nav-less layout of the pages before login (log in, claim).
+    ``refresh`` (seconds) adds a meta refresh: Activity's follow (0081 r1), no script."""
     brand = f'<a class="brand" href="/">{MARK}<span>autohotfix</span></a>'
     if door:
         head = f'<header class="door-head">{brand}</header>'
@@ -179,10 +193,12 @@ def page(
             )
         head = f'<header class="bar">{brand}<nav aria-label="Board">{nav}</nav></header>'
     note = f'<p class="message" role="status">{free(message)}</p>' if message else ""
+    follow = f'<meta http-equiv="refresh" content="{int(refresh):d}">' if refresh else ""
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f'<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<meta name="color-scheme" content="dark">'
+        f"{follow}"
         f"<title>{esc(title)} - autohotfix</title>"
         '<link rel="stylesheet" href="/static/board.css">'
         '<link rel="icon" type="image/svg+xml" href="/static/mark.svg"></head>'

@@ -29,12 +29,15 @@ def check_last_run(last: dict | None) -> None:
 
 
 def check_rows(rows: list[dict]) -> None:
-    """A summary row's vulns is a list of str, its when a str; summary_rows checks the rest."""
+    """A summary row's vulns and unfixed are lists of str (either may be absent: an older
+    summary has no `unfixed`, read as [], decision 0081), its when a str; summary_rows
+    checks the rest."""
     for r in rows:
         if r["status"] not in STATUSES:
             raise ValueError("a summary row has a status the engine does not write")
-        v = r.get("vulns")
-        if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
-            raise TypeError("a summary row's vulns is not a list of strings")
+        for k in ("vulns", "unfixed"):
+            v = r.get(k)
+            if v is not None and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
+                raise TypeError(f"a summary row's {k} is not a list of strings")
         if r.get("when") is not None and not isinstance(r["when"], str):
             raise TypeError("a summary row's when is not a string")

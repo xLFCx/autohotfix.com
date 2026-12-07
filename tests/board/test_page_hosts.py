@@ -85,8 +85,8 @@ def test_hosts_list_cannot_tell_on_bad_summary(tmp_path, row, outcome):
 
 # --- The Hosts overview (decision 0079 r6, amending 0068 r3) ---------------------------------
 
-HEAD = ["host", "kind", *workers.COLUMNS, "total", "load/cores", "CPU", "RAM", "uptime",
-        "kernel", "badges"]  # fmt: skip
+HEAD = ["host", "kind", *map(workers.header, workers.COLUMNS), "total", "load/cores", "CPU",
+        "RAM", "uptime", "kernel", "badges"]  # fmt: skip
 METRICS = ("load/cores", "CPU", "RAM", "uptime", "kernel")
 GIB = 1024**3
 
@@ -177,8 +177,8 @@ def _fail(env, host, why, at=NOW - timedelta(minutes=1)):
 
 
 def test_overview_header_in_order(tmp_path):
-    """0079 r6: host, kind, the 9 status columns, total, load/cores, CPU, RAM, uptime, kernel,
-    badges."""
+    """0079 r6: host, kind, the 10 status columns (held_upstream since 0081 r3), total,
+    load/cores, CPU, RAM, uptime, kernel, badges."""
     env = make(tmp_path)
     _, body = render(env, page_hosts.render_list)
     assert _overview(body)[0] == HEAD
@@ -211,8 +211,8 @@ def test_overview_counts_each_status_in_one_column(tmp_path):
     for s in statuses + ["apply_now"]:
         expect[workers.column_of(s)] += 1
     for c in workers.COLUMNS:
-        assert web1[c] == str(expect[c]), c
-        assert web2[c] == "–", c
+        assert web1[workers.header(c)] == str(expect[c]), c
+        assert web2[workers.header(c)] == "–", c
     assert sum(expect.values()) == len(statuses) + 1
     assert web1["total"] == str(len(statuses) + 1) and web2["total"] == "–"
 
@@ -541,3 +541,25 @@ def test_apt_stale_outcome_shows_no_next_run(tmp_path):
     t = page_apt.section(v, v.at + timedelta(days=8))
     assert "<p>unattended-upgrades: on</p>" in t and "next run" not in t
     assert "(last checked" in t
+
+
+def test_overview_held_upstream_column_and_amber_dot(tmp_path):
+    """Task 5 ruling 3 (0081 r3): the overview counts held_upstream rows under "Held upstream"
+    (never in needs_you); the dot is amber only for one carrying a known vulnerability, here a
+    FIXABLE one a pin keeps out (final review I1: the same test as the Held upstream mark)."""
+    env = make(tmp_path)
+    _sample(env, "web1")
+    _sample(env, "web2")
+    _summary(env, [
+        _row("web1", "pinned", "held_upstream", "blocked by x 1 requires pinned<2")
+        | {"unfixed": [], "vulns": []},
+        _row("web2", "vuln", "held_upstream", "blocked by x 1 requires vuln<2; 2.0 fixes CVE-2099-1")
+        | {"unfixed": [], "vulns": ["CVE-2099-1"]},
+    ])  # fmt: skip
+    _, body = render(env, page_hosts.render_list)
+    head, rows = _overview(body)
+    assert "Held upstream" in head
+    assert rows["web1"]["Held upstream"] == "1" and rows["web1"]["needs_you"] == "–"
+    assert "dot-green" in _row_html(body, "web1")
+    assert "dot-amber" in _row_html(body, "web2")
+    assert "held_upstream with a known vulnerability" in _row_html(body, "web2")

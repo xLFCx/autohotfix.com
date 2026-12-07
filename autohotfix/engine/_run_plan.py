@@ -5,8 +5,10 @@ target pick, a lane preview per row, and the disruptive classification (decision
 
 A row is (host, tree, package). Only rows whose preview reaches `apply` are admissible to
 the planner (`schedule.place`); every other row gets its final status and why here
-(decision 0039). Nothing here writes to the target or the ledger: a preview proven to have
-changed the target is reported in `HostPlan.failed` with its payload as evidence.
+(decision 0039). A package under a package hold (`ctx.pkg_holds`, decision 0081 r4) is never
+previewed: its row is `held_upstream` with the hold's why and the target it would install.
+Nothing here writes to the target or the ledger: a preview proven to have changed the target
+is reported in `HostPlan.failed` with its payload as evidence.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from autohotfix.apt.mode import AptMode
 from autohotfix.apt.preview import AptPlan
 from autohotfix.config.access import units_for
 from autohotfix.config.model import Config, Host, Tree
-from autohotfix.engine import _run_cve
+from autohotfix.engine import _run_cve, _run_progress
 from autohotfix.engine._prewrite import DISRUPTIVE
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import payload
@@ -28,6 +30,7 @@ from autohotfix.lanes.protocol import InventoryFailed, Lane
 from autohotfix.lanes.result import LaneResult
 from autohotfix.pickup.probe import ProbeFailed, UnitState
 from autohotfix.pickup.run import PickupRefused, plan_pickup
+from autohotfix.state import pkg_holds
 from autohotfix.state.seen import Key
 from autohotfix.target.runner import Runner
 from autohotfix.versions.pick import pick_target
@@ -52,6 +55,7 @@ class HostPlan:
     net: object | None = None  # engine/_run_net.py: the host's net plan, once per pass
     reboot_need: object | None = None  # engine/_run_reboot_plan.py RebootNeed, or None
     releases: dict[Key, object] = field(default_factory=dict)  # read by _run_cve (0065)
+    read: set[str] = field(default_factory=set)  # trees fully planned: inventory + scan done
     cve_failed: set[str] = field(default_factory=set)  # trees whose OSV scan failed (0030)
     direct: dict[str, set[str]] = field(default_factory=dict)  # tree -> direct names
 
@@ -82,6 +86,11 @@ def plan_host(
     for tree in host.trees:
         if not tree.enabled:
             continue
+        if ctx.pkg_holds is None:  # decision 0021: never "nothing is held"
+            plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run",
+                                  pkg_holds.NOT_READ))  # fmt: skip
+            plan.carry_trees.add(tree.path)
+            continue
         lane = ctx.lanes.get(tree.kind)
         if lane is None:
             plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run",
@@ -93,6 +102,7 @@ def plan_host(
             plan.carry_trees.add(tree.path)
             continue
         plan.trees[tree.path] = (tree, lane)
+        _run_progress.note(ctx, host.id, tree.kind)  # decision 0081 r1
         try:
             inv = lane.direct_installed(runner, tree)
         except InventoryFailed as e:
@@ -109,6 +119,8 @@ def plan_host(
             plan.cve_failed.add(tree.path)
             plan.direct[tree.path] = set(inv)
             tv = {}
+        elif ctx.osv is not None:  # 0081 r5, 0021: inventory AND a vulnerability scan that ran
+            plan.read.add(tree.path)  # with CVE checks off nothing re-checked an open alert
         for name in sorted(inv):
             n, a = len(plan.rows), len(plan.admissible)
             _package(ctx, cfg, host, runner, tree, lane, name, inv[name], blocked, now, plan,
@@ -159,6 +171,10 @@ def _package(ctx, cfg, host, runner, tree, lane, name, installed, blocked, now, 
     if pick.newer_waiting is not None:
         v, at = pick.newer_waiting
         plan.notes[key] = f"newer {v} eligible at {_iso(at)}"
+    if (h := pkg_holds.held(ctx.pkg_holds, host.id, tree.path, lane.kind, name)) is not None:
+        add(_row(host.id, tree.path, name, installed, pick.target, "held_upstream",
+                 pkg_holds.why(h)))  # fmt: skip  # 0081 r4: dropped before the preview
+        return
     if tree.path in blocked:
         add(_row(host.id, tree.path, name, installed, pick.target, "needs_human",
                  blocked[tree.path]))  # fmt: skip
@@ -192,10 +208,15 @@ def _preview(ctx, cfg, host, runner, tree, lane, name, installed, target, now, p
     elif d.verdict == "wait":
         when = _iso(d.eligible_at) if d.eligible_at is not None else None
         plan.rows.append(row("wait", d.reason, when))
+    elif d.verdict == "held_upstream":  # decision 0081: waits on upstream, not on a person
+        plan.rows.append(row("held_upstream", d.reason))
     elif d.verdict in ("refuse", "hold"):
         plan.rows.append(row("refused", d.reason))
     elif res.outcome != "passed":
         plan.rows.append(row("did_not_run", f"preview did not pass: {_first_failed(res)}"))
+    elif pulled := pkg_holds.pulled_in(ctx.pkg_holds, host.id, tree.path, lane.kind,
+                                       lane.changed_names(d)):  # fmt: skip
+        plan.rows.append(row("held_upstream", pulled))  # 0081 r4: never admissible
     else:
         cls = _disruptive(ctx, cfg, host, runner, tree, lane.changed_names(d), probes)
         if isinstance(cls, tuple):

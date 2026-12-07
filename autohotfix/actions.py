@@ -25,19 +25,26 @@ from autohotfix.config.model import Config
 from autohotfix.engine._run_net_block import backup_block
 from autohotfix.state import controls as c
 from autohotfix.state import needs_human as nh
+from autohotfix.state import pkg_holds as ph
 from autohotfix.state.holds import RELEASE, open_holds
 from autohotfix.state.store import Store
 
 __all__ = [
-    "PAUSE_FOR", "Result", "Who", "breaker_resume", "check_who", "flag_json", "hold_release",
-    "kill", "needs_human_ack", "pause_release", "pause_set", "person_propose",
-    "proposals_approve", "proposals_reject", "unknown_host",
+    "PAUSE_FOR", "PKG_HOLD_FOR", "Result", "Who", "breaker_resume", "check_who", "flag_json",
+    "hold_release", "kill", "needs_human_ack", "pause_release", "pause_set", "person_propose",
+    "pkg_hold_release", "pkg_hold_set", "proposals_approve", "proposals_reject", "unknown_host",
 ]  # fmt: skip
 PAUSE_FOR: dict[str, timedelta] = {
     "1h": timedelta(hours=1),
     "4h": timedelta(hours=4),
     "24h": timedelta(hours=24),
     "7d": timedelta(days=7),
+}
+PKG_HOLD_FOR: dict[str, timedelta] = {
+    "1d": timedelta(days=1),
+    "7d": timedelta(days=7),
+    "14d": timedelta(days=14),
+    "30d": timedelta(days=30),
 }
 
 
@@ -151,6 +158,97 @@ def pause_release(
     if cfg_src is not None:
         out["config_pause_still_holds_until"] = cfg_src.until.isoformat()
     return Result(0, out)
+
+
+def _pkg_scope(cfg: Config, host: str, tree: str, package: str) -> tuple[str, str] | str:
+    """(tree, normalized package), or the refusal text."""
+    if (bad := unknown_host(cfg, host)) is not None:
+        return bad
+    if not isinstance(package, str) or not package.strip() or package != package.strip():
+        return "package must be one name with no surrounding space"
+    if ph.PACKAGE_RE.fullmatch(package) is None:
+        return "package must be one exact name: letters, digits and . _ / @ + - (no wildcards)"
+    h = next(h for h in cfg.hosts if h.id == host)
+    if tree == "apt":
+        kind = "apt"
+    else:
+        t = next((t for t in h.trees if t.path == tree), None)
+        if t is None:
+            return f"host {host!r} has no tree {tree!r} (use its configured path, or apt)"
+        kind = t.kind
+    return tree, ph.normalize(kind, package)
+
+
+def _pkg_name_ok(package: object) -> bool:
+    return isinstance(package, str) and ph.PACKAGE_RE.fullmatch(package) is not None
+
+
+def _pkg_unconfigured(cfg: Config, host: str, tree: str) -> bool:
+    """The host, or the (non-apt) tree of a configured host, is not in the config."""
+    h = next((h for h in cfg.hosts if h.id == host), None)
+    if h is None:
+        return isinstance(host, str) and bool(host)
+    return tree != "apt" and all(t.path != tree for t in h.trees)
+
+
+def pkg_hold_set(
+    store: Store,
+    cfg: Config,
+    host: str,
+    tree: str,
+    package: str,
+    for_: timedelta,
+    now: datetime,
+    who: Who,
+    via: str | None,
+) -> Result:
+    scope = _pkg_scope(cfg, host, tree, package)
+    if isinstance(scope, str):
+        return Result(2, scope)
+    tree, pkg = scope
+    if not timedelta(0) < for_ <= ph.MAX:
+        return Result(2, "a package hold lasts more than 0 and at most 30 days (decision 0081)")
+    open_ = ph.open_pkg_holds(store, now).get((host, tree, pkg))  # unreadable row: refuse
+    until_dt = (now + for_).astimezone(UTC)
+    if open_ is not None and until_dt < open_.until:
+        return Result(
+            2,
+            f"package {pkg!r} on {host}/{tree} is already held until "
+            f"{open_.until.isoformat()} by {open_.by}; release it first to shorten",
+        )
+    until = until_dt.isoformat()
+    store.ledger_append(ph.SET, host, _payload(who, via, tree=tree, package=pkg, until=until))
+    return Result(0, {"host": host, "tree": tree, "package": pkg, "until": until})
+
+
+def pkg_hold_release(
+    store: Store,
+    cfg: Config,
+    host: str,
+    tree: str,
+    package: str,
+    now: datetime,
+    who: Who,
+    via: str | None,
+) -> Result:
+    scope = _pkg_scope(cfg, host, tree, package)
+    holds = ph.open_pkg_holds(store, now)  # unreadable row: refuse
+    if isinstance(scope, str):
+        # final review M3: the tree or the host left the config after the package hold was
+        # set. Its kind is unknown, so only the exact stored key releases it; set still refuses.
+        if not _pkg_unconfigured(cfg, host, tree) or not _pkg_name_ok(package):
+            return Result(2, scope)
+        if (host, tree, package) not in holds:
+            return Result(2, f"no open package hold for {package!r} on {host}/{tree}")
+        scope = (tree, package)
+    tree, pkg = scope
+    open_ = holds.get((host, tree, pkg))
+    if open_ is None:
+        return Result(2, f"no open package hold for {pkg!r} on {host}/{tree}")
+    store.ledger_append(ph.RELEASE, host, _payload(who, via, tree=tree, package=pkg))
+    return Result(
+        0, {"released": pkg, "host": host, "tree": tree, "until": open_.until.isoformat()}
+    )
 
 
 def hold_release(store: Store, host: str, who: Who, via: str | None) -> Result:

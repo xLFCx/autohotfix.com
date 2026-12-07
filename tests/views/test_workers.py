@@ -291,6 +291,29 @@ def test_dot_amber_branches():
     assert both == ("amber", "1 warning worker, major, reboot needed")
 
 
+def test_held_upstream_has_its_own_column_and_header():
+    """Task 5 ruling 3 (0081 r3): held_upstream counts in its own column, headed
+    "Held upstream"; every other column keeps its name as its header."""
+    assert w.column_of("held_upstream") == "held_upstream"
+    assert w.COLUMNS.index("held_upstream") < w.COLUMNS.index("other")
+    assert w.header("held_upstream") == "Held upstream"
+    assert w.header("needs_you") == "needs_you"
+
+
+def test_dot_amber_only_for_a_vulnerable_held_upstream_row():
+    """Task 5 ruling 3, final review I1: a held_upstream row is amber while it carries a known
+    vulnerability, with no fixed release (`unfixed`) or with one (`vulns`: a package hold or a
+    pin keeps the fix out); a plain upstream pin keeps the dot green; an older row has neither."""
+    plain = row("held_upstream") | {"unfixed": [], "vulns": []}
+    old = row("held_upstream")
+    vuln = row("held_upstream") | {"unfixed": ["CVE-2099-1"], "vulns": ["CVE-2099-1"]}
+    fixable = row("held_upstream") | {"unfixed": [], "vulns": ["CVE-2099-2"]}
+    assert dot(host(), [], [plain, old]) == ("green", "ok")
+    for v in (vuln, fixable):
+        assert dot(host(), [], [plain, v]) == ("amber", "held_upstream with a known vulnerability")
+        assert dot(host(), [], [v | {"host": "db-01"}]) == ("green", "ok")
+
+
 def test_dot_green_and_other_hosts_rows_ignored():
     """decision 0079 r6: rows of other hosts do not count."""
     rows = [row("needs_human", "db-01"), row("apply_now"), row("queued")]

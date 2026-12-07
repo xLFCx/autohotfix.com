@@ -12,7 +12,9 @@ with the [install guide](../install.md) and [How it works](../overview.md) if yo
 7. [Reboots](reboots.md)
 8. [Alerts](alerts.md)
 9. [Vulnerabilities](vulnerabilities.md)
-10. [Board](board.md)
+10. [Held upstream and package holds](holds.md)
+11. [Board](board.md)
+12. [Activity](activity.md)
 
 Every behaviour is backed by a numbered decision in [docs/decisions](../decisions/README.md);
 "(decision 0058)" in these pages refers to that list.

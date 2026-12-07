@@ -317,7 +317,7 @@ def test_eresolve_is_hold_blocked_by_first_eresolve_line():
     s.drop("temp_lock_new", "ls_before")
     res, r = do_preview(s)
     assert res.outcome == "did_not_run" and res.all_checks_ran is True
-    assert res.decision is not None and res.decision.verdict == "hold"
+    assert res.decision is not None and res.decision.verdict == "held_upstream"  # decision 0081
     assert res.decision.reason == "blocked by npm error code ERESOLVE"
     assert ["rm", "-rf", "--", TMP] in [c.argv for c in r.calls]
 
@@ -335,7 +335,7 @@ def test_eresolve_reason_prefers_the_could_not_resolve_line_bounded():
     s = Script().preview_only().result("resolve", ok(rc=1, stderr=err))
     s.drop("temp_lock_new", "ls_before")
     res, _ = do_preview(s)
-    assert res.decision is not None and res.decision.verdict == "hold"
+    assert res.decision is not None and res.decision.verdict == "held_upstream"  # decision 0081
     reason = res.decision.reason
     assert 'Could not resolve dependency: peer examplepkg@"^1.0.0" from other@2.0.0' in reason
     assert len(reason) <= 300
@@ -467,7 +467,7 @@ def test_temp_cleanup_failure_never_turns_hold_into_pass_nor_changes_category():
     s.drop("temp_lock_new", "ls_before").result("rm_tmp", ok(rc=1))
     res, _ = do_preview(s)
     assert res.outcome == "did_not_run" and res.all_checks_ran is True
-    assert res.decision.verdict == "hold"
+    assert res.decision.verdict == "held_upstream"  # decision 0081
     assert step(res, "temp_cleanup").ok is False
     s = Script().preview_only().result("rm_tmp", ok(rc=1))
     res, _ = do_preview(s)

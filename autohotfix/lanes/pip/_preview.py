@@ -253,6 +253,6 @@ def _decide_phase(
         return lane.result("did_not_run", True, decision)  # the pre-check step carries the reason
     if decision.verdict != "apply":
         lane.step("decide", False, f"{decision.verdict}: {decision.reason}")
-        # refuse/wait/hold: a complete verdict, nothing attempted (0024).
+        # refuse/wait/hold/held_upstream: a complete verdict, nothing attempted (0024).
         return lane.result("did_not_run", decision.verdict != "did_not_run", decision)
     return p, decision

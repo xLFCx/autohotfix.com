@@ -26,7 +26,7 @@ written); after it returned with `install_sent`, the rollback path.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -42,6 +42,7 @@ from autohotfix.lanes.result import LaneResult, Outcome, Step
 from autohotfix.pickup.run import PickupPlan, PickupRefused, PickupResult, plan_pickup, run_pickup
 from autohotfix.pickup.web import run_web
 from autohotfix.registry import Fetcher
+from autohotfix.state.pkg_holds import NOT_READ, Key, PkgHold
 from autohotfix.target.runner import Runner
 
 Rollback = Literal["not_needed", "ok", "failed"]
@@ -95,11 +96,13 @@ def run_pip_change(
     clock: Callable[[], float] = time.monotonic,
     on_write_start: Callable[[], None] | None = None,
     may_disrupt: bool = True,
+    pkg_holds: Mapping[Key, PkgHold] | None = None,
 ) -> ChangeResult:
     """One pip change: `run_change(PIP_LANE, ...)`."""
     return run_change(
         PIP_LANE, runner, cfg, host, tree, row, fetcher, now, waivers, tag,
         sleep=sleep, clock=clock, on_write_start=on_write_start, may_disrupt=may_disrupt,
+        pkg_holds=pkg_holds,
     )  # fmt: skip
 
 
@@ -118,8 +121,11 @@ def run_change(
     clock: Callable[[], float] = time.monotonic,
     on_write_start: Callable[[], None] | None = None,
     may_disrupt: bool = True,
+    pkg_holds: Mapping[Key, PkgHold] | None = None,
 ) -> ChangeResult:
-    """``may_disrupt`` False refuses, before any write, a change whose fresh pickup plan
+    """``pkg_holds``: the open package holds (decision 0081 r4); None (not read) refuses
+    before any runner call, and a change set that contains a held package is refused before
+    any write. ``may_disrupt`` False refuses, before any write, a change whose fresh pickup plan
     would restart or drain a unit (decision 0029; `run` passes it, `lane` keeps True).
     ``on_write_start`` is called once, immediately before ``lane.apply`` (the first
     write). The CLI records a `change_started` row there, so a process that dies mid-change
@@ -128,10 +134,13 @@ def run_change(
     call."""
     if tree.kind != lane.kind:
         raise ValueError(f"tree {tree.path} is of kind {tree.kind!r}, not {lane.kind!r}")
+    if pkg_holds is None:  # never "nothing is held" (decision 0021)
+        return _refused(NOT_READ, False)
     ctx = Ctx(runner, cfg, host, tree, sleep, clock, lane)
     try:
         # plan_pickup is looked up here, at call time (tests replace it on this module).
-        ready = before_any_write(ctx, row, fetcher, now, waivers, plan_pickup, may_disrupt)
+        ready = before_any_write(ctx, row, fetcher, now, waivers, plan_pickup, may_disrupt,
+                                 pkg_holds)  # fmt: skip
         if isinstance(ready, Stop):
             return _stopped(ready)
     except Exception as e:  # noqa: BLE001 - nothing was written yet

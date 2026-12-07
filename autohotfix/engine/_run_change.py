@@ -31,6 +31,7 @@ from datetime import UTC, datetime
 
 from autohotfix.config.model import Config
 from autohotfix.config.window import in_window, next_window_start
+from autohotfix.engine import _run_progress
 from autohotfix.engine._prewrite import OUTSIDE_WINDOW
 from autohotfix.engine._run_cve_text import keep_vuln_text
 from autohotfix.engine._run_plan import HostPlan
@@ -41,6 +42,7 @@ from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.state.controls import kill_switch, paused
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import breaker, record_breaker_trip
+from autohotfix.state.pkg_holds import PULL_IN
 from autohotfix.state.store import Store
 
 # A scheduler run waives nothing (decision 0011): the same shape `lane` records.
@@ -53,6 +55,9 @@ WAIVERS = {
 }
 # Change numbers are unique per process, so two runs in one second never share a tag (M3).
 _SEQ = itertools.count(1)
+# the OS trees' progress lanes (decision 0081 r1): _run_apt.APT, _run_stale.STALE (they import
+# this module, so the names are spelled here)
+_OS_LANES = {"apt": "apt", "stale": "os"}
 
 
 def tag_base(now: datetime) -> str:
@@ -79,6 +84,7 @@ class RunState:
     kill_switch: dict | None = None  # set while the run was going
     failed: list[str] = field(default_factory=list)
     changes: list[RunChange] = field(default_factory=list)
+    read_trees: list[tuple[str, str]] = field(default_factory=list)  # (host, tree) fully planned
     reboot_needs: dict = field(default_factory=dict)  # host id -> RebootNeed (decision 0031)
 
 
@@ -102,6 +108,7 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
     held = ""
     stopped: tuple[Status, str] | None = None  # this host only: paused or held meanwhile
     trees: dict[str, tuple[Status, str]] = {}  # tree -> why its later rows do not start
+    lanes = {t.path: t.kind for t in host.trees} | _OS_LANES  # progress (decision 0081 r1)
     os_halt: tuple[Status, str] | None = None  # an OS change did not pass: no later one
     for group in todo:
         tree = group[0].tree
@@ -113,6 +120,7 @@ def run_changes(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, pla
         if (why := st.stop or stopped or (("held", held) if held else None) or halt) is not None:
             out.extend(unstarted(r, *why) for r in group)
             continue
+        _run_progress.note(ctx, host.id, lanes.get(tree, tree))
         if tree in os_ops.trees:
             rows, outcome, tag, hold = os_ops.run(ctx, cfg, host, store, st, runner, plan, group)
         else:
@@ -177,7 +185,7 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
         return ctx.change(
             lane, runner, cfg, host, tree, row, ctx.fetchers[lane.kind], ctx.now(), Waivers(),
             tag, sleep=ctx.sleep, clock=ctx.clock, on_write_start=on_start,
-            may_disrupt=may_disrupt,
+            may_disrupt=may_disrupt, pkg_holds=ctx.pkg_holds,
         )  # fmt: skip
 
     outcome, p, hold_why = settle(ctx, store, st, host.id, kind, tree.path, r.name, tag, change,
@@ -185,6 +193,8 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
     if outcome == "did_not_run":
         refused_why = p.get("refused") or "see the change row"
         why = keep_vuln_text(r, f"change {tag} did not run: {refused_why}")
+        if str(refused_why).startswith(PULL_IN):  # 0081 r4: the re-preview pulls in a held one
+            return replace(r, status="held_upstream", why=why, when=None), outcome, tag, None
         if not may_disrupt and str(refused_why).endswith(OUTSIDE_WINDOW):
             nxt = next_window_start(host.windows, "deploy", ctx.now())
             when = None if nxt is None else nxt.astimezone(UTC).isoformat(timespec="seconds")

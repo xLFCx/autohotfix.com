@@ -1,12 +1,13 @@
 # Board
 
 A loopback-only web board shows what autohotfix knows: Home (what needs you, what did not run,
-what is held, what will apply by itself, how many proposals are open), Setup (what discover found,
+what is held, what will apply by itself, what is held upstream, how many proposals are open), Setup (what discover found,
 what import did, the hypervisors and what each host still needs; the one page that shows this
 environment's own addresses, with a one-click mask, `/setup?mask=1`; decision 0072), Hosts and one
 host, Workers, Observation (each host's observation status, a 24-hour busyness strip and the window preview
-from the data so far, with the observe actions of decision 0076), Runs and one run, Proposals, and
-About (version, source link and the outbound destinations by host name). It shows no secret, no
+from the data so far, with the observe actions of decision 0076), Activity (what each job is doing
+now and a merged log of the jobs and the recorded events; decision 0081), Runs and one run,
+Proposals, and About (version, source link and the outbound destinations by host name). It shows no secret, no
 host address (Setup excepted) and no channel topic (decisions 0067, 0068), and it can run the
 actions below. A why the engine recorded that quotes an address (an ssh error) or a directory (a
 missing key) is redacted when the page is built: a host or hypervisor address becomes `<address of
@@ -94,7 +95,7 @@ add a connection when `--secrets-dir` is not a directory (not a symlink) owned b
 mode `0700`.
 
 **Actions.** Each page shows, next to the CLI command, a form for the same change (decisions
-0069, 0070, 0075, 0076). There are fourteen in the table below. The Setup jobs (import, the
+0069, 0070, 0075, 0076, 0081). There are sixteen in the table below. The Setup jobs (import, the
 Proxmox connection check and add, discover and inventory) are more, each described in its own
 section below:
 
@@ -114,6 +115,8 @@ section below:
 | `observe_start` | Observation | host, hours: 1 to 720 |
 | `observe_propose` | Observation, a host whose period has ended | host |
 | `observe_propose_all` | Observation, when any period has ended | none |
+| `pkg_hold_set` | Home (Needs you, Automatic), the host page: an update row | host, tree, package, length: 1, 7, 14 or 30 days |
+| `pkg_hold_release` | Home and the host page (Held upstream) | host, tree, package |
 
 - **Who and why are required.** Every form has `by` and `reason`: one non-empty printable line
   of at most 200 characters each. A form without them is refused (HTTP 400, naming the field,
@@ -134,8 +137,9 @@ section below:
   wait and then says "cannot tell: the state database is busy; try again"; nothing is written.
 - **An unreadable proposal.** One open proposal row that cannot be read makes every page and the
   three proposal actions (approve, reject, sign-off) answer "cannot tell" until it is fixed:
-  without it the board cannot vouch that its text is redacted. The seven control actions (kill
-  set/clear, pause set/release, hold release, needs-human ack, breaker resume) still run, and
+  without it the board cannot vouch that its text is redacted. The control actions (kill
+  set/clear, pause set/release, hold release, needs-human ack, breaker resume, package hold
+  set/release) still run, and
   their message adds " (the open proposals could not be read)". After the click the board
   redirects to a page that is still 503, so that message shows only once the pages can read the
   proposals again. Until then, confirm the action from the CLI (for example `autohotfix explain`
@@ -201,14 +205,16 @@ be read, both answer 503 "cannot tell" instead of showing hosts that merely look
   1. red when a row of the newest run is `needs_human`, `did_not_run`, `kill_switch` or `breaker`;
   2. grey when the host is not sampled (its worker states are then ignored);
   3. red when any worker is failed;
-  4. amber when any worker is warning, a row is `needs_you`, `major` or `refused`, or a reboot is
-     required;
+  4. amber when any worker is warning, a row is `needs_you`, `major` or `refused`, a
+     `held_upstream` row has a known vulnerability (with or without a fixed release), or a
+     reboot is required;
   5. green otherwise.
 
   A pause or hold is added to the reason.
 - **Host** (a link to `/hosts/<id>`) and **kind**: VM, LXC or host, from `systemd-detect-virt`.
 - **Update counts** from the newest run, one column per status: `apply_now`, `needs_you`,
-  `needs_human`, `major`, `refused`, `watch` (which also counts `apt_watch`), `reboot_work`,
+  `needs_human`, `major`, `refused`, Held upstream (`held_upstream`), `watch` (which also
+  counts `apt_watch`), `reboot_work`,
   `did_not_run`, `other` (every other status, `apt_busy` included) and `total`. Each row is
   counted in exactly one status column; a zero shows as a dash.
 - **load/cores**, a **CPU** bar, a **RAM** bar with used/total, **uptime**, and the **kernel**
@@ -226,7 +232,7 @@ ago)` for a snapshot older than 15 minutes, `paused`, `held`, `no key`, `unreach
 `/hosts/<id>` now holds what the old table showed: the state, `paused until`, the hold and its
 reason, the deploy and reboot windows with their time zone, and the `did_not_run` whys. It also
 has the pause and hold forms (`pause_set`, `pause_release`, `hold_release`), the rows of the
-newest run, proposals, the onboarding forms, and a Workers table (below).
+newest run with their package hold forms, the host's Held upstream section, proposals, the onboarding forms, and a Workers table (below).
 
 ### Workers
 
@@ -267,9 +273,22 @@ the same units with state, active/sub state, since, restarts in 24 h, memory, la
 and next run, and the command to read the unit on the host: `journalctl -u shop.service` for a
 service, `systemctl list-timers report.timer` for a timer, `systemctl list-units 'vpn@*'` for a
 template (`systemctl --failed 'vpn@*'` when the template's worst state is failed). The board
-never reads or shows a log itself. When the sample cut the unit list at 400 units, the page says
+never reads or shows a host's log itself; it shows only autohotfix's own job logs, on Activity. When the sample cut the unit list at 400 units, the page says
 `units: truncated`. When the last sample could not read the unit list, the units shown are the
 ones kept from an older sample and both pages say `units: unknown in the last sample`.
+
+## Held upstream and Activity
+
+**Held upstream.** Home has a Held upstream section after Automatic, and each host page has the
+same section for that host: one row per blocker (another package's range, a vulnerability with
+no fixed release, or a package hold), with how it clears. Those rows never count in Needs you.
+Every update row has a Package hold form, and each package hold a Release form. See
+[Held upstream and package holds](holds.md).
+
+**Activity.** `/activity`, between Observation and Runs, shows what each job (`sample`, `notify`,
+`run`, `patch`) is doing now, and a merged, redacted log of the job output and the ledger events,
+newest first, with source filters, 5 to 200 lines and an optional 10 second refresh. Home's last
+run line links to it. See [Activity](activity.md).
 
 ## LAN access (HTTPS through nginx)
 

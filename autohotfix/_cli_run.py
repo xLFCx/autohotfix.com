@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """`autohotfix run --config-dir C --state S (--keys-dir K | --key F) --known-hosts F
-[--secrets-dir D]`: one scheduler pass over every approved host or host under watch
+[--secrets-dir D] [--progress P]`: one scheduler pass over every approved host or host under watch
 (engine/run.py). With `--keys-dir K` each host's key is `K/host-<id>.key`; `--key F` is one
 key for every host (decision 0053 r5). D holds the hypervisor secrets (decision 0050);
-without it a risky change with a snapshot/backup net is needs_you.
+without it a risky change with a snapshot/backup net is needs_you. P, when given, names the
+host and lane the pass is on (decision 0081 r1, the appliance's Activity page).
 
 Stdout carries exactly one JSON object, the run summary {outcome, reason, rows, changes}.
 Exit 0 when every row reached a status and no change failed, 1 when a change failed, 2 when
@@ -31,7 +32,14 @@ from autohotfix.target.runner import Runner, SshRunner
 
 def add_run_parser(sub, parser_class) -> None:
     help_ = "one guarded scheduler pass over every approved or watched host"
-    add_run_args(sub.add_parser("run", help=help_))
+    p = sub.add_parser("run", help=help_)
+    add_run_args(p)
+    p.add_argument(
+        "--progress",
+        type=Path,
+        default=None,
+        help="write the host and lane being worked on here; removed at the end (decision 0081)",
+    )
 
 
 def add_run_args(p) -> None:
@@ -75,6 +83,7 @@ def _ctx(a: argparse.Namespace) -> RunCtx:
         sleep=time.sleep,
         clock=time.monotonic,
         secrets_dir=a.secrets_dir,
+        progress=getattr(a, "progress", None),
     )
 
 

@@ -198,3 +198,11 @@ def test_engine_commands_take_key_or_keys_dir(base, capsys):
         with pytest.raises(SystemExit) as ex:
             p.parse_args([*base, *extra])
         assert ex.value.code == 2
+
+
+def test_progress_flag_reaches_the_ctx(env, monkeypatch):
+    """0081 r1: `run --progress PATH` is optional; `reboot` does not take it."""
+    a = cli._parser().parse_args([*_argv(env), "--progress", str(env.tmp / "p.json")])
+    assert _cli_run._ctx(a).progress == env.tmp / "p.json"
+    a = cli._parser().parse_args(_argv(env))
+    assert _cli_run._ctx(a).progress is None
