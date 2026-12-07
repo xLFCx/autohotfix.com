@@ -292,6 +292,7 @@ def https_fetch(host: str, port: int = 443) -> tuple[int, str]:
     if not _HOST_RE.fullmatch(host):
         raise ValueError("unsafe Host")
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2  # stated, not left to the build's defaults
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE  # self-signed: the caller pins the fingerprint instead
     with (

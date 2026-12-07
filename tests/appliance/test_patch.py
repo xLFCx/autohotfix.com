@@ -8,6 +8,8 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import socket
+import ssl
 import stat
 import threading
 
@@ -604,6 +606,20 @@ def test_verify_host_is_never_raw_certificate_text():
     assert patch._host(tls.CertInfo(FP, (bad,), ("x\r\n",), "n")) == "localhost"
     with pytest.raises(ValueError, match="unsafe Host"):
         patch.https_fetch(bad, port=9)  # refused before any connection
+
+
+def test_https_fetch_refuses_below_tls_1_2(monkeypatch):
+    """The loopback check states its TLS floor instead of relying on the build's defaults."""
+    seen: list = []
+
+    def spy(self, *a, **kw):
+        seen.append(self.minimum_version)
+        raise ssl.SSLError("stop before the handshake")
+
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", spy)
+    with socket.create_server(("127.0.0.1", 0)) as srv, pytest.raises(ssl.SSLError):
+        patch.https_fetch("localhost", port=srv.getsockname()[1])
+    assert seen == [ssl.TLSVersion.TLSv1_2]
 
 
 def test_status_dir_not_the_boards_is_did_not_run(L, monkeypatch):
