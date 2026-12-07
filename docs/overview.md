@@ -181,7 +181,7 @@ no host name or address. `"global": {"cve": {"enabled": false}}` turns the apt c
 
 The appliance tells a person when something needs them: a needs-human result, a hold, the
 breaker, the kill switch, a host it cannot reach, runs that stopped, a pip or npm vulnerability
-with no fixed release (decisions 0061, 0081). It sends
+with no fixed release, or one whose fix a package hold or a pin keeps out (decisions 0061, 0081). It sends
 to ntfy, a webhook or email (decision 0062), repeats an open alert at most every 23 hours while
 it stays open, and sends RECOVERED when it clears (decision 0038). See
 [Alerts](reference/alerts.md).
@@ -196,7 +196,8 @@ name, address or path. A vulnerable package's row names the OSV and CVE ids and 
 update fixes them (decision 0065). A fix younger than the age floor is installed only when a
 person runs the command the row shows, with who and why (decision 0066). A vulnerability with
 no fixed release yet is held upstream and raises its own alert, `vuln_unfixed/<host>` (high),
-until a fix appears and is installed (decision 0081). OSV can be turned off or pointed at a
+as does a fix that a package hold or a pin keeps out. It clears at the first run that finds a
+fix it may install, or no vulnerability (decision 0081). OSV can be turned off or pointed at a
 mirror. See [Vulnerabilities](reference/vulnerabilities.md).
 
 ### Held upstream and package holds

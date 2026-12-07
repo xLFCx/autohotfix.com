@@ -862,3 +862,52 @@ def test_held_fixable_vulnerability_alerts_end_to_end(mk, held_by):
     finally:
         s.close()
     assert a.priority == "high" and f"examplelib: {GHSA_LABEL}" in a.body
+
+
+@pytest.mark.parametrize("held_by", ["package hold", "pin"])
+def test_held_fixable_alert_is_held_back_when_its_row_did_not_run(mk, held_by):
+    """Re-review N1, decision 0021: run 1 opens vuln_unfixed/web1 for a held FIXABLE
+    vulnerability; in run 2 that package's row is did_not_run (its release lookup failed, or
+    its preview did not run) on a tree that WAS read. Nothing re-checked whether the fix is
+    still held, so the key is held back: never RECOVERED, and no flap at run 3."""
+    from autohotfix.config import load_live
+    from autohotfix.notify import alerts as al
+    from autohotfix.notify._recovery import held_back, is_held
+
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1", CVE))
+    pin = Decision(
+        "held_upstream", "blocked by examplecore 2.0 requires examplelib<2.3.1", None, ()
+    )
+    if held_by == "package hold":
+        _pkg_hold(env, "examplelib", tree=TREE)
+    else:
+        env.lane.verdicts["examplelib"] = pin
+    cfg = load_live(env.cfg)[1]
+
+    def derive():
+        s = env.store()
+        try:
+            return al.derive(s, cfg, NOW)
+        finally:
+            s.close()
+
+    env.run()
+    assert "vuln_unfixed/web1" in derive().alerts
+    if held_by == "package hold":
+        body = env.fetcher.bodies.pop("examplelib")  # the release lookup fails
+    else:
+        env.lane.verdicts["examplelib"] = Decision("did_not_run", "preview could not run", None, ())
+    (row,) = _rows(env.run(), "examplelib")
+    assert row.status == "did_not_run" and row.vulns == (GHSA_LABEL,)
+    assert _summary(env)["read_trees"] == [["web1", TREE]]  # the tree itself was read
+    d = derive()
+    assert "vuln_unfixed/web1" not in d.alerts
+    assert is_held("vuln_unfixed/web1", held_back(d.alerts, d.covered))
+    if held_by == "package hold":
+        env.fetcher.bodies["examplelib"] = body
+    else:
+        env.lane.verdicts["examplelib"] = pin
+    env.run()
+    assert "vuln_unfixed/web1" in derive().alerts

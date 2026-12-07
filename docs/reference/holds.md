@@ -128,8 +128,11 @@ host whose `unfixed` list is not empty, whatever the row's status, or a `held_up
 vulnerability whose fix a package hold or a pin keeps out: a package hold never silences it. It is the pip and npm counterpart of `apt_unoffered/<host>`. The alert lists each tree,
 package and ids, and repeats every 23 hours while it stays open (see [Alerts](alerts.md)).
 
-It sends RECOVERED when no row of the host carries one: a fixed release appeared and was
-installed, the package was removed, or the advisory was withdrawn. It recovers only after a run
+It sends RECOVERED at the first run in which no row of the host carries one: the package hold
+was released or the pin moved (the row is then an update), a fixed release appeared, the package
+was removed, or the advisory was withdrawn. That is when the run plans the fix, before it is
+installed; a failed install is then its own alert. A held vulnerable row that did not run this
+time keeps the alert unknown, never recovered. It recovers only after a run
 that read every enabled pip and npm tree of the host, with its vulnerability check on. A host that
 was paused, held, busy or did not run, or whose check is off, is unknown, never recovered
 (decision 0021). A failed vulnerability lookup is the `vulnerability_lookup` alert, never a

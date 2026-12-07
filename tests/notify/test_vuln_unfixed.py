@@ -236,3 +236,26 @@ def test_held_row_with_a_wrong_vulns_is_source_failed(store, clock):
     )
     with pytest.raises(ControlUnreadable):
         got(store)
+
+
+@pytest.mark.parametrize("why", ["release lookup failed: FetchError (decision 0004)",
+                                 "preview did not run: x"])  # fmt: skip
+def test_did_not_run_row_with_vulns_holds_the_key_back(store, clock, why):
+    """Re-review N1 (0021): a did_not_run row with `vulns` on a read tree was not planned to a
+    verdict, so whether its fix is still held is unknown: the key is held back, never
+    RECOVERED, and never opened from that row alone."""
+    summary(store, row(why=HOLD_WHY, unfixed=(), vulns=("GHSA-2",)))
+    assert "vuln_unfixed/web1" in got(store)[0]
+    summary(store, row(status="did_not_run", why=why, unfixed=(), vulns=("GHSA-2",)))
+    a, unknown = got(store)
+    assert a == {} and "vuln_unfixed/web1" in unknown
+    d = al.derive(store, CFG, NOW)
+    assert is_held("vuln_unfixed/web1", held_back(d.alerts, d.covered))
+
+
+def test_did_not_run_row_beside_an_alerting_row_keeps_the_alert(store, clock):
+    summary(store, row(name="bar"), row(status="did_not_run", why="x", unfixed=(),
+                                        vulns=("GHSA-2",)))  # fmt: skip
+    a, unknown = got(store)
+    assert "vuln_unfixed/web1" not in unknown
+    assert "vuln_unfixed/web1" in a and "bar: GHSA-1" in a["vuln_unfixed/web1"].body

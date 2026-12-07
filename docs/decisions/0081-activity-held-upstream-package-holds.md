@@ -105,8 +105,10 @@ hold back one package on purpose, with a reason and an end date.
    `high`, the pip and npm counterpart of `apt_unoffered/<host>` (0080 r5). It opens while the
    newest run summary has a row of that host whose `unfixed` is not empty, or a `held_upstream` row
    whose `vulns` is not empty (a fix exists but a package hold or a pin keeps it out), and lists
-   those packages and ids. It recovers when no row of the host carries one (a fixed release appeared and
-   the row became an update, the package was removed or upgraded, or the advisory was withdrawn). It recovers only on a tree that was READ: every run summary records `read_trees`, and a host with an enabled pip/npm tree not listed (paused, held, lock busy, kill switch, breaker, did_not_run, not selected, no summary) is unknown, never recovered (0021). A tree is READ only when its vulnerability scan ran: with CVE checks
+   those packages and ids. It recovers at the first run in which no row of the host carries one (a fixed release appeared,
+   or the package hold was released or the pin moved, and the row became an update, before the
+   install; the package was removed or upgraded; or the advisory was withdrawn). A `did_not_run`
+   row with vulnerability ids keeps the host unknown, never recovered (0021). It recovers only on a tree that was READ: every run summary records `read_trees`, and a host with an enabled pip/npm tree not listed (paused, held, lock busy, kill switch, breaker, did_not_run, not selected, no summary) is unknown, never recovered (0021). A tree is READ only when its vulnerability scan ran: with CVE checks
    off, or a failed lookup, it is not listed. A failed lookup is the existing
    `vulnerability_lookup` alert, never a recovery (0021). A package hold never silences it. A plain
    upstream pin, with no vulnerability on the row, raises no alert.
