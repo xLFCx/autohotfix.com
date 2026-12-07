@@ -41,8 +41,8 @@ CFG = NS(
 
 
 def row(status="held_upstream", why="no fixed release for GHSA-1", unfixed=("GHSA-1",),
-        host="web1", tree=APP, name="foo"):  # fmt: skip
-    return RowPlan(host, tree, name, "1.0", None, status, why, None, ("GHSA-1",), tuple(unfixed))
+        host="web1", tree=APP, name="foo", vulns=("GHSA-1",)):  # fmt: skip
+    return RowPlan(host, tree, name, "1.0", None, status, why, None, tuple(vulns), tuple(unfixed))
 
 
 def hrow(status, host="web1"):
@@ -162,8 +162,10 @@ def test_no_or_stale_summary_is_held_back(store, clock):
 
 
 def test_older_summary_without_unfixed_key_reads_empty(store, clock):
+    """A 0.1.4 summary: no `unfixed` key and no held_upstream status (its no-fix row was
+    needs_you, which the alert does not read for `vulns`)."""
     p = {"outcome": "passed", "reason": "r", "kill_switch": None, "breaker": None}
-    r = asdict(row())
+    r = asdict(row(status="needs_you"))
     del r["unfixed"]
     store.ledger_append(
         engine_run.SUMMARY, None, p | {"rows": [r], "changes": [], "read_trees": [["web1", APP]]}
@@ -194,3 +196,43 @@ def test_wrong_shape_is_source_failed(store, clock, bad):
         got(store)
     d = al.derive(store, CFG, NOW)
     assert "source_failed/vuln_unfixed" in d.alerts and "vuln_unfixed/web1" not in d.alerts
+
+
+# ---- final review, Review Focus 1: a held row with a FIXABLE vulnerability still alerts ----
+
+HOLD_WHY = "package hold by op until 2026-12-20 12:00 UTC: reason; 2.0 would fix GHSA-2"
+PIN_WHY = "blocked by bar 1.0 requires foo<2; 2.0 fixes GHSA-2"
+
+
+@pytest.mark.parametrize("why", [HOLD_WHY, PIN_WHY])
+def test_held_fixable_vulnerable_still_alerts(store, clock, why):
+    """0081 r5 "a held package with a known vulnerability still alerts": (a) a package hold on
+    a package that then gets a FIXABLE CVE, (b) a pin-blocked vulnerable package. `unfixed` is
+    empty, so only the held row's `vulns` can carry it: vuln_unfixed/<host> opens, high, and
+    names the ids; it recovers once the read tree no longer has the held vulnerable row."""
+    summary(store, row(why=why, unfixed=(), vulns=("GHSA-2",)))
+    a = al.derive(store, CFG, NOW).alerts["vuln_unfixed/web1"]
+    assert a.priority == "high" and f"{APP} foo: GHSA-2" in a.body
+    assert "held back" in a.body
+    summary(store, row(status="apply_now", why="2.0 fixes GHSA-2", unfixed=(), vulns=("GHSA-2",)))
+    a2, unknown = got(store)
+    assert a2 == {} and "vuln_unfixed/web1" not in unknown  # a real recovery
+
+
+@pytest.mark.parametrize("status", ["apply_now", "wait", "needs_you", "refused", "major"])
+def test_fixable_vulnerability_on_a_row_that_is_not_held_raises_no_vuln_unfixed(store, clock,
+                                                                               status):  # fmt: skip
+    """Only a held row hides its fix; other rows install it or show it in Needs you/Automatic."""
+    summary(store, row(status=status, why="fixes GHSA-2", unfixed=(), vulns=("GHSA-2",)))
+    assert got(store)[0] == {}
+
+
+def test_held_row_with_a_wrong_vulns_is_source_failed(store, clock):
+    p = {"outcome": "passed", "reason": "r", "kill_switch": None, "breaker": None}
+    rows = [{"host": "web1", "status": "held_upstream", "tree": APP, "name": "f", "unfixed": [],
+             "vulns": "GHSA-2"}]  # fmt: skip
+    store.ledger_append(
+        engine_run.SUMMARY, None, p | {"rows": rows, "changes": [], "read_trees": [["web1", APP]]}
+    )
+    with pytest.raises(ControlUnreadable):
+        got(store)

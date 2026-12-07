@@ -122,8 +122,9 @@ instead of looking healthy (0039).
         is required;
      5. green otherwise.
    - (amended 2026-12-06, 0081 r3: a `held_upstream` column, headed "Held upstream", counts those
-     rows before `other`; step 4 is also amber when a `held_upstream` row of the host carries an
-     unfixed vulnerability (`unfixed` not empty). A plain upstream pin does not change the dot.)
+     rows before `other`; step 4 is also amber when a `held_upstream` row of the host carries a
+     known vulnerability (`vulns` or `unfixed` not empty: a fix held back by a package hold or a
+     pin counts too). A plain upstream pin does not change the dot.)
 7. **The Workers page.** `/workers`, in the navigation between Hosts and Observation.
    - A banner "N ok, N warning, N failed, N idle, N not sampled", coloured by the worst state (the
      order of r4), with the newest collected-at time.

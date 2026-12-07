@@ -206,7 +206,8 @@ be read, both answer 503 "cannot tell" instead of showing hosts that merely look
   2. grey when the host is not sampled (its worker states are then ignored);
   3. red when any worker is failed;
   4. amber when any worker is warning, a row is `needs_you`, `major` or `refused`, a
-     `held_upstream` row has a vulnerability with no fixed release, or a reboot is required;
+     `held_upstream` row has a known vulnerability (with or without a fixed release), or a
+     reboot is required;
   5. green otherwise.
 
   A pause or hold is added to the reason.

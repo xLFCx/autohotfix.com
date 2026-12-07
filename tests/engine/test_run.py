@@ -1124,10 +1124,27 @@ def test_plan_without_package_holds_read_is_did_not_run(mk):
 # ---- run_summary `read_trees` (decisions 0081 r5, 0021): which trees were fully planned ----
 
 
+class _CleanOsv:
+    """An OSV fetcher that finds nothing: a vulnerability scan that RAN (final review M1)."""
+
+    def post_json(self, url, body, timeout):
+        return {"results": [{"vulns": []} for _ in body["queries"]]}
+
+    def get_json(self, url, timeout):
+        raise AssertionError("no details to fetch")
+
+
+def _scanned(env):
+    """A tree whose vulnerability scan runs (installed_all lists nothing; OSV answers)."""
+    env.lane.osv_ecosystem = "PyPI"
+    env.lane.installed_all = lambda runner, tree: ()
+    return {"osv_fetcher": _CleanOsv()}
+
+
 def test_read_trees_lists_a_clean_zero_row_tree(mk):
     env = mk()
     _simple(env, versions={"1.0.0": OLD})
-    assert env.run().rows == ()
+    assert env.run(**_scanned(env)).rows == ()
     assert _summary(env)["read_trees"] == [["web1", APP]]
 
 
@@ -1135,7 +1152,7 @@ def test_read_trees_omits_a_tree_that_did_not_run(mk):
     env = mk(_doc([_host("web1", "192.0.2.10", [OTHER, APP])]))
     _simple(env, versions={"1.0.0": OLD})
     env.lane.fail = {("web1", OTHER)}
-    env.run()
+    env.run(**_scanned(env))
     assert _summary(env)["read_trees"] == [["web1", APP]]
 
 

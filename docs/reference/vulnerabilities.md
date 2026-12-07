@@ -37,7 +37,8 @@ each an OSV id followed by its CVE alias when there is one, for example
 - Every row of a vulnerable package also carries `unfixed`: the ids that have no fixed release
   (`[]` when every one has a fix). While any row of a host has one, the alert
   `vuln_unfixed/<host>` (high) is open, whatever the row's status: a package hold on the
-  package never silences it (decision 0081; see [Alerts](alerts.md)).
+  package never silences it (decision 0081; see [Alerts](alerts.md)). It is also open while a
+  `held_upstream` row has a vulnerability with a fix that a package hold or a pin keeps out.
 - A package hold stops the fix too: the row is `held_upstream` with the hold's why and the
   release that would fix it. Release the package hold to let the fix install.
 - When OSV cannot be read (down, an error, an answer of the wrong shape or too large, more

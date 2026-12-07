@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from autohotfix.state.hoststat import HostSnap, UnitSnap
+from autohotfix.views.held import held_vulnerable
 
 STALE = timedelta(minutes=15)
 OVERDUE_RESTARTS = 3
@@ -39,7 +40,7 @@ COLUMNS: tuple[str, ...] = (
 
 # A column's header where it is not the status name itself (decision 0081 r3).
 _HEADER = {"held_upstream": "Held upstream"}
-HELD_VULN = "held_upstream with an unfixed vulnerability"
+HELD_VULN = "held_upstream with a known vulnerability"
 
 
 def header(column: str) -> str:
@@ -176,8 +177,9 @@ def host_dot(
     span hosts."""
     rows = [r for r in rows if r["host"] == host_id]
     statuses = sorted({r["status"] for r in rows})
-    # held_upstream waits on upstream: amber only while it hides an unfixed vulnerability (0081)
-    held_vuln = any(r["status"] == "held_upstream" and r.get("unfixed") for r in rows)
+    # held_upstream waits on upstream: amber only while it carries a known vulnerability,
+    # fixable or not (0081 r3; the same test as the Held upstream mark)
+    held_vuln = any(held_vulnerable(r) for r in rows)
     sampled, why = host_sampled(h, now)
     red_rows = [s for s in statuses if s in _RED_ROWS]
     if red_rows:

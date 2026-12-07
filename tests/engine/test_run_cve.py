@@ -802,3 +802,63 @@ def test_held_npm_package_pulled_in_by_another_candidate_is_not_installed(mk):
     assert row.status == "held_upstream"
     assert row.why == f"would pull in held package heldlib ({PKG_HOLD_WHY})"
     assert env.changes == []
+
+
+# ---- final review M1 / T4: `read_trees` lists a tree only when its OSV scan RAN ----
+
+
+@pytest.mark.parametrize("how", ["disabled", "no fetcher"])
+def test_read_trees_omits_a_tree_when_cve_checks_are_off(mk, how):
+    """decision 0021: with no vulnerability lookup (cve disabled, or no OSV fetcher) the tree
+    was not READ for vulnerabilities, so an open vuln_unfixed alert is held back, never
+    RECOVERED. The updates still plan and apply."""
+    env = mk(_cve_doc(cve={"enabled": False})) if how == "disabled" else mk()
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
+    env.run(**({"osv_fetcher": None} if how == "no fetcher" else {}))
+    assert env.osv.posts == []
+    assert [c[2:4] for c in env.changes] == [("examplelib", "2.0.1")]
+    assert _summary(env)["read_trees"] == []
+
+
+def test_read_trees_omits_a_tree_whose_osv_scan_failed_after_its_inventory(mk):
+    """T4: the inventory succeeded, the OSV lookup failed: the tree is not in read_trees (the
+    positive control: the same tree IS listed once the lookup works)."""
+    env = mk()
+    env.pkg("examplelib", "2.0.0", {"2.0.0": OLD, "2.0.1": OLD})
+    env.osv.fail = "http 500"
+    env.run()
+    assert [r["status"] for r in _summary(env)["rows"] if r["name"] == ""] == ["did_not_run"]
+    assert _summary(env)["read_trees"] == []
+    env.osv.fail = None
+    env.run()
+    assert _summary(env)["read_trees"] == [["web1", TREE]]
+
+
+@pytest.mark.parametrize("held_by", ["package hold", "pin"])
+def test_held_fixable_vulnerability_alerts_end_to_end(mk, held_by):
+    """Review Focus 1, final review I1: a FIXABLE vulnerability whose fix is held back, by a
+    package hold (a) or another package's pin (b), installs nothing, and the run's own
+    summary opens `vuln_unfixed/web1` (high) naming the id: holding stops the install, never
+    the warning."""
+    from autohotfix.config import load_live
+    from autohotfix.notify import alerts as al
+
+    env = mk()
+    env.pkg("examplelib", "2.3.0", {"2.3.0": OLD, "2.3.1": OLD})
+    env.vuln("examplelib", "2.3.0", _fixed(GHSA, "examplelib", "2.3.1", CVE))
+    if held_by == "package hold":
+        _pkg_hold(env, "examplelib", tree=TREE)
+    else:
+        env.lane.verdicts["examplelib"] = Decision(
+            "held_upstream", "blocked by examplecore 2.0 requires examplelib<2.3.1", None, ()
+        )
+    rep = env.run()
+    (row,) = _rows(rep, "examplelib")
+    assert row.status == "held_upstream" and row.unfixed == () and row.vulns == (GHSA_LABEL,)
+    assert env.changes == []
+    s = env.store()
+    try:
+        a = al.derive(s, load_live(env.cfg)[1], NOW).alerts["vuln_unfixed/web1"]
+    finally:
+        s.close()
+    assert a.priority == "high" and f"examplelib: {GHSA_LABEL}" in a.body

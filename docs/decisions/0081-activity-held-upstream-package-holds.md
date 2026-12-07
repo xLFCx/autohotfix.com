@@ -76,6 +76,13 @@ hold back one package on purpose, with a reason and an end date.
    held by, package, hosts and trees, held at → available (each row's `installed` and `target`;
    none for an unfixed vulnerability), since (from the first-seen store), and how it clears (by
    itself when the pin moves, by itself when a fixed release appears, or `at <YYYY-MM-DD HH:MM> UTC, or Release`).
+   A row is vulnerable when it carries a known vulnerability, with a fixed release (`vulns`) or
+   without one (`unfixed`); this one test marks a group, sorts it first and colours the Hosts dot.
+   A group with a vulnerable row, whatever its blocker (a package hold, a pin, no fixed release),
+   is marked, sorted before every other group, and shows its ids after its blocker:
+   `no fixed release of foo yet (CVE-…)`. A package hold on a tree or host that has since left the
+   config is still listed with its Release form, and the release accepts exactly that open package
+   hold; a new package hold still needs a configured tree.
    The header reads "N blocker(s) hold back M update(s)"; with none, "nothing held upstream". The host page shows the same rows for that
    host. Held upstream rows never count in Needs you.
 4. **Package holds.** A person holds one package on one tree of one host: `pkg_hold_set` with host,
@@ -96,11 +103,13 @@ hold back one package on purpose, with a reason and an end date.
      (0026).
 5. **Unfixed vulnerability alert.** A new source `vuln_unfixed/<host>`, one per host, priority
    `high`, the pip and npm counterpart of `apt_unoffered/<host>` (0080 r5). It opens while the
-   newest run summary has a row of that host whose `unfixed` is not empty, and lists those
-   packages and ids. It recovers when no row of the host carries one (a fixed release appeared and
-   the row became an update, the package was removed or upgraded, or the advisory was withdrawn). It recovers only on a tree that was READ: every run summary records `read_trees`, and a host with an enabled pip/npm tree not listed (paused, held, lock busy, kill switch, breaker, did_not_run, not selected, no summary) is unknown, never recovered (0021). A failed lookup is the existing
-   `vulnerability_lookup` alert, never a recovery (0021). A package hold never silences it. Plain
-   upstream pins raise no alert.
+   newest run summary has a row of that host whose `unfixed` is not empty, or a `held_upstream` row
+   whose `vulns` is not empty (a fix exists but a package hold or a pin keeps it out), and lists
+   those packages and ids. It recovers when no row of the host carries one (a fixed release appeared and
+   the row became an update, the package was removed or upgraded, or the advisory was withdrawn). It recovers only on a tree that was READ: every run summary records `read_trees`, and a host with an enabled pip/npm tree not listed (paused, held, lock busy, kill switch, breaker, did_not_run, not selected, no summary) is unknown, never recovered (0021). A tree is READ only when its vulnerability scan ran: with CVE checks
+   off, or a failed lookup, it is not listed. A failed lookup is the existing
+   `vulnerability_lookup` alert, never a recovery (0021). A package hold never silences it. A plain
+   upstream pin, with no vulnerability on the row, raises no alert.
 
 ## Non-goals
 
@@ -133,4 +142,5 @@ hold back one package on purpose, with a reason and an end date.
 - r2: a package with no fixed release is `held_upstream` with `unfixed` set; a row with one unfixed vulnerability beside a fix keeps its status and records it.
 - r2: every summary row carries `unfixed` as a list; an older summary without it still reads.
 - r4: an expired package hold is ignored and written as `pkg_hold_expired` once, not every run.
-- r5: a held package with a known vulnerability still alerts.
+- r5: a held package with a known vulnerability still alerts, with or without a fixed release.
+- r5: with CVE checks off, or an OSV lookup that failed after the inventory, the tree is not in `read_trees`.

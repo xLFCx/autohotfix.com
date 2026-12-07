@@ -20,7 +20,8 @@ of its newest COMPLETED apt plan, has a pending security update that did not app
 RECOVERED), `apt_unoffered/<host>` (high; the same outcome lists vulnerability fixes the host's
 apt sources do not offer, 0064 r7; an outcome with no completed check is unknown too),
 `vuln_unfixed/<host>` (high; the newest run summary has a row of the host with an `unfixed`
-vulnerability, any status, a package hold never silences it, 0081 r5; `_vuln_unfixed`: no
+vulnerability, any status, or a `held_upstream` row with a fixable one held back; a package
+hold never silences it, 0081 r5; `_vuln_unfixed`: no
 summary, one older than 7 days, or only did_not_run rows is unknown), `vulnerability_lookup`
 (`_vuln_source`, default), `kill_switch` (low, 0034),
 `observe/<host>` (an `observe_failed` row with no later `observe_recovered`, at least

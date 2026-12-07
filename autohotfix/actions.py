@@ -179,6 +179,18 @@ def _pkg_scope(cfg: Config, host: str, tree: str, package: str) -> tuple[str, st
     return tree, ph.normalize(kind, package)
 
 
+def _pkg_name_ok(package: object) -> bool:
+    return isinstance(package, str) and ph.PACKAGE_RE.fullmatch(package) is not None
+
+
+def _pkg_unconfigured(cfg: Config, host: str, tree: str) -> bool:
+    """The host, or the (non-apt) tree of a configured host, is not in the config."""
+    h = next((h for h in cfg.hosts if h.id == host), None)
+    if h is None:
+        return isinstance(host, str) and bool(host)
+    return tree != "apt" and all(t.path != tree for t in h.trees)
+
+
 def pkg_hold_set(
     store: Store,
     cfg: Config,
@@ -220,10 +232,17 @@ def pkg_hold_release(
     via: str | None,
 ) -> Result:
     scope = _pkg_scope(cfg, host, tree, package)
+    holds = ph.open_pkg_holds(store, now)  # unreadable row: refuse
     if isinstance(scope, str):
-        return Result(2, scope)
+        # final review M3: the tree or the host left the config after the package hold was
+        # set. Its kind is unknown, so only the exact stored key releases it; set still refuses.
+        if not _pkg_unconfigured(cfg, host, tree) or not _pkg_name_ok(package):
+            return Result(2, scope)
+        if (host, tree, package) not in holds:
+            return Result(2, f"no open package hold for {package!r} on {host}/{tree}")
+        scope = (tree, package)
     tree, pkg = scope
-    open_ = ph.open_pkg_holds(store, now).get((host, tree, pkg))
+    open_ = holds.get((host, tree, pkg))
     if open_ is None:
         return Result(2, f"no open package hold for {pkg!r} on {host}/{tree}")
     store.ledger_append(ph.RELEASE, host, _payload(who, via, tree=tree, package=pkg))

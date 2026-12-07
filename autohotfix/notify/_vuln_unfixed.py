@@ -7,7 +7,9 @@ known vulnerability with no fixed release (decisions 0081 r5, 0061; the counterp
 It reads the newest `run_summary` only. A row of the host whose `unfixed` list is not empty
 counts whatever its status (`held_upstream` for a no-fix or package-held row, an update row
 with a partial "no fixed release" tail, a `did_not_run` row among others), so a package hold
-never silences it. The body lists `<tree> <package>: <ids>`; `since` is the earliest
+never silences it. A `held_upstream` row's FIXABLE ids (`vulns`) count too: a package hold or
+a pin keeps that fix out (`views.held.held_vulnerable`, final review I1; the entry then ends
+`(fix held back: <blocker>)`). The body lists `<tree> <package>: <ids>`; `since` is the earliest
 `row_seen.first_seen` of those (host, tree, package) rows, else UNKNOWN_SINCE. It recovers when
 no row of the host carries one. A summary from before 0081 has no `unfixed` key: read as [].
 
@@ -36,17 +38,33 @@ from autohotfix.notify._run_sources import _rows, row_at
 from autohotfix.state import seen
 from autohotfix.state.controls import ControlUnreadable
 from autohotfix.state.store import Store
+from autohotfix.views.held import held_vulnerable
 
 PREFIX = "vuln_unfixed/"
 STALE = timedelta(days=7)
 UNKNOWN_SINCE = "unknown"  # same fixed word as `alerts.UNKNOWN_SINCE` (no import cycle)
 
 
-def _unfixed(row_id: int, x: dict) -> list[str]:
-    u = x.get("unfixed", [])
+def _ids(row_id: int, x: dict, k: str) -> list[str]:
+    u = x.get(k, [])
     if not isinstance(u, list) or not all(isinstance(i, str) for i in u):
-        raise ControlUnreadable(row_id, "run_summary row with a wrong unfixed")
+        raise ControlUnreadable(row_id, f"run_summary row with a wrong {k}")
     return u
+
+
+def _unfixed(row_id: int, x: dict) -> list[str]:
+    return _ids(row_id, x, "unfixed")
+
+
+def _hit(row_id: int, x: dict) -> tuple[list[str], bool]:
+    """(the ids this row alerts for, whether a fix exists but is held back). Any row's
+    `unfixed`; a `held_upstream` row's `vulns` too (`views.held.held_vulnerable`, the test the
+    Held upstream mark and the Hosts dot use): a package hold or a pin keeps that fix out."""
+    u = _unfixed(row_id, x)
+    if not held_vulnerable(x):
+        return u, False
+    fixable = [i for i in _ids(row_id, x, "vulns") if i not in u]
+    return u + fixable, bool(fixable)
 
 
 def vuln_unfixed(
@@ -73,23 +91,31 @@ def vuln_unfixed(
         if any((host, t) not in known for t in watched[host]):
             unknown.add(key)
             continue
-        hit = [(x, u) for x in rows if x["host"] == host and (u := _unfixed(r.id, x))]
+        hit = [(x, u, f) for x in rows if x["host"] == host for u, f in [_hit(r.id, x)] if u]
         if not hit:
             continue
         first = seen.first_seen(store, host)
         stamps = [
             first[k]
-            for x, _ in hit
+            for x, _, _ in hit
             if (k := (host, str(x.get("tree", "")), str(x.get("name", "")))) in first
         ]
         since = min(stamps).isoformat(timespec="microseconds") if stamps else UNKNOWN_SINCE
         listed = "; ".join(
-            f"{x.get('tree', '')} {x.get('name', '')}: {', '.join(u)}" for x, u in hit
+            f"{x.get('tree', '')} {x.get('name', '')}: {', '.join(u)}"
+            + (f" (fix held back: {str(x.get('why', '')).split('; ', 1)[0]})" if f else "")
+            for x, u, f in hit
         )
+        held = any(f for _, _, f in hit)
         close = (
-            "no fixed release yet; it clears when a fixed release appears and is installed, "
+            "no fixed release yet, or a fix held back by a package hold or a pin; it clears "
+            "when the fix is installed (release the package hold, or the pin moves), or the "
+            f"package is removed: {EXPLAIN} --host {host}"
+            if held
+            else "no fixed release yet; it clears when a fixed release appears and is installed, "
             f"or the package is removed: {EXPLAIN} --host {host}"
         )
-        out[key] = build(key, "vulnerabilities with no fixed release on", host, listed, since,
-                         close, "high")  # fmt: skip
+        title = "known vulnerabilities not fixed on" if held else (
+            "vulnerabilities with no fixed release on")  # fmt: skip
+        out[key] = build(key, title, host, listed, since, close, "high")
     return out, frozenset(unknown)

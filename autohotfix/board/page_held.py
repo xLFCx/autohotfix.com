@@ -12,10 +12,12 @@ apt updates), and its apt package holds carry a note saying so. Every value goes
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 
 from autohotfix import _commands
+from autohotfix._ids import HOST_ID_RE
 from autohotfix.board import html, page_apt
 from autohotfix.board.html import esc
 from autohotfix.config.model import Config
@@ -26,6 +28,7 @@ from autohotfix.state.store import Store
 from autohotfix.views import held
 
 WATCH_NOTE = "has no effect while unattended-upgrades installs apt updates on this host"
+_TREE_RE = re.compile(r"\A/[^\x00-\x1f\x7f]{0,4095}\Z")  # as board/_act.py posts it
 HEAD = ("Held by", "Package", "Hosts / trees", "Held at → available", "Since", "Clears")
 
 
@@ -79,6 +82,18 @@ def _apt_installs(d: Data, host: str) -> bool:
     return isinstance(v, page_apt.AptView) and v.watch is False
 
 
+def _release_ok(h: PkgHold) -> bool:
+    """A Release form posts fields the action accepts (`_act` checks the same shapes). The
+    tree or host need not be configured any more (final review M3): the action releases the
+    exact open package hold of a scope that left the config."""
+    return (
+        HOST_ID_RE.fullmatch(h.host) is not None
+        and (h.tree == APT_TREE or _TREE_RE.fullmatch(h.tree) is not None)
+        and PACKAGE_RE.fullmatch(h.package) is not None
+        and all(_plain(v) for v in (h.host, h.tree, h.package))
+    )
+
+
 def _scope_ok(d: Data, host: str, tree: str, name: str) -> bool:
     return (
         host in d.trees
@@ -113,7 +128,7 @@ class Forms:
 
     def release(self, h: PkgHold) -> str:
         cmd = f"<code>{esc(_commands.pkg_hold_release(h.host, h.tree, h.package))}</code>"
-        if not _scope_ok(self.data, h.host, h.tree, h.package):
+        if not _release_ok(h):
             return cmd
         fields = {"host": h.host, "tree": h.tree, "name": h.package}
         return cmd + html.action_form(
@@ -140,14 +155,15 @@ def _versions(g: held.Group) -> str:
 
 
 def _row(g: held.Group, d: Data, f: Forms | None) -> str:
-    by = html.free(g.blocker)
+    # the ids of a vulnerable group, fixable or not: a package hold or a pin never hides one
+    by = html.free(f"{g.blocker} ({', '.join(g.vulns)})" if g.vulns else g.blocker)
     for h in g.holds:
         if h.tree == APT_TREE and _apt_watch(d, h.host):
             by += f'<br><span class="note">{esc(WATCH_NOTE)}</span>'
     clears = esc(g.clears)
     if f is not None:
         clears += "".join(f.release(h) for h in g.holds)
-    cls = ' class="held-vuln"' if any(r.get("unfixed") for r in g.rows) else ""
+    cls = ' class="held-vuln"' if held.vulnerable_group(g) else ""
     cells = [by, esc(g.package), esc(_where(g)), esc(_versions(g)), esc(g.since or ""), clears]
     return f"<tr{cls}>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
 

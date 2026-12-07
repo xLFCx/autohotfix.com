@@ -158,3 +158,50 @@ def test_package_name_shape_refused_in_action(env, bad):  # noqa: F811
 def test_package_name_shape_accepts_scoped_npm_and_apt_names(env, capsys):  # noqa: F811
     assert _set(env, capsys, tree="apt", pkg="libstdc++6")[0] == 0
     assert _set(env, capsys, tree="apt", pkg="python3.13-minimal")[0] == 0
+
+
+# ---- final review M3: a package hold whose tree or host left the config stays releasable ----
+
+GONE = "/srv/removed-tree"
+
+
+def _stored(env, host, tree, package="foo-bar"):  # noqa: F811
+    """A package hold as it was set while the tree (or host) was still configured."""
+    s = Store(env.state)
+    try:
+        s.ledger_append(ph.SET, host, {"tree": tree, "package": package, "by": "op",
+                                       "reason": "r", "until": "2099-01-01T00:00:00+00:00"})  # fmt: skip
+    finally:
+        s.close()
+
+
+def _release(env, capsys, host, tree, pkg="foo-bar"):  # noqa: F811
+    return _ph(env, capsys, "release", "--host", host, "--tree", tree, "--package", pkg, *WHO)
+
+
+@pytest.mark.parametrize("host,tree", [("web1", GONE), ("gonehost", TREE), ("gonehost", "apt")])
+def test_release_of_a_removed_tree_or_host_with_an_exact_open_hold(env, capsys, host, tree):  # noqa: F811
+    _stored(env, host, tree)
+    code, out, err = _release(env, capsys, host, tree)
+    assert code == 0, err
+    assert json.loads(out)["released"] == "foo-bar"
+    assert json.loads(_ph(env, capsys, "list")[1]) == []
+    assert _kinds(env) == [ph.SET, ph.RELEASE]
+
+
+@pytest.mark.parametrize("host,tree,pkg", [("web1", GONE, "foo-baz"), ("gonehost", TREE, "foo-bar"),
+                                           ("web1", "/srv/other-gone", "foo-bar"),
+                                           ("web1", GONE, "foo*")])  # fmt: skip
+def test_release_of_a_removed_scope_needs_that_exact_open_hold(env, capsys, host, tree, pkg):  # noqa: F811
+    _stored(env, "web1", GONE)
+    code, _, err = _release(env, capsys, host, tree, pkg)
+    assert code == 2 and _kinds(env) == [ph.SET]
+    if pkg != "foo*":
+        assert "no open package hold" in err
+
+
+def test_set_on_a_removed_tree_or_host_is_still_refused(env, capsys):  # noqa: F811
+    _stored(env, "web1", GONE)
+    assert _set(env, capsys, tree=GONE)[0] == 2
+    assert _set(env, capsys, host="gonehost")[0] == 2
+    assert _kinds(env) == [ph.SET]

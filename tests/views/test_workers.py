@@ -301,17 +301,17 @@ def test_held_upstream_has_its_own_column_and_header():
 
 
 def test_dot_amber_only_for_a_vulnerable_held_upstream_row():
-    """Task 5 ruling 3: a held_upstream row is amber only while it carries an unfixed
-    vulnerability; a plain upstream pin keeps the dot green; an older row has no `unfixed`."""
-    plain = row("held_upstream") | {"unfixed": []}
+    """Task 5 ruling 3, final review I1: a held_upstream row is amber while it carries a known
+    vulnerability, with no fixed release (`unfixed`) or with one (`vulns`: a package hold or a
+    pin keeps the fix out); a plain upstream pin keeps the dot green; an older row has neither."""
+    plain = row("held_upstream") | {"unfixed": [], "vulns": []}
     old = row("held_upstream")
-    vuln = row("held_upstream") | {"unfixed": ["CVE-2099-1"]}
+    vuln = row("held_upstream") | {"unfixed": ["CVE-2099-1"], "vulns": ["CVE-2099-1"]}
+    fixable = row("held_upstream") | {"unfixed": [], "vulns": ["CVE-2099-2"]}
     assert dot(host(), [], [plain, old]) == ("green", "ok")
-    assert dot(host(), [], [plain, vuln]) == (
-        "amber",
-        "held_upstream with an unfixed vulnerability",
-    )
-    assert dot(host(), [], [vuln | {"host": "db-01"}]) == ("green", "ok")
+    for v in (vuln, fixable):
+        assert dot(host(), [], [plain, v]) == ("amber", "held_upstream with a known vulnerability")
+        assert dot(host(), [], [v | {"host": "db-01"}]) == ("green", "ok")
 
 
 def test_dot_green_and_other_hosts_rows_ignored():

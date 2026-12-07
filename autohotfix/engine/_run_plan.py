@@ -119,8 +119,8 @@ def plan_host(
             plan.cve_failed.add(tree.path)
             plan.direct[tree.path] = set(inv)
             tv = {}
-        else:
-            plan.read.add(tree.path)  # inventory and vulnerability scan both completed (0081 r5)
+        elif ctx.osv is not None:  # 0081 r5, 0021: inventory AND a vulnerability scan that ran
+            plan.read.add(tree.path)  # with CVE checks off nothing re-checked an open alert
         for name in sorted(inv):
             n, a = len(plan.rows), len(plan.admissible)
             _package(ctx, cfg, host, runner, tree, lane, name, inv[name], blocked, now, plan,

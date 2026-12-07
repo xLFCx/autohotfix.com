@@ -275,3 +275,96 @@ def test_apt_tree_through_the_board(tmp_path):
     assert _msg(c, r).startswith("done: package hold on libstdc++6 in web2 apt")
     assert _rows(env)[0][1]["until"] == "2026-12-28T12:00:00+00:00"  # NOW + 30 days
     assert NOW.isoformat() == "2026-11-28T12:00:00+00:00"
+
+
+# ---- final review I1/M2: a FIXABLE vulnerability is shown, marked and sorted first ----
+
+
+def _fixable(h, ids):
+    return h | {"vulns": list(ids), "unfixed": []}
+
+
+def test_package_held_package_with_a_fixable_cve_is_marked_first_with_its_ids(tmp_path):
+    """I1 scenario (a): a person package-holds foo-bar, then OSV publishes CVE-2099-0007 fixed
+    in the target. The group is marked held-vuln, sorts before a bigger package hold, and the
+    id is shown; holding stops the install, never the warning."""
+    env = make(tmp_path)
+    _hold(env)
+    _hold(env, package="aaa")
+    hw = "package hold by op until 2026-12-10 12:00 UTC: upstream bug"
+    _summary(env, [
+        _h("web1", "aaa", hw),
+        _h("web1", "pullsaaa", f"would pull in held package aaa ({hw})"),
+        _fixable(_h("web1", "foo_bar", f"{hw}; 2.0 would fix CVE-2099-0007"), ["CVE-2099-0007"]),
+    ])  # fmt: skip
+    held = _section(_home(env), "Held upstream")
+    rows = re.findall(r"<tr[ >].*?</tr>", held.split("<tbody>", 1)[1])
+    assert len(rows) == 2
+    assert rows[0].startswith('<tr class="held-vuln">') and "foo-bar" in rows[0]
+    assert "CVE-2099-0007" in rows[0]
+    assert not rows[1].startswith('<tr class="held-vuln">') and "CVE" not in rows[1]
+
+
+def test_pin_blocked_package_with_a_fixable_cve_is_marked_first_with_its_ids(tmp_path):
+    """I1 scenario (b), the 0.1.4 regression: a vulnerable pip package whose fix another
+    package's pin blocks. It was a refused Needs you row naming the CVE; now it is a held-vuln
+    group, sorted before every unmarked group, with the id shown."""
+    env = make(tmp_path)
+    _hold(env)
+    _summary(env, [
+        _h("web1", "foo_bar", "package hold by op until 2026-12-10 12:00 UTC: upstream bug"),
+        _h("web1", "zlib", "blocked by aaa 1.0 requires zlib<2"),
+        _h("web2", "zlib", "blocked by aaa 1.0 requires zlib<2"),
+        _fixable(_h("web1", "bar", f"{BLOCK}; 2.0 fixes CVE-2099-0008"), ["CVE-2099-0008"]),
+    ])  # fmt: skip
+    held = _section(_home(env), "Held upstream")
+    rows = re.findall(r"<tr[ >].*?</tr>", held.split("<tbody>", 1)[1])
+    assert rows[0].startswith('<tr class="held-vuln">')
+    assert "CVE-2099-0008" in rows[0] and "examplecore" in _unesc(rows[0])
+    assert len(re.findall(r'<tr class="held-vuln">', held)) == 1
+    assert "CVE-2099-0008" not in _section(_home(env), "Needs you")
+
+
+def test_unfixed_group_blocker_names_its_ids(tmp_path):
+    """Spec r3 table: "no fixed release of foo yet (CVE-…)"."""
+    env = make(tmp_path)
+    _summary(env, [_h("web1", "vulnlib", VULN, unfixed=["CVE-2099-0001"])])
+    held = _section(_home(env), "Held upstream")
+    assert "no fixed release of vulnlib yet (CVE-2099-0001)" in held
+
+
+# ---- final review M3: a package hold whose tree or host left the config stays releasable ----
+
+GONE = "/srv/removed-tree"
+
+
+def test_package_hold_of_a_removed_tree_or_host_is_listed_with_its_release(tmp_path):
+    env = make(tmp_path)
+    _hold(env, tree=GONE)
+    _hold(env, host="gonehost", package="other")
+    held = _section(_home(env), "Held upstream")
+    assert "<p>2 blocker(s) hold back 0 update(s)</p>" in held
+    forms = re.findall(r'<form class="act" method="post" action="/act/pkg_hold_release">.*?</form>',
+                       held)  # fmt: skip
+    assert len(forms) == 2
+    assert any(f'name="tree" value="{GONE}"' in f for f in forms)
+    assert any('name="host" value="gonehost"' in f for f in forms)
+
+
+def test_release_of_a_removed_tree_or_host_through_the_board(tmp_path):
+    env = make(tmp_path)
+    _hold(env, tree=GONE)
+    _hold(env, host="gonehost", package="other")
+    c = app_client(env, tmp_path)
+    r = _post(c, "pkg_hold_release", host="web1", tree=GONE, name="foo-bar")
+    assert _msg(c, r).startswith("done: released the package hold on foo-bar in web1 ")
+    r = _post(c, "pkg_hold_release", host="gonehost", tree=APP, name="other")
+    assert _msg(c, r).startswith("done: released the package hold on other in gonehost ")
+    assert [k for k, _ in _rows(env)] == [ph.SET, ph.SET, ph.RELEASE, ph.RELEASE]
+    r = _post(c, "pkg_hold_release", host="web1", tree=GONE, name="foo-bar")  # nothing open now
+    assert _msg(c, r).startswith("refused: no open package hold")
+    for f, v in (("tree", GONE), ("host", "gonehost")):  # set still needs a configured scope
+        ok = {"host": "web1", "tree": APP, "name": "foo-bar", "hold_for": "7d"}
+        r = _post(c, "pkg_hold_set", **(ok | {f: v}))
+        assert r["status"] == 400 and f"bad request: {f}" in r["body"]
+    assert len(_rows(env)) == 4

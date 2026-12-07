@@ -148,3 +148,45 @@ def test_vulnerable_group_is_per_package():
     got = held.groups(rows, {}, {})
     assert [g.blocker for g in got] == ["no fixed release of a yet", "no fixed release of b yet"]
     assert all(g.kind == "vulnerable" for g in got)
+
+
+# ---- final review I1/M2: one "is this row vulnerable" test; a vulnerable group sorts first ----
+
+
+def test_vulnerable_is_any_known_vulnerability_fixable_or_not():
+    """I1: a row is vulnerable when it carries any vulnerability id, with a fixed release
+    (`vulns`) or without (`unfixed`); an older row with neither key is not."""
+    fixable = _r("web1", "a", "w") | {"vulns": ["CVE-2099-7"], "unfixed": []}
+    assert held.vulnerable(fixable)
+    assert held.vulnerable(_r("web1", "a", "w", ["CVE-2099-8"]))
+    assert held.vulnerable({"unfixed": ["CVE-2099-8"]})  # an unfixed id alone counts
+    assert not held.vulnerable(_r("web1", "a", "w"))
+    assert not held.vulnerable({"host": "web1"})
+    assert held.held_vulnerable(fixable)
+    assert not held.held_vulnerable(fixable | {"status": "wait"})
+
+
+def test_a_group_with_a_vulnerable_row_sorts_first_and_lists_its_ids():
+    """M2: "vulnerable first" means any group holding a vulnerable row, whatever its kind:
+    (a) a package-held package that then gets a fixable CVE, (b) a pin-blocked vulnerable
+    package. Each group carries the ids of its rows."""
+    h, plain = _hold(), _hold(package="aaa")
+    rows = [
+        _r("web1", "aaa", why(plain)),
+        _r("web2", "aaa", why(plain), tree=APP),
+        _r("web1", "x", "blocked by zzz"),
+        _r("web2", "x", "blocked by zzz"),
+        _r("web1", "y", "blocked by examplecore 2.0 requires y<3; 2.0 fixes CVE-2099-5")
+        | {"vulns": ["CVE-2099-5"]},
+        _r("web1", "foo_bar", f"{why(h)}; 2.0 would fix CVE-2099-4") | {"vulns": ["CVE-2099-4"]},
+    ]
+    holds = _holds(h, plain, _hold(host="web2", package="aaa"))
+    got = held.groups(rows, holds, {})
+    assert [(g.kind, g.package, g.vulns) for g in got] == [
+        ("held", "foo-bar", ["CVE-2099-4"]),
+        ("blocked", "y", ["CVE-2099-5"]),
+        ("held", "aaa", []),
+        ("held", "aaa", []),
+        ("blocked", "x", []),
+    ]
+    assert [held.vulnerable_group(g) for g in got] == [True, True, False, False, False]

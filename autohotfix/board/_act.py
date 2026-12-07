@@ -215,6 +215,16 @@ def _closed(store) -> bool:
     return True
 
 
+def _configured(cfg, f: dict[str, str]) -> None:
+    """The posted host, and its tree, are in the config; else _Bad."""
+    if "host" in f and all(h.id != f["host"] for h in cfg.hosts):
+        raise _Bad("host")  # a host not in the config is a malformed request (0069 r4)
+    if "tree" in f and f["tree"] != APT_TREE:  # 0081 r4: a configured tree of that host
+        h = next(h for h in cfg.hosts if h.id == f["host"])
+        if all(t.path != f["tree"] for t in h.trees):
+            raise _Bad("tree")
+
+
 def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetime) -> tuple:
     """(outcome, message, cfg or None, the proposals open before the action). One store, one
     action call, the store always closed."""
@@ -222,12 +232,10 @@ def _act(ctx, name: str, f: dict[str, str], chosen: list[int], who, now: datetim
         _, cfg = load_live(ctx.config_dir)  # read-only: first
     except (CannotTell, *READ_ERRORS, *_UNEXPECTED) as e:
         return "cannot tell", f"cannot tell: {_why(e)}", None, []
-    if "host" in f and all(h.id != f["host"] for h in cfg.hosts):
-        raise _Bad("host")  # a host not in the config is a malformed request (0069 r4)
-    if "tree" in f and f["tree"] != APT_TREE:  # 0081 r4: a configured tree of that host
-        h = next(h for h in cfg.hosts if h.id == f["host"])
-        if all(t.path != f["tree"] for t in h.trees):
-            raise _Bad("tree")
+    # final review M3: a package hold whose tree or host left the config is still released;
+    # the action itself accepts only the exact open package hold of such a scope
+    if name != "pkg_hold_release":
+        _configured(cfg, f)
     if bad := check_state(ctx.state, ctx.config_dir, busy_timeout=BOARD_BUSY_TIMEOUT):
         return "cannot tell", f"cannot tell: {_state_reason(bad)}", cfg, []
     if name in _ob.NO_LOCK:  # a network send never holds the writer lock (B8 fix round 1, M3)

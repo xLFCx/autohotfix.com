@@ -45,16 +45,18 @@ for that host. Held upstream rows never count in Needs you.
   **Hosts / trees**, **Held at → available** (the installed version and the update it holds back;
   only the installed version for a vulnerability with no fix), **Since** (when autohotfix first
   saw the row) and **Clears** (how it ends).
-- The rows are sorted: vulnerabilities with no fix first, then package holds, then the rest, most
-  rows first.
-- A row that hides a vulnerability is marked. Holding stops the install, never the warning: see
-  [The vuln_unfixed alert](#the-vuln_unfixed-alert).
+- The rows are sorted: every row that holds back a known vulnerability first, then
+  vulnerabilities with no fix, then package holds, then the rest, most rows first.
+- A row that holds back a known vulnerability, with a fix or without one, is marked and shows
+  the ids after **Held by**, for example `no fixed release of foo yet (CVE-…)`. Holding stops the
+  install, never the warning: see [The vuln_unfixed alert](#the-vuln_unfixed-alert).
 - The line above the table reads `N blocker(s) hold back M update(s)`. With nothing held it reads
   `nothing held upstream`. When the package holds cannot be read, it says `cannot tell` with the
   reason, and no Hold or Release form is shown.
 
 On the Hosts page, `held_upstream` has its own column, **Held upstream**. A held row alone does
-not turn a host's status dot amber; a held row with an unfixed vulnerability does.
+not turn a host's status dot amber; a held row with a known vulnerability does, with or without
+a fixed release.
 
 ## Package holds
 
@@ -102,6 +104,8 @@ is a host hold (decision 0026).
 Every update row on Home (Needs you and Automatic) and on a host page has a **Package hold**
 form: a length, by and why. Each package hold in the Held upstream section has its own
 **Release package hold** form; there is no release-all. Each form shows the CLI command beside it.
+A package hold whose tree or host has since been removed from the config is still listed and can
+still be released, from the board or the CLI; a new package hold needs a configured tree.
 
 ### From the CLI
 
@@ -120,12 +124,13 @@ wildcard, a missing `--by` or `--reason`, nothing open to release), and write no
 ## The vuln_unfixed alert
 
 `vuln_unfixed/<host>`, priority `high`, is open while the newest run has a pip or npm row on that
-host whose `unfixed` list is not empty, whatever the row's status: a package hold never silences
-it. It is the pip and npm counterpart of `apt_unoffered/<host>`. The alert lists each tree,
+host whose `unfixed` list is not empty, whatever the row's status, or a `held_upstream` row with a
+vulnerability whose fix a package hold or a pin keeps out: a package hold never silences it. It is the pip and npm counterpart of `apt_unoffered/<host>`. The alert lists each tree,
 package and ids, and repeats every 23 hours while it stays open (see [Alerts](alerts.md)).
 
 It sends RECOVERED when no row of the host carries one: a fixed release appeared and was
 installed, the package was removed, or the advisory was withdrawn. It recovers only after a run
-that read every enabled pip and npm tree of the host. A host that was paused, held, busy or did
-not run is unknown, never recovered (decision 0021). A failed vulnerability lookup is the
-`vulnerability_lookup` alert, never a recovery. Plain upstream pins raise no alert.
+that read every enabled pip and npm tree of the host, with its vulnerability check on. A host that
+was paused, held, busy or did not run, or whose check is off, is unknown, never recovered
+(decision 0021). A failed vulnerability lookup is the `vulnerability_lookup` alert, never a
+recovery. A plain upstream pin, with no vulnerability on the row, raises no alert.

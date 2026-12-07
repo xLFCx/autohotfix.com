@@ -11,7 +11,10 @@ holds:
   why up to the first "; ");
 - a row with a vulnerability that has no fixed release (`unfixed` not empty) groups per package;
 - any other held_upstream row groups by its why up to the first "; ": never dropped.
-Sorted vulnerable, package holds, blocked, then most rows first, then the blocker text.
+Sorted: first every group holding a vulnerable row (`vulnerable`, the one test of that, used
+by the section, the Hosts dot and the vuln_unfixed alert), then by kind (vulnerable, package
+holds, blocked), then most rows first, then the blocker text. Each group lists its rows'
+vulnerability ids (`vulns`), so a package hold or a pin never hides one (0081 r3).
 """
 
 from __future__ import annotations
@@ -43,6 +46,26 @@ class Group:
     holds: list[PkgHold] = field(default_factory=list)
     since: str | None = None
     clears: str = ""
+    vulns: list[str] = field(default_factory=list)  # the ids its rows carry, sorted
+
+
+def vulnerable(r: Mapping) -> bool:
+    """The one "is this row vulnerable" test (decision 0081 r3): the row carries a known
+    vulnerability, with a fixed release (`vulns`) or without one (`unfixed`)."""
+    return bool(r.get("vulns")) or bool(r.get("unfixed"))
+
+
+def held_vulnerable(r: Mapping) -> bool:
+    """A `held_upstream` row that carries a known vulnerability: held, never hidden."""
+    return r.get("status") == HELD and vulnerable(r)
+
+
+def vulnerable_group(g: Group) -> bool:
+    return any(vulnerable(r) for r in g.rows)
+
+
+def _ids(rows: list[dict]) -> list[str]:
+    return sorted({i for r in rows for k in ("vulns", "unfixed") for i in r.get(k) or ()})
 
 
 def clears_held(h: PkgHold) -> str:
@@ -126,4 +149,8 @@ def groups(
         if not g.package:
             g.package = ", ".join(sorted({r["name"] for r in g.rows}))
         g.since = _since(g.rows, seen)
-    return sorted(out.values(), key=lambda g: (_ORDER[g.kind], -len(g.rows), g.blocker))
+        g.vulns = _ids(g.rows)
+    return sorted(
+        out.values(),
+        key=lambda g: (not vulnerable_group(g), _ORDER[g.kind], -len(g.rows), g.blocker),
+    )

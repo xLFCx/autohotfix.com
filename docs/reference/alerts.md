@@ -29,14 +29,16 @@ until it is the second in a row or the third in 24 h.
 
 pip and npm add one source (decision 0081). `vuln_unfixed/<host>` (high) is open while a row of
 the host in the newest run summary carries a vulnerability with no fixed release (its `unfixed`
-list is not empty), whatever the row's status: a package hold never silences it. Its body lists
-`<tree> <package>: <ids>`. It repeats every 23 h and sends RECOVERED when no row of the host
+list is not empty), whatever the row's status, or a `held_upstream` row carries one whose fix a
+package hold or a pin keeps out: a package hold never silences it. Its body lists
+`<tree> <package>: <ids>`, with `(fix held back: <blocker>)` after a held fix. It repeats every 23 h and sends RECOVERED when no row of the host
 carries one, but only after a run that read every enabled pip and npm tree of the host: a host
 that was paused, held, busy or did not run, no run summary, or one older than 7 days, is held
 back (neither alerted again nor recovered). A host with no enabled pip or npm tree has no
-`vuln_unfixed` alert. A failed lookup is `vulnerability_lookup`, never a recovery. A package held
-back by another package's range (`held_upstream`, see
-[Held upstream and package holds](holds.md)) raises no alert.
+`vuln_unfixed` alert. With the vulnerability check off, no tree counts as read. A failed lookup
+is `vulnerability_lookup`, never a recovery. A package held back by another package's range
+(`held_upstream`, see [Held upstream and package holds](holds.md)) with no vulnerability raises
+no alert.
 
 Channels live in `global.notify`; the name is the channel's identity (a renamed channel is
 a new one and gets the open alerts again, a removed one gets nothing more):

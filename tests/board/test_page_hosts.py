@@ -545,15 +545,16 @@ def test_apt_stale_outcome_shows_no_next_run(tmp_path):
 
 def test_overview_held_upstream_column_and_amber_dot(tmp_path):
     """Task 5 ruling 3 (0081 r3): the overview counts held_upstream rows under "Held upstream"
-    (never in needs_you); the dot is amber only for one carrying an unfixed vulnerability."""
+    (never in needs_you); the dot is amber only for one carrying a known vulnerability, here a
+    FIXABLE one a pin keeps out (final review I1: the same test as the Held upstream mark)."""
     env = make(tmp_path)
     _sample(env, "web1")
     _sample(env, "web2")
     _summary(env, [
         _row("web1", "pinned", "held_upstream", "blocked by x 1 requires pinned<2")
-        | {"unfixed": []},
-        _row("web2", "vuln", "held_upstream", "known vulnerability CVE-2099-1; no fixed release")
-        | {"unfixed": ["CVE-2099-1"]},
+        | {"unfixed": [], "vulns": []},
+        _row("web2", "vuln", "held_upstream", "blocked by x 1 requires vuln<2; 2.0 fixes CVE-2099-1")
+        | {"unfixed": [], "vulns": ["CVE-2099-1"]},
     ])  # fmt: skip
     _, body = render(env, page_hosts.render_list)
     head, rows = _overview(body)
@@ -561,4 +562,4 @@ def test_overview_held_upstream_column_and_amber_dot(tmp_path):
     assert rows["web1"]["Held upstream"] == "1" and rows["web1"]["needs_you"] == "–"
     assert "dot-green" in _row_html(body, "web1")
     assert "dot-amber" in _row_html(body, "web2")
-    assert "held_upstream with an unfixed vulnerability" in _row_html(body, "web2")
+    assert "held_upstream with a known vulnerability" in _row_html(body, "web2")
