@@ -85,4 +85,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0078](0078-the-appliance-image.md) | The appliance image | H. Self-protection |
 | [0079](0079-hosts-overview-and-workers.md) | Hosts overview and workers page | G. Alerts and visibility |
 | [0080](0080-apt-beside-unattended-upgrades.md) | apt updates beside unattended-upgrades | F. OS packages |
-| [0081](0081-activity-held-upstream-package-holds.md) | Activity page, held upstream and package holds | board |
+| [0081](0081-activity-held-upstream-package-holds.md) | Activity page, held upstream and package holds | G. Alerts and visibility |

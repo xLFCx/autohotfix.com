@@ -1,8 +1,8 @@
 # Alerts
 
 `autohotfix notify send` tells a person when something needs them: a needs-human result,
-a hold, the breaker, the kill switch, a host that cannot be reached, runs that stopped, or
-an alert source that cannot be read. An OSV (vulnerability database) outage is ONE alert,
+a hold, the breaker, the kill switch, a host that cannot be reached, runs that stopped, a
+vulnerability with no fixed release, or an alert source that cannot be read. An OSV (vulnerability database) outage is ONE alert,
 `vulnerability_lookup` (default priority): it opens when either of the two newest run
 summaries has a row whose why starts `vulnerability lookup failed`, clears when the newest two
 have none, and is not repeated per host (`did_not_run/<host>` ignores those rows; a tree that
@@ -26,6 +26,17 @@ alerted and not recovered. A `notice` event
 and never repeated or recovered; only changes of the last 7 days, for hosts in the config, are
 sent. A busy dpkg (`apt_busy`) is not counted by `did_not_run/<host>`
 until it is the second in a row or the third in 24 h.
+
+pip and npm add one source (decision 0081). `vuln_unfixed/<host>` (high) is open while a row of
+the host in the newest run summary carries a vulnerability with no fixed release (its `unfixed`
+list is not empty), whatever the row's status: a package hold never silences it. Its body lists
+`<tree> <package>: <ids>`. It repeats every 23 h and sends RECOVERED when no row of the host
+carries one, but only after a run that read every enabled pip and npm tree of the host: a host
+that was paused, held, busy or did not run, no run summary, or one older than 7 days, is held
+back (neither alerted again nor recovered). A host with no enabled pip or npm tree has no
+`vuln_unfixed` alert. A failed lookup is `vulnerability_lookup`, never a recovery. A package held
+back by another package's range (`held_upstream`, see
+[Held upstream and package holds](holds.md)) raises no alert.
 
 Channels live in `global.notify`; the name is the channel's identity (a renamed channel is
 a new one and gets the open alerts again, a removed one gets nothing more):

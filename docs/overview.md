@@ -180,7 +180,8 @@ no host name or address. `"global": {"cve": {"enabled": false}}` turns the apt c
 ### Alerts
 
 The appliance tells a person when something needs them: a needs-human result, a hold, the
-breaker, the kill switch, a host it cannot reach, runs that stopped (decision 0061). It sends
+breaker, the kill switch, a host it cannot reach, runs that stopped, a pip or npm vulnerability
+with no fixed release (decisions 0061, 0081). It sends
 to ntfy, a webhook or email (decision 0062), repeats an open alert at most every 23 hours while
 it stays open, and sends RECOVERED when it clears (decision 0038). See
 [Alerts](reference/alerts.md).
@@ -193,18 +194,39 @@ Each run checks every installed package of every Python and Node.js tree against
 [OSV](https://osv.dev). Only the ecosystem, the package name and the version are sent; no host
 name, address or path. A vulnerable package's row names the OSV and CVE ids and whether the
 update fixes them (decision 0065). A fix younger than the age floor is installed only when a
-person runs the command the row shows, with who and why (decision 0066). OSV can be turned off
-or pointed at a mirror. See [Vulnerabilities](reference/vulnerabilities.md).
+person runs the command the row shows, with who and why (decision 0066). A vulnerability with
+no fixed release yet is held upstream and raises its own alert, `vuln_unfixed/<host>` (high),
+until a fix appears and is installed (decision 0081). OSV can be turned off or pointed at a
+mirror. See [Vulnerabilities](reference/vulnerabilities.md).
+
+### Held upstream and package holds
+
+Some updates wait on something no one on your side can change: another package's version range
+holds them back, or a vulnerability has no fixed release yet. These rows get the status
+`held_upstream`. They stay out of Needs you, appear in a **Held upstream** section on Home and
+on each host page, one row per blocker, and clear by themselves when the blocker moves
+(decision 0081).
+
+You can also hold one package back on purpose: a **package hold** on one package of one tree of
+one host, with who, why and a length of at most 30 days. From the next run that package is not
+installed, not even as a vulnerability fix or pulled in by another update, and no waiver gets
+past it. It never blocks a revert or a rollback. A held package with a known vulnerability still
+alerts: holding stops the install, never the warning. Set and release package holds from the
+board or with `autohotfix pkg-hold set|release|list`. See
+[Held upstream and package holds](reference/holds.md).
+
+<!-- screenshot: board-hold-form.png -->
 
 ### The board
 
 The board is the appliance's only screen besides the console: what needs you, what did not
-run, what is held, what will apply by itself, the hosts, the observation data, the runs and the
-open proposals (decision 0068). It is reached over HTTPS with the appliance's own certificate,
+run, what is held, what will apply by itself, what is held upstream, the hosts, the observation
+data, what the jobs are doing, the runs and the open proposals (decision 0068). It is reached over HTTPS with the appliance's own certificate,
 whose fingerprint the console shows (decision 0077). It shows no secret and, outside the Setup
 page, no host address (decision 0067). Every action needs who and why, and is recorded
 (decision 0069). See [Board](reference/board.md).
 
+<!-- screenshot: board-home.png -->
 ![The board Home page after the first run on three imported hosts](images/board-home.png)
 
 ![A host page: each row of the newest run with its status, the reason and the vulnerabilities it would fix](images/board-host.png)
@@ -214,6 +236,24 @@ page, no host address (decision 0067). Every action needs who and why, and is re
 ![Workers: each host's services and timers, failed ones first](images/board-workers.png)
 
 ![Proposals: three hosts' sign-offs, waiting for approval](images/board-proposals.png)
+
+<!-- screenshot: board-runs.png -->
+
+<!-- screenshot: board-run.png -->
+
+### Activity
+
+The board's **Activity** page shows what each of the appliance's jobs is doing now (`sample`,
+`notify`, `run` and the nightly `patch`): running since when, the last result and the next start.
+A job that was killed reads "ended without a result", never "running". Below that is one log,
+newest first, of what the jobs wrote and of the recorded events: approvals, pauses, package
+holds, changes, alerts sent, each with who and why. You choose the sources and 5 to 200 lines,
+and can turn on a refresh every 10 seconds. Every line is redacted like the rest of the board,
+and a source that cannot be read is named, never shown as an empty log (decision 0081). It shows
+only autohotfix's own jobs, never the appliance's system log. See
+[Activity](reference/activity.md).
+
+<!-- screenshot: board-activity.png -->
 
 ## What the appliance never does
 

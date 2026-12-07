@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # 0081 Activity page, held upstream and package holds
 
-Status: accepted (op 2026-12-06) · Area: board
+Status: accepted (op 2026-12-06) · Area: G. Alerts and visibility
 
 ## Decision
 
