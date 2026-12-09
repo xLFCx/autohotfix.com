@@ -9,6 +9,7 @@ import re
 
 from autohotfix import _commands
 from autohotfix.board import page_home, page_hosts
+from autohotfix.board.html import esc as html_esc
 from autohotfix.state import pkg_holds as ph
 from autohotfix.state.seen import mark_seen
 from tests.board._pages_env import APP, NOW, app_client, make, render
@@ -368,3 +369,12 @@ def test_release_of_a_removed_tree_or_host_through_the_board(tmp_path):
         r = _post(c, "pkg_hold_set", **(ok | {f: v}))
         assert r["status"] == 400 and f"bad request: {f}" in r["body"]
     assert len(_rows(env)) == 4
+
+
+def test_release_command_starts_its_own_line_in_the_clears_cell(tmp_path):
+    # 0.1.5 rendered "…, or Releaseautohotfix pkg-hold release …": the command ran on from the text
+    env = make(tmp_path)
+    _hold(env)
+    held = _section(_home(env), "Held upstream")
+    cmd = html_esc(_commands.pkg_hold_release("web1", APP, "foo-bar"))
+    assert f'or Release<div class="release"><code>{cmd}</code><form class="act"' in held

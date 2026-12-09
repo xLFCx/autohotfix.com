@@ -258,6 +258,7 @@ table.workers tr.st-not_sampled td { color: var(--muted); }
 /* Held upstream (decision 0081 r3): a group that hides an unfixed vulnerability */
 tr.held-vuln td:first-child { border-left: 3px solid var(--warn); }
 table.held .note { color: var(--muted); font-size: 0.85rem; }
+table.held .release { margin-top: 0.35rem; }
 
 @media (max-width: 40rem) {
   header.bar nav form { margin-left: 0; }
