@@ -81,9 +81,17 @@ def test_bump_leaves_screenshot_and_console_lines(tree: Path) -> None:
     assert len(before) == len(after)
     changed = [i for i, (a, b) in enumerate(zip(before, after, strict=True)) if a != b]
     assert len(changed) == 3
-    shot = [line for line in after if line.startswith("![The autohotfix.com download page for")]
-    assert shot and all(f"page for {old}:" in line for line in shot)
-    assert f"autohotfix {old} - appliance" in after
+
+    # The screenshot caption and console line name the version the picture was TAKEN on, which
+    # need not be the current one after an automatic release: bump must leave them byte-identical.
+    def kept(lines: list[str]) -> list[str]:
+        return [
+            line
+            for line in lines
+            if line.startswith("![The autohotfix.com download page for") or " - appliance" in line
+        ]
+
+    assert kept(before) and kept(after) == kept(before)
     readme_b = (REPO / "README.md").read_text().splitlines()
     readme_a = (tree / "README.md").read_text().splitlines()
     assert sum(a != b for a, b in zip(readme_b, readme_a, strict=True)) == 1
