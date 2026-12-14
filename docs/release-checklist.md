@@ -1,8 +1,15 @@
 # Release checklist (decision 0078)
 
-## The OVA test (the op, once per release candidate)
+Since 2026-12-14 releases are automatic: a release candidate is published once it passes the
+boot lab and the browser lab. The version bump (`pyproject.toml` and the current-release lines
+in the docs, `python -m tools.release_lines bump <old> <new>`), the full test suite, the build,
+the signature and the leak gate all run before anything is published. The steps below are what
+that automation does, and what to do by hand when a release is made by hand.
 
-Import on VirtualBox or VMware, whichever is at hand; do the VMware pass at least once per image
+## The OVA test (optional, by hand)
+
+The OVA import test is no longer required for a release. Do it by hand when wanted, for example
+after a change to the OVF or the disk layout. Import on VirtualBox or VMware, whichever is at hand; do the VMware pass at least once per image
 change.
 
 1. Import `autohotfix-<ver>.ova`. On VMware, confirm the import raises no warning about the SATA
