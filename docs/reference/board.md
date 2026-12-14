@@ -117,6 +117,7 @@ section below:
 | `observe_propose_all` | Observation, when any period has ended | none |
 | `pkg_hold_set` | Home (Needs you, Automatic), the host page: an update row | host, tree, package, length: 1, 7, 14 or 30 days |
 | `pkg_hold_release` | Home and the host page (Held upstream) | host, tree, package |
+| `bad_release_release` | Home and the host page (Held upstream): a bad release (decision 0082) | ecosystem (pip, npm or apt), package, version |
 
 - **Who and why are required.** Every form has `by` and `reason`: one non-empty printable line
   of at most 200 characters each. A form without them is refused (HTTP 400, naming the field,
@@ -139,7 +140,7 @@ section below:
   three proposal actions (approve, reject, sign-off) answer "cannot tell" until it is fixed:
   without it the board cannot vouch that its text is redacted. The control actions (kill
   set/clear, pause set/release, hold release, needs-human ack, breaker resume, package hold
-  set/release) still run, and
+  set/release, bad release release) still run, and
   their message adds " (the open proposals could not be read)". After the click the board
   redirects to a page that is still 503, so that message shows only once the pages can read the
   proposals again. Until then, confirm the action from the CLI (for example `autohotfix explain`
@@ -281,7 +282,7 @@ ones kept from an older sample and both pages say `units: unknown in the last sa
 
 **Held upstream.** Home has a Held upstream section after Automatic, and each host page has the
 same section for that host: one row per blocker (another package's range, a vulnerability with
-no fixed release, or a package hold), with how it clears. Those rows never count in Needs you.
+no fixed release, a package hold, or a bad release), with how it clears. Those rows never count in Needs you.
 Every update row has a Package hold form, and each package hold a Release form. See
 [Held upstream and package holds](holds.md).
 

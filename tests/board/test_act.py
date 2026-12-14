@@ -18,6 +18,7 @@ from autohotfix import actions, cli
 from autohotfix import approve as approve_mod
 from autohotfix.board import _act, _act_observe, _act_onboard, _act_proposals
 from autohotfix.board import app as board_app
+from autohotfix.state import bad_releases as BR
 from autohotfix.state import check as state_check
 from autohotfix.state import controls
 from autohotfix.state import needs_human as nh
@@ -74,6 +75,11 @@ def board(tmp_path):
     return env, app_client(env, tmp_path)
 
 
+BAD_RELEASE = {"kind": "pip", "package": "foo-bar", "version": "1.2.0", "old": "1.1.0",
+               "tree": APP, "tag": "t1", "cause": "rolled_back", "by": "autohotfix",
+               "reason": "r"}  # fmt: skip
+
+
 def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch, capsys):
     """0069 r2: each board action appends the CLI command's row (same kind, host, payload)
     plus `"via": "board"`; the CLI's own row has no via key. Behind 0067 r5's CSRF."""
@@ -82,6 +88,8 @@ def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch
     a, b = make(tmp_path / "a"), make(tmp_path / "b")
     _seed(a)
     _seed(b)
+    for env in (a, b):  # decision 0082: one open bad release to release
+        env.append(BR.SET, "web1", BAD_RELEASE)
     c = app_client(b, tmp_path / "b")
     monkeypatch.setattr(cli, "_now", lambda: NOW)
     st, cd = ["--state", str(a.state)], ["--config-dir", str(a.cfg)]
@@ -118,6 +126,12 @@ def test_each_action_through_board_writes_cli_row_plus_via(tmp_path, monkeypatch
              "foo-bar", *who],
             "pkg_hold_release", {"host": "web1", "tree": APP, "name_": "foo-bar"},
             f"done: released the package hold on foo-bar in web1 {APP}",
+        ),
+        (  # decision 0082
+            ["bad-release", "release", *st, "--kind", "pip", "--package", "Foo_Bar", "--version",
+             "1.2", *who],
+            "bad_release_release", {"kind": "pip", "name_": "Foo_Bar", "version": "1.2"},
+            "done: released the bad release foo-bar==1.2.0 (pip)",
         ),
     ]  # fmt: skip
     dispatched = set(_act_proposals.NAMES) | set(_act_observe.NAMES)

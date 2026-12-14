@@ -31,7 +31,7 @@ from datetime import UTC, datetime
 
 from autohotfix.config.model import Config
 from autohotfix.config.window import in_window, next_window_start
-from autohotfix.engine import _run_progress
+from autohotfix.engine import _bad_release, _run_progress
 from autohotfix.engine._prewrite import OUTSIDE_WINDOW
 from autohotfix.engine._run_cve_text import keep_vuln_text
 from autohotfix.engine._run_plan import HostPlan
@@ -39,6 +39,7 @@ from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import apply_payload, broken_payload, refusal
 from autohotfix.engine.record import record_hold, record_result, record_start
 from autohotfix.engine.schedule import RowPlan, Status
+from autohotfix.state.bad_releases import open_bad_releases
 from autohotfix.state.controls import kill_switch, paused
 from autohotfix.state.holds import open_holds
 from autohotfix.state.needs_human import breaker, record_breaker_trip
@@ -185,7 +186,7 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
         return ctx.change(
             lane, runner, cfg, host, tree, row, ctx.fetchers[lane.kind], ctx.now(), Waivers(),
             tag, sleep=ctx.sleep, clock=ctx.clock, on_write_start=on_start,
-            may_disrupt=may_disrupt, pkg_holds=ctx.pkg_holds,
+            may_disrupt=may_disrupt, pkg_holds=ctx.pkg_holds, bad_releases=ctx.bad_releases,
         )  # fmt: skip
 
     outcome, p, hold_why = settle(ctx, store, st, host.id, kind, tree.path, r.name, tag, change,
@@ -200,7 +201,8 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
             when = None if nxt is None else nxt.astimezone(UTC).isoformat(timespec="seconds")
             return replace(r, status="outside_window", why=why, when=when), outcome, tag, None
         return replace(r, status="did_not_run", why=why, when=None), outcome, tag, None
-    return replace(r, why=f"{r.why}; change {tag} {outcome}"), outcome, tag, hold_why
+    why = f"{r.why}; change {tag} {outcome}{_bad_release.row_note(p)}"
+    return replace(r, why=why), outcome, tag, hold_why
 
 
 def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_why=lambda: None,
@@ -209,7 +211,9 @@ def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_w
     row first when the rollback is not proven (0026; ``hold_why()`` names it for a change with
     no rollback), then the `kind` row. A raise after the start row holds the host (rollback
     state unknown). ``waivers``: the record of who waived what (0011). Returns (outcome,
-    payload, hold why)."""
+    payload, hold why). A change whose rollback makes its new versions bad releases (decision
+    0082) gets them recorded after the hold row and before the change row, listed in the row's
+    `bad_releases`."""
     res = None
     try:
         res = change()
@@ -233,6 +237,8 @@ def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_w
     outcome = p.get("outcome", "failed")
     if hold is not None and not record_hold(lambda: Store(ctx.state), host_id, hold, ctx.sleep):
         st.failed.append(f"{host_id} {tag}: hold row not recorded")
+    if res is not None:  # decision 0082: a rolled-back release is held everywhere
+        _hold_bad(ctx, store, st, host_id, tree, kind.removeprefix("change_"), res, tag, p)
     try:
         record_result(store, kind, host_id, p)
     except Exception as e:  # noqa: BLE001 - 0021/0040: after a possible write, failed
@@ -244,6 +250,30 @@ def settle(ctx, store, st, host_id, kind, tree, name, tag, change, wrote, hold_w
     if outcome == "passed" and not ran:  # 0021: a check that could not run is never a pass
         st.failed.append(f"{host_id} {tag}: passed without every check run (needs a person)")
     return outcome, p, hold.get("reason") if hold is not None else None
+
+
+def _hold_bad(ctx, store, st: RunState, host_id, tree, kind, res, tag, p: dict) -> None:
+    """Decision 0082: record the change's one new version as a bad release when its rollback
+    says so (`p["bad_releases"]`; a change of several packages records none and sets
+    `p["bad_releases_skipped"]` to their number), then read them again into the run's own map, so no later change
+    of THIS run (another tree, another host) installs one either. A record or a re-read that
+    fails stops every later change of the run (0021: never "nothing is held")."""
+    try:
+        bad, several = _bad_release.record(store, host_id, tree, kind, res, tag)
+        if several:  # several packages moved together: none is marked (op 2026-12-07)
+            p["bad_releases_skipped"] = several
+        if not bad:
+            return
+        p["bad_releases"] = bad
+        if isinstance(ctx.bad_releases, dict):
+            ctx.bad_releases.update(open_bad_releases(store))
+        else:
+            raise TypeError("the run's bad releases cannot be updated")
+    except Exception as e:  # noqa: BLE001 - the change row still follows; never silent
+        st.failed.append(f"{host_id} {tag}: bad release not recorded or not read: {_exc(e)}")
+        if st.stop is None:
+            why = f"bad release of change {tag} not recorded or not read again: {_exc(e)}"
+            st.stop = ("did_not_run", f"{why} (decision 0082)")
 
 
 def check_stops(store: Store, cfg: Config, now: datetime, st: RunState, when: str) -> None:

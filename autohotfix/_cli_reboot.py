@@ -45,6 +45,7 @@ from autohotfix.engine._run_reboot_turn import OUTSIDE, Turn, host_turn, reboot_
 from autohotfix.engine._run_stale import plan_stale
 from autohotfix.engine.record import record_result
 from autohotfix.engine.schedule import RowPlan
+from autohotfix.state.bad_releases import open_bad_releases
 from autohotfix.state.pkg_holds import expire, open_pkg_holds
 from autohotfix.state.store import Store
 
@@ -129,6 +130,10 @@ def reboot_one(
             ctx = replace(ctx, pkg_holds=open_pkg_holds(store, now))
         except Exception as e:  # noqa: BLE001 - nothing was read from the host yet
             raise _Refused(f"cannot read package holds: {_exc(e)}") from None
+        try:  # decision 0082: the same for bad releases
+            ctx = replace(ctx, bad_releases=open_bad_releases(store))
+        except Exception as e:  # noqa: BLE001 - nothing was read from the host yet
+            raise _Refused(f"cannot read bad releases: {_exc(e)}") from None
         turn: Turn = host_turn(ctx, cfg, host, store, st, _need_of(ctx, cfg, host, store, st, now),
                                person)  # fmt: skip
     finally:

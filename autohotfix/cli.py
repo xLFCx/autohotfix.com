@@ -78,6 +78,7 @@ from autohotfix._cli_run import add_run_parser, run_cmd
 from autohotfix.actions import Who, hold_release
 from autohotfix.config import ConfigError, load_live
 from autohotfix.config.model import Host
+from autohotfix.engine import _bad_release
 from autohotfix.engine.change import run_change
 from autohotfix.engine.decide import Row
 from autohotfix.engine.payload import apply_payload
@@ -89,6 +90,7 @@ from autohotfix.lanes.npm import NPM_LANE
 from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.lanes.protocol import Lane
 from autohotfix.registry import NPM_FETCH_MAX_BYTES, Fetcher, UrllibFetcher
+from autohotfix.state import bad_releases as br
 from autohotfix.state import pkg_holds as ph
 from autohotfix.state.check import check_state as _check_state
 from autohotfix.state.holds import open_holds
@@ -211,11 +213,23 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
     assert host is not None and tree is not None
     row = Row(host.id, tree.path, tuple(a.pkg))
     holds: dict = {}
+    bad: dict = {}
     if not a.plan_only:  # decision 0081 r4: no waiver bypasses a package hold
         got = _pkg_holds(a.state, now)
         if isinstance(got, str):
             return 2, _refusal(got, kind) | {"_kind": kind}, got
         holds = got
+        got_bad = _bad_releases(a.state)  # decision 0082: nor a bad release
+        if isinstance(got_bad, str):
+            return 2, _refusal(got_bad, kind) | {"_kind": kind}, got_bad
+        bad = got_bad
+        for name, version in row.named:
+            if (b := br.held(bad, lane.kind, name, version)) is not None:
+                why = (
+                    f"{ph.normalize(lane.kind, name)} {version} is held: {br.why(b)}; release "
+                    "the bad release to install it (no waiver bypasses it, decision 0082)"
+                )
+                return 2, _refusal(why, kind) | {"_kind": kind}, why
         for name, _ in row.named:
             if (h := ph.held(holds, host.id, tree.path, lane.kind, name)) is not None:
                 why = (
@@ -244,7 +258,7 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
                 runner, cfg, host, tree, row, fetcher, now, waivers, tag,
                 sleep=_sleep, clock=_clock,
                 on_write_start=lambda: _start(a.state, host.id, tag, tree.path, lane.kind, rec),
-                pkg_holds=holds,
+                pkg_holds=holds, bad_releases=bad,
             )  # fmt: skip
     except Exception as e:  # noqa: BLE001 - never a traceback exit 1
         msg = f"{type(e).__name__}: {e}"
@@ -255,7 +269,26 @@ def _run_lane(a: argparse.Namespace, lane: Lane) -> tuple[int, dict | None, str 
         broken = _broken_payload(res, kind, f"{type(e).__name__}: {e}", host.id, tag)
         return broken[0], broken[1] | {"tree": tree.path}, broken[2]
     payload["_kind"] = kind
+    _record_bad(a.state, host.id, tree.path, lane.kind, res, tag, payload)
     return _EXIT[payload["outcome"]], payload, None
+
+
+def _record_bad(state: Path, host_id: str, tree: str, kind: str, res, tag: str, payload: dict):
+    """Decision 0082: the change's new versions as bad releases when its rollback says so,
+    listed in the change row's `bad_releases`; a failure to record is said in the row."""
+    try:
+        store = Store(state)
+        try:
+            written, several = _bad_release.record(store, host_id, tree, kind, res, tag)
+            if written:
+                payload["bad_releases"] = written
+            if several:  # several packages moved together: none is marked (decision 0082)
+                payload["bad_releases_skipped"] = several
+        finally:
+            store.close()
+    except Exception as e:  # noqa: BLE001 - the change row still follows; never silent
+        payload["bad_releases_error"] = f"{type(e).__name__}: {e}"
+        sys.stderr.write(f"autohotfix: bad release not recorded: {type(e).__name__}: {e}\n")
 
 
 def _start(state: Path, host_id: str, tag: str, tree: str, lane: str, w: dict) -> None:
@@ -276,6 +309,18 @@ def _pkg_holds(state: Path, now: datetime) -> dict | str:
             store.close()
     except Exception as e:  # noqa: BLE001 - cannot prove nothing is held: do not run
         return f"cannot read package holds: {type(e).__name__}: {e}"
+
+
+def _bad_releases(state: Path) -> dict | str:
+    """The open bad releases, or the refusal when they cannot be read (fail closed, 0021)."""
+    try:
+        store = Store(state)
+        try:
+            return br.open_bad_releases(store)
+        finally:
+            store.close()
+    except Exception as e:  # noqa: BLE001 - cannot prove nothing is held: do not run
+        return f"cannot read bad releases: {type(e).__name__}: {e}"
 
 
 def _held(state: Path, host_id: str) -> str:
@@ -335,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     a = _parser().parse_args(argv)
     if a.cmd == "hold":
         return _hold_cmd(a)
-    if a.cmd in ("kill", "pause", "pkg-hold"):
+    if a.cmd in ("kill", "pause", "pkg-hold", "bad-release"):
         return run_control(a, _now(), _check_state)
     if a.cmd in ("needs-human", "breaker"):
         return run_review(a, _now(), _check_state)

@@ -47,6 +47,13 @@ def pkg_hold_set(host: str, tree: str, pkg: str) -> str:
     )
 
 
+def bad_release_release(kind: str, pkg: str, version: str) -> str:
+    return (
+        f"autohotfix bad-release release --state <state> --kind {kind} --package {pkg} "
+        f"--version {version} {WHO}"
+    )
+
+
 def pkg_hold_release(host: str, tree: str, pkg: str) -> str:
     return (
         f"autohotfix pkg-hold release --state <state> --config-dir <config-dir> --host {host} "

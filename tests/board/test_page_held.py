@@ -10,6 +10,7 @@ import re
 from autohotfix import _commands
 from autohotfix.board import page_home, page_hosts
 from autohotfix.board.html import esc as html_esc
+from autohotfix.state import bad_releases as br
 from autohotfix.state import pkg_holds as ph
 from autohotfix.state.seen import mark_seen
 from tests.board._pages_env import APP, NOW, app_client, make, render
@@ -378,3 +379,74 @@ def test_release_command_starts_its_own_line_in_the_clears_cell(tmp_path):
     held = _section(_home(env), "Held upstream")
     cmd = html_esc(_commands.pkg_hold_release("web1", APP, "foo-bar"))
     assert f'or Release<div class="release"><code>{cmd}</code><form class="act"' in held
+
+
+# --- decision 0082: bad releases in the Held upstream section ----------------------------------
+
+
+def _bad(env, host="web1", package="opentelemetry-api", version="1.46.0", tree=APP):
+    env.append(br.SET, host, {"kind": "pip", "package": package, "version": version,
+                              "old": "1.45.0", "tree": tree, "tag": "run-1",
+                              "cause": "rolled_back", "by": "autohotfix", "reason": "r"})  # fmt: skip
+
+
+def test_bad_release_group_with_rows_clears_and_release_form(tmp_path):
+    """decision 0082: one group per bad release, the rows it holds on other hosts joined by
+    its why; Clears says it lifts by itself on a newer release, or Release."""
+    env = make(tmp_path)
+    _bad(env)
+    why = f"bad release: opentelemetry-api 1.46.0 was rolled back on web1 {APP} at 2026-11-24"
+    _summary(env, [_h("web2", "opentelemetry-api", why),
+                   _h("web2", "web-framework",
+                      f"would pull in held package opentelemetry-api ({why})")])  # fmt: skip
+    held = _section(_home(env), "Held upstream")
+    assert "<p>1 blocker(s) hold back 2 update(s)</p>" in held
+    assert "by itself when a newer release is out, or Release" in held
+    assert 'or Release<div class="release"><code>' in held  # its own line, as pkg holds
+    (form,) = re.findall(
+        r'<form class="act" method="post" action="/act/bad_release_release">.*?</form>', held
+    )
+    assert '<input type="hidden" name="kind" value="pip">' in form
+    assert '<input type="hidden" name="name" value="opentelemetry-api">' in form
+    assert '<input type="hidden" name="version" value="1.46.0">' in form
+    assert _commands.bad_release_release("pip", "opentelemetry-api", "1.46.0") in _unesc(held)
+
+
+def test_bad_release_on_host_pages(tmp_path):
+    """decision 0082: a host page lists a bad release with no row only on the host that
+    rolled it back."""
+    env = make(tmp_path)
+    _bad(env)
+    _summary(env, [_row("web1", "waitlib", "wait", "why-wait")])
+    _, one = render(env, page_hosts.render_one, {"id": "web1"})
+    _, two = render(env, page_hosts.render_one, {"id": "web2"})
+    assert "bad release: opentelemetry-api 1.46.0" in _section(one, "Held upstream")
+    assert "<p>nothing held upstream</p>" in _section(two, "Held upstream")
+
+
+def test_unreadable_bad_releases_cannot_tell_and_no_forms(tmp_path):
+    """decision 0021: a bad-release row of the wrong shape is "cannot tell", never "nothing
+    held upstream", and no Hold or Release form is offered."""
+    env = make(tmp_path)
+    env.append(br.SET, "web1", {"kind": "pip"})
+    _summary(env, [_row("web1", "examplelib", "needs_you", "why-needs")])
+    body = _home(env)
+    held = _section(body, "Held upstream")
+    assert "cannot tell: bad releases unreadable: ledger row" in held
+    assert "pkg_hold_set" not in body and "bad_release_release" not in body
+
+
+def test_bad_release_release_through_the_board(tmp_path):
+    env = make(tmp_path)
+    _bad(env)
+    c = app_client(env, tmp_path)
+    r = _post(c, "bad_release_release", kind="pip", name="OpenTelemetry_API", version="1.46")
+    assert _msg(c, r) == "done: released the bad release opentelemetry-api==1.46.0 (pip)"
+    rel = [r for r in env.rows() if r.kind == br.RELEASE]
+    assert len(rel) == 1 and rel[0].payload["via"] == "board" and rel[0].host_id is None
+    r = _post(c, "bad_release_release", kind="pip", name="opentelemetry-api", version="1.46.0")
+    assert _msg(c, r).startswith("refused: no open bad release")
+    ok = {"kind": "pip", "name": "opentelemetry-api", "version": "1.46.0"}
+    for field, value in (("kind", "deb"), ("name", "foo*"), ("version", "1 2")):
+        r = _post(c, "bad_release_release", **(ok | {field: value}))
+        assert r["status"] == 400 and f"bad request: {field}" in r["body"], (field, value)

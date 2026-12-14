@@ -23,6 +23,7 @@ from autohotfix._cli_args import MAX_WHO_WHY, one_line
 from autohotfix._result import Result
 from autohotfix.config.model import Config
 from autohotfix.engine._run_net_block import backup_block
+from autohotfix.state import bad_releases as br
 from autohotfix.state import controls as c
 from autohotfix.state import needs_human as nh
 from autohotfix.state import pkg_holds as ph
@@ -30,7 +31,8 @@ from autohotfix.state.holds import RELEASE, open_holds
 from autohotfix.state.store import Store
 
 __all__ = [
-    "PAUSE_FOR", "PKG_HOLD_FOR", "Result", "Who", "breaker_resume", "check_who", "flag_json",
+    "PAUSE_FOR", "PKG_HOLD_FOR", "Result", "Who", "bad_release_release", "breaker_resume",
+    "check_who", "flag_json",
     "hold_release", "kill", "needs_human_ack", "pause_release", "pause_set", "person_propose",
     "pkg_hold_release", "pkg_hold_set", "proposals_approve", "proposals_reject", "unknown_host",
 ]  # fmt: skip
@@ -249,6 +251,49 @@ def pkg_hold_release(
     return Result(
         0, {"released": pkg, "host": host, "tree": tree, "until": open_.until.isoformat()}
     )
+
+
+def bad_release_list(store: Store) -> list[dict]:
+    """The open bad releases (decision 0082), as `bad-release list` prints them."""
+    return [
+        {
+            "kind": b.kind,
+            "package": b.package,
+            "version": b.version,
+            "host": b.host,
+            "tree": b.tree,
+            "at": b.at,
+            "cause": b.cause,
+            "tag": b.tag,
+        }
+        for _, b in sorted(br.open_bad_releases(store).items())
+    ]
+
+
+def bad_release_release(
+    store: Store, kind: str, package: str, version: str, who: Who, via: str | None
+) -> Result:
+    """Lift one open bad release (decision 0082): `bad_release_release` (kind, package,
+    version, by, reason), host_id None. Refuses (writes nothing) a bad shape or nothing open."""
+    if kind not in br.LANES:
+        return Result(2, f"--kind must be one of {', '.join(br.LANES)} (decision 0082)")
+    if not (isinstance(package, str) and ph.PACKAGE_RE.fullmatch(package)):
+        return Result(2, f"bad package name {package!r} (no wildcards, decision 0082)")
+    if not (isinstance(version, str) and br.VERSION_RE.fullmatch(version)):
+        return Result(2, f"bad version {version!r} (decision 0082)")
+    pkg = ph.normalize(kind, package)
+    open_ = br.open_bad_releases(store)  # unreadable row: refuse
+    got = [b for b in open_.values() if b.kind == kind
+           and ph.normalize(kind, b.package) == pkg
+           and br.same_version(kind, b.version, version)]  # fmt: skip
+    if not got:
+        return Result(2, f"no open bad release {pkg} {version} ({kind})")
+    b = got[0]
+    store.ledger_append(
+        br.RELEASE, None, _payload(who, via, kind=kind, package=b.package, version=b.version)
+    )
+    return Result(0, {"released": f"{b.package}=={b.version}", "kind": kind, "host": b.host,
+                      "tree": b.tree, "at": b.at})  # fmt: skip
 
 
 def hold_release(store: Store, host: str, who: Who, via: str | None) -> Result:

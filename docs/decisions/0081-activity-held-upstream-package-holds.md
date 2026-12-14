@@ -146,3 +146,5 @@ hold back one package on purpose, with a reason and an end date.
 - r4: an expired package hold is ignored and written as `pkg_hold_expired` once, not every run.
 - r5: a held package with a known vulnerability still alerts, with or without a fixed release.
 - r5: with CVE checks off, or an OSV lookup that failed after the inventory, the tree is not in `read_trees`.
+
+(amended 2026-12-07, decision 0082: a bad release is `held_upstream` too, with the why `bad release: <package> <version> was rolled back on <host> <tree> at <YYYY-MM-DD HH:MM> UTC`; a change that would install one with another package uses r4's `would pull in held package <name> (bad release: …)`. In Held upstream each open bad release is its own group, sorted after package holds and before pins, with a **Release bad release** form; Clears reads `by itself when a newer release is out, or Release`. It has no expiry (it matches one exact version only), and an unreadable bad-release row is "cannot tell" like an unreadable package hold.)

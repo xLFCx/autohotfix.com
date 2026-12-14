@@ -31,6 +31,7 @@ from autohotfix.pickup.probe import ProbeFailed, UnitState, preflight, probe_uni
 from autohotfix.pickup.run import PickupPlan, PickupRefused
 from autohotfix.pickup.web import WebPlan, plan_web, run_configtest
 from autohotfix.registry import Fetcher
+from autohotfix.state import bad_releases as br
 from autohotfix.state.pkg_holds import Key, PkgHold, pulled_in
 from autohotfix.target.runner import Runner
 
@@ -72,13 +73,16 @@ def before_any_write(
     plan: Planner,
     may_disrupt: bool = True,
     pkg_holds: Mapping[Key, PkgHold] | None = None,
+    bad_releases: Mapping[br.Key, br.BadRelease] | None = None,
 ) -> Ready | Stop:
     """``plan`` is `plan_pickup`, passed by the caller. ``may_disrupt`` False (a `run` row
     outside its deploy window at change time, final review I1): a fresh pickup plan that
     would restart or drain a unit refuses the change here (decision 0029). ``pkg_holds``
     (decision 0081 r4): a change set (the re-preview's changed names and the row's own) with
     a held package is refused here, whatever the waivers; None checks nothing (run_change
-    refuses None before it calls this)."""
+    refuses None before it calls this). ``bad_releases`` (decision 0082): a change set that
+    would install a bad release (the re-preview's changes and the row's own targets) is
+    refused here the same way; None checks nothing (run_change refuses None)."""
     r = ctx.runner
     try:
         missing = preflight(r)
@@ -115,6 +119,10 @@ def before_any_write(
     if pkg_holds is not None:
         names = set(changed) | {n for n, _ in row.named}
         why = pulled_in(pkg_holds, ctx.host.id, ctx.tree.path, ctx.lane.kind, names)
+        if why is not None:
+            return refused(why, True, pre)
+    if bad_releases is not None:
+        why = br.pulled_in(bad_releases, ctx.lane.kind, (*d.changes, *row.named))
         if why is not None:
             return refused(why, True, pre)
     plans: list[PickupPlan] = []

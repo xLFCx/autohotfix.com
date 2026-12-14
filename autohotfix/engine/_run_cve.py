@@ -33,7 +33,7 @@ from autohotfix.engine._run_cve_text import (
 )
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.protocol import Installed, InventoryFailed
-from autohotfix.state import pkg_holds
+from autohotfix.state import bad_releases, pkg_holds
 from autohotfix.state.seen import Key
 
 TreeVulns = dict[str, tuple[Installed, tuple[Vuln, ...]]]  # pip: by name; npm: by lock path
@@ -292,6 +292,9 @@ def _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, pre
         if blocked is not None:
             add("needs_human", f"{blocked}; {ripe} would fix {ids}{tail}", ripe)
             return
+        if (b := bad_releases.held(ctx.bad_releases, lane.kind, name, str(ripe))) is not None:
+            add("held_upstream", f"{bad_releases.why(b)}; {ripe} would fix {ids}{tail}", ripe)
+            return  # decision 0082: the bad release is never the fix; the warning stays
         n, a = len(plan.rows), len(plan.admissible)
         preview(ctx, cfg, host, runner, tree, lane, name, installed, ripe, now, plan, probes)
         text = lambda r: f"; {fix_text(r.status, r.target or ripe, ids)}{tail}"

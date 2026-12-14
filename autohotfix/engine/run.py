@@ -56,6 +56,8 @@ from autohotfix.lanes.protocol import Lane
 from autohotfix.lanes.result import Outcome
 from autohotfix.reboot.fns import RebootFns
 from autohotfix.registry import Fetcher, npm_releases, pypi_releases
+from autohotfix.state.bad_releases import BadRelease, open_bad_releases
+from autohotfix.state.bad_releases import Key as BadKey
 from autohotfix.state.check import check_state
 from autohotfix.state.controls import kill_switch, pauses
 from autohotfix.state.holds import open_holds
@@ -117,6 +119,9 @@ class RunCtx:
     # planner and change refuses (did_not_run), never "nothing is held" (0021). Revert and
     # rollback never read them.
     pkg_holds: Mapping[Key, PkgHold] | None = None
+    # open bad releases (decision 0082), read with the package holds; None = not read: every
+    # planner and change refuses, as for package holds.
+    bad_releases: Mapping[BadKey, BadRelease] | None = None
     progress: Path | None = None  # `run --progress`: host and lane for Activity (0081 r1)
 
 
@@ -192,6 +197,11 @@ def _run(ctx: RunCtx, store: Store) -> RunReport:
         ctx = replace(ctx, pkg_holds=open_pkg_holds(store, now))
     except Exception as e:  # noqa: BLE001 - never "nothing is held" (decision 0021)
         why = f"cannot read package holds: {_exc(e)}"
+        return _finish(store, st, "did_not_run", why, [], None)
+    try:  # decision 0082: read once, like the package holds
+        ctx = replace(ctx, bad_releases=open_bad_releases(store))
+    except Exception as e:  # noqa: BLE001 - never "nothing is held" (decision 0021)
+        why = f"cannot read bad releases: {_exc(e)}"
         return _finish(store, st, "did_not_run", why, [], None)
     rows: list[RowPlan] = []
     for h in hosts:

@@ -30,7 +30,7 @@ from autohotfix.lanes.protocol import InventoryFailed, Lane
 from autohotfix.lanes.result import LaneResult
 from autohotfix.pickup.probe import ProbeFailed, UnitState
 from autohotfix.pickup.run import PickupRefused, plan_pickup
-from autohotfix.state import pkg_holds
+from autohotfix.state import bad_releases, pkg_holds
 from autohotfix.state.seen import Key
 from autohotfix.target.runner import Runner
 from autohotfix.versions.pick import pick_target
@@ -86,9 +86,9 @@ def plan_host(
     for tree in host.trees:
         if not tree.enabled:
             continue
-        if ctx.pkg_holds is None:  # decision 0021: never "nothing is held"
-            plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run",
-                                  pkg_holds.NOT_READ))  # fmt: skip
+        if ctx.pkg_holds is None or ctx.bad_releases is None:  # 0021: never "nothing held"
+            why = pkg_holds.NOT_READ if ctx.pkg_holds is None else bad_releases.NOT_READ
+            plan.rows.append(_row(host.id, tree.path, "", None, None, "did_not_run", why))
             plan.carry_trees.add(tree.path)
             continue
         lane = ctx.lanes.get(tree.kind)
@@ -175,9 +175,13 @@ def _package(ctx, cfg, host, runner, tree, lane, name, installed, blocked, now, 
         add(_row(host.id, tree.path, name, installed, pick.target, "held_upstream",
                  pkg_holds.why(h)))  # fmt: skip  # 0081 r4: dropped before the preview
         return
-    if tree.path in blocked:
+    if tree.path in blocked:  # the tree that rolled back keeps its needs-human row (0082)
         add(_row(host.id, tree.path, name, installed, pick.target, "needs_human",
                  blocked[tree.path]))  # fmt: skip
+        return
+    if (b := bad_releases.held(ctx.bad_releases, lane.kind, name, str(pick.target))) is not None:
+        add(_row(host.id, tree.path, name, installed, pick.target, "held_upstream",
+                 bad_releases.why(b)))  # fmt: skip  # 0082: a newer release is not held
         return
     _preview(ctx, cfg, host, runner, tree, lane, name, installed, pick.target, now, plan, probes)
 
@@ -217,6 +221,8 @@ def _preview(ctx, cfg, host, runner, tree, lane, name, installed, target, now, p
     elif pulled := pkg_holds.pulled_in(ctx.pkg_holds, host.id, tree.path, lane.kind,
                                        lane.changed_names(d)):  # fmt: skip
         plan.rows.append(row("held_upstream", pulled))  # 0081 r4: never admissible
+    elif pulled := bad_releases.pulled_in(ctx.bad_releases, lane.kind, d.changes):
+        plan.rows.append(row("held_upstream", pulled))  # 0082: never admissible
     else:
         cls = _disruptive(ctx, cfg, host, runner, tree, lane.changed_names(d), probes)
         if isinstance(cls, tuple):

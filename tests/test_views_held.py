@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from autohotfix.state.bad_releases import BadRelease
+from autohotfix.state.bad_releases import why as bad_why
 from autohotfix.state.pkg_holds import PkgHold, why
 from autohotfix.views import held
 
@@ -190,3 +192,43 @@ def test_a_group_with_a_vulnerable_row_sorts_first_and_lists_its_ids():
         ("blocked", "x", []),
     ]
     assert [held.vulnerable_group(g) for g in got] == [True, True, False, False, False]
+
+
+# ---- decision 0082: bad releases
+
+
+def _bad(package="opentelemetry-api", version="1.46.0", host="web1", kind="pip"):
+    b = BadRelease(kind, package, version, host, APP, "2026-11-24T11:00:00+00:00",
+                   "rolled_back", "run-1", 9)  # fmt: skip
+    return {(kind, package, version): b}
+
+
+def test_a_bad_release_groups_its_rows_after_package_holds_before_blocked():
+    """decision 0082: one group per bad release, rows joined by the why that names it (also
+    a pull-in, also another host), sorted after package holds and before plain pins; Clears
+    says how it lifts."""
+    bad = _bad()
+    w = bad_why(next(iter(bad.values())))
+    rows = [_r("web2", "opentelemetry-api", w), _r("web3", "opentelemetry_api", w),
+            _r("web2", "web-framework", f"would pull in held package opentelemetry-api ({w})"),
+            _r("web2", "examplelib", BLOCK)]  # fmt: skip
+    got = held.groups(rows, _holds(_hold()), {}, {}, bad)
+    assert [g.kind for g in got] == ["held", "bad", "blocked"]
+    g = got[1]
+    assert len(g.rows) == 3 and g.clears == held.CLEARS_BAD and len(g.bads) == 1
+    assert g.blocker == w and g.package == "opentelemetry-api"
+
+
+def test_a_bad_release_with_no_row_is_kept_only_where_asked():
+    bad = _bad()
+    assert [g.kind for g in held.groups([], {}, {}, {}, bad)] == ["bad"]
+    assert held.groups([], {}, {}, {}, bad, keep=lambda b: b.host == "web2") == []
+
+
+def test_another_version_does_not_join_a_bad_release():
+    rows = [
+        _r("web2", "opentelemetry-api", "bad release: opentelemetry-api 1.47.0 was rolled back")
+    ]
+    got = held.groups(rows, {}, {}, {}, _bad())
+    assert next(g for g in got if g.kind == "bad").rows == []
+    assert sum(len(g.rows) for g in got) == 1  # never dropped
