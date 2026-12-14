@@ -790,8 +790,15 @@ def test_build_sh_version_check_reads_pyproject_without_importing():
 
 
 def test_pyproject_version_is_the_release_version():
+    # Version-agnostic since releases became automatic (autohotfix-release bumps pyproject and
+    # the current-release lines together): one plain X.Y.Z version line, and every documented
+    # current-release line names exactly that version.
+    from tools import release_lines
+
     text = (REPO / "pyproject.toml").read_text()
-    assert re.search(r'(?m)^version = "0\.1\.5"$', text)
+    found = re.findall(r'(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"$', text)
+    assert len(found) == 1
+    assert release_lines.check(REPO, found[0]) == []
 
 
 def test_build_sh_stages_the_version_for_setup_sh():
