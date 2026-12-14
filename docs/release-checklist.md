@@ -9,8 +9,8 @@ that automation does, and what to do by hand when a release is made by hand.
 ## The OVA test (optional, by hand)
 
 The OVA import test is no longer required for a release. Do it by hand when wanted, for example
-after a change to the OVF or the disk layout. Import on VirtualBox or VMware, whichever is at hand; do the VMware pass at least once per image
-change.
+after a change to the OVF or the disk layout. Import on VirtualBox or VMware, whichever is at
+hand; do the VMware pass at least once per image change.
 
 1. Import `autohotfix-<ver>.ova`. On VMware, confirm the import raises no warning about the SATA
    (AHCI) controller or the guest OS type. The OVF declares guest type `other5xLinux64Guest` with
