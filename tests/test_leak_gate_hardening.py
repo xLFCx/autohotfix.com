@@ -381,10 +381,53 @@ def test_real_push_removing_a_leak_is_allowed_but_adding_is_not(repo, env, bare)
     git(repo, "push", "-q", "--no-verify", "origin", "main", env=env)
     quick_commit(repo, env, "a.txt", "base\n", msg="B")
     assert push(repo, env, "main").returncode == 0
-    # a NEW branch push of A..B walks the whole history, and A added the leak
+    # a NEW branch push of commits the remote already holds adds nothing new: A is public
     r = push(repo, env, "main:refs/heads/fresh")
-    assert r.returncode != 0
-    assert "private IPv4" in r.stdout + r.stderr
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_real_push_new_ref_scans_commits_the_remote_does_not_have(repo, env, bare):
+    quick_commit(repo, env, "a.txt", "base\n")
+    git(repo, "branch", "-M", "main", env=env)
+    assert push(repo, env, "main").returncode == 0
+    quick_commit(repo, env, "b.txt", priv() + "\n", msg="C")
+    r = push(repo, env, "main:refs/heads/fresh")
+    assert r.returncode != 0 and "private IPv4" in r.stdout + r.stderr
+    assert "fresh" not in git(bare, "branch", "--list", env=env).stdout
+
+
+def test_real_push_new_ref_scans_leaky_file_name_the_remote_does_not_have(repo, env, bare):
+    quick_commit(repo, env, "a.txt", "base\n")
+    git(repo, "branch", "-M", "main", env=env)
+    assert push(repo, env, "main").returncode == 0
+    quick_commit(repo, env, "secret-host.txt", "x\n", msg="C")
+    r = push(repo, env, "main:refs/heads/fresh")
+    assert r.returncode != 0 and "denylist entry" in r.stdout + r.stderr
+
+
+def test_real_push_new_tag_on_published_history_with_old_leak_is_allowed(repo, env, bare):
+    # the release-tag case: history the remote already holds once added a generic hit
+    quick_commit(repo, env, "a.txt", "base\n" + priv() + "\n", msg="A")
+    git(repo, "branch", "-M", "main", env=env)
+    git(repo, "push", "-q", "--no-verify", "origin", "main", env=env)
+    quick_commit(repo, env, "a.txt", "base\n", msg="B")
+    assert push(repo, env, "main").returncode == 0
+    _tag(repo, env, "v1", "main", "clean notes")
+    r = push(repo, env, "refs/tags/v1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert git(bare, "tag", "-l", env=env).stdout.strip() == "v1"
+    # ...while the tag's own message is still scanned
+    _tag(repo, env, "v2", "main", "notes " + priv())
+    assert "private IPv4" in _refused(push(repo, env, "refs/tags/v2"))
+
+
+def test_pre_push_unreadable_remote_scans_the_whole_history(repo, env):
+    # push_hook names a remote that does not exist: ls-remote fails, the full history is scanned
+    quick_commit(repo, env, "a.txt", priv() + "\n", msg="A")
+    sha = quick_commit(repo, env, "a.txt", "clean\n", msg="B")
+    r = push_hook(repo, env, f"refs/heads/main {sha} refs/heads/main {ZERO}\n")
+    assert r.returncode == 1 and "private IPv4" in r.stdout + r.stderr
+    assert "scanning the whole history" in r.stderr
 
 
 def test_real_push_merge_resolution_leak_is_refused(repo, env, bare):

@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 # Refuse a push whose commits carry private network details. For every pushed ref:
-#   - the ADDED lines of the commits being pushed (remote sha all zeros: the whole history), and
+#   - the ADDED lines of the commits being pushed. For a ref the remote does not have yet
+#     (remote sha all zeros) that is every commit the remote does not already hold, read from
+#     `git ls-remote` at push time; if that read fails, the whole history (fail closed), and
 #   - every commit message, author and committer in the full history of the pushed sha, and
 #   - when the pushed sha is an annotated tag: every tag object in its chain (message, tagger).
 # Exit 1 = hits, 2 = the gate did not run (denylist missing, or git failed).
@@ -31,12 +33,13 @@ scan_log() {
   [ $rc -eq 0 ] || echo "pre-push: leak gate failed on $label (exit $rc)" >&2
   bump $rc
 }
-scan_names() { # <label> <range>: every path added in the range (renames and copies are
-  # additions too: hlog passes --no-renames)
-  hlog --diff-merges=first-parent --name-only --diff-filter=A -z --format= "$2" > "$TMP/names" 2> "$TMP/err" || { echo "pre-push: git log failed for $1: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
+scan_names() { # <label> <rev args...>: every path added in the range (renames and copies
+  # are additions too: hlog passes --no-renames)
+  label=$1; shift
+  hlog --diff-merges=first-parent --name-only --diff-filter=A -z --format= "$@" > "$TMP/names" 2> "$TMP/err" || { echo "pre-push: git log failed for $label: $(cat "$TMP/err") (leak gate DID NOT RUN)" >&2; bump 2; return 0; }
   gate_run --names-from-nul "$TMP/names"
   rc=$?
-  [ $rc -eq 0 ] || echo "pre-push: leak gate failed on $1 (exit $rc)" >&2
+  [ $rc -eq 0 ] || echo "pre-push: leak gate failed on $label (exit $rc)" >&2
   bump $rc
 }
 scan_tags() { # <ref> <sha>: `git log` peels an annotated tag, so its message and tagger
@@ -66,14 +69,38 @@ check_commit() { # <ref> <sha>: after peeling tags the object must be a commit. 
   bump 1
   return 1
 }
+# remote_have: the commits the remote already holds that exist here, as `^<sha>` lines in
+# $TMP/have (read once, on the first new ref). Returns 1 when the remote could not be read:
+# the caller then scans the whole history, as before.
+HAVE=unread
+remote_have() {
+  [ "$HAVE" = unread ] || { [ "$HAVE" = ok ]; return; }
+  HAVE=failed
+  hgit ls-remote "$REMOTE" > "$TMP/remote" 2> "$TMP/err" || { echo "pre-push: could not read the remote's refs ($(cat "$TMP/err")); scanning the whole history" >&2; return 1; }
+  : > "$TMP/have"
+  while read -r sha _ref; do
+    case $sha in *[!0-9a-f]*|'') continue ;; esac
+    hgit cat-file -e "$sha^{commit}" 2> /dev/null && echo "^$sha" >> "$TMP/have"
+  done < "$TMP/remote"
+  HAVE=ok
+}
+REMOTE=$1
 while read -r lref lsha rref rsha; do
   [ -n "$lsha" ] || continue
   case $lsha in *[!0]*) ;; *) continue ;; esac   # deleting a ref pushes no commits
   scan_tags "$lref" "$lsha"
   check_commit "$lref" "$lsha" || continue
   scan_log "history of $lref (messages, authors)" all --format="$FMT" "$lsha"
-  case $rsha in *[!0]*) range="$rsha..$lsha" ;; *) range=$lsha ;; esac
-  scan_log "added lines $range" added -p --diff-merges=first-parent --format= "$range"
-  scan_names "file names $range" "$range"
+  case $rsha in
+    *[!0]*) range="$rsha..$lsha"; set -- "$range" ;;
+    *) if remote_have; then
+         range="$lsha, minus what the remote has"
+         set -- "$lsha"; while read -r x; do set -- "$@" "$x"; done < "$TMP/have"
+       else
+         range=$lsha; set -- "$lsha"
+       fi ;;
+  esac
+  scan_log "added lines $range" added -p --diff-merges=first-parent --format= "$@"
+  scan_names "file names $range" "$@"
 done
 exit $worst
