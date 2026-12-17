@@ -44,15 +44,15 @@ toggle, the safety net, alert channels with their secrets and a test alert, and 
 
 Releases are downloaded from [autohotfix.com/download](https://autohotfix.com/download), after
 you sign in with a free account whose email address you have confirmed. There are no downloads
-on GitHub: each release is a `v<version>` tag there (for example `v0.1.7`) on the commit the image
+on GitHub: each release is a `v<version>` tag there (for example `v0.1.8`) on the commit the image
 is built from, and the tag's message lists the same SHA256SUMS as the download page.
 
-The current release is 0.1.7. The first published release was 0.1.1.
+The current release is 0.1.8. The first published release was 0.1.1.
 
 ![The autohotfix.com download page for 0.1.5: each release file with its size and SHA-256, then the verify steps](images/download-page.png)
 
 Take these files from the release page for the version you want (`V` stands for its version,
-for example `0.1.7`):
+for example `0.1.8`):
 
 - `autohotfix-V-system.qcow2` and `autohotfix-V-data.qcow2`: the two disks, for Proxmox and
   other QEMU hosts.
