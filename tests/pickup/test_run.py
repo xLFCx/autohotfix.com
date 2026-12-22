@@ -421,6 +421,26 @@ def test_action_that_cannot_complete_is_acted_not_all_ran(outcome):
     assert not res.ok and res.acted and not res.all_checks_ran
 
 
+def test_dropped_connections_after_the_restart_do_not_fail_a_good_update():
+    """decision 0021 (2026-12-22): the reads of the verify are sent again; the restart, a
+    write, is sent once whatever happens (see the test above for a restart that drops)."""
+    down = TargetUnreachable("h", "x")
+    script = [
+        (PRECHECK_ARGV, OWNER, ok()),
+        (RESTART, None, ok()),
+        (SHOW, None, down),
+        *probe_calls(pid=200, mono=2000),
+        (SHOW, None, down),
+        *probe_calls(pid=200, mono=2000),  # settle re-probe
+        (curl(), None, down),
+        (curl(), None, ok("200")),
+    ]
+    res, r, _ = go(script, RPLAN)
+    r.assert_done()
+    assert res.ok and res.all_checks_ran
+    assert [c.argv for c in r.calls].count(RESTART) == 1
+
+
 def test_action_rc_nonzero_is_not_ok():
     res, r, _ = go(
         [(PRECHECK_ARGV, OWNER, ok()), (RESTART, None, Result(1, b"", b"failed"))], RPLAN
@@ -433,7 +453,7 @@ def test_probe_failure_during_verify_is_not_all_ran():
     script = [
         (PRECHECK_ARGV, OWNER, ok()),
         (RESTART, None, ok()),
-        (SHOW, None, TargetUnreachable("h", "x")),
+        *[(SHOW, None, TargetUnreachable("h", "x"))] * 2,
     ]
     res, r, _ = go(script, RPLAN)
     r.assert_done()
@@ -471,7 +491,7 @@ def test_health_unreachable_is_not_all_ran():
         (RESTART, None, ok()),
         *probe_calls(pid=200, mono=2000),
         *probe_calls(pid=200, mono=2000),  # settle re-probe
-        (curl(), None, TargetUnreachable("h", "x")),
+        *[(curl(), None, TargetUnreachable("h", "x"))] * 31,
     ]
     res, r, _ = go(script, RPLAN)
     r.assert_done()
@@ -530,8 +550,8 @@ def test_drain_probe_failure_mid_wait_still_starts_the_unit():
 
 def test_drain_probe_failing_all_wait_still_starts_then_verifies():
     script = [(PRECHECK_ARGV, OWNER, ok()), (KILL, None, ok())]
-    script += [(SHOW, None, TargetUnreachable("h", "x"))] * 4
-    script += [(START, None, ok()), (SHOW, None, TargetUnreachable("h", "x"))]
+    script += [(SHOW, None, TargetUnreachable("h", "x"))] * 2 * 4  # each read sent twice
+    script += [(START, None, ok()), *[(SHOW, None, TargetUnreachable("h", "x"))] * 2]
     res, r, _ = go(script, DPLAN)
     r.assert_done()
     assert START in [c.argv for c in r.calls]

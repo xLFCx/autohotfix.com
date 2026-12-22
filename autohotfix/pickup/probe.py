@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from autohotfix.config.model import Health
 from autohotfix.lanes.result import Step
+from autohotfix.target.reread import run_read
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
 
 _SHOW_KEYS = (
@@ -60,8 +61,9 @@ class UnitState:
 
 
 def _run(runner: Runner, unit: str, argv: list[str], what: str, timeout: float = 30.0) -> str:
+    """One read-only probe command (sent again once when the connection dropped)."""
     try:
-        res: Result = runner.run(argv, timeout=timeout)
+        res: Result = run_read(runner, argv, timeout=timeout)
     except TargetUnreachable as e:
         raise ProbeFailed(unit, f"{what}: unreachable") from e
     if res.timed_out:
@@ -224,10 +226,12 @@ def check_health(
     while True:
         try:
             res = runner.run(argv, timeout=10)
-        except TargetUnreachable:
-            return Step("health", False, "unreachable"), False
-        out = res.stdout.decode("ascii", "replace").strip()
-        if res.timed_out:
+        except TargetUnreachable:  # a dropped connection is one failed try, not the verdict
+            res = None
+        out = "" if res is None else res.stdout.decode("ascii", "replace").strip()
+        if res is None:
+            last, ran = "unreachable", False
+        elif res.timed_out:
             last, ran = "curl timed out", False
         elif res.overflow:
             last, ran = "output larger than the cap", False

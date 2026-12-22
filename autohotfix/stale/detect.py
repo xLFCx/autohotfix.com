@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from autohotfix.target.reread import run_read
 from autohotfix.target.runner import Runner, TargetUnreachable
 
 # POSIX sh (dash). Fields 1-5 of a maps line are fixed; the rest is the path, spaces kept.
@@ -80,7 +81,7 @@ class StaleScan:
 
 def stale_units(runner: Runner) -> StaleScan:
     try:
-        res = runner.run(["sh", "-c", SNIPPET], timeout=_TIMEOUT)
+        res = run_read(runner, ["sh", "-c", SNIPPET], timeout=_TIMEOUT)
     except TargetUnreachable as e:
         raise StaleProbeFailed("unreachable") from e
     if res.timed_out:

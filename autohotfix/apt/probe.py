@@ -22,6 +22,7 @@ from autohotfix.apt.parse import (
     shipped_units,
 )
 from autohotfix.lanes.result import Step
+from autohotfix.target.reread import run_read
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
 
 ENV = ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "LANG=C"]
@@ -46,9 +47,15 @@ class AptProbeFailed(Exception):
         self.reason = reason
 
 
-def _run(runner: Runner, argv: list[str], what: str, timeout: float = 60.0) -> Result:
+def _run(runner: Runner, argv: list[str], what: str, timeout: float = 60.0, *,
+         read_only: bool = False) -> Result:  # fmt: skip
+    """``read_only``: a dropped connection is tried once more. Only for the reads that check
+    an install; never for a command that writes."""
     try:
-        res = runner.run(ENV + argv, timeout=timeout)
+        if read_only:
+            res = run_read(runner, ENV + argv, timeout=timeout)
+        else:
+            res = runner.run(ENV + argv, timeout=timeout)
     except TargetUnreachable as e:
         raise AptProbeFailed(f"{what}: unreachable") from e
     if res.timed_out:
@@ -138,7 +145,7 @@ def installed(
     if not wanted:
         return {}
     argv = ["dpkg-query", "-W", "-f", _QUERY_FORMAT, "--", *wanted]
-    res = _run(runner, argv, "dpkg-query")
+    res = _run(runner, argv, "dpkg-query", read_only=True)
     if res.rc != 0:
         raise AptProbeFailed(f"dpkg-query: rc {res.rc}")
     out: dict[str, str] = {}
@@ -207,7 +214,7 @@ def rollback_copy(runner: Runner, name: str, old: str, arch: str) -> str | None:
 
 
 def dpkg_audit(runner: Runner) -> Step:
-    res = _run(runner, ["dpkg", "--audit"], "dpkg --audit")
+    res = _run(runner, ["dpkg", "--audit"], "dpkg --audit", read_only=True)
     out = _text(res.stdout).strip()
     if res.rc != 0:
         raise AptProbeFailed(f"dpkg --audit: rc {res.rc}")

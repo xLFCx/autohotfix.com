@@ -16,7 +16,8 @@ from autohotfix.apt.probe import _QUERY_FORMAT, AptProbeFailed, _run, _text
 
 def snapshot(runner) -> dict[str, str]:
     """name -> 'version<TAB>status' for every package dpkg knows (any status, compared as text)."""
-    res = _run(runner, ["dpkg-query", "-W", "-f", _QUERY_FORMAT], "dpkg-query (all packages)")
+    res = _run(runner, ["dpkg-query", "-W", "-f", _QUERY_FORMAT], "dpkg-query (all packages)",
+               read_only=True)  # fmt: skip
     if res.rc != 0:
         raise AptProbeFailed(f"dpkg-query (all packages): rc {res.rc}")
     out: dict[str, str] = {}

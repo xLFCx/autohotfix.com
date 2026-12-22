@@ -77,6 +77,11 @@ SS_ATTRIBUTED = SS_TEXT.replace(
 )
 
 
+def _reads(*script):
+    """A read whose connection drops is sent once more (0021): the entry is met twice."""
+    return FakeRunner([e for e in script for _ in range(1 + isinstance(e[2], TargetUnreachable))])
+
+
 def probe(text: str, procs="134\n135\n", ss=SS_TEXT, uid="1000\n") -> UnitState:
     script = [(SHOW, None, ok(text)), (PROCS, None, ok(procs)), (SS, None, ok(ss))]
     if any("users:(" not in ln for ln in ss.splitlines()):
@@ -157,8 +162,10 @@ def test_malformed_show_raises_probe_failed(text):
     ],
 )
 def test_show_failure_modes_raise(outcome):
+    r = _reads((SHOW, None, outcome))
     with pytest.raises(ProbeFailed):
-        probe_unit(FakeRunner([(SHOW, None, outcome)]), UNIT)
+        probe_unit(r, UNIT)
+    r.assert_done()
 
 
 @pytest.mark.parametrize(
@@ -175,9 +182,20 @@ def test_show_failure_modes_raise(outcome):
     ],
 )
 def test_port_probe_failures_raise(procs, ss):
-    r = FakeRunner([(SHOW, None, ok(show_text())), (PROCS, None, procs), (SS, None, ss)])
+    r = _reads((SHOW, None, ok(show_text())), (PROCS, None, procs), (SS, None, ss))
     with pytest.raises(ProbeFailed):
         probe_unit(r, UNIT)
+
+
+def test_one_dropped_connection_does_not_fail_a_probe():
+    """decision 0021 (2026-12-22): each read is sent once more after a drop, never a third
+    time, and a timeout is never sent again."""
+    down = TargetUnreachable("h", "down")
+    script = [(SHOW, None, ok(show_text())), (PROCS, None, ok("134\n135\n")),
+              (SS, None, ok(SS_ATTRIBUTED))]  # fmt: skip
+    r = FakeRunner([e for a, u, res in script for e in ((a, u, down), (a, u, res))])
+    assert probe_unit(r, UNIT).ports == frozenset({8080, 9090})
+    r.assert_done()
 
 
 def test_probes_run_as_ssh_user_with_fixed_argv():
@@ -255,10 +273,15 @@ def test_health_non_three_digit_output_is_a_failed_try():
     assert not step.ok
 
 
-def test_health_unreachable_stops_polling_immediately():
-    step, r, c = run_health([(curl(), None, TargetUnreachable("h", "down"))])
+def test_health_unreachable_try_keeps_polling():
+    """decision 0021 (2026-12-22): a dropped connection is one failed try."""
+    down = (curl(), None, TargetUnreachable("h", "down"))
+    step, r, c = run_health([down, down, (curl(), None, ok("200"))])
     r.assert_done()
-    assert not step.ok and step.detail == "unreachable" and c.sleeps == []
+    assert step.ok and c.sleeps == [1.0, 1.0]
+    step, r, c = run_health([down] * 4, deadline_s=3.0)
+    r.assert_done()
+    assert not step.ok and "unreachable" in step.detail and c.t <= 3.0
 
 
 def test_health_timed_out_try_counts_as_failure_and_keeps_polling():
@@ -312,7 +335,8 @@ def test_health_runner_timeout_or_garbage_on_last_try_is_could_not_run():
 
 
 def test_health_unreachable_is_could_not_run():
-    assert _ran([(curl(), None, TargetUnreachable("h", "down"))])[1] is False
+    down = (curl(), None, TargetUnreachable("h", "down"))
+    assert _ran([down] * 3, deadline_s=2.0)[1] is False
 
 
 # --- preflight ----------------------------------------------------------
@@ -410,7 +434,7 @@ def test_cgroup_procs_non_integer_output_raises(procs):
 )
 def test_cgroup_find_that_fails_raises(res, reason):
     """Final review M8: the cgroup `find` with rc != 0 (or not finishing) is ProbeFailed."""
-    r = FakeRunner([(SHOW, None, ok(show_text())), (PROCS, None, res)])
+    r = _reads((SHOW, None, ok(show_text())), (PROCS, None, res))
     with pytest.raises(ProbeFailed) as ei:
         probe_unit(r, UNIT)
     assert ei.value.reason == reason

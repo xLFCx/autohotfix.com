@@ -20,6 +20,12 @@ def _no_network(request, monkeypatch):
     monkeypatch.setattr(urllib.request.OpenerDirector, "open", boom)
 
 
+@pytest.fixture(autouse=True)
+def _no_reread_wait(monkeypatch):
+    """A read-only command sent again after a dropped connection: no real wait in tests."""
+    monkeypatch.setattr("autohotfix.target.reread.RETRY_S", 0)
+
+
 _LOOPBACK = {"127.0.0.1", "::1"}
 
 
