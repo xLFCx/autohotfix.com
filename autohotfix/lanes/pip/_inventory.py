@@ -11,13 +11,15 @@ from __future__ import annotations
 import re
 
 from autohotfix.config.model import Tree
-from autohotfix.lanes._common import _exc, _Lane, _Stop
+from autohotfix.lanes._common import _exc, _Lane, _short, _Stop
 from autohotfix.lanes._pipparse import _REQ_RE, _logical_lines
+from autohotfix.lanes._snippets import PYTHON_VERSION_SNIPPET
 from autohotfix.lanes.pins import first_include_line
 from autohotfix.lanes.pip._preview import _venv, fingerprint
 from autohotfix.lanes.protocol import Installed, InventoryFailed
 from autohotfix.target.runner import Runner
 from autohotfix.versions import normalize_name
+from autohotfix.versions.python_requires import PYTHON_RE
 
 _OPTION = re.compile(
     r"(?:-i|--index-url|--extra-index-url|-f|--find-links|--no-binary|--only-binary"
@@ -84,3 +86,27 @@ def installed_all(runner: Runner, tree: Tree) -> tuple[Installed, ...]:
     """Every package in the venv (decision 0064 rule 1); `direct` = the manifest names it."""
     installed, names = _read(runner, tree)
     return tuple(Installed(n, installed[n], "", n in names) for n in sorted(installed))
+
+
+def python_version(runner: Runner, tree: Tree) -> str:
+    """The venv's Python as X.Y.Z, read as the owner (0012)."""
+    lane = _Lane(runner, tree)
+    try:
+        if not lane.owner_ok():
+            raise _Stop("did_not_run")
+        argv = [_venv(lane), "-I", "-B", "-c", PYTHON_VERSION_SNIPPET]
+        res = lane.call("python_version", argv)
+        if res is None:
+            raise _Stop("did_not_run")
+        got = res.stdout.decode("utf-8", "replace").strip()
+        if res.rc != 0 or PYTHON_RE.fullmatch(got) is None:
+            why = _short(res.stderr) if res.rc != 0 else f"unexpected output {got[:80]!r}"
+            raise InventoryFailed(f"python exited {res.rc}: {why}")
+        return got
+    except _Stop:
+        why = next((s.detail for s in lane.steps if not s.ok), "a read did not run")
+        raise InventoryFailed(why) from None
+    except InventoryFailed:
+        raise
+    except Exception as e:
+        raise InventoryFailed(f"unexpected error: {_exc(e)}") from e

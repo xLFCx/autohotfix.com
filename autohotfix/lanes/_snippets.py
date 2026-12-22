@@ -34,6 +34,13 @@ except Exception as e:
 sys.stdout.write(json.dumps(out) + "\\n")
 """
 
+# No argv. Prints the interpreter's version as X.Y.Z and a newline: what pip compares a release's
+# Requires-Python with.
+PYTHON_VERSION_SNIPPET = """\
+import sys
+sys.stdout.write("%d.%d.%d\\n" % sys.version_info[:3])
+"""
+
 # argv[1] = JSON {"targets": {name: version}, "replaced": {name: [requires_dist, ...]}}.
 # Decision 0009: for every installed distribution (first found per name wins), take its own
 # Requires-Dist, or replaced[name] when that package is being changed (it is then reported at

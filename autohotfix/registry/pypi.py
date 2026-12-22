@@ -45,6 +45,8 @@ class ReleaseInfo:
     # each wheel's core-metadata (PEP 658/714) sha256: an installed METADATA file matches one
     # of them when that copy came from PyPI (0002, amended 2026-12-05, B5 review R1)
     metadata_sha256: frozenset[str] = field(default=frozenset(), compare=False)
+    # each file's `Requires-Python`, None = any; only `pypi_releases` fills it (0001)
+    requires_python: tuple[str | None, ...] = field(default=(), compare=False)
 
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")

@@ -32,7 +32,7 @@ def _get(name: str, read: Callable[[], object]) -> dict[str, object]:
     return body
 
 
-_FILE_FIELDS = ("yanked", "upload_time_iso_8601")
+_FILE_FIELDS = ("yanked", "upload_time_iso_8601", "requires_python")
 
 
 def _keep(body: object) -> object:
@@ -72,6 +72,7 @@ def pypi_releases(fetcher: Fetcher, name: str, timeout: float = 10.0) -> tuple[R
 
 def _pypi_release(name: str, version: str, files: list[object]) -> ReleaseInfo:
     times: list[datetime] = []
+    pythons: list[str | None] = []
     yanked = True
     for f in files:
         if not isinstance(f, dict):
@@ -81,8 +82,12 @@ def _pypi_release(name: str, version: str, files: list[object]) -> ReleaseInfo:
             raise TypeError("file yanked is not a boolean")
         yanked = yanked and fy
         times.append(_parse_time(f.get("upload_time_iso_8601")))
+        rp = f.get("requires_python")
+        if rp is not None and not isinstance(rp, str):
+            raise TypeError("requires_python is not a string")
+        pythons.append(rp)
     # newest file, as pypi_release: a wheel added late is a young artifact (decision 0002)
-    return ReleaseInfo(name, version, max(times), yanked, True)
+    return ReleaseInfo(name, version, max(times), yanked, True, requires_python=tuple(pythons))
 
 
 def npm_releases(fetcher: Fetcher, name: str, timeout: float = 10.0) -> tuple[ReleaseInfo, ...]:

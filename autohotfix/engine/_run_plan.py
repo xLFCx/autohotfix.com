@@ -23,6 +23,7 @@ from autohotfix.config.access import units_for
 from autohotfix.config.model import Config, Host, Tree
 from autohotfix.engine import _run_cve, _run_progress
 from autohotfix.engine._prewrite import DISRUPTIVE
+from autohotfix.engine._run_python import installable
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import payload
 from autohotfix.engine.schedule import RowPlan, Status
@@ -58,6 +59,7 @@ class HostPlan:
     read: set[str] = field(default_factory=set)  # trees fully planned: inventory + scan done
     cve_failed: set[str] = field(default_factory=set)  # trees whose OSV scan failed (0030)
     direct: dict[str, set[str]] = field(default_factory=dict)  # tree -> direct names
+    pythons: dict[str, object] = field(default_factory=dict)  # pip tree -> its Python (0001)
 
 
 def _iso(dt: datetime) -> str:
@@ -148,6 +150,7 @@ def _package(ctx, cfg, host, runner, tree, lane, name, installed, blocked, now, 
         return
     try:
         releases = ctx.releases[lane.kind](ctx.fetchers[lane.kind], name)
+        releases = installable(lane, runner, tree, installed, releases, plan.pythons)  # 0001
     except Exception as e:  # noqa: BLE001 - LookupFailed or worse: no verdict (decision 0004)
         add(_row(host.id, tree.path, name, installed, None, "did_not_run",
                  f"release lookup failed: {_exc(e)} (decision 0004)"))  # fmt: skip

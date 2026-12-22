@@ -17,6 +17,8 @@ version scheme its decisions use, and preview / apply / rollback with the same c
 - `direct_installed` reads (never writes) the packages the manifest names directly with their
   installed versions; a read it could not complete raises `InventoryFailed`, never an empty
   dict (0021).
+- A pip lane also has `python_version(runner, tree)`: the venv's Python as X.Y.Z, or
+  `InventoryFailed` (0001; `engine/_run_python.py`).
 """
 
 from __future__ import annotations

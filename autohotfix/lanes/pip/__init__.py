@@ -27,7 +27,7 @@ from autohotfix.engine.decide import Change, Decision, Row, Waivers
 from autohotfix.lanes._common import TAG_RE, _exc, _Lane, _Stop
 from autohotfix.lanes._snippets import FINGERPRINT_SNIPPET
 from autohotfix.lanes.pip._deps import real_changes
-from autohotfix.lanes.pip._inventory import direct_installed, installed_all
+from autohotfix.lanes.pip._inventory import direct_installed, installed_all, python_version
 from autohotfix.lanes.pip._preview import _decide_phase, plan
 from autohotfix.lanes.pip._rollback import rollback_pip
 from autohotfix.lanes.pip._write import write
@@ -179,6 +179,10 @@ class _PipLane:
     def installed_all(self, runner: Runner, tree: Tree) -> tuple[Installed, ...]:
         """Every installed package, read-only (decision 0064 rule 1)."""
         return installed_all(runner, tree)
+
+    def python_version(self, runner: Runner, tree: Tree) -> str:
+        """The venv's Python, X.Y.Z (read-only): the target must support it (0001)."""
+        return python_version(runner, tree)
 
 
 PIP_LANE = _PipLane()
