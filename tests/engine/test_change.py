@@ -33,7 +33,7 @@ from autohotfix.engine.decide import Waivers
 from autohotfix.lanes import pip as pip_lane_mod
 from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.pickup.run import PickupRefused
-from autohotfix.target.runner import FakeRunner, Result
+from autohotfix.target.runner import FakeRunner, Result, TargetUnreachable
 from tests.lanes.test_pip_lane import (
     BASE_INSTALLED,
     NEW_TEXT,
@@ -155,6 +155,14 @@ def restart(unit=UNIT, pid=200, mono=2000, precheck_rc=0, health="200", port=808
     return out
 
 
+RESET = ["systemctl", "reset-failed", "--", UNIT]
+
+
+def again(reset=None):
+    """The rollback's restart on the old code: the start counter is cleared first (0022)."""
+    return [(RESET, None, reset or ok()), *restart(pid=300, mono=3000)]
+
+
 def rollback(install_rc=0, manifest=True, installed=None):
     out = [
         uid_entry(),
@@ -255,6 +263,20 @@ def test_passed_with_one_restart_unit(via):
     assert len(_restarts(r)) == 1
     with pytest.raises(dataclasses.FrozenInstanceError):
         res.outcome = "failed"  # type: ignore[misc]
+
+
+def test_unknown_listener_owners_refuse_before_any_write():
+    """decisions 0019, 0021, 0024 (2026-12-22): the restart's verify could not check the
+    listeners, so nothing is installed. As root the ownerless socket is the kernel's."""
+    argv, user, res = probe()[-1]
+    ss = ok(res.stdout + b"LISTEN 0 64 0.0.0.0:2049 0.0.0.0:* \n")
+    blind = [*probe()[:-1], (argv, user, ss), (["id", "-u"], None, ok("1000\n"))]
+    res, r = go([*preflight(), *blind, *preview()])
+    assert res.outcome == "did_not_run" and "listener owners unknown" in res.refused
+    assert _writes(r) == [] and res.host_hold is False
+    root = [*blind[:-1], (["id", "-u"], None, ok("0\n"))]
+    res, _ = go([*preflight(), *root, *preview(), *probe(), *lane(), *restart()])
+    assert res.outcome == "passed" and res.all_checks_ran is True
 
 
 def test_order_preflight_probe_preview_before_any_write():
@@ -364,7 +386,7 @@ def test_health_fails_after_restart_rolls_back_and_restarts_on_old_code():
     bad_health = restart(health=None) + [curl("503")] * HEALTH_TRIES
     res, r = go(
         [*preflight(), *probe(), *preview(), *probe(), *lane(), *bad_health, *rollback(),
-         *probe(pid=200, mono=2000), *restart(pid=300, mono=3000)]
+         *probe(pid=200, mono=2000), *again()]
     )  # fmt: skip
     assert res.outcome == "failed" and res.rollback == "ok" and res.host_hold is False
     (p,) = res.pickups
@@ -381,13 +403,30 @@ def test_health_fails_after_restart_rolls_back_and_restarts_on_old_code():
     assert any(s.name.startswith(UNIT) for s in res.rollback_steps)
 
 
+@pytest.mark.parametrize(
+    "reset", [None, ok(rc=1), Result(-1, b"", b"", True), TargetUnreachable("app1", "down")]
+)
+def test_rollback_restart_clears_the_start_limit_first(reset):
+    """decision 0022 (2026-12-22): the new version crash-looped into the start limit, so
+    systemd would refuse the old code's restart too. The reset is best effort: when it does
+    not work it is sent once and the restart decides."""
+    down = [*restart(health=None)[:2], *probe(active="failed", pid=0, mono=2000),
+            *[curl("503")] * HEALTH_TRIES]  # fmt: skip
+    res, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(), *down, *rollback(),
+                 *probe(active="failed", pid=0, mono=2000), *again(reset)])  # fmt: skip
+    assert res.outcome == "failed" and res.rollback == "ok" and res.host_hold is False
+    assert [c.argv for c in r.calls].count(RESET) == 1
+    (s,) = [s for s in res.rollback_steps if s.name == f"{UNIT}: reset-failed"]
+    assert s.ok and (s.detail == "rc 0") is (reset is None)
+
+
 def test_rollback_install_fails_holds_the_host():
     """decision 0026: a rollback that is not proven holds the host; outcome failed (0023)."""
     bad_health = restart(health=None) + [curl("503")] * HEALTH_TRIES
     res, _r = go(
         [*preflight(), *probe(), *preview(), *probe(), *lane(), *bad_health,
          *rollback(install_rc=1, installed={**BASE_INSTALLED, "examplepkg": "1.2.3"}),
-         *probe(pid=200, mono=2000), *restart(pid=300, mono=3000)]
+         *probe(pid=200, mono=2000), *again()]
     )  # fmt: skip
     assert res.outcome == "failed"
     assert res.rollback == "failed" and res.host_hold is True
@@ -419,7 +458,7 @@ def test_two_units_stop_at_first_failure_and_repickup_only_acted():
     res, r = go(
         [*preflight(), *probe(), *probe(WORKER, pid=140, port=9090), *preview(), *probe(), *probe(WORKER, pid=140, port=9090), *lane(),
          *restart(), *restart(WORKER, precheck_rc=1),
-         *rollback(), *probe(pid=200, mono=2000), *restart(pid=300, mono=3000),
+         *rollback(), *probe(pid=200, mono=2000), *again(),
          *verify_only(WORKER, pid=140, port=9090)],
         cfg=cfg,
     )  # fmt: skip
@@ -459,7 +498,7 @@ def test_unexpected_exception_after_install_rolls_back(monkeypatch):
 
     monkeypatch.setattr(change_mod, "run_pickup", boom)
     res, r = go([*preflight(), *probe(), *preview(), *probe(), *lane(), *rollback(),
-                 *probe(), *restart(pid=300, mono=3000)])  # fmt: skip
+                 *probe(), *again()])  # fmt: skip
     assert res.outcome == "failed" and res.all_checks_ran is False
     assert res.rollback == "ok" and res.host_hold is False
     (p,) = res.pickups
@@ -498,6 +537,7 @@ def test_rollback_repickup_requires_the_pre_change_listeners():
     back = [
         *rollback(),
         *probe(pid=200, mono=2000, port=9999),  # the fresh probe before the re-pickup
+        (RESET, None, ok()),
         (PRECHECK_ARGV, OWNER, ok()),
         (["systemctl", "restart", "--", UNIT], None, ok()),
         *probe(pid=300, mono=3000, port=9999) * VERIFY_PROBES,
@@ -1046,7 +1086,7 @@ def test_web_tree_with_units_no_reload_health_only():
 
 def test_web_unit_ok_web_health_fails_rolls_back_unit_repickup_and_web_health_only():
     cfg = mk_cfg(web=[mk_web()])
-    tail = [*rollback(), *probe(pid=200, mono=2000), *restart(pid=300, mono=3000),
+    tail = [*rollback(), *probe(pid=200, mono=2000), *again(),
             curl("200", WEB_URL), curl("200", WEB_URL)]  # fmt: skip
     res, r = go(
         [*preflight(), *probe(), *preview(), *root_ok(), (CT, None, ok()), *probe(), *lane(),

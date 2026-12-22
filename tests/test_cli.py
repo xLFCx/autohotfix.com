@@ -627,7 +627,9 @@ def test_apply_json_carries_the_change_keys(env, capsys):
 def test_health_failure_rolls_back_and_exits_1(env, capsys):
     """decision 0022: a failed health check after the restart is rolled back; exit 1."""
     bad = restart(health=None) + [curl("503")] * HEALTH_TRIES
-    tail = [*bad, *rollback(), *probe(pid=200, mono=2000), *restart(pid=300, mono=3000)]
+    reset = (["systemctl", "reset-failed", "--", "exampleapp.service"], None, ok())
+    old = [*probe(pid=200, mono=2000), reset, *restart(pid=300, mono=3000)]
+    tail = [*bad, *rollback(), *old]
     env.use(change(tail=tail))
     code, out, _ = _run(env, capsys)
     doc = json.loads(out)

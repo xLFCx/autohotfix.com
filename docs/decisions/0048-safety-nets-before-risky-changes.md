@@ -81,3 +81,12 @@ that the backend no longer finds is recorded as `safety_net_lost` with the confi
 while the configured fingerprint is the same. A changed fingerprint gets one new attempt (a
 second failure records the new fingerprint). A `needs_human_ack` of the tag after the lost row
 closes it: no row and no delete afterwards.
+
+## Amendment 2026-12-22: the window and the stops are read again after the take
+
+A backup may take an hour. Once the net is recorded and before `change_started`, a risky apt
+change and a reboot or container restart read the kill switch, the breaker, the pause, the hold
+and their window (deploy or reboot) again. Any of them set, unreadable or closed refuses the
+change like a failed take: nothing is sent, `did_not_run` with `refused_before_write`, and prune
+removes the net, which has no `change_started`. A reboot run with `--outside-window` skips only
+the window.

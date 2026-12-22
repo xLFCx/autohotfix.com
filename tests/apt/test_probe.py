@@ -52,6 +52,23 @@ def test_refresh_lock_frontend_is_busy():
         refresh_index(r)
 
 
+def test_reads_that_check_an_install_survive_one_dropped_connection():
+    """decision 0021 (2026-12-22): `dpkg --audit` and `dpkg-query` are sent once more after a
+    drop; `apt-get update` writes and is sent once."""
+    down = TargetUnreachable("down", "")
+    r = FakeRunner([step(["dpkg", "--audit"], down), step(["dpkg", "--audit"], res())])
+    assert dpkg_audit(r).ok
+    r.assert_done()
+    r = FakeRunner([step(["dpkg", "--audit"], down)] * 2)
+    with pytest.raises(AptProbeFailed):
+        dpkg_audit(r)
+    r.assert_done()
+    r = FakeRunner([step(["apt-get", "update", "-q"], down)])
+    with pytest.raises(AptProbeFailed):
+        refresh_index(r)
+    assert len(r.calls) == 1
+
+
 def test_refresh_rc100_fails():
     r = FakeRunner([step(["apt-get", "update", "-q"], res(100, err="E: Some index failed"))])
     with pytest.raises(AptProbeFailed):

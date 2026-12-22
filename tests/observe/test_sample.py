@@ -39,7 +39,7 @@ def _key(argv: list[str]):
         return "logs"
     if argv[0] == "journalctl":
         return "journal"
-    if argv[:2] == ["systemctl", "show"]:
+    if argv[3:5] == ["systemctl", "show"]:
         return "show"
     return tuple(argv)
 
@@ -57,9 +57,10 @@ def outputs(logs: str = "11 500 - access.log\n", at: datetime = T0) -> dict:
             "Fri 2026-11-27 13:00:00 UTC 1h left Fri 2026-11-27 12:00:00 UTC 4min ago "
             f"{CMD}.timer {CMD}.service\n"
         ),
-        ("cat", "/proc/uptime"): ok("1000.50 900.0\n"),
+        ("date", "+%s"): ok(f"{ts + 60}\n"),
         "show": ok(
-            f"Id={CMD}.service\nExecMainStartTimestampMonotonic=900000000\n"
+            f"Id={CMD}.service\nExecMainStartTimestamp=@{ts}\n"
+            "ExecMainStartTimestampMonotonic=900000000\n"
             "ExecMainExitTimestampMonotonic=950000000\n\n"
         ),
         "journal": ok(

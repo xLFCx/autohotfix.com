@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from autohotfix.config.model import Health
 from autohotfix.lanes.result import Step
+from autohotfix.target.reread import run_read
 from autohotfix.target.runner import Result, Runner, TargetUnreachable
 
 _SHOW_KEYS = (
@@ -51,16 +52,18 @@ class UnitState:
     start_mono: int
     exec_argv: tuple[str, ...]
     ports: frozenset[int]
-    # False when the unit is active and some LISTEN line carried no process field (ss run
-    # without root omits it for other users' sockets), so `ports` may be incomplete.
+    # False when the unit is active, some LISTEN line carried no process field and the probe
+    # did not run as root (ss then omits it for other users' sockets), so `ports` may be
+    # incomplete. As root such a socket has no process: the kernel owns it (NFS, iSCSI, SMB).
     # Task 6's verify must treat ports_known=False as a check that COULD NOT RUN, never as
     # "nothing to check". Inactive units are ports_known=True with ports=frozenset().
     ports_known: bool = True
 
 
 def _run(runner: Runner, unit: str, argv: list[str], what: str, timeout: float = 30.0) -> str:
+    """One read-only probe command (sent again once when the connection dropped)."""
     try:
-        res: Result = runner.run(argv, timeout=timeout)
+        res: Result = run_read(runner, argv, timeout=timeout)
     except TargetUnreachable as e:
         raise ProbeFailed(unit, f"{what}: unreachable") from e
     if res.timed_out:
@@ -130,6 +133,17 @@ def _listen_ports(unit: str, ss_text: str, pids: set[int]) -> tuple[frozenset[in
     return frozenset(ports), known
 
 
+def ports_unknown(state: UnitState, allowlist: tuple[int, ...] | None) -> str | None:
+    """Why this unit's port check cannot run, read before any write; None when it can, or
+    when the operator turned it off (`ports: []`)."""
+    if state.ports_known or allowlist == ():
+        return None
+    return (
+        "listener owners unknown: ss showed a socket with no process and the SSH user is not "
+        "root; use root or sudo, or set `ports: []` for the unit"
+    )
+
+
 def probe_unit(runner: Runner, unit: str) -> UnitState:
     argv = [
         "systemctl",
@@ -175,6 +189,8 @@ def probe_unit(runner: Runner, unit: str) -> UnitState:
                 raise ProbeFailed(unit, "cgroup.procs: not a pid list")
             pids.add(int(tok))
         ports, known = _listen_ports(unit, _run(runner, unit, ["ss", "-Hltnp"], "ss"), pids)
+        if not known:  # as root, ss names every process: what is left is the kernel's own
+            known = _run(runner, unit, ["id", "-u"], "id").strip() == "0"
     return UnitState(
         show["LoadState"], show["ActiveState"], main_pid, start_mono, exec_argv, ports, known
     )
@@ -210,10 +226,12 @@ def check_health(
     while True:
         try:
             res = runner.run(argv, timeout=10)
-        except TargetUnreachable:
-            return Step("health", False, "unreachable"), False
-        out = res.stdout.decode("ascii", "replace").strip()
-        if res.timed_out:
+        except TargetUnreachable:  # a dropped connection is one failed try, not the verdict
+            res = None
+        out = "" if res is None else res.stdout.decode("ascii", "replace").strip()
+        if res is None:
+            last, ran = "unreachable", False
+        elif res.timed_out:
             last, ran = "curl timed out", False
         elif res.overflow:
             last, ran = "output larger than the cap", False

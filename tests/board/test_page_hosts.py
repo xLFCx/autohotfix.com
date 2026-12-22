@@ -150,7 +150,7 @@ def _stat(**kw) -> HostStat:
 def _unit(name="shop.service", **kw) -> UnitStat:
     base = {"name": name, "kind": "service", "active": "active", "sub": "running",
             "result": "success", "unit_file": "enabled", "restarts": 0, "memory": None,
-            "since_mono_us": None, "triggered": False, "last_us": None, "next_us": None}  # fmt: skip
+            "since_us": None, "triggered": False, "last_us": None, "next_us": None}  # fmt: skip
     base.update(kw)
     return UnitStat(**base)
 

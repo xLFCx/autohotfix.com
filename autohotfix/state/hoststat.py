@@ -92,10 +92,11 @@ def _cpu_pct(prev: tuple | None, busy: int | None, total: int | None) -> float |
     return min(100.0, 100.0 * d_busy / d_total)
 
 
-def _since_s(uptime_s: float | None, mono_us: int | None) -> float | None:
-    if uptime_s is None or not mono_us:
+def _since_s(at: datetime, since_us: int | None) -> float | None:
+    entered = _from_us(since_us)
+    if entered is None:
         return None
-    s = uptime_s - mono_us / 1_000_000
+    s = (at - entered).total_seconds()
     return s if s >= 0 else None
 
 
@@ -110,7 +111,7 @@ def _restart_delta(u: UnitStat, prev: tuple | None) -> int:
 
 
 def _write_unit(
-    c: sqlite3.Connection, host_id: str, at: str, u: UnitStat, prev: tuple | None, uptime
+    c: sqlite3.Connection, host_id: str, at: datetime, u: UnitStat, prev: tuple | None
 ) -> None:
     """Upsert one unit row and its ring increment; ``prev`` = (restarts, count, busy)."""
     n = _restart_delta(u, prev)
@@ -129,7 +130,7 @@ def _write_unit(
             u.unit_file,
             u.restarts,
             u.memory,
-            _since_s(uptime, u.since_mono_us),
+            _since_s(at, u.since_us),
             u.last_us,
             u.next_us,
             int(u.triggered),
@@ -140,7 +141,7 @@ def _write_unit(
     if n > 0:
         c.execute(
             "INSERT INTO hoststat_restarts (host_id, name, at, n) VALUES (?, ?, ?, ?)",
-            (host_id, u.name, at, n),
+            (host_id, u.name, _iso(at), n),
         )
 
 
@@ -197,7 +198,7 @@ def record(store: Store, host_id: str, at: datetime, stat: HostStat) -> None:
                     "DELETE FROM hoststat_restarts WHERE host_id = ? AND name = ?", (host_id, name)
                 )
             for u in stat.units:
-                _write_unit(c, host_id, when, u, prev_units.get(u.name), stat.uptime_s)
+                _write_unit(c, host_id, at, u, prev_units.get(u.name))
         c.execute("DELETE FROM hoststat_restarts WHERE at < ?", (cutoff,))
 
 

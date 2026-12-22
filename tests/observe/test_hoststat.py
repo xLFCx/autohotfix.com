@@ -36,7 +36,7 @@ def _svc(name, active="active", sub="running", result="success", **kw):
         "Result": result,
         "NRestarts": "0",
         "MemoryCurrent": "1048576",
-        "ActiveEnterTimestampMonotonic": "5000000",
+        "ActiveEnterTimestamp": "Fri 2026-12-04 09:00:00 UTC",
         "UnitFileState": "enabled",
         "TriggeredBy": "",
     }
@@ -53,7 +53,7 @@ def _timer(name, unit, **kw):
         "Result": "success",
         "UnitFileState": "enabled",
         "TriggeredBy": "",
-        "ActiveEnterTimestampMonotonic": "4000000",
+        "ActiveEnterTimestamp": "Fri 2026-12-04 08:00:00 UTC",
         "LastTriggerUSec": "Fri 2026-12-04 10:00:00 UTC",
         "NextElapseUSecRealtime": "Fri 2026-12-04 11:00:00 UTC",
     }
@@ -109,7 +109,7 @@ def test_unit_fields():
         "success",
     )
     assert shop.unit_file == "enabled" and shop.restarts == 0 and shop.memory == 1048576
-    assert shop.since_mono_us == 5000000 and shop.triggered is False and shop.count == 1
+    assert shop.since_us == 1796374800 * 1_000_000 and shop.triggered is False and shop.count == 1
     t = u["report.timer"]
     assert t.kind == "timer" and t.restarts is None and t.memory is None
     assert t.last_us == 1796378400 * 1_000_000 and t.next_us == 1796382000 * 1_000_000

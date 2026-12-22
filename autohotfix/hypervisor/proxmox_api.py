@@ -10,9 +10,10 @@ from typing import Any
 
 from autohotfix.config.model import HypervisorConn
 from autohotfix.hypervisor.base import Clock, HvFailed, Sleep
-from autohotfix.hypervisor.https import PinnedHttps
+from autohotfix.hypervisor.https import CertMismatch, PinnedHttps
 
 POLL_S = 2.0
+POLL_FAIL_S = 120.0  # how long the status reads may fail in a row before the wait gives up
 _OK_EXIT = re.compile(r"OK|WARNINGS: [0-9]+")
 
 
@@ -63,11 +64,26 @@ def wait_pve_task(
 ) -> bool:
     """True when the task stopped with exitstatus OK or `WARNINGS: <n>` (it finished and logged
     warnings; Proxmox's own status_is_error does not count that as an error either), False on any
-    other exit; HvFailed past the deadline."""
+    other exit; HvFailed past the deadline.
+
+    A status read that fails says nothing about the task: it is read again, until the reads
+    have failed for POLL_FAIL_S in a row or the deadline passed. A certificate that is not the
+    pinned one ends the wait at once."""
     deadline = clock() + timeout_s
     path = pve_path("nodes", node, "tasks", upid, "status")
+    failing: float | None = None  # when the current run of failed reads began
     while True:
-        st = api.get(path)
+        asked = clock()
+        try:
+            st = api.get(path)
+            failing = None
+        except CertMismatch:
+            raise
+        except HvFailed:
+            failing = asked if failing is None else failing
+            if clock() >= deadline or clock() - failing >= POLL_FAIL_S:
+                raise
+            st = None
         if isinstance(st, dict) and st.get("status") == "stopped":
             return _OK_EXIT.fullmatch(str(st.get("exitstatus"))) is not None
         if clock() >= deadline:

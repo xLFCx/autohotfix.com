@@ -23,7 +23,7 @@ from autohotfix.config.model import Config, Host
 from autohotfix.engine._run_apt_verify import health_for, shipped
 from autohotfix.engine._run_reboot_plan import RebootNeed
 from autohotfix.lanes.result import Step
-from autohotfix.pickup.probe import UnitState
+from autohotfix.pickup.probe import UnitState, ports_unknown
 from autohotfix.pickup.run import PickupPlan, PickupResult
 from autohotfix.reboot.facts import BootFacts
 from autohotfix.stale.classify import classify_unit
@@ -47,7 +47,9 @@ def _exc(e: BaseException) -> str:
 
 
 def units_before(fns, runner, host: Host, need: RebootNeed) -> dict[str, UnitState]:
-    """unit -> UnitState before any write; raises RuntimeError naming the unit."""
+    """unit -> UnitState before any write; raises RuntimeError naming the unit, also for a
+    configured unit whose port check could not run after the reboot."""
+    conf = {u.name: u for u in host.units}
     names = [u.name for u in host.units]
     names += [u for u in shipped(list(need.packages)) if u not in names]
     out = {}
@@ -57,6 +59,8 @@ def units_before(fns, runner, host: Host, need: RebootNeed) -> dict[str, UnitSta
         except Exception as e:  # ProbeFailed or worse: nothing was sent
             why = getattr(e, "reason", None) or _exc(e)
             raise RuntimeError(f"unit {u}: could not probe before the reboot: {why}") from e
+        if u in conf and (why := ports_unknown(out[u], conf[u].ports)) is not None:
+            raise RuntimeError(f"unit {u}: {why}")
     return out
 
 

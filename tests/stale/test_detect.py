@@ -88,9 +88,10 @@ def test_no_trustworthy_end_line_is_a_failed_probe(result):
 
 
 def test_unreachable_is_a_failed_probe():
-    r = FakeRunner([(ARGV, None, TargetUnreachable("down", ""))])
+    r = FakeRunner([(ARGV, None, TargetUnreachable("down", ""))] * 2)
     with pytest.raises(StaleProbeFailed):
         stale_units(r)
+    r.assert_done()  # the read is sent once more after a dropped connection (0021)
 
 
 def test_snippet_has_no_format_placeholders():

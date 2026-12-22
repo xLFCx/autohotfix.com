@@ -38,10 +38,10 @@ Units:
 - The script writes nothing on the host: it uses no here-documents (bash spills a large one
   to a temp file under ``$TMPDIR``); the unit lists are split by ``IFS`` in ``for`` loops with
   globbing off (``set -f``), in the main shell.
-- Timestamps: the script runs ``systemctl`` with ``TZ=UTC0 LC_ALL=C``, so ``LastTriggerUSec``
-  and ``NextElapseUSecRealtime`` read as ``Day YYYY-MM-DD HH:MM:SS UTC`` (or ``@<seconds>``
-  on a systemd printing unix stamps); both become realtime microseconds, anything else
-  (``n/a``, ``0``, empty, another zone) is ``None``.
+- Timestamps: the script runs ``systemctl`` with ``TZ=UTC0 LC_ALL=C``, so ``LastTriggerUSec``,
+  ``NextElapseUSecRealtime`` and ``ActiveEnterTimestamp`` read as
+  ``Day YYYY-MM-DD HH:MM:SS UTC`` (or ``@<seconds>`` on a systemd printing unix stamps); all
+  become realtime microseconds, anything else (``n/a``, ``0``, empty, another zone) is ``None``.
 
 CPU: ``cpu_total`` is the sum of the first eight ``/proc/stat`` cpu fields (user through
 steal; guest time is already inside user) and ``cpu_busy`` = total - idle - iowait (0079 r5).
@@ -153,7 +153,7 @@ set -- $list
 IFS=" $ws$nl"
 echo @@show
 if [ $# -gt 0 ]; then
-  systemctl show --no-pager -p Id,ActiveState,SubState,Result,NRestarts,MemoryCurrent,ActiveEnterTimestampMonotonic,UnitFileState,TriggeredBy,Unit,LastTriggerUSec,NextElapseUSecRealtime -- "$@" 2>/dev/null
+  systemctl show --no-pager -p Id,ActiveState,SubState,Result,NRestarts,MemoryCurrent,ActiveEnterTimestamp,UnitFileState,TriggeredBy,Unit,LastTriggerUSec,NextElapseUSecRealtime -- "$@" 2>/dev/null
 fi
 echo @@cap
 if [ "$trunc" = yes ]; then echo truncated; else echo complete; fi
@@ -239,7 +239,7 @@ class UnitStat:
     unit_file: str  # UnitFileState
     restarts: int | None
     memory: int | None  # bytes
-    since_mono_us: int | None
+    since_us: int | None  # realtime µs: in a container the monotonic stamps are the node's
     triggered: bool  # TriggeredBy non-empty
     last_us: int | None  # timers, realtime µs
     next_us: int | None
@@ -446,10 +446,10 @@ def _blocks(lines: list[str]) -> list[_Block] | None:
             cur[key] = value
         elif key == "TriggeredBy":
             cur[key] = bool(value.strip())
-        elif key in ("LastTriggerUSec", "NextElapseUSecRealtime"):
+        elif key in ("LastTriggerUSec", "NextElapseUSecRealtime", "ActiveEnterTimestamp"):
             st = _stamp(value.strip())
             cur[key] = "" if st is None else str(st)
-        elif key in ("NRestarts", "MemoryCurrent", "ActiveEnterTimestampMonotonic"):
+        elif key in ("NRestarts", "MemoryCurrent"):
             n = _uint(value.strip())
             cur[key] = "" if n is None else str(n)
         else:
@@ -463,12 +463,11 @@ def _s(b: _Block, key: str) -> str:
     return v if isinstance(v, str) else ""
 
 
-def _n(b: _Block, key: str, *, zero_unknown: bool = False) -> int | None:
+def _n(b: _Block, key: str) -> int | None:
     v = _s(b, key)
     if not v:
         return None
-    n = int(v)
-    return None if zero_unknown and n == 0 else n
+    return int(v)
 
 
 def _bad_result(r: str) -> bool:
@@ -512,7 +511,7 @@ def _collapse(units: list[UnitStat]) -> tuple[UnitStat, ...]:
                 unit_file=base.unit_file,
                 restarts=_sum([u.restarts for u in group]),
                 memory=_sum([u.memory for u in group]),
-                since_mono_us=base.since_mono_us,
+                since_us=base.since_us,
                 triggered=any(u.triggered for u in group),
                 last_us=base.last_us,
                 next_us=base.next_us,
@@ -547,7 +546,7 @@ def _units(blocks: list[_Block]) -> tuple[UnitStat, ...]:
                 unit_file=_s(b, "UnitFileState"),
                 restarts=_n(b, "NRestarts"),
                 memory=_n(b, "MemoryCurrent"),
-                since_mono_us=_n(b, "ActiveEnterTimestampMonotonic", zero_unknown=True),
+                since_us=_n(b, "ActiveEnterTimestamp"),
                 triggered=b.get("TriggeredBy") is True,
                 last_us=_n(b, "LastTriggerUSec") if kind == "timer" else None,
                 next_us=_n(b, "NextElapseUSecRealtime") if kind == "timer" else None,

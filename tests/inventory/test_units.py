@@ -111,6 +111,16 @@ def test_masked_inactive_unit_is_only_a_note():
     r.assert_done()
 
 
+def test_removed_unit_still_marked_failed_is_only_a_note():
+    """decision 0054 r9 (2026-12-22): a package removed while its service was failed leaves
+    "not-found failed": nothing runs, so the host's services can still be read."""
+    r = _one_app("old.service not-found failed failed old.service\n")
+    s = services(r)
+    assert s.ok and [x.name for x in s.data.services] == ["app.service"], s
+    assert "units not loaded, not read: ['old.service']" in s.why
+    r.assert_done()
+
+
 def test_short_list_units_line_fails_the_section():
     s = services(FakeRunner([(LIST, None, _ok(_list(["app.service"]) + "odd.service loaded\n"))]))
     assert not s.ok and "list-units" in s.why, s

@@ -742,6 +742,18 @@ def test_unit_not_in_config_must_stay_active(mk, states, outcome, ran):
     assert len(apt.rolled) == (outcome == "failed")
 
 
+def test_unknown_listener_owners_install_nothing(mk):
+    """decisions 0019, 0021 (2026-12-22): a configured unit the set ships whose port check
+    could not run after the install refuses the change before any write."""
+    env = mk(_apt_doc(hv="none", trees=(SVC,)))
+    apt = FakeApt([_svc(("exampleapp.service",))])
+    blind = UnitState("loaded", "active", 7, 1, (), frozenset(), False)
+    rep = env.run(apt=apt.fns(), probe=lambda runner, unit: blind)
+    r = _row(rep, "examplesvc")
+    assert r.status == "did_not_run" and "listener owners unknown" in r.why
+    assert env.rows("change_started") == [] and apt.rolled == []
+
+
 def test_unit_probe_before_the_change_failing_is_did_not_run(mk):
     """I1 (decision 0021): no 'before' state means nothing can be verified: not started."""
     env = mk(_apt_doc(hv="none"))

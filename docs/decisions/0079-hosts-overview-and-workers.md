@@ -36,7 +36,9 @@ instead of looking healthy (0039).
    - `systemctl list-units` lists every loaded service and timer. `systemctl show` then reads only
      these properties: `Id`, `ActiveState`, `SubState`, `Result`, `NRestarts`, `MemoryCurrent`,
      `ActiveEnterTimestampMonotonic`, `UnitFileState`, `TriggeredBy`, `Unit` (a timer's activated
-     service), `LastTriggerUSec`, `NextElapseUSecRealtime`.
+     service), `LastTriggerUSec`, `NextElapseUSecRealtime`. (amended 2026-12-22:
+     `ActiveEnterTimestamp`, no longer the Monotonic one, which in a container counts from the
+     node's boot; "since" is the sample's time minus it.)
    - The `show` batch is capped at 400 units. Timers and the services they activate are taken
      first, then the other services. When the cap truncates the list, the host's sample records
      "units: truncated" and the host page says so; units beyond the cap are not judged and not

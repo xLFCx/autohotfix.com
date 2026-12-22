@@ -27,7 +27,7 @@ from autohotfix.engine._rollback_flow import Ctx
 from autohotfix.engine.decide import Row, Waivers
 from autohotfix.lanes.result import LaneResult, Outcome
 from autohotfix.pickup.cmdsafety import check_root_argvs
-from autohotfix.pickup.probe import ProbeFailed, UnitState, preflight, probe_unit
+from autohotfix.pickup.probe import ProbeFailed, UnitState, ports_unknown, preflight, probe_unit
 from autohotfix.pickup.run import PickupPlan, PickupRefused
 from autohotfix.pickup.web import WebPlan, plan_web, run_configtest
 from autohotfix.registry import Fetcher
@@ -131,6 +131,8 @@ def before_any_write(
             plans.append(plan(u, st, changed))
         except PickupRefused as e:
             return refused(f"unit {e.unit}: {e.reason}", True, pre)
+        if plans[-1].action != "none" and (why := ports_unknown(st, u.ports)) is not None:
+            return refused(f"unit {u.name}: {why}", False, pre)  # its verify could not run
     if not may_disrupt:
         for p in plans:
             if p.action in DISRUPTIVE:

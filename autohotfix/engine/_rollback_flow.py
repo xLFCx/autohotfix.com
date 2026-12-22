@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 GIGDATA LLC
 """The rollback path of one change (decision 0022): old version and manifest back, then the
-SAME pickup on the old code for every unit whose pickup acted (precheck included), and a
+SAME pickup on the old code for every unit whose pickup acted (precheck included; before a
+restart or drain, `systemctl reset-failed` clears the start limit), and a
 verify-only check for every unit that did not act. Then each web plan: one that acted runs
 again on the old code (configtest + reload + health, decision 0017); one that did not act
 gets its health check only. Proven only when all of it is ok (decision 0026).
@@ -27,9 +28,10 @@ from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.pickup.probe import ProbeFailed, UnitState, probe_unit
 from autohotfix.pickup.run import PickupPlan, PickupResult, run_pickup
 from autohotfix.pickup.web import WebPlan, run_web
-from autohotfix.target.runner import Runner
+from autohotfix.target.runner import Runner, TargetUnreachable
 
 CAUSE = "cause"
+RESET = "reset-failed"
 
 
 @dataclass(frozen=True)
@@ -100,9 +102,27 @@ def _repickup(ctx: Ctx, u: Unit, plan: PickupPlan, pre: UnitState) -> PickupResu
         )
     before = replace(fresh, ports=pre.ports, ports_known=pre.ports_known)
     health = health_for(ctx.cfg, ctx.host.id, u.name)
-    return run_pickup(
+    reset = (_reset_failed(ctx.runner, u.name),) if plan.action in ("restart", "drain") else ()
+    p = run_pickup(
         ctx.runner, plan, ctx.tree.owner, before, health, ctx.sleep, ctx.clock, ports=u.ports
     )
+    return replace(p, steps=(*reset, *p.steps))
+
+
+def _reset_failed(runner: Runner, unit: str) -> Step:
+    """Clear the unit's start counter: a new version that crash-looped into systemd's start
+    limit would make systemd refuse the start of the good old code too. Best effort, sent
+    once: the step is never a failure, the restart after it is the verdict."""
+    try:
+        res = runner.run(["systemctl", "reset-failed", "--", unit], timeout=30)
+    except TargetUnreachable:
+        return Step(RESET, True, "best effort, not proven: unreachable")
+    except Exception as e:  # noqa: BLE001 - never stops the rollback
+        return Step(RESET, True, f"best effort, not proven: {type(e).__name__}")
+    if res.timed_out or res.rc != 0:
+        why = "timed out" if res.timed_out else f"rc {res.rc}"
+        return Step(RESET, True, f"best effort, not proven: {why}")
+    return Step(RESET, True, "rc 0")
 
 
 def _verify_only(ctx: Ctx, u: Unit, before: UnitState) -> PickupResult:

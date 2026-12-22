@@ -30,7 +30,7 @@ def _unit(name="shop.service", **kw) -> UnitStat:
         "unit_file": "enabled",
         "restarts": 0,
         "memory": 1048576,
-        "since_mono_us": 600_000_000,
+        "since_us": int(AT.timestamp() * 1e6) - 3_000_000_000,
         "triggered": False,
         "last_us": None,
         "next_us": None,
@@ -97,7 +97,7 @@ def test_round_trip_one_host(store):
     assert shop.host_id == H and shop.kind == "service" and shop.active == "active"
     assert shop.sub == "running" and shop.result == "success" and shop.unit_file == "enabled"
     assert shop.restarts_24h == 0 and shop.memory == 1048576 and shop.count == 1
-    assert shop.since_s == pytest.approx(3000.0)  # uptime 3600 s - entered at 600 s
+    assert shop.since_s == pytest.approx(3000.0)  # entered 3000 s before the sample
     assert shop.last is None and shop.next is None and shop.triggered is False
     assert shop.busy_samples == 0
     t = by["report.timer"]

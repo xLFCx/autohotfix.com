@@ -37,7 +37,7 @@ def test_health_fails_and_rollback_proven_is_a_bad_release():
     bad_health = tc.restart(health=None) + [tc.curl("503")] * tc.HEALTH_TRIES
     res, _r = tc.go(
         [*tc.preflight(), *tc.probe(), *tc.preview(), *tc.probe(), *tc.lane(), *bad_health,
-         *tc.rollback(), *tc.probe(pid=200, mono=2000), *tc.restart(pid=300, mono=3000)]
+         *tc.rollback(), *tc.probe(pid=200, mono=2000), *tc.again()]
     )  # fmt: skip
     assert (res.outcome, res.rollback, res.installed_ok, res.restored) == (
         "failed", "ok", True, True)  # fmt: skip
@@ -51,7 +51,7 @@ def test_rollback_failed_is_a_bad_release_too():
     res, _r = tc.go(
         [*tc.preflight(), *tc.probe(), *tc.preview(), *tc.probe(), *tc.lane(), *bad_health,
          *tc.rollback(install_rc=1, installed={**BASE_INSTALLED, "examplepkg": "1.2.3"}),
-         *tc.probe(pid=200, mono=2000), *tc.restart(pid=300, mono=3000)]
+         *tc.probe(pid=200, mono=2000), *tc.again()]
     )  # fmt: skip
     assert res.rollback == "failed" and res.host_hold is True and res.restored is False
     assert _bad_release.evidence(res) == "rollback_failed"

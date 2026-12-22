@@ -24,6 +24,7 @@ from autohotfix.apt.preview import AptRow
 from autohotfix.config.access import health_for as unit_health
 from autohotfix.config.model import Health, Host
 from autohotfix.lanes.result import LaneResult, Step
+from autohotfix.pickup.probe import ports_unknown
 from autohotfix.pickup.run import PickupPlan
 
 AFTER_ROLLBACK = "after rollback: "
@@ -41,8 +42,10 @@ def shipped(rows: list[AptRow]) -> tuple[str, ...]:
     return tuple(sorted({u for a in rows for u in a.units if not is_template_unit(u)}))
 
 
-def units_before(ctx, runner, units: tuple[str, ...]) -> dict:
-    """unit -> UnitState before the change; raises RuntimeError naming the unit."""
+def units_before(ctx, host: Host, runner, units: tuple[str, ...]) -> dict:
+    """unit -> UnitState before the change; raises RuntimeError naming the unit, also for a
+    configured unit whose port check could not run after it (nothing was sent)."""
+    conf = {u.name: u for u in host.units}
     out = {}
     for u in units:
         try:
@@ -50,6 +53,8 @@ def units_before(ctx, runner, units: tuple[str, ...]) -> dict:
         except Exception as e:  # ProbeFailed or worse: nothing was sent
             why = getattr(e, "reason", None) or _exc(e)
             raise RuntimeError(f"unit {u}: could not probe before the change: {why}") from e
+        if u in conf and (why := ports_unknown(out[u], conf[u].ports)) is not None:
+            raise RuntimeError(f"unit {u}: {why}")
     return out
 
 

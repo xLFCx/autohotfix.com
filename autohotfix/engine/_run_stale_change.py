@@ -25,6 +25,7 @@ from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Decision
 from autohotfix.engine.record import record_start
 from autohotfix.lanes.result import LaneResult, Step
+from autohotfix.pickup.probe import ports_unknown
 from autohotfix.pickup.run import PickupPlan, PickupResult
 from autohotfix.target.runner import TargetUnreachable
 
@@ -43,6 +44,9 @@ def run_stale(ctx, cfg, host: Host, store, st: RunState, runner, plan, group):
         return [replace(r, status="did_not_run", why=why, when=None)], "", None, None
     if before.active != "active":
         why = f"unit {unit.name} is {before.active}: not restarted"
+        return [replace(r, status="did_not_run", why=why, when=None)], "", None, None
+    if (unknown := ports_unknown(before, unit.ports)) is not None:  # its verify could not run
+        why = f"unit {unit.name}: {unknown}"
         return [replace(r, status="did_not_run", why=why, when=None)], "", None, None
     pre = _precheck(unit)
     owner = next((t.owner for t in host.trees if unit.name in t.units), host.ssh_user)

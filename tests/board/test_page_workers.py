@@ -43,7 +43,7 @@ def _mixed(env):
              _unit("busy.service", restarts=0),
              _unit("idle.service", active="inactive", sub="dead")]  # fmt: skip
     _record(env, "web-01", first, at=T1)
-    second = [_unit("shop.service", memory=64 * 1024**2, since_mono_us=None),
+    second = [_unit("shop.service", memory=64 * 1024**2, since_us=None),
               _unit("bad.service", active="failed", sub="failed", result="exit-code", restarts=0),
               _unit("busy.service", restarts=3),
               _unit("idle.service", active="inactive", sub="dead")]  # fmt: skip
