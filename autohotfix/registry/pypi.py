@@ -18,6 +18,7 @@ from datetime import datetime
 from urllib.parse import quote
 
 from autohotfix.registry.fetch import Fetcher, FetchError, NotFound
+from autohotfix.registry.memo import fields, get_kept
 from autohotfix.versions import InvalidVersion, Version, normalize_name
 
 PYPI_BASE = "https://pypi.org/"  # the registry the about page lists (decision 0068)
@@ -58,6 +59,13 @@ def _parse_time(value: object) -> datetime:
     return dt
 
 
+def _keep(body: object) -> object:
+    out = fields(body, ("info", "urls"))
+    if isinstance(out, dict) and "info" in out:
+        out["info"] = fields(out["info"], ("version", "yanked"))  # never the long description
+    return out
+
+
 def pypi_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.0) -> ReleaseInfo:
     try:
         normalize_name(name)
@@ -66,7 +74,7 @@ def pypi_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.
         raise LookupFailed(str(name), str(version), f"invalid name or version: {e}") from e
     url = f"{PYPI_BASE}pypi/{quote(name, safe='')}/{quote(version, safe='')}/json"
     try:
-        body = fetcher.get_json(url, timeout)
+        body = get_kept(fetcher, url, timeout, _keep)
     except NotFound:
         return ReleaseInfo(name, version, None, False, False)
     except FetchError as e:

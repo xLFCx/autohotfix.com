@@ -39,6 +39,7 @@ from autohotfix.engine.decide import Row, Waivers
 from autohotfix.engine.payload import apply_payload, broken_payload, refusal
 from autohotfix.engine.record import record_hold, record_result, record_start
 from autohotfix.engine.schedule import RowPlan, Status
+from autohotfix.registry import fresh
 from autohotfix.state.bad_releases import open_bad_releases
 from autohotfix.state.controls import kill_switch, paused
 from autohotfix.state.holds import open_holds
@@ -184,8 +185,8 @@ def _one(ctx, cfg, host, store, st: RunState, runner, plan: HostPlan, r: RowPlan
 
     def change():
         return ctx.change(
-            lane, runner, cfg, host, tree, row, ctx.fetchers[lane.kind], ctx.now(), Waivers(),
-            tag, sleep=ctx.sleep, clock=ctx.clock, on_write_start=on_start,
+            lane, runner, cfg, host, tree, row, fresh(ctx.fetchers[lane.kind]), ctx.now(),
+            Waivers(), tag, sleep=ctx.sleep, clock=ctx.clock, on_write_start=on_start,
             may_disrupt=may_disrupt, pkg_holds=ctx.pkg_holds, bad_releases=ctx.bad_releases,
         )  # fmt: skip
 

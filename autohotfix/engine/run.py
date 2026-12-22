@@ -55,7 +55,7 @@ from autohotfix.lanes.pip import PIP_LANE
 from autohotfix.lanes.protocol import Lane
 from autohotfix.lanes.result import Outcome
 from autohotfix.reboot.fns import RebootFns
-from autohotfix.registry import Fetcher, npm_releases, pypi_releases
+from autohotfix.registry import Fetcher, MemoFetcher, npm_releases, pypi_releases
 from autohotfix.state.bad_releases import BadRelease, open_bad_releases
 from autohotfix.state.bad_releases import Key as BadKey
 from autohotfix.state.check import check_state
@@ -169,7 +169,12 @@ def _run(ctx: RunCtx, store: Store) -> RunReport:
     def client() -> Osv | None:
         return Osv(ctx.osv_fetcher, cfg.global_.cve.osv_url) if on else None
 
-    ctx = replace(ctx, osv=client(), osv_apt=client())
+    ctx = replace(
+        ctx,
+        osv=client(),
+        osv_apt=client(),
+        fetchers={k: MemoFetcher(f) for k, f in ctx.fetchers.items()},
+    )  # 0004: one memo
     hosts = sorted((h for h in cfg.hosts if selected(h)), key=lambda h: h.id)  # 0058 r1
     try:
         kill = kill_switch(store)
