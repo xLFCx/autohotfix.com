@@ -10,7 +10,7 @@ two independent `Change`s.
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -95,6 +95,14 @@ def sync_package_json(text: str, new: Mapping[str, str]) -> str:
     if not ok:
         raise PinSyncRefused("edited package.json differs from the original in more than the specs")
     return out
+
+
+def range_names(text: str, names: Iterable[str]) -> list[str]:
+    """Those of ``names`` whose spec in a package.json `sync_package_json` returned is `^` or
+    `~`: npm may resolve them to a newer release than the one the spec names."""
+    doc = json.loads(text)
+    specs = {n: s for sec in _SECTIONS for n, s in (doc.get(sec) or {}).items()}
+    return [n for n in names if specs[n][:1] in ("^", "~")]
 
 
 def read_lock(text: str) -> dict[str, LockEntry]:

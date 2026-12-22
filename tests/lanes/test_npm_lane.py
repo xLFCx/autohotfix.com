@@ -96,10 +96,14 @@ def fingerprint_argv():
 TMP_DIRS = ["--cache", f"{TMP}/cache", "--logs-dir", f"{TMP}/logs", "--logs-max=0"]
 
 
-def resolve_argv():
+DATE_ONLY = [REG + "examplepkg"]  # the target's publish time; no changed entry was looked up
+BEFORE = ("--before=2026-11-20T09:30:00.001Z",)  # 1 ms after `registry_body`'s release (0001)
+
+
+def resolve_argv(dated=BEFORE):
     return [
         "npm", "install", "--prefix", TMP, "--package-lock-only", "--ignore-scripts",
-        "--no-audit", "--no-fund", "--no-update-notifier", *TMP_DIRS,
+        "--no-audit", "--no-fund", "--no-update-notifier", *TMP_DIRS, *dated,
     ]  # fmt: skip
 
 
@@ -197,6 +201,11 @@ class Script:
     def result(self, key, res):
         e = dict(self.items)[key]
         return self.set(key, (e[0], e[1], res, *e[3:]))
+
+    def resolve_fails(self, res):
+        """npm fails with the date and without it (0001)."""
+        self.result("resolve", res).drop("temp_lock_new", "ls_before")
+        return self.insert_after("resolve", "resolve_again", (resolve_argv(()), OWNER, res))
 
     def drop(self, *keys):
         self.items = [(k, e) for k, e in self.items if k not in keys]
@@ -313,8 +322,7 @@ def test_invalid_mktemp_output_is_did_not_run_and_no_rm(out):
 def test_eresolve_is_hold_blocked_by_first_eresolve_line():
     """0009: npm refuses to resolve because of another package's range."""
     err = b"npm warn something\nnpm error code ERESOLVE\nnpm error ERESOLVE unable to resolve\n"
-    s = Script().preview_only().result("resolve", ok(rc=1, stderr=err))
-    s.drop("temp_lock_new", "ls_before")
+    s = Script().preview_only().resolve_fails(ok(rc=1, stderr=err))
     res, r = do_preview(s)
     assert res.outcome == "did_not_run" and res.all_checks_ran is True
     assert res.decision is not None and res.decision.verdict == "held_upstream"  # decision 0081
@@ -332,8 +340,7 @@ def test_eresolve_reason_prefers_the_could_not_resolve_line_bounded():
         + long.encode()
         + b"\n"
     )
-    s = Script().preview_only().result("resolve", ok(rc=1, stderr=err))
-    s.drop("temp_lock_new", "ls_before")
+    s = Script().preview_only().resolve_fails(ok(rc=1, stderr=err))
     res, _ = do_preview(s)
     assert res.decision is not None and res.decision.verdict == "held_upstream"  # decision 0081
     reason = res.decision.reason
@@ -343,8 +350,7 @@ def test_eresolve_reason_prefers_the_could_not_resolve_line_bounded():
 
 def test_eresolve_reason_falls_back_to_while_resolving():
     err = b"npm error code ERESOLVE\nnpm error While resolving: exampleapp@1.0.0\n"
-    s = Script().preview_only().result("resolve", ok(rc=1, stderr=err))
-    s.drop("temp_lock_new", "ls_before")
+    s = Script().preview_only().resolve_fails(ok(rc=1, stderr=err))
     res, _ = do_preview(s)
     assert res.decision.reason == "blocked by npm error While resolving: exampleapp@1.0.0"
 
@@ -357,7 +363,7 @@ def test_preview_npm_calls_keep_cache_and_logs_out_of_home():
     npm = [c.argv for c in r.calls if c.argv[0] == "npm"]
     assert len(npm) == 2
     for argv in npm:
-        assert argv[-5:] == TMP_DIRS, argv
+        assert [a for a in argv if a not in BEFORE][-5:] == TMP_DIRS, argv
 
 
 def test_tree_npmrc_is_copied_into_the_temp_dir_as_the_owner():
@@ -385,8 +391,7 @@ def test_npmrc_check_or_copy_failure_is_did_not_run_and_temp_removed(which):
 
 
 def test_other_resolve_failure_is_did_not_run_and_temp_removed():
-    s = Script().preview_only().result("resolve", ok(rc=1, stderr=b"npm error E404\n"))
-    s.drop("temp_lock_new", "ls_before")
+    s = Script().preview_only().resolve_fails(ok(rc=1, stderr=b"npm error E404\n"))
     res, r = do_preview(s)
     assert res.outcome == "did_not_run" and res.all_checks_ran is False
     assert ["rm", "-rf", "--", TMP] in [c.argv for c in r.calls]
@@ -402,7 +407,7 @@ def test_lock_entry_outside_registry_is_refused_naming_the_path():
     assert res.outcome == "did_not_run" and res.all_checks_ran is True
     assert res.decision.verdict == "refuse"
     assert "node_modules/examplepkg resolves outside the registry" in res.decision.reason
-    assert f.calls == []
+    assert f.calls == DATE_ONLY
     assert ["rm", "-rf", "--", TMP] in [c.argv for c in r.calls]
 
 
@@ -415,7 +420,7 @@ def test_link_entry_refused_before_lock_changes_and_decide():
     res, _ = do_preview(s, fetcher=f)
     assert res.decision.verdict == "refuse"
     assert res.decision.reason == "node_modules/helper is a link (workspaces are not supported)"
-    assert f.calls == []
+    assert f.calls == DATE_ONLY
 
 
 def test_nested_major_at_a_non_named_path_is_refused():
@@ -453,7 +458,7 @@ def test_manifest_sync_refused_is_refuse_and_temp_removed():
 
 
 def test_unexpected_exception_removes_temp_and_is_did_not_run():
-    s = Script().preview_only().drop("ls_before")
+    s = Script().preview_only().drop("resolve", "temp_lock_new", "ls_before")
     f = FakeFetcher({REG + "examplepkg": RuntimeError("boom")})
     res, r = do_preview(s, fetcher=f)
     assert res.outcome == "did_not_run" and res.all_checks_ran is False
@@ -463,8 +468,8 @@ def test_unexpected_exception_removes_temp_and_is_did_not_run():
 
 def test_temp_cleanup_failure_never_turns_hold_into_pass_nor_changes_category():
     err = b"npm error code ERESOLVE\n"
-    s = Script().preview_only().result("resolve", ok(rc=1, stderr=err))
-    s.drop("temp_lock_new", "ls_before").result("rm_tmp", ok(rc=1))
+    s = Script().preview_only().resolve_fails(ok(rc=1, stderr=err))
+    s.result("rm_tmp", ok(rc=1))
     res, _ = do_preview(s)
     assert res.outcome == "did_not_run" and res.all_checks_ran is True
     assert res.decision.verdict == "held_upstream"  # decision 0081
@@ -598,6 +603,7 @@ def test_apply_reread_mismatch_restores_and_fails_without_install():
 
 def test_apply_only_proceeds_on_apply_verdict():
     s = Script().preview_only().drop("ls_before")
+    s.set("resolve", (resolve_argv(["--before=2026-11-23T11:00:00.001Z"]), OWNER, ok()))
     f = FakeFetcher({REG + "examplepkg": registry_body("1.2.3", published="2026-11-23T11:00:00Z")})
     res, _ = do_apply(s, fetcher=f)
     assert res.outcome == "did_not_run" and res.decision.verdict == "wait"
@@ -757,7 +763,7 @@ def test_r4_an_alias_is_judged_on_the_real_package(real, url):
     young = registry_body("1.2.3", published="2026-11-23T11:00:00Z")
     f = FakeFetcher({REG + "examplepkg": registry_body("1.2.3"), url: young})
     res, _ = do_preview(s, fetcher=f)
-    assert f.calls == [url]
+    assert f.calls == [*DATE_ONLY, url]
     assert res.decision.verdict == "wait", res.decision
 
 
@@ -765,9 +771,9 @@ def test_r4_an_old_enough_alias_release_still_applies_under_the_lock_path():
     """The decide key stays the lock path: the row named examplepkg, the change is examplepkg."""
     new = lock(examplepkg=_alias("evilpkg"), helper=entry("2.0.0"))
     s = Script(new_lock=new, old_lock=_old_alias("evilpkg")).preview_only()
-    f = FakeFetcher({REG + "evilpkg": registry_body("1.2.3")})
+    f = good_fetcher(evilpkg=registry_body("1.2.3"))
     res, _ = do_preview(s, fetcher=f)
-    assert f.calls == [REG + "evilpkg"]
+    assert f.calls == [*DATE_ONLY, REG + "evilpkg"]
     assert res.decision.verdict == "apply", res.decision
     assert [c.name for c in res.decision.changes] == ["node_modules/examplepkg"]
 
@@ -802,7 +808,7 @@ def test_r4_an_alias_whose_real_package_cannot_be_told_is_refused_before_any_loo
     res, _ = do_preview(s, fetcher=f)
     assert res.decision.verdict == "refuse"
     assert res.decision.reason.startswith(why), res.decision.reason
-    assert f.calls == []
+    assert f.calls == DATE_ONLY
 
 
 def test_r4_fix2_retargeting_an_alias_is_refused_before_any_lookup():
@@ -816,4 +822,4 @@ def test_r4_fix2_retargeting_an_alias_is_refused_before_any_lookup():
     assert res.decision.reason == (
         "node_modules/examplepkg changes its real package (examplepkg -> evilpkg)"
     )
-    assert f.calls == []
+    assert f.calls == DATE_ONLY

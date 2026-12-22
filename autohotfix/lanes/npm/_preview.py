@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import posixpath
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 from autohotfix.engine.decide import Change, Decision, Row, Waivers, decide
 from autohotfix.lanes._common import _exc, _Lane, _Stop
@@ -25,6 +25,7 @@ from autohotfix.lanes.npm._manifest import (
     LockError,
     lock_changes,
     lock_refusal,
+    range_names,
     read_lock,
     real_package,
     sync_package_json,
@@ -87,6 +88,26 @@ def _eresolve(stderr: bytes) -> str | None:
     return None
 
 
+def _before_flags(lane: _Lane, row: Row, new_pkg: str, fetcher: Fetcher) -> tuple[str, ...]:
+    """0001 (amended 2026-12-22): a `^`/`~` spec admits releases newer than the target, so npm
+    resolves as of 1 ms after the target was published. Empty for exact specs, and for a
+    target the registry does not date: decide refuses that one. A failed lookup stops."""
+    times: list[datetime] = []
+    for name in range_names(new_pkg, [n for n, _ in row.named]):
+        try:
+            info = npm_release(fetcher, name, dict(row.named)[name])
+        except LookupFailed as e:
+            lane.miss("registry", f"lookup failed: {name}@{e.version}: {e.reason}"[:300])
+            raise _Stop("did_not_run") from None
+        if info.published_at is None:
+            return ()
+        times.append(info.published_at)
+    if not times:
+        return ()
+    at = (max(times) + timedelta(milliseconds=1)).astimezone(UTC)
+    return (f"--before={at.strftime('%Y-%m-%dT%H:%M:%S')}.{at.microsecond // 1000:03d}Z",)
+
+
 def _resolve(
     lane: _Lane, tmp: str, row: Row, fetcher: Fetcher, now: datetime, min_age_h: int,
     waivers: Waivers, home: str, before: Fingerprint,
@@ -110,7 +131,13 @@ def _resolve(
     ran(lane, "temp_write", lane.call("temp_write", ["tee", "--", tpkg], input=new_pkg), "tee")
     argv = ["npm", "install", "--prefix", tmp, "--package-lock-only", "--ignore-scripts"]
     argv += [*_NPM_QUIET, *tmp_dirs(tmp)]
-    res = lane.call("resolve", argv, timeout=_T_RESOLVE, home=home)
+    dated = _before_flags(lane, row, new_pkg.decode("utf-8"), fetcher)
+    res = lane.call("resolve", [*argv, *dated], timeout=_T_RESOLVE, home=home)
+    if dated and res is not None and res.rc != 0:
+        # a package the target needs can be published just after it: resolve without the date
+        lane.step("resolve_dated", True, f"npm exited {res.rc} with {dated[0]}; without it now")
+        dated = ()
+        res = lane.call("resolve", argv, timeout=_T_RESOLVE, home=home)
     if res is not None and res.rc != 0:
         line = _eresolve(res.stderr)
         if line is not None:  # 0009: another package's range blocks the target
@@ -118,7 +145,7 @@ def _resolve(
             d = decide(prow, (), {}, now, min_age_h, waivers, blocked_by=line, scheme=NPM)
             return None, d
     ran(lane, "resolve", res, "npm install --package-lock-only")
-    lane.step("resolve", True, "lock resolved in the temp copy")
+    lane.step("resolve", True, " ".join(("lock resolved in the temp copy", *dated)))
     new_lock = read(lane, "temp_read", tlock)
     try:
         old = read_lock(old_lock.decode("utf-8"))
