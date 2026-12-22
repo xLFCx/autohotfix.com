@@ -3,12 +3,13 @@
 """Fleet-leak gate: refuse private network details in files headed for a public repo.
 
 Usage: python -m tools.leak_gate [--denylist PATH] [--paths-from-nul FILE] [--no-file-names]
+                                 [--name-rules with|without|only]
                                  [--stdin [--label NAME]] [PATHS...]
 
 Rules: private IPv4, private IPv6 (ULA, link-local), ntfy hosts that are not example hosts,
 absolute paths under /var/www, /opt, /etc, /root and /home (minus ALLOWED_PATH_PREFIXES),
-`svc-<name>` account names, secret shapes (SECRET_RULES), and every denylist entry. Each
-file's own name is checked too, reported as `path: file name: reason`.
+`svc-<name>` account names, secret shapes (SECRET_RULES), internal names (NAME_RULES: session
+names, guest ids), and every denylist entry. Each file's own name is checked too, reported as `path: file name: reason`.
 
 Exit 0 clean, 1 hits (one `path:line: reason` per hit), 2 did not run (denylist given
 but unreadable or empty, a path missing, no files scanned, or a text-like file that holds
@@ -109,6 +110,28 @@ SECRET_RULES = (
         "JWT-shaped token",
     ),
 )
+# (name, regex, reason): internal names that no denylist can list ahead of time. Kept narrow, so
+# "root-owned", "root-1", "root-ca", vmid=101, vm-101-disk-0 and "VM 512 MiB" stay clean.
+# The pre-push hook applies these to commits newer than its NAME_RULES_BASE only.
+NAME_RULES = (
+    (
+        "session",
+        re.compile(
+            r"(?<![A-Za-z0-9])root-(?!ca\b)"
+            r"(?:[0-9a-f]{2}|(?=[a-f]*[0-9])[0-9a-f]{3,6})(?![A-Za-z0-9])"
+        ),
+        "session name",
+    ),
+    (
+        "guest-id",
+        re.compile(
+            r"(?<![A-Za-z0-9_-])(?:VM|CT|LXC|vm|ct|lxc) ?#?[1-9][0-9]{2,3}"
+            r"(?![0-9A-Za-z_]|\.[0-9]| ?(?:[KMGT]i?B|MHz|ms)\b)"
+        ),
+        "virtual machine or container id",
+    ),
+)
+NAME_RULE_MODES = ("with", "without", "only")
 TEXT_LIKE = frozenset(
     {".py", ".md", ".txt", ".json", ".toml", ".yml", ".yaml", ".sh", ".sql", ".cfg", ".ini"}
     | {".html", ".js", ".ts", ".css"}
@@ -140,8 +163,14 @@ def is_private_ipv4(text: str) -> bool:
     return any(addr in net for net in PRIVATE_NETS)
 
 
-def _scan_line(text: str, deny: list[str]) -> list[str]:
-    reasons = []
+def _name_reasons(text: str) -> list[str]:
+    return [why for _name, rx, why in NAME_RULES if rx.search(text)]
+
+
+def _scan_line(text: str, deny: list[str], name_rules: str = "with") -> list[str]:
+    if name_rules == "only":
+        return _name_reasons(text)
+    reasons = _name_reasons(text) if name_rules == "with" else []
     for m in IPV4_RE.finditer(text):
         if is_private_ipv4(m.group()):
             reasons.append(f"private IPv4 {m.group()}")
@@ -200,12 +229,14 @@ def name_hits(path: Path | str, deny: list[str], *, shown: str | None = None) ->
     ]
 
 
-def scan_text(text: str, deny: list[str], label: Path | str) -> list[Hit]:
+def scan_text(
+    text: str, deny: list[str], label: Path | str, *, name_rules: str = "with"
+) -> list[Hit]:
     """Hits in a text blob (a commit message, a patch stream); no file-name check."""
     deny = _lower(deny)
     hits: list[Hit] = []
     for n, line in enumerate(text.splitlines(), 1):
-        hits += [Hit(Path(label), n, r) for r in _scan_line(line, deny)]
+        hits += [Hit(Path(label), n, r) for r in _scan_line(line, deny, name_rules)]
     return hits
 
 
@@ -285,9 +316,17 @@ def _main(argv: list[str] | None) -> int:
     )
     ap.add_argument("--no-file-names", action="store_true", help="skip the file-name check")
     ap.add_argument("--stdin", action="store_true", help="scan text from stdin, not files")
+    ap.add_argument(
+        "--name-rules",
+        choices=NAME_RULE_MODES,
+        default="with",
+        help="--stdin only: run the internal-name rules too, leave them out, or run only them",
+    )
     ap.add_argument("--label", default="<stdin>", help="name shown for --stdin hits")
     ap.add_argument("paths", nargs="*", type=Path)
     args = ap.parse_args(argv)
+    if args.name_rules != "with" and not args.stdin:
+        ap.error("--name-rules needs --stdin")
     try:
         if args.paths_from_nul:
             try:
@@ -306,7 +345,8 @@ def _main(argv: list[str] | None) -> int:
             names = [x.decode("utf-8", "surrogateescape") for x in raw.split(b"\0") if x]
             return _report([h for n in names for h in name_hits(n, deny)])
         if args.stdin:
-            hits = scan_text(sys.stdin.buffer.read().decode("utf-8", "replace"), deny, args.label)
+            text = sys.stdin.buffer.read().decode("utf-8", "replace")
+            hits = scan_text(text, deny, args.label, name_rules=args.name_rules)
             return _report(hits)
         roots = tuple(p.resolve() for p in args.paths if p.is_dir())
         files = collect(args.paths)

@@ -7,14 +7,20 @@
 #     `git ls-remote` at push time; if that read fails, the whole history (fail closed), and
 #   - every commit message, author and committer in the full history of the pushed sha, and
 #   - when the pushed sha is an annotated tag: every tag object in its chain (message, tagger).
+# The internal-name rules (tools/leak_gate.py NAME_RULES) skip the commits up to NAME_RULES_BASE:
+# those were public before the rules existed. Every other rule still covers the full history.
 # Exit 1 = hits, 2 = the gate did not run (denylist missing, or git failed).
 HOOK_DIR=$(cd "$(dirname "$0")" && pwd) || exit 2
 . "$HOOK_DIR/_common.sh"
 gate_setup pre-push
+NAME_RULES_BASE=3e2b86263a97f45ad070f90172cfb2373cfc848f
+# Not in this repository (another project, a shallow clone): no exemption, every rule runs on all.
+hgit cat-file -e "$NAME_RULES_BASE^{commit}" 2> /dev/null || NAME_RULES_BASE=
 TMP=$(mktemp -d) || exit 2
 trap 'rm -rf "$TMP"' EXIT
 FMT='commit %H%nAuthor: %an <%ae>%nCommitter: %cn <%ce>%n%B%n'
 worst=0
+NAME_RULES=with
 bump() { [ "$1" -gt "$worst" ] && worst=$1; return 0; }
 # <label> <filter: all|added> <git log args...>. "added" keeps only the lines a commit ADDS
 # (so a commit that removes a leak can be pushed); "all" scans the log text as is.
@@ -28,10 +34,15 @@ scan_log() {
   else
     cp "$TMP/raw" "$TMP/log" || { bump 2; return 0; }
   fi
-  gate_run --stdin --label "$label" < "$TMP/log"
+  gate_run --stdin --name-rules "$NAME_RULES" --label "$label" < "$TMP/log"
   rc=$?
   [ $rc -eq 0 ] || echo "pre-push: leak gate failed on $label (exit $rc)" >&2
   bump $rc
+}
+scan_commits() { # scan_log's arguments, with the internal-name rules on the newer commits only
+  if [ -z "$NAME_RULES_BASE" ]; then NAME_RULES=with; scan_log "$@"; return 0; fi
+  NAME_RULES=without; scan_log "$@"
+  NAME_RULES=only; scan_log "$@" "^$NAME_RULES_BASE"
 }
 scan_names() { # <label> <rev args...>: every path added in the range (renames and copies
   # are additions too: hlog passes --no-renames)
@@ -90,7 +101,7 @@ while read -r lref lsha rref rsha; do
   case $lsha in *[!0]*) ;; *) continue ;; esac   # deleting a ref pushes no commits
   scan_tags "$lref" "$lsha"
   check_commit "$lref" "$lsha" || continue
-  scan_log "history of $lref (messages, authors)" all --format="$FMT" "$lsha"
+  scan_commits "history of $lref (messages, authors)" all --format="$FMT" "$lsha"
   case $rsha in
     *[!0]*) range="$rsha..$lsha"; set -- "$range" ;;
     *) if remote_have; then
@@ -100,7 +111,7 @@ while read -r lref lsha rref rsha; do
          range=$lsha; set -- "$lsha"
        fi ;;
   esac
-  scan_log "added lines $range" added -p --diff-merges=first-parent --format= "$@"
+  scan_commits "added lines $range" added -p --diff-merges=first-parent --format= "$@"
   scan_names "file names $range" "$@"
 done
 exit $worst
