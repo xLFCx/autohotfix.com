@@ -13,7 +13,8 @@ after a proven rollback the same units are verified again on the old packages; a
 check that could not run holds the host (0022, 0026; launch review r3).
 A risky window change takes the host's safety net first (`_run_net.take_and_record`, 0048):
 the `safety_net` row comes before `change_started`; a failed take sends nothing and is
-did_not_run with `refused_before_write` (0024, 0047).
+did_not_run with `refused_before_write` (0024, 0047). After the net the window, the kill
+switch, the breaker and the pause are read again (`_run_recheck`).
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from autohotfix.engine._run_apt import APT, BUSY, _exc
 from autohotfix.engine._run_apt_verify import reverify_units, shipped, units_before, verify_units
 from autohotfix.engine._run_change import WAIVERS, RunState, next_tag, settle
 from autohotfix.engine._run_net import take_and_record
+from autohotfix.engine._run_recheck import recheck
 from autohotfix.engine.change import ChangeResult
 from autohotfix.engine.decide import Change, Decision
 from autohotfix.engine.record import record_start
@@ -60,6 +62,7 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
     def on_start() -> None:
         if group[0].status == "apply_in_window":  # a risky change: its net first (0048)
             take_and_record(ctx, store, host, plan, tag)  # raises WriteRefused: nothing sent
+            recheck(ctx, store, cfg, host, st, "deploy")  # the net may have taken an hour
         record_start(store, host.id, tag, APT, APT, WAIVERS)
         wrote.append(True)
 

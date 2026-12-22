@@ -21,8 +21,9 @@ write being a row and nothing sent:
 6. the net plan (`_run_reboot_net`, 0048) and, for a container, the backend;
 7. the change by `need.kind`: `reboot_host` (lane `reboot`, kind `change_reboot`) or
    `restart_container` (lane `restart_ct`, kind `change_restart_ct`), tree `reboot`, written
-   by `settle`. Its `on_write_start` takes the net, then records `change_started`, as the
-   risky apt change does; a failed take is WriteRefused: did_not_run, refused_before_write
+   by `settle`. Its `on_write_start` takes the net, reads the stops and the window again
+   (`_run_recheck`: a net can take an hour), then records `change_started`, as the risky apt
+   change does; a failed take is WriteRefused: did_not_run, refused_before_write
    (0047: the breaker does not count it). `ChangeResult.needs_you` (rule 7, ruling O) is a
    needs_you row, read from the field.
 
@@ -56,6 +57,7 @@ from autohotfix.engine._run_change import (
 )
 from autohotfix.engine._run_host import key_problem
 from autohotfix.engine._run_net import take_and_record
+from autohotfix.engine._run_recheck import recheck
 from autohotfix.engine._run_reboot_net import TurnNet, ct_backend, plan_turn_net
 from autohotfix.engine._run_reboot_plan import REBOOT, RebootNeed
 from autohotfix.engine.record import record_start
@@ -235,6 +237,8 @@ def _change(ctx, cfg, host: Host, store, st: RunState, runner, need: RebootNeed,
     def on_start():
         _advisory_group_check(store, cfg, host)  # saves a wasted net; never a pass
         taken = take_and_record(ctx, store, host, hp, tag)  # raises WriteRefused: nothing sent
+        outside = person is not None and person.get("outside_window")
+        recheck(ctx, store, cfg, host, st, None if outside else "reboot")
         record_start(store, host.id, tag, REBOOT, need.kind, rec)
         wrote.append(True)
         _claim_then_check(store, cfg, host, tag)  # decision 0031: claim, then check
