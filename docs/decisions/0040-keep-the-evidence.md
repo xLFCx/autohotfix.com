@@ -24,3 +24,9 @@ engine lock). A board write that meets it waits its 2 s busy timeout and then sa
 the state database is busy; try again", writing nothing; readers are not blocked (WAL). That is
 accepted rather than skipping the `VACUUM` on a large database, which is exactly the one that
 needs the space back.)
+
+(amended 2026-12-22: the readers of holds, needs-human results, the breaker and the applied
+changes name the kinds they read, `change_*` included, and no longer ask for "everything but the
+summaries". The rows the apt lane appends on every plan are never deleted, so a reader that
+decoded them made every page and every run slower with age. Nothing else changes: no row is
+deleted that was kept before.)
