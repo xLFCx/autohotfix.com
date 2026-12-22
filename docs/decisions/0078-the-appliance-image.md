@@ -23,8 +23,8 @@ choices 2026-12-04:
   manifest.
 - OS patching: **A**, a nightly `apk upgrade` with restart and verify ships in this slice.
 - Data disk: **A**, user data on a second virtual disk.
-- Lab VMs approved: a disposable build VM and a qcow2 import-test VM on forge, tag `autohotfix-lab`,
-  firewalled like CT 134.
+- Lab VMs approved: a disposable build VM and a qcow2 import-test VM on the build host, isolated by
+  a firewall.
 - OVA import: tested by the op on their own machine from a checklist.
 - Console screen, [R] reset, no shell, openrc services, job cadence and a small stdlib-only image
   were played back and approved ("go ahead").
@@ -221,9 +221,9 @@ choices 2026-12-04:
      header line ending `reason=engine lock busy` and writes no marker. A log that cannot be
      written never changes a job's exit code: its status file gets
      `"log": "not written: <type>"`.
-9. **Image build and manifest.** `alpine-make-vm-image` in a disposable Alpine build VM (tag
-   `autohotfix-lab`, in: SSH from forge only; out: DNS and public 80/443 only). The image is BIOS
-   and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF and a `.mf`). `manifest.json`
+9. **Image build and manifest.** `alpine-make-vm-image` in a disposable, firewalled Alpine
+   build VM. The image is BIOS and MBR, two disks, in qcow2 and OVA (a streamOptimized VMDK, an OVF
+   and a `.mf`). `manifest.json`
    records the Alpine release, every package with its version and apk checksum, and the SHA-256 of
    every file we add. Two builds compare by manifest, not by bytes. The exact `.apk` files and the
    pinned script commit and sha256 are kept in a private build cache so a release rebuilds after
@@ -263,7 +263,7 @@ admin.
 - One LAN device that keeps the owner from claiming or logging in (a global front or claim lock).
 - An unsigned or unchecksummed release file, or a manifest that does not match its image.
 - The appliance phoning home.
-- Building the image as root on forge's own filesystem (nbd, loop, chroot).
+- Building the image as root on the build host's own filesystem (nbd, loop, chroot).
 
 ## Alternatives
 
@@ -291,5 +291,5 @@ admin.
 - Network: an unworkable static setting is refused with nothing written; a late lease while the menu
   is open applies nothing.
 - Patch: `nginx -t` failing means no reload and a `failed` status with the first error line.
-- Image: the QEMU boot test on forge (user-mode networking only) and the real-nginx lab test run
-  against the booted image; the OVA checklist is run by the op.
+- Image: the QEMU boot test on the build host (user-mode networking only) and the real-nginx
+  lab test run against the booted image; the OVA checklist is run by the op.
