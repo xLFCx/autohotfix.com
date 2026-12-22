@@ -40,8 +40,8 @@ Units:
   globbing off (``set -f``), in the main shell.
 - Timestamps: the script runs ``systemctl`` with ``TZ=UTC0 LC_ALL=C``, so ``LastTriggerUSec``,
   ``NextElapseUSecRealtime`` and ``ActiveEnterTimestamp`` read as
-  ``Day YYYY-MM-DD HH:MM:SS UTC`` (or ``@<seconds>`` on a systemd printing unix stamps); all become realtime microseconds, anything else
-  (``n/a``, ``0``, empty, another zone) is ``None``.
+  ``Day YYYY-MM-DD HH:MM:SS UTC`` (or ``@<seconds>`` on a systemd printing unix stamps); all
+  become realtime microseconds, anything else (``n/a``, ``0``, empty, another zone) is ``None``.
 
 CPU: ``cpu_total`` is the sum of the first eight ``/proc/stat`` cpu fields (user through
 steal; guest time is already inside user) and ``cpu_busy`` = total - idle - iowait (0079 r5).
