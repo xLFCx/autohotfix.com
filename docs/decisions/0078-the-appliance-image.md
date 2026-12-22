@@ -229,6 +229,10 @@ choices 2026-12-04:
    pinned script commit and sha256 are kept in a private build cache so a release rebuilds after
    Alpine's repository moves on. Nothing is pip-installed; the leak gate runs over every file the
    build adds.
+   - The gate also refuses internal session names and virtual machine or container ids. The pre-push
+     hook applies these two rules only to commits newer than the one it names, because older commits
+     were already public and history is not rewritten; every other rule covers the full history
+     (amended 2026-12-22).
    - The command `/usr/bin/autohotfix` is `exec /usr/bin/python3 -I -c '...'` that puts
      `/opt/autohotfix` on `sys.path` and runs the package's `__main__` through `runpy`: `-I` ignores
      `PYTHONPATH`, so a `PYTHONPATH` wrapper cannot import the package, and cron sets no `PATH`
