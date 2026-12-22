@@ -21,6 +21,8 @@ _NAME_RE = re.compile(r"[A-Za-z0-9:_.@-]+\.service")
 # ExecStart must stay FIRST: _facts reads every other key as _KEYS[1:].
 _KEYS = ("ExecStart", "WorkingDirectory", "User", "MainPID", "ActiveState", "FragmentPath")
 _BATCH = 50
+# A removed unit stays "not-found failed" until reset-failed or a reboot: it runs nothing.
+_STOPPED = ("inactive", "failed")
 _SHOW_HEAD = ["systemctl", "show", "--no-pager", "-p", ",".join(_KEYS), "--"]
 _LIST = ["systemctl", "list-units", "--type=service", "--all", "--plain", "--no-legend"]
 
@@ -89,7 +91,7 @@ def services(runner: Runner) -> Section:
         return fail(why)
     names: list[str] = []
     skipped: list[str] = []
-    unloaded: list[str] = []  # not-found, masked, ...: no unit file to read, and inactive
+    unloaded: list[str] = []  # not-found, masked, ...: no unit file to read, and stopped
     running: list[str] = []  # not loaded but still running: its tree mapping is unknown
     for line in res.stdout.decode("utf-8", "replace").splitlines():
         cols = line.split()
@@ -99,7 +101,7 @@ def services(runner: Runner) -> Section:
             return fail(f"list-units: unexpected line shape ({len(cols)} columns)")
         if not _NAME_RE.fullmatch(cols[0]):
             skipped.append(cols[0][:60])
-        elif cols[1] != "loaded" and cols[2] != "inactive":
+        elif cols[1] != "loaded" and cols[2] not in _STOPPED:
             running.append(f"{cols[1][:20]} but {cols[2][:20]}: {cols[0]}")
         elif cols[1] != "loaded":
             unloaded.append(cols[0])

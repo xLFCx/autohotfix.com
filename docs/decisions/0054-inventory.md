@@ -98,6 +98,8 @@ the web server's own reload) and lets a person edit them at sign-off.
      command cannot be read, so which tree it imports is unknown. Not-loaded inactive units are a
      note. A unit with several ExecStart lines (a oneshot) is noted and its command not read.
    - (amended 2026-11-27 (plan 8 final review): the two unit cases were not written down.)
+   - (amended 2026-12-22: a not-loaded unit in state `failed` runs nothing and is a note too. A
+     package removed while its service was failed leaves one until `reset-failed` or a reboot.)
 
 ## Tests
 
