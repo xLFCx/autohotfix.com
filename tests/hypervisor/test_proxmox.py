@@ -264,9 +264,26 @@ def test_snapshot_failures_after_post_are_incomplete():
         r = routes()
         r.update(over)
         b, _ = be(r)
+        ticks = iter(range(0, 10**6, 50))  # the clock moves: failed status reads are bounded
         with pytest.raises(NetFailed) as e:
-            b.take(hv(), "snapshot", SNAP, "d", nosleep, clk())
+            b.take(hv(), "snapshot", SNAP, "d", nosleep, lambda t=ticks: float(next(t)))
         assert e.value.taken == inc, label
+
+
+def test_one_failed_status_read_does_not_stop_a_backup():
+    """decision 0050 (2026-12-22): the running task is not deleted and its backup is kept."""
+    r = backup_routes([{"volid": PBS_VOL, "vmid": 101, "notes": NOTE}])
+    b, a = be(r)
+    real, left = a.get, [HvFailed("timed out")]
+
+    def get(path, **p):
+        if path == TASK and left:
+            raise left.pop()
+        return real(path, **p)
+
+    a.get = get
+    t = b.take(hv(pre="backup"), "backup", "n", NOTE, nosleep, clk())
+    assert t.incomplete is False and a.paths("DELETE") == []
 
 
 def test_take_refuses_bad_names_before_any_call():

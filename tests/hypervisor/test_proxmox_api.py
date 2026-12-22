@@ -8,6 +8,7 @@ import pytest
 
 from autohotfix.config.model import HypervisorConn
 from autohotfix.hypervisor.base import HvFailed
+from autohotfix.hypervisor.https import CertMismatch
 from autohotfix.hypervisor.proxmox_api import PveApi, pve_path, wait_pve_task
 
 SECRET = "s3cr3t-value-xyz"
@@ -132,6 +133,35 @@ def test_wait_task_failed():
     a, _ = api(ok({"status": "stopped", "exitstatus": "ERROR: boom"}))
     c = Clock()
     assert wait_pve_task(a, "pve1", "u", 60, c.sleep, c.now) is False
+
+
+def test_wait_task_outlives_failed_status_reads():
+    """decision 0050 (2026-12-22): a failed status read says nothing about the task."""
+    running, done = ok({"status": "running"}), ok({"status": "stopped", "exitstatus": "OK"})
+    a, h = api(running, HvFailed("timed out"), (502, {}, b""), running, HvFailed("x"), done)
+    c = Clock()
+    assert wait_pve_task(a, "pve1", "u", 60, c.sleep, c.now) is True
+    assert len(h.calls) == 6
+
+
+def test_wait_task_gives_up_after_failing_in_a_row():
+    """decision 0050 (2026-12-22): POLL_FAIL_S of failed reads in a row, or the deadline, ends
+    the wait with the read's own reason; never a result."""
+    for limit, polls in ((3600, 61), (10, 6)):
+        a, h = api(*[HvFailed("timed out")] * 100)
+        c = Clock()
+        with pytest.raises(HvFailed, match="timed out"):
+            wait_pve_task(a, "pve1", "u", limit, c.sleep, c.now)
+        assert len(h.calls) == polls
+
+
+def test_wait_task_stops_at_once_on_another_certificate():
+    """decision 0050: the pin is never retried."""
+    a, h = api(CertMismatch("proxmox"), ok({"status": "stopped", "exitstatus": "OK"}))
+    c = Clock()
+    with pytest.raises(CertMismatch):
+        wait_pve_task(a, "pve1", "u", 60, c.sleep, c.now)
+    assert len(h.calls) == 1
 
 
 def test_wait_task_deadline():

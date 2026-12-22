@@ -49,3 +49,10 @@ follow the rules of 0044, and a man in the middle must not be able to receive it
 
 A Proxmox task whose exit status is `WARNINGS: <n>` completed. It counts as done, as it does in
 Proxmox itself; any other status than that and `OK` is a failure.
+
+## Amendment 2026-12-22: a failed read of a task's status
+
+While waiting for a Proxmox task, a status read that fails (a timeout, a reset, an HTTP error)
+says nothing about the task. It is read again until the reads have failed for 2 minutes in a row
+or the task's own limit passed; only then does the wait fail (and a running backup is stopped). A
+certificate that is not the pinned one ends the wait at once.
