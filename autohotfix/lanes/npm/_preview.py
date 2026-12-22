@@ -57,7 +57,7 @@ class _Plan:
     new_lock: bytes
     changes: tuple[Change, ...]
     removed: tuple[str, ...]
-    baseline: tuple[str, ...]
+    baseline: tuple[_deps.Problem, ...]
 
 
 def _facts(fetcher: Fetcher, changes: tuple[Change, ...], new: dict[str, LockEntry]) -> dict:
