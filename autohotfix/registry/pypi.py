@@ -18,6 +18,7 @@ from datetime import datetime
 from urllib.parse import quote
 
 from autohotfix.registry.fetch import Fetcher, FetchError, NotFound
+from autohotfix.registry.memo import fields, get_kept
 from autohotfix.versions import InvalidVersion, Version, normalize_name
 
 PYPI_BASE = "https://pypi.org/"  # the registry the about page lists (decision 0068)
@@ -44,6 +45,8 @@ class ReleaseInfo:
     # each wheel's core-metadata (PEP 658/714) sha256: an installed METADATA file matches one
     # of them when that copy came from PyPI (0002, amended 2026-12-05, B5 review R1)
     metadata_sha256: frozenset[str] = field(default=frozenset(), compare=False)
+    # each file's `Requires-Python`, None = any; only `pypi_releases` fills it (0001)
+    requires_python: tuple[str | None, ...] = field(default=(), compare=False)
 
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -58,6 +61,13 @@ def _parse_time(value: object) -> datetime:
     return dt
 
 
+def _keep(body: object) -> object:
+    out = fields(body, ("info", "urls"))
+    if isinstance(out, dict) and "info" in out:
+        out["info"] = fields(out["info"], ("version", "yanked"))  # never the long description
+    return out
+
+
 def pypi_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.0) -> ReleaseInfo:
     try:
         normalize_name(name)
@@ -66,7 +76,7 @@ def pypi_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.
         raise LookupFailed(str(name), str(version), f"invalid name or version: {e}") from e
     url = f"{PYPI_BASE}pypi/{quote(name, safe='')}/{quote(version, safe='')}/json"
     try:
-        body = fetcher.get_json(url, timeout)
+        body = get_kept(fetcher, url, timeout, _keep)
     except NotFound:
         return ReleaseInfo(name, version, None, False, False)
     except FetchError as e:

@@ -11,12 +11,26 @@ from __future__ import annotations
 from datetime import datetime
 
 from autohotfix.registry.fetch import Fetcher, FetchError, NotFound
+from autohotfix.registry.memo import fields, get_kept
 from autohotfix.registry.pypi import LookupFailed, ReleaseInfo, _parse_time
 from autohotfix.versions.semver import SemVer, npm_package_name
 
 # Packuments are large; the CLI builds UrllibFetcher(max_bytes=NPM_FETCH_MAX_BYTES) for npm.
 NPM_FETCH_MAX_BYTES = 64_000_000
 NPM_BASE = "https://registry.npmjs.org/"  # the registry the about page lists (decision 0068)
+
+
+def packument(fetcher: Fetcher, name: str, timeout: float) -> object:
+    """The npm document of a VALIDATED name, cut to what the lookups read."""
+    # safe only because the caller validated the name to the npm charset
+    return get_kept(fetcher, NPM_BASE + name.replace("/", "%2F"), timeout, _keep)
+
+
+def _keep(body: object) -> object:
+    out = fields(body, ("versions", "time"))
+    if isinstance(out, dict) and isinstance(out.get("versions"), dict):
+        out["versions"] = {v: fields(e, ("deprecated",)) for v, e in out["versions"].items()}
+    return out
 
 
 def npm_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.0) -> ReleaseInfo:
@@ -26,10 +40,8 @@ def npm_release(fetcher: Fetcher, name: str, version: str, timeout: float = 10.0
         SemVer.parse(version)
     except (ValueError, TypeError) as e:
         raise LookupFailed(str(name), str(version), f"invalid name or version: {e}") from e
-    # safe only because the name was validated to the npm charset above
-    url = NPM_BASE + name.replace("/", "%2F")
     try:
-        body = fetcher.get_json(url, timeout)
+        body = packument(fetcher, name, timeout)
     except NotFound:
         return ReleaseInfo(name, version, None, False, False)
     except FetchError as e:

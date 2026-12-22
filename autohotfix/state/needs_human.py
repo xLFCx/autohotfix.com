@@ -29,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 
 from autohotfix.config.model import Config
 from autohotfix.state.controls import ControlUnreadable, Flag, _text
-from autohotfix.state.store import RUN_SUMMARY, LedgerRow, Store
+from autohotfix.state.store import LedgerRow, Store
 
 ACK = "needs_human_ack"
 TRIPPED = "breaker_tripped"
@@ -106,7 +106,7 @@ def _validated(rows: list[LedgerRow]) -> list[LedgerRow]:
 
 
 def _load(store: Store) -> tuple[list[LedgerRow], list[NeedsHuman]]:
-    every = store.ledger(not_kinds=(RUN_SUMMARY,))  # change_* and controls, never summaries (B6)
+    every = store.ledger(kinds=_CONTROLS, prefix="change_")  # only what is read here (0040)
     trees = {
         (str(r.host_id or ""), r.payload["tag"]): r.payload["tree"]
         for r in every

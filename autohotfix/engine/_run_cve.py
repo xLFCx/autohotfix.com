@@ -31,6 +31,7 @@ from autohotfix.engine._run_cve_text import (
     fix_text,
     labels,
 )
+from autohotfix.engine._run_python import installable
 from autohotfix.engine.schedule import RowPlan, Status
 from autohotfix.lanes.protocol import Installed, InventoryFailed
 from autohotfix.state import bad_releases, pkg_holds
@@ -270,6 +271,7 @@ def _pip(ctx, cfg, host, runner, tree, lane, inst, vulns, now, plan, probes, pre
         return
     try:
         releases = ctx.releases[lane.kind](ctx.fetchers[lane.kind], name)
+        releases = installable(lane, runner, tree, installed, releases, plan.pythons)  # 0001
     except Exception as e:  # noqa: BLE001 - LookupFailed or worse: no verdict (decision 0004)
         add("did_not_run", f"release lookup failed: {_exc(e)} (decision 0004)")
         plan.carry_keys.add(key)

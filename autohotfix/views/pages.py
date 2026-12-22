@@ -52,8 +52,8 @@ def applied(store: Store, now: datetime, hours: int = 24) -> list[dict]:
     non-empty string nor absent (a refusal before any change had a tag records none)."""
     floor = now - timedelta(hours=hours)
     found = []
-    for r in store.ledger(not_kinds=(SUMMARY,)):  # change_* rows; never every summary (B6)
-        if not r.kind.startswith("change_") or r.kind == _APPLIED_SKIP:
+    for r in store.ledger(prefix="change_"):  # only the kinds it shows (0040)
+        if r.kind == _APPLIED_SKIP:
             continue
         at = _aware(r.at, f"ledger row {r.id} at")
         if at >= floor:

@@ -10,18 +10,21 @@ lookup. Bodies can be large.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from urllib.parse import quote
 
 from autohotfix.registry.fetch import Fetcher, FetchError
+from autohotfix.registry.memo import fields, get_kept
+from autohotfix.registry.npm import packument
 from autohotfix.registry.pypi import LookupFailed, ReleaseInfo, _parse_time
 from autohotfix.versions import InvalidVersion, Version, normalize_name
 from autohotfix.versions.semver import SemVer, npm_package_name
 
 
-def _get(fetcher: Fetcher, url: str, name: str, timeout: float) -> dict[str, object]:
+def _get(name: str, read: Callable[[], object]) -> dict[str, object]:
     try:
-        body = fetcher.get_json(url, timeout)
+        body = read()
     except FetchError as e:  # NotFound too: a package the caller listed must exist
         raise LookupFailed(name, "*", f"fetch failed: {e.reason}") from e
     if not isinstance(body, dict):
@@ -29,12 +32,26 @@ def _get(fetcher: Fetcher, url: str, name: str, timeout: float) -> dict[str, obj
     return body
 
 
+_FILE_FIELDS = ("yanked", "upload_time_iso_8601", "requires_python")
+
+
+def _keep(body: object) -> object:
+    out = fields(body, ("releases",))
+    if isinstance(out, dict) and isinstance(out.get("releases"), dict):
+        out["releases"] = {
+            v: [fields(f, _FILE_FIELDS) for f in files] if isinstance(files, list) else files
+            for v, files in out["releases"].items()
+        }
+    return out
+
+
 def pypi_releases(fetcher: Fetcher, name: str, timeout: float = 10.0) -> tuple[ReleaseInfo, ...]:
     try:
         norm = normalize_name(name)
     except (ValueError, TypeError) as e:
         raise LookupFailed(str(name), "*", f"invalid name: {e}") from e
-    body = _get(fetcher, f"https://pypi.org/pypi/{quote(norm, safe='')}/json", name, timeout)
+    url = f"https://pypi.org/pypi/{quote(norm, safe='')}/json"
+    body = _get(name, lambda: get_kept(fetcher, url, timeout, _keep))
     releases = body.get("releases")
     if not isinstance(releases, dict):
         raise LookupFailed(name, "*", "response missing releases")
@@ -55,6 +72,7 @@ def pypi_releases(fetcher: Fetcher, name: str, timeout: float = 10.0) -> tuple[R
 
 def _pypi_release(name: str, version: str, files: list[object]) -> ReleaseInfo:
     times: list[datetime] = []
+    pythons: list[str | None] = []
     yanked = True
     for f in files:
         if not isinstance(f, dict):
@@ -64,8 +82,12 @@ def _pypi_release(name: str, version: str, files: list[object]) -> ReleaseInfo:
             raise TypeError("file yanked is not a boolean")
         yanked = yanked and fy
         times.append(_parse_time(f.get("upload_time_iso_8601")))
+        rp = f.get("requires_python")
+        if rp is not None and not isinstance(rp, str):
+            raise TypeError("requires_python is not a string")
+        pythons.append(rp)
     # newest file, as pypi_release: a wheel added late is a young artifact (decision 0002)
-    return ReleaseInfo(name, version, max(times), yanked, True)
+    return ReleaseInfo(name, version, max(times), yanked, True, requires_python=tuple(pythons))
 
 
 def npm_releases(fetcher: Fetcher, name: str, timeout: float = 10.0) -> tuple[ReleaseInfo, ...]:
@@ -73,8 +95,7 @@ def npm_releases(fetcher: Fetcher, name: str, timeout: float = 10.0) -> tuple[Re
         npm_package_name(name)
     except (ValueError, TypeError) as e:
         raise LookupFailed(str(name), "*", f"invalid name: {e}") from e
-    # safe only because the name was validated to the npm charset above
-    body = _get(fetcher, "https://registry.npmjs.org/" + name.replace("/", "%2F"), name, timeout)
+    body = _get(name, lambda: packument(fetcher, name, timeout))
     versions, times = body.get("versions"), body.get("time")
     if not isinstance(versions, dict):
         raise LookupFailed(name, "*", "response missing versions")

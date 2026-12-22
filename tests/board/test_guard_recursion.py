@@ -35,11 +35,14 @@ def _insert(env, sql, args):
 
 # Measured. Since launch review B6 a page decodes only the kinds it reads: /runs reads only
 # run_summary rows and /setup only discover/import rows, so a deep row of the other kind is not
-# theirs to refuse; every page that reads the deep row is cannot tell.
+# theirs to refuse; every page that reads the deep row is cannot tell. Since 2026-12-22 (decision
+# 0040) the holds, needs-human and applied readers name their kinds too, so / and /hosts read
+# change rows and no discover_run row.
 @pytest.mark.parametrize(
     "kind, expected",
     [
-        ("discover_run", {"/": 503, "/runs": 200, "/setup": 503, "/hosts": 503}),
+        ("discover_run", {"/": 200, "/runs": 200, "/setup": 503, "/hosts": 200}),
+        ("change_pip", {"/": 503, "/hosts": 503}),
         ("run_summary", {"/": 503, "/runs": 503, "/setup": 200, "/hosts": 503}),
     ],
 )

@@ -184,6 +184,7 @@ def test_url_is_quoted():
 class FakeResp:
     def __init__(self, data: bytes, url: str = URL):
         self.url = url
+        self.headers = {}
         self.buf = io.BytesIO(data)
 
     def geturl(self):

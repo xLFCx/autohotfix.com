@@ -385,20 +385,33 @@ class Store:
         *,
         kinds: Collection[str] | None = None,
         not_kinds: Collection[str] | None = None,
+        prefix: str | None = None,
     ) -> list[LedgerRow]:
         """The rows, oldest first. `kinds` / `not_kinds` filter in SQL, so a reader decodes only
-        the kinds it reads (launch review B6: never every `run_summary`)."""
+        the kinds it reads (launch review B6: never every `run_summary`). `prefix` selects every
+        kind that starts with it, besides `kinds` when both are given; it is matched as a range,
+        so it is case-sensitive, `_` is a plain character and the kind index serves it."""
         sql = "SELECT id, at, kind, host_id, payload FROM ledger WHERE 1=1"
         args: list[Any] = []
         if kinds is not None and not_kinds is not None:
             raise ValueError("pass kinds or not_kinds, not both")
+        if prefix is not None and not_kinds is not None:
+            raise ValueError("pass prefix or not_kinds, not both")
+        either: list[str] = []
         for want, op in ((kinds, "IN"), (not_kinds, "NOT IN")):
             if want is not None:
                 if isinstance(want, str) or not want:
                     raise ValueError("kinds must be a non-empty collection of kinds")
                 want = tuple(want)
-                sql += f" AND kind {op} ({', '.join('?' * len(want))})"
+                either.append(f"kind {op} ({', '.join('?' * len(want))})")
                 args.extend(want)
+        if prefix is not None:
+            if not isinstance(prefix, str) or not prefix:
+                raise ValueError("prefix must be a non-empty string")
+            either.append("(kind >= ? AND kind < ?)")
+            args.extend((prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)))
+        if either:
+            sql += f" AND ({' OR '.join(either)})"
         if host_id is not None:
             sql += " AND host_id = ?"
             args.append(host_id)
