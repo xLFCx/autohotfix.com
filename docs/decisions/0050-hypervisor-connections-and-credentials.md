@@ -44,3 +44,8 @@ follow the rules of 0044, and a man in the middle must not be able to receive it
 - A secret file with the wrong mode, type or owner is refused; no secret text reaches any output.
 - A certificate that differs from the pin sends no request bytes (checked with a real local TLS
   server when `openssl` is available).
+
+## Amendment 2026-12-22: a Proxmox task that ends with warnings
+
+A Proxmox task whose exit status is `WARNINGS: <n>` completed. It counts as done, as it does in
+Proxmox itself; any other status than that and `OK` is a failure.

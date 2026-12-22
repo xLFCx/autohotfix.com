@@ -180,7 +180,10 @@ def test_added_path_still_present_is_not_ok():
 
 
 def test_removed_path_must_come_back_at_its_old_version():
-    out, _ = run([uid(), *manifests(), home(), ci(), versions(dict(BACK, **{P_REMOVED: None}))])
+    out, _ = run(
+        [uid(), *manifests(), home(), ci(), versions(dict(BACK, **{P_REMOVED: None})),
+         (["cat", "--", LOCK], OWNER, ok(LOCK_OLD))]  # may the old lock leave it out here? no
+    )  # fmt: skip
     assert out.ok is False
     assert P_REMOVED in failed(out)[0].detail
 

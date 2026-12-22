@@ -205,3 +205,17 @@ except Exception as e:
     sys.exit(4)
 sys.stdout.write(json.dumps({"metadata": out}) + "\\n")
 """
+
+# No argv. Prints ONE JSON line [platform, arch, libc]: the host facts npm itself filters optional
+# packages by (npm-install-checks). libc is "glibc", "musl" or null (not proven).
+NODE_PLATFORM_SNIPPET = """\
+let libc = null;
+if (process.platform === "linux" && process.report) {
+  process.report.excludeNetwork = true;
+  const r = process.report.getReport();
+  const so = r.sharedObjects || [];
+  if (r.header && r.header.glibcVersionRuntime) libc = "glibc";
+  else if (so.some((f) => f.includes("libc.musl-") || f.includes("ld-musl-"))) libc = "musl";
+}
+process.stdout.write(JSON.stringify([process.platform, process.arch, libc]) + "\\n");
+"""

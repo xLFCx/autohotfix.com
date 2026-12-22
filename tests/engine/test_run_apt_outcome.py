@@ -5,6 +5,7 @@ of a host whose pass raised nothing; `first_seen` carries over per (name, versio
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from autohotfix.apt.probe import AptBusy, AptProbeFailed
 from autohotfix.engine import _apt_outcome as ao
 from autohotfix.engine import _run_host
 from autohotfix.engine.schedule import RowPlan
+from autohotfix.lanes.result import Step
 from autohotfix.state.store import Store
 from tests.engine.test_run import NOW
 from tests.engine.test_run_apt import WATCH, FakeApt, _apt_doc, _auto, _risky, _up, mk  # noqa: F401
@@ -255,3 +257,31 @@ def test_a_refused_change_is_not_config_refused():
     ]  # fmt: skip
     assert [x["name"] for x in ao.pending(rows)] == ["a"]  # R11: a refused change is pending
     assert ao.counts(rows) == {"security": 1, "regular": 0}
+
+
+class StaleIndexApt(FakeApt):
+    """apt exited 0 but kept an old index."""
+
+    def plan(self, runner, host, fetch_copies=True):
+        p = super().plan(runner, host, fetch_copies)
+        return replace(p, refreshed=Step("index refresh", False, "W: Failed to fetch x"))
+
+
+def test_a_stale_index_with_nothing_pending_is_did_not_run_and_never_clears(mk):  # noqa: F811
+    env = mk(_apt_doc())
+    env.run(apt=FakeApt([_auto("examplelib")], mode=WATCH).fns())
+    before = _outcomes(env)
+    apt = StaleIndexApt([], mode=WATCH)
+    for h in (3, 4):  # one hour apart: a stale refresh does not start the 3 h wait
+        rep = env.run(apt=apt.fns(), now=lambda h=h: NOW + timedelta(hours=h))
+        (r,) = [r for r in rep.rows if r.tree == "apt"]
+        assert r.status == "did_not_run" and "W: Failed to fetch x" in r.why
+    assert apt.planned == 2 and _outcomes(env) == before
+
+
+def test_a_stale_index_still_installs_and_records_what_it_lists(mk):  # noqa: F811
+    env = mk(_apt_doc())
+    apt = StaleIndexApt([_auto("examplelib")])
+    rep = env.run(apt=apt.fns())
+    assert [names for names, _ in apt.applied] == [("examplelib",)]
+    assert "did_not_run" in {r.status for r in rep.rows if r.tree == "apt"}

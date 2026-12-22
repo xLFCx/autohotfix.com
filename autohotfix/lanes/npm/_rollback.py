@@ -15,7 +15,8 @@ on the old lock, then every lock path the change touched read back by outcome (0
 - `npm ci` runs as the owner with the owner's home, with the apply's argv and time limit.
 - Touched paths: every path in `res.before` (apply records changed and removed paths with
   their old versions) must be back at that version; every added path (a change with no old
-  version) must be absent (`null`).
+  version) must be absent (`null`). An optional package the old lock holds for another platform
+  (`_platform`) may be absent, never at another version.
 
 Never raises. `ok` only when proven, so the caller can hold the host (0026). `all_checks_ran`
 is False when a command could not run or a check gave no verdict.
@@ -27,7 +28,7 @@ from autohotfix.config.model import Tree
 from autohotfix.lanes._common import _exc, _Lane, _short, _Stop
 from autohotfix.lanes.npm._consts import _T_CI
 from autohotfix.lanes.npm._probe import lock_path, owner_home
-from autohotfix.lanes.npm._write import ci_argv, read_versions
+from autohotfix.lanes.npm._write import ci_argv, left_note, not_for_host, read_versions
 from autohotfix.lanes.result import LaneResult, RollbackResult, Step
 from autohotfix.target.runner import Runner
 
@@ -104,11 +105,16 @@ def _verify(lane: _Lane, res: LaneResult, home: str) -> None:
     got = read_versions(lane, "rollback_verify", sorted(want), home)
     if got is None:
         return
+    absent = [p for p, w in sorted(want.items()) if w is not None and got[p] is None]
+    skip: frozenset[str] = frozenset()
+    if absent:  # the old lock is back in place: it says what npm leaves out on this host
+        lock = lane.read("rollback_verify", lock_path(lane))
+        if lock is not None:
+            skip = not_for_host(lane, "rollback_verify", absent, lock, home)
     problems = [
         f"{p} is {got[p] or 'absent'}, want {w or 'absent'}"
         for p, w in sorted(want.items())
-        if got[p] != w
+        if got[p] != w and p not in skip
     ]
-    lane.step(
-        "rollback_verify", not problems, "; ".join(problems)[:500] or "back at the old versions"
-    )
+    good = "back at the old versions" + left_note(skip)
+    lane.step("rollback_verify", not problems, "; ".join(problems)[:500] or good)

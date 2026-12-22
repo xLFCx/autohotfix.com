@@ -4,6 +4,7 @@
 header."""
 
 import json
+import re
 import urllib.parse
 from typing import Any
 
@@ -12,6 +13,7 @@ from autohotfix.hypervisor.base import Clock, HvFailed, Sleep
 from autohotfix.hypervisor.https import PinnedHttps
 
 POLL_S = 2.0
+_OK_EXIT = re.compile(r"OK|WARNINGS: [0-9]+")
 
 
 def pve_path(*segments: object) -> str:
@@ -59,14 +61,15 @@ class PveApi:
 def wait_pve_task(
     api: PveApi, node: str, upid: str, timeout_s: float, sleep: Sleep, clock: Clock
 ) -> bool:
-    """True when the task stopped with exitstatus OK, False on any other exit; HvFailed past the
-    deadline."""
+    """True when the task stopped with exitstatus OK or `WARNINGS: <n>` (it finished and logged
+    warnings; Proxmox's own status_is_error does not count that as an error either), False on any
+    other exit; HvFailed past the deadline."""
     deadline = clock() + timeout_s
     path = pve_path("nodes", node, "tasks", upid, "status")
     while True:
         st = api.get(path)
         if isinstance(st, dict) and st.get("status") == "stopped":
-            return st.get("exitstatus") == "OK"
+            return _OK_EXIT.fullmatch(str(st.get("exitstatus"))) is not None
         if clock() >= deadline:
             raise HvFailed("proxmox task did not finish before the deadline")
         sleep(POLL_S)

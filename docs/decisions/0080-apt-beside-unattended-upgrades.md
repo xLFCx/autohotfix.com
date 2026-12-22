@@ -119,6 +119,14 @@ the host's sources will never offer. Where nothing installs apt updates, autohot
 - A check that could not run reading as "nothing pending" or "no vulnerabilities" (0021).
 - Sending anything new off the appliance beyond the ecosystem, package name and version (0064 r2).
 
+## Amendment 2026-12-22: an index that was not fully refreshed
+
+`apt-get update` exits 0 when a repository cannot be fetched and keeps the old index. Such a
+refresh is recorded as not ok. The plan continues, so one broken third-party repository does not
+stop the other updates, but the host gets a `did_not_run` row, the refresh does not start the 3 h
+wait, and an `apt_outcome` is written only when something is pending: an empty list from an old
+index never clears an alert.
+
 ## Alternatives
 
 - A separate watcher in the 5-minute sample job (0056). Fresher, but a second copy of the apt

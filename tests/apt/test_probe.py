@@ -67,6 +67,22 @@ def test_refresh_keeps_warning():
 
 
 @pytest.mark.parametrize(
+    "line",
+    [
+        "W: Failed to fetch http://deb.example.com/dists/s/InRelease  Could not connect",
+        "W: Some index files failed to download. They have been ignored, or old ones used instead.",
+        "W: An error occurred during the signature verification. The repository is not updated and "
+        "the previous index files will be used. GPG error: http://deb.example.com s InRelease",
+    ],
+)
+def test_refresh_that_kept_an_old_index_is_not_ok(line):
+    """apt exits 0 here; reproduced with apt 3.0.4 and a stopped mirror."""
+    r = FakeRunner([step(["apt-get", "update", "-q"], res(0, out="Hit:1 x\n", err=line + "\n"))])
+    s = refresh_index(r)
+    assert s.ok is False and line[:60] in s.detail
+
+
+@pytest.mark.parametrize(
     "outcome",
     [TargetUnreachable("down", ""), res(timed_out=True), res(overflow=True)],
 )

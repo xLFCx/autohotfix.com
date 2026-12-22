@@ -117,6 +117,17 @@ def test_wait_task_ok():
     assert c.sleeps == [2.0] and h.calls[0][1] == "/api2/json/nodes/pve1/tasks/UPID%3Ax/status"
 
 
+@pytest.mark.parametrize(
+    ("status", "good"),
+    [("WARNINGS: 1", True), ("WARNINGS: 12", True), ("WARNINGS: ", False), ("WARNINGS: 1 x", False),
+     ("unexpected status", False), (None, False)],
+)  # fmt: skip
+def test_wait_task_warnings_is_done(status, good):
+    a, _ = api(ok({"status": "stopped", "exitstatus": status}))
+    c = Clock()
+    assert wait_pve_task(a, "pve1", "u", 60, c.sleep, c.now) is good
+
+
 def test_wait_task_failed():
     a, _ = api(ok({"status": "stopped", "exitstatus": "ERROR: boom"}))
     c = Clock()

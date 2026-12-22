@@ -20,9 +20,10 @@ from datetime import UTC, datetime
 
 from autohotfix.engine.decide import Decision
 from autohotfix.lanes._common import _exc, _Lane, _short
-from autohotfix.lanes._snippets import NODE_VERSIONS_SNIPPET
+from autohotfix.lanes._snippets import NODE_PLATFORM_SNIPPET, NODE_VERSIONS_SNIPPET
 from autohotfix.lanes.npm import _deps
 from autohotfix.lanes.npm._consts import _LEFT_AT_NEW, _NPM_QUIET, _T_CI, _T_NODE
+from autohotfix.lanes.npm._platform import HostPlatform, left_out, optional_paths
 from autohotfix.lanes.npm._preview import _Plan
 from autohotfix.lanes.npm._probe import lock_path
 from autohotfix.lanes.result import LaneResult, Outcome
@@ -143,18 +144,54 @@ def _install(lane: _Lane, plan: _Plan) -> bool:
 
 
 def _verify(lane: _Lane, plan: _Plan) -> bool:
-    """0020: each changed path at its new version, each removed path absent."""
+    """0020: each changed path at its new version, each removed path absent. An optional
+    package npm does not install on this host (`_platform`) may be absent, never wrong."""
     paths = sorted([c.name for c in plan.changes] + list(plan.removed))
     got = read_versions(lane, "verify_install", paths, plan.home)
     if got is None:
         return False
     lane.after = {p: v for p, v in sorted(got.items()) if v is not None}
-    problems = [
-        f"{c.name} is {got[c.name]}, expected {c.new}" for c in plan.changes if got[c.name] != c.new
-    ]
+    bad = [c for c in plan.changes if got[c.name] != c.new]
+    absent = [c.name for c in bad if got[c.name] is None]
+    skip = not_for_host(lane, "verify_install", absent, plan.new_lock, plan.home)
+    problems = [f"{c.name} is {got[c.name]}, expected {c.new}" for c in bad if c.name not in skip]
     problems += [f"{p} is {got[p]}, expected absent" for p in plan.removed if got[p] is not None]
-    lane.step("verify_install", not problems, "; ".join(problems)[:500] or "all at target")
+    lane.step(
+        "verify_install",
+        not problems,
+        "; ".join(problems)[:500] or "all at target" + left_note(skip),
+    )
     return not problems
+
+
+def left_note(skip: frozenset[str]) -> str:
+    return f"; {len(skip)} optional not for this platform" if skip else ""
+
+
+def not_for_host(
+    lane: _Lane, name: str, absent: list[str], lock: bytes, home: str
+) -> frozenset[str]:
+    """The absent paths npm leaves out on this host. The host is asked only when the lock
+    marks one optional; facts that cannot be read excuse nothing (recorded as a miss)."""
+    text = lock.decode("utf-8", "replace")
+    if not optional_paths(text) & frozenset(absent):
+        return frozenset()
+    res = lane.call(name, ["node", "-e", NODE_PLATFORM_SNIPPET], timeout=_T_NODE, home=home)
+    if res is None:
+        return frozenset()
+    try:
+        got = json.loads(res.stdout) if res.rc == 0 else None
+    except ValueError:
+        got = None
+    if (
+        not isinstance(got, list)
+        or len(got) != 3
+        or not all(isinstance(x, str) and x for x in got[:2])
+        or not (got[2] is None or isinstance(got[2], str))
+    ):
+        lane.miss(name, "host platform unreadable")
+        return frozenset()
+    return left_out(text, HostPlatform(*got)) & frozenset(absent)
 
 
 def read_versions(

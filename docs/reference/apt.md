@@ -8,6 +8,11 @@ wait for a person. apt plans at most every 3 hours per host (index refresh, simu
 apply), and also once each time a deploy window opens, so a short window still gets a
 plan; the check for services running deleted libraries runs every hour.
 
+When `apt-get update` cannot fetch every index (a mirror, DNS or signing-key problem), apt keeps
+the old one and still exits 0. autohotfix then installs what it can see, reports the host as
+`did_not_run` with apt's own message, tries again on the next run, and never treats an empty
+list from that plan as "nothing pending".
+
 Which of two modes applies is decided at every plan (decision 0080): when `unattended-upgrades`
 is on (installed, periodic setting enabled, `apt-daily-upgrade` timer enabled and active),
 autohotfix only watches apt packages and never installs them, kernels included; otherwise it

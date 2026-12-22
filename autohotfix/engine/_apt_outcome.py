@@ -6,7 +6,8 @@ r5, ruling R16).
 `_run_host._locked` appends one per host, at the very end of the host pass, only when this
 run's apt plan completed (`plan.apt` is not None, the same condition that writes the index
 refresh evidence) and nothing raised. So a run that skipped apt (the cadence wait, a busy dpkg,
-a mode or probe failure, a paused, held or lock-busy host, a kill switch before the plan) or
+a mode or probe failure, an index
+that was not fully refreshed with nothing pending on it, a paused, held or lock-busy host, a kill switch before the plan) or
 that crashed writes none, and the readers (`notify._apt_source`) keep the previous one.
 
 Payload `{host, at, pending: [{name, installed, version, label, status, first_seen}], mode:

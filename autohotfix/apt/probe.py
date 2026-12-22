@@ -28,6 +28,8 @@ ENV = ["env", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "LANG=C"]
 ARCHIVES = "/var/cache/apt/archives"
 SAVE_DIR = "/var/cache/autohotfix/debs"
 _LOCK_MARKS = ("could not get lock", "lock-frontend")
+# apt exits 0 on these: the old index was kept, so the listing after it may miss updates
+_STALE_MARKS = ("failed to fetch", "index files failed to download", "index files will be used")
 _DETAIL_MAX = 300
 _QUERY_FORMAT = "${binary:Package}\\t${Version}\\t${db:Status-Abbrev}\\n"
 
@@ -76,7 +78,8 @@ def _spec(name: str) -> str:
 
 def refresh_index(runner: Runner) -> Step:
     """`apt-get update`: the one metadata write allowed before the change (recorded, not a
-    preview)."""
+    preview). `ok` is False when apt exited 0 but kept an old index (a mirror, DNS or key
+    problem): the updates it lists are real, "nothing pending" is not (0021)."""
     what = "apt-get update"
     res = _run(runner, ["apt-get", "update", "-q"], what, timeout=600.0)
     _lock_check(res, what)
@@ -85,7 +88,8 @@ def refresh_index(runner: Runner) -> Step:
     warns = [
         ln for ln in _text(res.stdout + b"\n" + res.stderr).splitlines() if ln.startswith("W:")
     ]
-    return Step("index refresh", True, "; ".join(warns)[:_DETAIL_MAX])
+    stale = [ln for ln in warns if any(m in ln.lower() for m in _STALE_MARKS)]
+    return Step("index refresh", not stale, "; ".join(stale or warns)[:_DETAIL_MAX])
 
 
 def simulate(runner: Runner) -> SimResult:

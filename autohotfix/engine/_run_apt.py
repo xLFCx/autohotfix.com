@@ -75,6 +75,7 @@ BUSY_WINDOW = timedelta(hours=24)  # decision 0080 r4: the third busy plan in 24
 CADENCE_WHY = "apt runs every 3 h and once per deploy window"  # `_cadence`'s wait row
 EVERY = timedelta(hours=3)  # spec section 7: apt every 3 h (stale detection stays hourly)
 REFRESH = "apt_index_refresh"
+STALE_INDEX = "apt index not fully refreshed, updates may be missing: "
 MODE_ROW = "apt_mode"  # a mode change since the last read; `notify` announces it (0080 r1)
 # decision 0080 r1, r3: fixed strings
 MODE_UNKNOWN = "could not tell whether unattended-upgrades is on"
@@ -146,9 +147,10 @@ def _risky(ctx, cfg: Config, host: Host, runner, hp, members: list[AptRow], stor
 
 def last_refresh(store: Store, host_id: str) -> datetime | None:
     """The run time of the host's last recorded index refresh (its payload ``at``, else the
-    row's own time), or None when there is none. Raises when it cannot be read."""
+    row's own time), or None when there is none. A refresh that kept an old index (step not ok)
+    does not count, so the next run tries again. Raises when it cannot be read."""
     for row in reversed(store.ledger(host_id)):
-        if row.kind == REFRESH:
+        if row.kind == REFRESH and (row.payload.get("step") or {}).get("ok") is not False:
             at = datetime.fromisoformat(row.payload.get("at") or row.at)
             if at.tzinfo is None:
                 raise ValueError(f"{REFRESH} row {row.id}: time without a zone")
@@ -522,6 +524,8 @@ def plan_into(ctx, cfg: Config, host: Host, store: Store, st: RunState, runner, 
     rows, admissible, plan.apt, plan.apt_mode = plan_apt(ctx, cfg, host, store, st, runner,
                                                          now, plan)  # fmt: skip
     plan.rows += rows
+    if plan.apt is not None and not plan.apt.refreshed.ok:  # what it lists still installs
+        plan.rows.append(_host_row(host.id, "did_not_run", STALE_INDEX + plan.apt.refreshed.detail))
     plan.admissible += admissible
     if plan.apt is None:  # did not run: keep the waiting-since of every apt key (0030)
         plan.carry_trees.add(APT)

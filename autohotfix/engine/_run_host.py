@@ -151,7 +151,9 @@ def _locked(ctx, cfg: Config, host: Host, store: Store, st: RunState, key: Path)
     else:
         keep_debs = host.id in st.reboot_needs  # ruling S: the reboot phase installs from them
         out = rows + prune_host(ctx, cfg, host, runner, store, ctx.now(), keep_debs)
-    if plan.apt is not None:  # a completed apt plan, and nothing raised (ruling R16)
+    # A completed apt plan, and nothing raised (ruling R16). On a stale index only what is
+    # pending is known: an empty list would read as "nothing pending" and clear the alert.
+    if plan.apt is not None and (plan.apt.refreshed.ok or apt_outcome.pending(rows)):
         try:
             apt_outcome.record(store, host.id, rows, now, plan.apt_vulns, plan.apt_mode)
         except Exception as e:  # noqa: BLE001 - the alert keeps its previous state
