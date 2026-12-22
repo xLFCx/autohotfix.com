@@ -66,7 +66,7 @@ def run_apt_group(ctx, cfg, host: Host, store: Store, st: RunState, runner, plan
     def change() -> ChangeResult:
         rows.extend(batch_rows(plan.apt, group))  # raises before any write (M5)
         window = group[0].status == "apply_in_window"
-        before = units_before(ctx, runner, shipped(rows) if window else ())  # raises: not run
+        before = units_before(ctx, host, runner, shipped(rows) if window else ())  # raises: not run
         res = ctx.apt.apply(runner, rows, tag, on_start)
         again = partial(reverify_units, ctx, cfg, host, runner, before)  # after a rollback
         checked = verify_units(ctx, cfg, host, runner, before, res)

@@ -99,6 +99,8 @@ def probe_calls(active="active", pid=134, mono=1000, ports=(8080,), unknown=Fals
         if unknown:
             ss += "LISTEN 0 100 127.0.0.1:25 0.0.0.0:* \n"
         calls += [(PROCS, None, ok(f"{pid}\n")), (SS, None, ok(ss))]
+        if unknown:
+            calls.append((["id", "-u"], None, ok("1000\n")))
     return calls
 
 

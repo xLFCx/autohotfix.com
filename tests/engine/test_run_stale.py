@@ -7,6 +7,7 @@ a real Store in tmp. Nothing contacts a host or the network."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -167,6 +168,18 @@ def test_stale_worker_in_window_is_restarted_and_verified(mk):
     assert p["tag"] == start.payload["tag"] and p["pickups"][0]["unit"] == WORKER
     assert any(s["name"] == "re-scan" and s["ok"] for s in p["steps"])
     assert rep.outcome == "passed" and exit_code(rep) == 0
+
+
+def test_unknown_listener_owners_restart_nothing(mk):
+    """decisions 0019, 0021 (2026-12-22): the verify could not check the listeners, so the
+    unit is not restarted and nothing is written."""
+    env = mk(_stale_doc())
+    f = Fake([_scan(WORKER)])
+    blind = replace(ACTIVE, ports_known=False)
+    rep = env.run(**f.kw(probe=lambda runner, unit: blind))
+    r = _row(rep, WORKER)
+    assert r.status == "did_not_run" and "listener owners unknown" in r.why
+    assert f.pickups == [] and env.rows("change_started") == []
 
 
 def test_stale_unit_outside_the_window_waits_with_when(mk):

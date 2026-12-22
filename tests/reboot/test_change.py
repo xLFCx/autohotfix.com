@@ -233,6 +233,19 @@ def test_missing_rollback_copy_refuses_before_any_write():
     assert r.checked == [["/var/cache/x/a.deb"]]
 
 
+def test_unknown_listener_owners_refuse_before_any_write():
+    """decisions 0019, 0021 (2026-12-22): a unit whose port check could not run after the
+    reboot is not rebooted; `ports: []` turns that check off."""
+    blind = replace(ACTIVE, ports_known=False)
+    r = Rig([("facts", _facts()), ("probe", blind)])
+    res = r.go()
+    assert res.outcome == "did_not_run" and "listener owners unknown" in res.refused
+    assert "on_write_start" not in r.order and "apply" not in r.order
+    r = Rig([("facts", _facts()), ("probe", blind)])
+    r.missing = "past the unit probes"
+    assert r.go(_host(units=(replace(APP, ports=()),))).refused == r.missing
+
+
 def test_reboot_work_package_without_copy_is_needs_you():
     """decision 0049 ruling S: a package with no RECORDED copy needs a person to re-plan
     (needs_you, nothing sent); a recorded copy missing on disk stays a plain did_not_run."""

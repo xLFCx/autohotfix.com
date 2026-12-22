@@ -257,6 +257,20 @@ def test_passed_with_one_restart_unit(via):
         res.outcome = "failed"  # type: ignore[misc]
 
 
+def test_unknown_listener_owners_refuse_before_any_write():
+    """decisions 0019, 0021, 0024 (2026-12-22): the restart's verify could not check the
+    listeners, so nothing is installed. As root the ownerless socket is the kernel's."""
+    argv, user, res = probe()[-1]
+    ss = ok(res.stdout + b"LISTEN 0 64 0.0.0.0:2049 0.0.0.0:* \n")
+    blind = [*probe()[:-1], (argv, user, ss), (["id", "-u"], None, ok("1000\n"))]
+    res, r = go([*preflight(), *blind, *preview()])
+    assert res.outcome == "did_not_run" and "listener owners unknown" in res.refused
+    assert _writes(r) == [] and res.host_hold is False
+    root = [*blind[:-1], (["id", "-u"], None, ok("0\n"))]
+    res, _ = go([*preflight(), *root, *preview(), *probe(), *lane(), *restart()])
+    assert res.outcome == "passed" and res.all_checks_ran is True
+
+
 def test_order_preflight_probe_preview_before_any_write():
     """Controller ruling: preflight, then unit probes, then the preview; the first write
     comes after all of them (decision 0024: refusals come before any write)."""

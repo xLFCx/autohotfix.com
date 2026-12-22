@@ -35,6 +35,7 @@ PROCS = [
     "+",
 ]
 SS = ["ss", "-Hltnp"]
+UID = ["id", "-u"]
 
 
 def ok(text: str) -> Result:
@@ -76,8 +77,11 @@ SS_ATTRIBUTED = SS_TEXT.replace(
 )
 
 
-def probe(text: str, procs="134\n135\n", ss=SS_TEXT) -> UnitState:
-    r = FakeRunner([(SHOW, None, ok(text)), (PROCS, None, ok(procs)), (SS, None, ok(ss))])
+def probe(text: str, procs="134\n135\n", ss=SS_TEXT, uid="1000\n") -> UnitState:
+    script = [(SHOW, None, ok(text)), (PROCS, None, ok(procs)), (SS, None, ok(ss))]
+    if any("users:(" not in ln for ln in ss.splitlines()):
+        script.append((UID, None, ok(uid)))
+    r = FakeRunner(script)
     st = probe_unit(r, UNIT)
     r.assert_done()
     return st
@@ -352,6 +356,20 @@ def test_preflight_could_not_run_raises(outcome):
 
 def test_ports_known_false_when_a_listen_line_has_no_process_field():
     assert probe(show_text()).ports_known is False
+
+
+def test_kernel_owned_listener_as_root_keeps_ports_known():
+    """decision 0019 (2026-12-22): root sees every process, so a socket without one is the
+    kernel's (an NFS server) and hides no listener of the unit."""
+    st = probe(show_text(), uid="0\n")
+    assert st.ports_known is True and st.ports == frozenset({8080, 9090})
+
+
+def test_uid_that_cannot_be_read_is_a_failed_probe():
+    """decision 0021: no answer about who asked is never "the kernel owns it"."""
+    script = [(SHOW, None, ok(show_text())), (PROCS, None, ok("134\n")), (SS, None, ok(SS_TEXT))]
+    with pytest.raises(ProbeFailed):
+        probe_unit(FakeRunner([*script, (UID, None, Result(1, b"", b""))]), UNIT)
 
 
 def test_ports_known_true_when_every_line_is_attributed():

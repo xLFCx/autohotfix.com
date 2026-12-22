@@ -51,8 +51,9 @@ class UnitState:
     start_mono: int
     exec_argv: tuple[str, ...]
     ports: frozenset[int]
-    # False when the unit is active and some LISTEN line carried no process field (ss run
-    # without root omits it for other users' sockets), so `ports` may be incomplete.
+    # False when the unit is active, some LISTEN line carried no process field and the probe
+    # did not run as root (ss then omits it for other users' sockets), so `ports` may be
+    # incomplete. As root such a socket has no process: the kernel owns it (NFS, iSCSI, SMB).
     # Task 6's verify must treat ports_known=False as a check that COULD NOT RUN, never as
     # "nothing to check". Inactive units are ports_known=True with ports=frozenset().
     ports_known: bool = True
@@ -130,6 +131,17 @@ def _listen_ports(unit: str, ss_text: str, pids: set[int]) -> tuple[frozenset[in
     return frozenset(ports), known
 
 
+def ports_unknown(state: UnitState, allowlist: tuple[int, ...] | None) -> str | None:
+    """Why this unit's port check cannot run, read before any write; None when it can, or
+    when the operator turned it off (`ports: []`)."""
+    if state.ports_known or allowlist == ():
+        return None
+    return (
+        "listener owners unknown: ss showed a socket with no process and the SSH user is not "
+        "root; use root or sudo, or set `ports: []` for the unit"
+    )
+
+
 def probe_unit(runner: Runner, unit: str) -> UnitState:
     argv = [
         "systemctl",
@@ -175,6 +187,8 @@ def probe_unit(runner: Runner, unit: str) -> UnitState:
                 raise ProbeFailed(unit, "cgroup.procs: not a pid list")
             pids.add(int(tok))
         ports, known = _listen_ports(unit, _run(runner, unit, ["ss", "-Hltnp"], "ss"), pids)
+        if not known:  # as root, ss names every process: what is left is the kernel's own
+            known = _run(runner, unit, ["id", "-u"], "id").strip() == "0"
     return UnitState(
         show["LoadState"], show["ActiveState"], main_pid, start_mono, exec_argv, ports, known
     )
