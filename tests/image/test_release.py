@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from tools import release
+from tools import disk_scan, release
 
 REPO = Path(__file__).resolve().parents[2]
 BUILD_SH = REPO / "image" / "build.sh"
@@ -150,6 +150,12 @@ def manifest_args(b: dict[str, Path], out: Path | None = None) -> list[str]:
 def nodeny(monkeypatch):
     monkeypatch.setenv("AUTOHOTFIX_LEAK_NO_DENYLIST", "1")
     monkeypatch.delenv("AUTOHOTFIX_DENYLIST", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def fake_disks(monkeypatch):
+    """The fake release disks are plain bytes, not qcow2/vmdk (test_disk_scan.py has real ones)."""
+    monkeypatch.setattr(disk_scan, "to_raw", lambda src, _fmt, dst: shutil.copyfile(src, dst))
 
 
 # --- manifest ---
@@ -528,6 +534,40 @@ def test_compare_unreadable_is_did_not_run(tmp_path):
     assert release.main(["compare", str(tmp_path / "x"), str(tmp_path / "y")]) == 2
 
 
+@pytest.mark.parametrize("where", ["system.qcow2", "data.qcow2", "ova"])
+def test_sums_refuses_text_left_in_a_disk(tmp_path, monkeypatch, capsys, where):
+    deny = tmp_path / "deny.txt"
+    deny.write_text("secret-site\n")
+    monkeypatch.setenv("AUTOHOTFIX_DENYLIST", str(deny))
+    monkeypatch.delenv("AUTOHOTFIX_LEAK_NO_DENYLIST", raising=False)
+    b = make_build(tmp_path)
+    if where == "ova":
+        monkeypatch.setattr(
+            disk_scan, "to_raw",
+            lambda src, fmt, dst: dst.write_bytes(b"Secret-Site" if fmt == "vmdk" else b"ok"),
+        )  # fmt: skip
+    else:
+        (b["out"] / f"autohotfix-{VER}-{where}").write_bytes(b"\0\0Secret-Site\0")
+    assert release.main(manifest_args(b)) == 0
+    assert release.main(["sums", str(b["out"])]) == 1
+    out = capsys.readouterr()
+    assert where in out.out and "denylist entry" in out.out
+    assert "secret-site" not in (out.out + out.err).lower()
+    assert not (b["out"] / "SHA256SUMS").exists()
+
+
+def test_sums_whose_disk_scan_cannot_run_writes_nothing(tmp_path, nodeny, monkeypatch):
+    b = make_build(tmp_path)
+    assert release.main(manifest_args(b)) == 0
+
+    def broken(*_a):
+        raise disk_scan.DidNotRun("no qemu-img")
+
+    monkeypatch.setattr(disk_scan, "to_raw", broken)
+    assert release.main(["sums", str(b["out"])]) == 2
+    assert not (b["out"] / "SHA256SUMS").exists()
+
+
 # --- build.sh, statically (it runs only as root on the disposable build VM) ---
 
 
@@ -571,6 +611,22 @@ def test_build_sh_guards():
     assert "subformat=streamOptimized" in s
     assert "qemu-img create -f qcow2" in s and "8G" in s
     assert "--image-size 2G" in s and "--image-format qcow2" in s
+
+
+def test_build_sh_wipes_free_space_and_scans_the_raw_disk_before_any_copy():
+    """The tool leaves the build machine's resolver file in a freed block: zero the free blocks,
+    then scan the raw disk, before the OVA and the test image are made from it."""
+    s = code(build_sh())
+    built = s.index('die "alpine-make-vm-image failed"')
+    wipe = s.index('\nwipe_free "$SYS"')
+    scan = s.index('tools.release scan-disk "$SYS"')
+    assert built < wipe < scan < s.index("subformat=streamOptimized")
+    assert scan < s.index('cp "$SYS" "$PT"')
+    assert re.search(r'AUTOHOTFIX_DENYLIST="\$DENY" python3 -m tools\.release scan-disk', s)
+    assert re.search(r'^need="[^"]*\bzerofree\b', s, re.MULTILINE)
+    fn = s[s.index("wipe_free() {") :]
+    fn = fn[: fn.index("\n}")]
+    assert "zerofree" in fn and "die" in fn and "mount " not in fn
 
 
 def deny_check_body() -> str:

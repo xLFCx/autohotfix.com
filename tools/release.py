@@ -16,8 +16,11 @@ Usage: python -m tools.release <command> ...
       with files but no .apk in the cache, or one with no C: checksum. A package with no files
       and no cached .apk (an apk v3 metapackage) gets apk_sha256 null (R26). Sorted keys, sorted lists, no timestamps.
   sums <outdir>
-      Leak-gates manifest.json and the OVA's .ovf, checks the release files against the
+      Leak-gates manifest.json, the OVA's .ovf and the raw bytes of every disk (free blocks
+      included: tools/disk_scan.py, needs qemu-img), checks the release files against the
       manifest, then writes SHA256SUMS (the release files, manifest.json, THIRD-PARTY.txt).
+  scan-disk <image.qcow2>
+      The same raw-disk scan on one image. Called by image/build.sh.
   sign <outdir> --key K
       ssh-keygen -Y sign -n autohotfix-release -f K SHA256SUMS (a separate step; builds never sign).
   verify <outdir> --allowed-signers F
@@ -43,7 +46,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-from tools import leak_gate
+from tools import disk_scan, leak_gate
 
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 NAMESPACE = "autohotfix-release"
@@ -454,6 +457,23 @@ def _load_manifest(path: Path) -> dict:
     return m
 
 
+def _print_hits(hits: list[leak_gate.Hit]) -> None:
+    for h in hits:
+        print(f"leak: {h.path}:{h.line}: {h.reason}")
+
+
+def cmd_scan_disk(a: argparse.Namespace) -> int:
+    try:
+        hits = disk_scan.scan_image(Path(a.image), "qcow2", _denylist())
+    except leak_gate.DidNotRun as exc:
+        raise DidNotRun(f"raw-disk scan: {exc}") from exc
+    if hits:
+        _print_hits(hits)
+        raise Refused(f"{len(hits)} raw-disk hit(s) in {Path(a.image).name}")
+    print(f"raw-disk scan clean: {Path(a.image).name}")
+    return 0
+
+
 def cmd_sums(a: argparse.Namespace) -> int:
     outdir = Path(a.outdir)
     if (outdir / SIG).exists():
@@ -483,9 +503,16 @@ def cmd_sums(a: argparse.Namespace) -> int:
     except (OSError, tarfile.TarError) as exc:
         raise DidNotRun(f"cannot read {ova}: {exc}") from exc
     hits += leak_gate.scan_text(ovf_text, deny, f"{ova.name}:{ovf_name}")
+    try:
+        for n in release_names(version):
+            if n.endswith(".qcow2"):
+                hits += disk_scan.scan_image(outdir / n, "qcow2", deny)
+        disks = [n for n in ova_members(version) if n.endswith(".vmdk")]
+        hits += disk_scan.scan_ova(ova, disks, deny)
+    except leak_gate.DidNotRun as exc:
+        raise DidNotRun(f"raw-disk scan: {exc}") from exc
     if hits:
-        for h in hits:
-            print(f"leak: {h.path}:{h.line}: {h.reason}")
+        _print_hits(hits)
         raise Refused(f"{len(hits)} leak gate hit(s); SHA256SUMS not written")
 
     sums = {n: sha256_file(outdir / n) for n in names}
@@ -609,6 +636,9 @@ def _parser() -> argparse.ArgumentParser:
     p = sub.add_parser("sums")
     p.add_argument("outdir")
     p.set_defaults(fn=cmd_sums)
+    p = sub.add_parser("scan-disk")
+    p.add_argument("image")
+    p.set_defaults(fn=cmd_scan_disk)
     p = sub.add_parser("sign")
     p.add_argument("outdir")
     p.add_argument("--key", required=True)

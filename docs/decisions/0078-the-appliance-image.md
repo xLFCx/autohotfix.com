@@ -239,6 +239,10 @@ choices 2026-12-04:
     SHA256SUMS.sig < SHA256SUMS` then `sha256sum -c SHA256SUMS`. The `allowed_signers` line is in
     the README. The private key stays in the private operator directory (0600). Signing is a separate
     command run after the boot test passes; the build never signs. Publishing stays with the op.
+    Before `SHA256SUMS` is written, the raw bytes of every disk (both qcow2 files and the OVA's
+    disks, free blocks included) are searched for denylist entries and for a resolver line with a
+    private address; the build zeroes the system disk's free blocks and runs the same scan, because
+    text a build step replaced or deleted otherwise stays in a freed block (amended 2026-12-22).
 
 ## Non-goals
 

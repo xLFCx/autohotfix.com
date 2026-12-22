@@ -132,14 +132,18 @@ def _is_example_host(host: str) -> bool:
     return any(host == s or host.endswith("." + s) for s in EXAMPLE_SUFFIXES)
 
 
+def is_private_ipv4(text: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return any(addr in net for net in PRIVATE_NETS)
+
+
 def _scan_line(text: str, deny: list[str]) -> list[str]:
     reasons = []
     for m in IPV4_RE.finditer(text):
-        try:
-            addr = ipaddress.ip_address(m.group())
-        except ValueError:
-            continue
-        if any(addr in net for net in PRIVATE_NETS):
+        if is_private_ipv4(m.group()):
             reasons.append(f"private IPv4 {m.group()}")
     for m in NTFY_RE.finditer(text):
         if not _is_example_host(m.group(1)):

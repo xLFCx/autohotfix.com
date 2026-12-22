@@ -71,8 +71,8 @@ printf '%s\n' "$ALPINE_MAKE_VM_IMAGE_COMMIT" | grep -Eqx '[0-9a-f]{40}' || die "
 printf '%s\n' "$ALPINE_MAKE_VM_IMAGE_SHA256" | grep -Eqx '[0-9a-f]{64}' || die "ALPINE_MAKE_VM_IMAGE_SHA256 is not a 64-hex sha256"
 
 # Host tools are installed by the operator beforehand (alpine-make-vm-image removes the ones it
-# installs itself when it exits): apk add git qemu-img python3 e2fsprogs [alpine-sdk for --patchtest]
-need="git qemu-img qemu-nbd python3 sha256sum wget tar mount umount modprobe mountpoint"
+# installs itself when it exits): apk add git qemu-img python3 e2fsprogs zerofree [alpine-sdk for --patchtest]
+need="git qemu-img qemu-nbd python3 sha256sum wget tar mount umount modprobe mountpoint zerofree"
 [ "$PATCHTEST" = 1 ] && need="$need abuild abuild-keygen"
 for t in $need; do
 	command -v "$t" >/dev/null 2>&1 || die "missing host tool: $t"
@@ -158,6 +158,67 @@ if [ "$WRITE_PINS" = 0 ] && printf '%s\n' "$PKG_LINES" | grep -qv '='; then
 	die "image/packages.txt has names without a version; the first build runs with --write-pins"
 fi
 
+# --- nbd helpers. The built image is inspected READ-ONLY. qemu-nbd, not guestmount: the build
+# already needs it (alpine-make-vm-image uses it), and guestmount would pull in libguestfs and an appliance
+# kernel. ext4 is mounted with noload so not even the journal is replayed. ---
+free_nbd() {
+	for d in /sys/class/block/nbd*; do
+		n=${d##*/}
+		case $n in *p*) continue ;; esac
+		[ -e "$d/pid" ] && continue
+		[ "$(cat "$d/size")" = 0 ] || continue
+		echo "/dev/$n"
+		return 0
+	done
+	return 1
+}
+connect() { # connect <image> <ro|rw>: sets NBD and dev (the root filesystem's device)
+	modprobe nbd max_part=8 2>/dev/null || true
+	NBD=$(free_nbd) || die "no free nbd device"
+	if [ "$2" = ro ]; then
+		qemu-nbd --read-only --format=qcow2 --connect="$NBD" "$1"
+	else
+		qemu-nbd --format=qcow2 --connect="$NBD" "$1"
+	fi
+	i=0
+	while [ "$(cat "/sys/class/block/${NBD##*/}/size")" = 0 ]; do
+		i=$((i + 1))
+		[ "$i" -le 50 ] || die "$NBD did not come up"
+		sleep 0.2
+	done
+	dev=$NBD
+	[ -b "${NBD}p1" ] && dev=${NBD}p1
+	return 0
+}
+attach() { # attach <image> <ro|rw>: connect, then mount the root filesystem at MNT
+	connect "$1" "$2"
+	MNT=$WORK/mnt
+	if [ "$2" = ro ]; then
+		mount -t ext4 -o ro,noload "$dev" "$MNT"
+	else
+		mount -t ext4 "$dev" "$MNT"
+	fi
+}
+detach() {
+	umount "$MNT"
+	MNT=
+	qemu-nbd --disconnect "$NBD" >/dev/null
+	NBD=
+}
+# zero every free block: alpine-make-vm-image copies the BUILD MACHINE's resolver file into the
+# image and later replaces it, and the old text would stay in the freed block
+wipe_free() { # wipe_free <image>: unmounted, then rewritten so the zeroed blocks take no room
+	connect "$1" rw
+	zerofree "$dev" || die "zerofree failed on the system disk"
+	qemu-nbd --disconnect "$NBD" >/dev/null
+	NBD=
+	qemu-img convert -f qcow2 -O qcow2 "$1" "$1.wiped" || die "could not rewrite the system disk"
+	mv "$1.wiped" "$1"
+}
+
+# --- the denylist: a copy beside the repo on the build VM, or $AUTOHOTFIX_DENYLIST ---
+DENY=${AUTOHOTFIX_DENYLIST:-$REPO/../autohotfix-private/denylist.txt}
+
 # --- STAGE for setup.sh: --script-chroot bind-mounts the SCRIPT'S DIRECTORY at /mnt inside the
 # image and runs ./setup.sh from there, so setup.sh, rootfs/ and app/ sit side by side and STAGE
 # is passed as /mnt. No --fs-skel-dir: it would copy the checkout's owners onto / (R24).
@@ -177,6 +238,10 @@ DATA=$WORK/out/$DATA_NAME
 	--initfs-features "ata base ext4 kms scsi virtio" \
 	--packages "$PKGS" --script-chroot -- "$SYS" "$STAGE/setup.sh" /mnt ||
 	die "alpine-make-vm-image failed"
+wipe_free "$SYS"
+# the raw bytes, free blocks included; before the OVA and the test image are made from this disk
+(cd "$SRC" && AUTOHOTFIX_DENYLIST="$DENY" python3 -m tools.release scan-disk "$SYS") ||
+	die "the raw-disk leak scan refused the system disk or did not run; no outputs written"
 qemu-img create -f qcow2 "$DATA" 8G >/dev/null
 
 # --- OVA: both disks as streamOptimized VMDK, the OVF from the template, the .mf, the tar ---
@@ -189,55 +254,10 @@ qemu-img convert -O vmdk -o subformat=streamOptimized "$DATA" "$WORK/ova/autohot
 mv "$WORK/ova/$OVA_NAME" "$WORK/out/$OVA_NAME"
 rm -rf "$WORK/ova"
 
-# --- inspect the built image READ-ONLY. qemu-nbd, not guestmount: the build already needs it
-# (alpine-make-vm-image uses it), and guestmount would pull in libguestfs and an appliance
-# kernel. ext4 is mounted with noload so not even the journal is replayed. ---
-free_nbd() {
-	for d in /sys/class/block/nbd*; do
-		n=${d##*/}
-		case $n in *p*) continue ;; esac
-		[ -e "$d/pid" ] && continue
-		[ "$(cat "$d/size")" = 0 ] || continue
-		echo "/dev/$n"
-		return 0
-	done
-	return 1
-}
-attach() { # attach <image> <ro|rw>: sets NBD and MNT, mounts the root filesystem
-	modprobe nbd max_part=8 2>/dev/null || true
-	NBD=$(free_nbd) || die "no free nbd device"
-	if [ "$2" = ro ]; then
-		qemu-nbd --read-only --format=qcow2 --connect="$NBD" "$1"
-	else
-		qemu-nbd --format=qcow2 --connect="$NBD" "$1"
-	fi
-	i=0
-	while [ "$(cat "/sys/class/block/${NBD##*/}/size")" = 0 ]; do
-		i=$((i + 1))
-		[ "$i" -le 50 ] || die "$NBD did not come up"
-		sleep 0.2
-	done
-	dev=$NBD
-	[ -b "${NBD}p1" ] && dev=${NBD}p1
-	MNT=$WORK/mnt
-	if [ "$2" = ro ]; then
-		mount -t ext4 -o ro,noload "$dev" "$MNT"
-	else
-		mount -t ext4 "$dev" "$MNT"
-	fi
-}
-detach() {
-	umount "$MNT"
-	MNT=
-	qemu-nbd --disconnect "$NBD" >/dev/null
-	NBD=
-}
-
 # --- the denylist (the build VM gets a copy beside the repo, or $AUTOHOTFIX_DENYLIST): its
 # lines are never printed, only the file they were found in. The same rule as tools/release.py
 # (final review I3): an unreadable denylist stops the build unless AUTOHOTFIX_LEAK_NO_DENYLIST=1
 # is set, which skips the check with a WARNING. A readable denylist is always checked. ---
-DENY=${AUTOHOTFIX_DENYLIST:-$REPO/../autohotfix-private/denylist.txt}
 deny_check() {
 	if [ ! -r "$DENY" ]; then
 		[ "${AUTOHOTFIX_LEAK_NO_DENYLIST:-}" = 1 ] ||
