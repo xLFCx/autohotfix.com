@@ -71,8 +71,10 @@ def test_refresh_keeps_warning():
     [
         "W: Failed to fetch http://deb.example.com/dists/s/InRelease  Could not connect",
         "W: Some index files failed to download. They have been ignored, or old ones used instead.",
-        "W: An error occurred during the signature verification. The repository is not updated and "
-        "the previous index files will be used. GPG error: http://deb.example.com s InRelease",
+        (
+            "W: An error occurred during the signature verification. The repository is not updated and "
+            "the previous index files will be used. GPG error: http://deb.example.com s InRelease"
+        ),
     ],
 )
 def test_refresh_that_kept_an_old_index_is_not_ok(line):

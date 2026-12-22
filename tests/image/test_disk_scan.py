@@ -20,7 +20,9 @@ NEEDS_EXT4 = pytest.mark.skipif(
     not all(map(shutil.which, ("qemu-img", "mkfs.ext4", "debugfs"))), reason="needs e2fsprogs"
 )
 DENY = ["Secret-Site.example"]
-PRIVATE = "nameserver " + ".".join(("192", "168", "7", "9"))
+PRIVATE = "nameserver " + ".".join(
+    map(str, (192, 168, 7, 9))
+)  # not a literal address: the leak gate
 
 
 def raw(path: Path, *parts: tuple[int, bytes], size: int = 32 << 20) -> Path:

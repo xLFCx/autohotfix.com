@@ -97,7 +97,9 @@ def scan_raw(path: Path, deny: list[str], label: str) -> list[Hit]:
 def _control(tmp: Path, deny: list[str]) -> None:
     """The scan must find a planted entry and a planted resolver line, or its zero means nothing."""
     entry = next((d for d in deny if d), "")
-    planted = "nameserver " + ".".join(("10", "1", "2", "3"))
+    planted = "nameserver " + ".".join(
+        map(str, (10, 1, 2, 3))
+    )  # not a literal address: the leak gate
     probe = tmp / "control.raw"
     probe.write_bytes(b"\0" * 4096 + entry.encode("utf-8") + b"\0" + planted.encode() + b"\n")
     want = {RESOLVER_WHY} | ({DENY_WHY} if entry else set())
