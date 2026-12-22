@@ -37,6 +37,12 @@ into an hourly aggregate at once and the raw reads are dropped.
      `systemctl show -p Id,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic
      <unit>...` and `cat /proc/uptime`: the timer jobs that started since the previous sample, and
      their seconds;
+     - (amended 2026-12-22: read as `env TZ=UTC0 LC_ALL=C systemctl show -p
+       Id,ExecMainStartTimestamp,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic
+       <unit>...` and `date +%s`, no longer `cat /proc/uptime`. In a container the uptime is the
+       container's and the Monotonic stamps are the node's, so no job was counted. A job is
+       placed by its wall-clock start against the host's own clock; its length is the difference
+       of the two Monotonic stamps. A started job whose start cannot be read fails the section.)
    - `journalctl -q --no-pager -o short-unix --since=@<prev> --grep="session (opened|closed)"
      SYSLOG_IDENTIFIER=CRON`: cron job starts, and seconds paired by PID; everything after the PID
      is dropped.

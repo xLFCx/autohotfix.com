@@ -84,7 +84,7 @@ systemd services and timers, for the board's Hosts and Workers pages (decision 0
   `/proc/meminfo`, `/proc/loadavg` and `/proc/uptime`; `uname -r`; `getconf _NPROCESSORS_ONLN`;
   `systemd-detect-virt`; `systemctl list-units`, `systemctl list-timers` and `systemctl show`
   (only the properties `Id`, `ActiveState`, `SubState`, `Result`, `NRestarts`, `MemoryCurrent`,
-  `ActiveEnterTimestampMonotonic`, `UnitFileState`, `TriggeredBy`, `Unit`, `LastTriggerUSec` and
+  `ActiveEnterTimestamp`, `UnitFileState`, `TriggeredBy`, `Unit`, `LastTriggerUSec` and
   `NextElapseUSecRealtime`, for at most 400 units, timers and their services first);
   `test -e /run/reboot-required`; and the `ID` and `VERSION_ID` lines of `/etc/os-release`, read
   with `grep` (the file is never sourced, so nothing in it runs). It writes nothing on the host.

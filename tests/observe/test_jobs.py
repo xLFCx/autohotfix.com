@@ -16,12 +16,16 @@ TIMERS = (
     "apt-daily.timer apt-daily.service\n"
 )
 LT = [*info.TIMERS]
-UP = ["cat", "/proc/uptime"]
+CLOCK = ["date", "+%s"]
+BOOT = P + 300 - 1000  # NOW is 1000 s after the boot the monotonic stamps count from
 SH = [
+    "env",
+    "TZ=UTC0",
+    "LC_ALL=C",
     "systemctl",
     "show",
     "-p",
-    "Id,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic",
+    "Id,ExecMainStartTimestamp,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic",
 ]
 JC = [
     "journalctl",
@@ -39,24 +43,29 @@ def _r(out="", rc=0):
     return Result(rc, out.encode(), b"", False, False)
 
 
-def _show(unit, start, exit_):
+def _show(unit, start, exit_, stamp=None):
+    """``start`` / ``exit_``: monotonic microseconds since BOOT; the wall-clock stamp follows."""
+    if stamp is None and isinstance(start, int) and start > 0:
+        at = datetime.fromtimestamp(BOOT + start // 1_000_000, tz=UTC)
+        stamp = at.strftime("%a %Y-%m-%d %H:%M:%S UTC")
     return (
-        f"Id={unit}\nExecMainStartTimestampMonotonic={start}\n"
+        f"Id={unit}\nExecMainStartTimestamp={stamp or ''}\n"
+        f"ExecMainStartTimestampMonotonic={start}\n"
         f"ExecMainExitTimestampMonotonic={exit_}\n\n"
     )
 
 
-def _run(show="", cron="", cron_rc=0, timers=TIMERS, uptime="1000.50 900.0\n"):
+def _run(show="", cron="", cron_rc=0, timers=TIMERS, clock=f"{P + 300}\n"):
     script = [(LT, None, _r(timers))]
-    script += [(UP, None, _r(uptime)), ([*SH, "apt-daily.service"], None, _r(show))]
+    script += [(CLOCK, None, _r(clock)), ([*SH, "apt-daily.service"], None, _r(show))]
     script += [(JC, None, _r(cron, cron_rc))]
     r = FakeRunner(script)
     return r, jobs.read(r, PREV, NOW)
 
 
 def test_timer_started_in_window_counts_with_seconds():
-    """decision 0056 r3: a start inside (uptime - gap, uptime] counts, with exit - start."""
-    # window (700, 1000.5] seconds; start 800 s, exit 830 s
+    """decision 0056 r3: a start inside (clock - gap, clock] counts, with exit - start."""
+    # window (700, 1000] seconds after BOOT; start 800 s, exit 830 s
     r, sec = _run(_show("apt-daily.service", 800_000_000, 830_000_000))
     assert sec.ok and sec.data == (1, 30.0)
     r.assert_done()
@@ -71,10 +80,26 @@ def test_timer_started_before_window_ignored():
     assert sec.ok and sec.data == (0, 0.0)
 
 
+def test_timer_in_a_container_on_an_older_node_counts():
+    """decision 0056 r3 (2026-12-22): in a container the monotonic stamps count from the
+    NODE's boot, 30 days ago here; the start is placed by its wall-clock stamp."""
+    node = 30 * 86400 * 1_000_000
+    stamp = datetime.fromtimestamp(P + 240, tz=UTC).strftime("%a %Y-%m-%d %H:%M:%S UTC")
+    _, sec = _run(_show("apt-daily.service", node, node + 30_500_000, stamp))
+    assert sec.ok and sec.data == (1, 30.5)
+
+
+def test_timer_start_time_that_cannot_be_read_fails():
+    """decision 0021: a started job with no readable stamp is not "no job"."""
+    for stamp in ("n/a", "Fri 2026-11-27 12:01:00 CET"):
+        _, sec = _run(_show("apt-daily.service", 800_000_000, 830_000_000, stamp))
+        assert not sec.ok and "unparseable start time" in sec.why
+
+
 def test_timer_still_running_counts_until_now():
-    """decision 0056 r3: exit before start means still running: uptime - start."""
+    """decision 0056 r3: exit before start means still running: clock - start."""
     _, sec = _run(_show("apt-daily.service", 900_000_000, 500_000_000))
-    assert sec.ok and sec.data == (1, 100.5)
+    assert sec.ok and sec.data == (1, 100.0)
 
 
 def test_cron_pairs_by_pid():
@@ -127,7 +152,7 @@ def test_bad_unit_name_skipped():
     """decision 0056 r3: a unit name failing the regex never reaches argv."""
     bad = "x" * 300 + ".service"
     timers = f"n/a n/a n/a n/a a.timer {bad}\nn/a n/a n/a n/a b.timer -x.service\n"
-    script = [(LT, None, _r(timers)), (UP, None, _r("1000.0 1.0\n")), (JC, None, _r(""))]
+    script = [(LT, None, _r(timers)), (CLOCK, None, _r(f"{P + 300}\n")), (JC, None, _r(""))]
     r = FakeRunner(script)
     sec = jobs.read(r, PREV, NOW)
     assert sec.ok and sec.data == (0, 0.0)
@@ -144,7 +169,7 @@ def _cron_only(cron, rc=0, err=""):
     out = _show("apt-daily.service", 0, 0)
     script = [
         (LT, None, _r(TIMERS)),
-        (UP, None, _r("1000.5 1\n")),
+        (CLOCK, None, _r(f"{P + 300}\n")),
         ([*SH, "apt-daily.service"], None, _r(out)),
     ]
     script += [(JC, None, Result(rc, cron.encode(), err.encode(), False, False))]
@@ -179,14 +204,14 @@ def test_cron_window_edges():
 
 
 def test_timer_boundaries_and_unparseable():
-    """decision 0056 r3: start == lo excluded, start == uptime included; junk fails."""
-    # uptime 1000.5, gap 300 -> lo 700.5
-    _, sec = _run(_show("apt-daily.service", 700_500_000, 700_500_000))
+    """decision 0056 r3: start == lo excluded, start == clock included; junk fails."""
+    # clock 1000 s after BOOT, gap 300 -> lo 700
+    _, sec = _run(_show("apt-daily.service", 700_000_000, 700_000_000))
     assert sec.data == (0, 0.0)
-    _, sec = _run(_show("apt-daily.service", 1_000_500_000, 1_000_500_000))
+    _, sec = _run(_show("apt-daily.service", 1_000_000_000, 1_000_000_000))
     assert sec.data == (1, 0.0)
     _, sec = _run(_show("apt-daily.service", "abc", 0))
     assert not sec.ok and "systemctl show" in sec.why
-    r = FakeRunner([(LT, None, _r(TIMERS)), (UP, None, _r("junk\n")), (JC, None, _r(""))])
+    r = FakeRunner([(LT, None, _r(TIMERS)), (CLOCK, None, _r("junk\n")), (JC, None, _r(""))])
     sec = jobs.read(r, PREV, NOW)
-    assert not sec.ok and "uptime" in sec.why
+    assert not sec.ok and "clock" in sec.why

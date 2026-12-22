@@ -13,18 +13,25 @@ from datetime import datetime
 
 from autohotfix.inventory.info import TIMERS, timer_units
 from autohotfix.inventory.probes import Section, run_ok
+from autohotfix.observe.hoststat import _stamp
 from autohotfix.target.runner import Runner, TargetUnreachable
 
 _TIMEOUT = 20.0  # 0056 r8
 _UNIT = re.compile(r"[A-Za-z0-9@._:-]{1,256}")
 _PER_CALL = 100
+# WHEN a job started is its wall-clock stamp against the host's own clock: in a container
+# /proc/uptime is the container's, while the Monotonic stamps count from the node's boot. How
+# LONG it ran is the difference of two Monotonic stamps, which is right anywhere.
 _SHOW = [
+    "env",
+    "TZ=UTC0",
+    "LC_ALL=C",
     "systemctl",
     "show",
     "-p",
-    "Id,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic",
+    "Id,ExecMainStartTimestamp,ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic",
 ]
-_UPTIME = ["cat", "/proc/uptime"]
+_CLOCK = ["date", "+%s"]
 _CRON_LINE = re.compile(r"(\d{1,12}(?:\.\d+)?) \S+ CRON\[(\d{1,10})\]:(.*)", re.DOTALL)
 _NO_ENTRIES = "-- No entries --"
 
@@ -53,14 +60,14 @@ def _timers(runner: Runner, gap: float) -> tuple[tuple[int, float] | None, str]:
         for u in timer_units(res.stdout.decode("utf-8", "replace"))
         if _UNIT.fullmatch(u) and not u.startswith("-")
     ]
-    up, why = run_ok(runner, _UPTIME, "uptime", timeout=_TIMEOUT)
-    if up is None:
+    clock, why = run_ok(runner, _CLOCK, "clock", timeout=_TIMEOUT)
+    if clock is None:
         return None, why
     try:
-        uptime = float(up.stdout.decode("utf-8", "replace").split()[0])
-    except (IndexError, ValueError):
-        return None, "uptime: unparseable output"
-    lo = uptime - gap
+        host_now = int(clock.stdout.decode("ascii", "replace").strip())
+    except ValueError:
+        return None, "clock: unparseable output"
+    lo = host_now - gap
     starts, seconds = 0, 0.0
     for i in range(0, len(units), _PER_CALL):
         chunk = units[i : i + _PER_CALL]
@@ -75,9 +82,15 @@ def _timers(runner: Runner, gap: float) -> tuple[tuple[int, float] | None, str]:
                 end = int(blk["ExecMainExitTimestampMonotonic"]) / 1e6
             except (KeyError, ValueError):
                 return None, "systemctl show: unparseable output"
-            if start > 0 and lo < start <= uptime:
+            if start <= 0:  # never started
+                continue
+            stamp = _stamp(blk.get("ExecMainStartTimestamp", "").strip())
+            if stamp is None:
+                return None, "systemctl show: unparseable start time"
+            at = stamp / 1e6
+            if lo < at <= host_now:
                 starts += 1
-                seconds += end - start if end >= start else uptime - start
+                seconds += end - start if end >= start else host_now - at
     return (starts, seconds), ""
 
 

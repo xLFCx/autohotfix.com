@@ -23,7 +23,7 @@ case "$1" in
         case "$a" in
           *.timer) printf 'Id=%s\nUnit=%s\nActiveState=active\nSubState=waiting\nResult=success\nUnitFileState=enabled\nTriggeredBy=\nLastTriggerUSec=Fri 2026-12-04 10:00:00 UTC\nNextElapseUSecRealtime=n/a\n\n' "$a" "${a%.timer}.service" ;;
           report.service) printf 'Id=%s\nActiveState=inactive\nSubState=dead\nResult=exit-code\nUnitFileState=static\nTriggeredBy=report.timer\n\n' "$a" ;;
-          *) printf 'Id=%s\nActiveState=active\nSubState=running\nResult=success\nNRestarts=0\nMemoryCurrent=[not set]\nActiveEnterTimestampMonotonic=1\nUnitFileState=enabled\nTriggeredBy=\n\n' "$a" ;;
+          *) printf 'Id=%s\nActiveState=active\nSubState=running\nResult=success\nNRestarts=0\nMemoryCurrent=[not set]\nActiveEnterTimestamp=\nUnitFileState=enabled\nTriggeredBy=\n\n' "$a" ;;
         esac
       fi
       [ "$a" = "--" ] && seen=1
