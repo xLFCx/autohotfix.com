@@ -57,9 +57,9 @@ from autohotfix.engine._run_change import (
 )
 from autohotfix.engine._run_host import key_problem
 from autohotfix.engine._run_net import take_and_record
-from autohotfix.engine._run_recheck import recheck
 from autohotfix.engine._run_reboot_net import TurnNet, ct_backend, plan_turn_net
 from autohotfix.engine._run_reboot_plan import REBOOT, RebootNeed
+from autohotfix.engine._run_recheck import recheck
 from autohotfix.engine.record import record_start
 from autohotfix.engine.schedule import QUEUE_RETRY, RowPlan, Status
 from autohotfix.reboot.selfguard import self_guard
