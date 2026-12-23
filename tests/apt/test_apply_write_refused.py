@@ -4,12 +4,17 @@
 
 from autohotfix.apt.apply import WriteRefused, apply_apt
 from autohotfix.target.runner import FakeRunner
-from tests.apt._helpers import query, row, snap, step, ver
+from tests.apt._helpers import fetched, query, row, snap, step, ver
 from tests.apt.test_apply import closure
 
 
 def _script():
-    return [step(query("examplepkg"), ver("examplepkg", "1.0-1")), snap(), closure()]
+    return [
+        step(query("examplepkg"), ver("examplepkg", "1.0-1")),
+        fetched([row()]),
+        snap(),
+        closure(),
+    ]
 
 
 def test_write_refused_in_on_write_start_sends_nothing():
@@ -25,7 +30,7 @@ def test_write_refused_in_on_write_start_sends_nothing():
     assert not out.write_sent and not out.install_sent
     assert out.steps[-1].name == "safety net" and not out.steps[-1].ok
     assert out.steps[-1].detail == "not enough space on local-zfs"
-    assert len(r.calls) == 3
+    assert len(r.calls) == 4
 
 
 def test_other_exception_keeps_write_start_behaviour():

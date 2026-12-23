@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from autohotfix.apt.download import DOWNLOAD
 from autohotfix.apt.parse import AptUpgrade
 from autohotfix.apt.preview import AptRow
 from autohotfix.apt.probe import ENV
@@ -19,6 +20,12 @@ def res(rc=0, out="", err="", **kw):
 
 def step(argv, result):
     return (ENV + argv, None, result)
+
+
+def fetched(rows, result=None):
+    """The download of the exact set, before anything else of the change (decision 0083)."""
+    specs = [f"{r.up.qualified}={r.up.new}" for r in rows]
+    return step(DOWNLOAD + specs, result or res(0))
 
 
 def query(*names):

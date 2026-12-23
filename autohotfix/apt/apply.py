@@ -3,6 +3,7 @@
 """The apt write: install exact versions, then verify on the host (decisions 0001, 0020, 0021,
 0028).
 
+The packages are downloaded first (0083), so a mirror that does not answer never starts a change.
 Everything before `on_write_start()` can only end `did_not_run`. From the moment the
 install command is sent, a problem is `failed` -- except a lock error that proves dpkg
 never started (the stderr names the lock and nothing was unpacked).
@@ -13,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 
 from autohotfix.apt.closure import outside, simulate_install
+from autohotfix.apt.download import DOWNLOAD_STEP, download
 from autohotfix.apt.parse import VERSION_RE
 from autohotfix.apt.preview import AptRow
 from autohotfix.apt.probe import ENV, AptBusy, AptProbeFailed, dpkg_audit, installed
@@ -142,6 +144,11 @@ def apply_apt(
         steps.append(Step("installed version moved", False, "; ".join(moved)))
         return _result("did_not_run", True, steps, rows, before)
     steps.append(Step("installed versions", True, f"{len(rows)} package(s) at the planned version"))
+    try:  # 0083: before the closure check, which must stay right before the first write
+        steps.append(download(runner, [f"{r.up.qualified}={r.up.new}" for r in rows]))
+    except (AptBusy, AptProbeFailed) as e:
+        steps.append(Step(DOWNLOAD_STEP, False, f"nothing installed: {e}"))
+        return _result("did_not_run", False, steps, rows, before)
     try:
         snap = snapshot(runner)
     except AptProbeFailed as e:

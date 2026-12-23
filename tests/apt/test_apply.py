@@ -9,7 +9,7 @@ import pytest
 from autohotfix.apt.apply import _INSTALL, WRITE_ENV, apply_apt
 from autohotfix.apt.closure import SIM_INSTALL
 from autohotfix.target.runner import FakeRunner, TargetUnreachable
-from tests.apt._helpers import DEB, SNAP_ARGV, query, res, row, snap, step, ver
+from tests.apt._helpers import DEB, SNAP_ARGV, fetched, query, res, row, snap, step, ver
 
 INSTALL = _INSTALL + ["examplepkg=1.0-2"]
 
@@ -33,9 +33,11 @@ def audit(out=""):
 
 
 def run(script, rows=None):
+    """``script`` without the download: it is put after the installed-version read."""
     started = []
-    r = FakeRunner(script)
-    out = apply_apt(r, rows or [row()], "t", lambda: started.append(1))
+    rows = rows or [row()]
+    r = FakeRunner([*script[:1], fetched(rows), *script[1:]] if len(script) > 1 else script)
+    out = apply_apt(r, rows, "t", lambda: started.append(1))
     return r, out, started
 
 
@@ -56,8 +58,8 @@ def test_happy_path():
     assert started == [1] and out.install_sent and out.write_sent
     assert out.backups == (DEB,)
     assert out.before == {"examplepkg": "1.0-1"} and out.after == {"examplepkg": "1.0-2"}
-    assert r.calls[3].timeout == 1800
-    assert "examplepkg=1.0-2" in r.calls[3].argv and r.calls[3].argv[-2] == "--"
+    assert r.calls[4].timeout == 1800
+    assert "examplepkg=1.0-2" in r.calls[4].argv and r.calls[3].argv[-2] == "--"
     assert all(isinstance(a, str) for c in r.calls for a in c.argv)
 
 
@@ -243,7 +245,7 @@ def test_snapshot_before_write_failing_is_did_not_run():
     )
     r.assert_done()
     assert out.outcome == "did_not_run" and not started and not out.install_sent
-    assert not any("install" in c.argv for c in r.calls)
+    assert not any("install" in c.argv and "--download-only" not in c.argv for c in r.calls)
 
 
 def test_not_installed_row_appearing_is_ignored():
@@ -284,7 +286,7 @@ def test_bare_multiarch_upgrade_native_name_is_inside_the_set():
 
 def test_install_argv_has_no_remove_and_needrestart_suspended():
     r, _, _ = run(_verify_script(snap("1.0-2")))
-    argv = r.calls[3].argv
+    argv = r.calls[4].argv
     assert "--no-remove" in argv and "NEEDRESTART_SUSPEND=1" in argv[:8]
 
 

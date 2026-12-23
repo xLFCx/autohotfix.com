@@ -105,6 +105,12 @@ runs again with its ports and health checks. When a new kernel fails that check,
 kernel is booted once and a person is asked (decision 0049). A Proxmox node is never rebooted,
 and the appliance never reboots the machine it runs on. See [Reboots](reference/reboots.md).
 
+### Downloads come first
+
+Before an apt change starts, autohotfix downloads its packages. If a mirror does not answer after
+three tries, nothing has been installed: the change is reported as did not run, and the next run
+tries again (decision 0083).
+
 ### apt and unattended-upgrades
 
 A host can already have its own installer for apt updates: `unattended-upgrades`. Two programs

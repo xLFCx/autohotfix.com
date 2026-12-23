@@ -87,3 +87,4 @@ Every behaviour autohotfix implements starts as an accepted decision here, writt
 | [0080](0080-apt-beside-unattended-upgrades.md) | apt updates beside unattended-upgrades | F. OS packages |
 | [0081](0081-activity-held-upstream-package-holds.md) | Activity page, held upstream and package holds | G. Alerts and visibility |
 | [0082](0082-a-rolled-back-release-is-held-everywhere.md) | A rolled-back release is held everywhere | D. Failure and rollback |
+| [0083](0083-packages-are-downloaded-before-a-change-starts.md) | Packages are downloaded before a change starts | F. OS packages |
